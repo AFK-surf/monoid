@@ -5570,6 +5570,17 @@ let interaction_now : signals::Ref[Option[Interaction]] = signals::ref_new(Optio
 
 let interaction_most_ms : Double = 60000.0
 
+// monoid-process-global: monotonic reset generation invalidating stale telemetry callbacks after interaction_reset()
+let interaction_reset_gen : signals::Ref[Int] = signals::ref_new(0)
+
+let profiles_act_gen : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+let press_go_depth : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+let press_go_before : ui::WindowSlot[Option[(Int, Int)]] = ui::WindowSlot::new(fn() { Option::None })
+
+let press_opened_stay : ui::WindowSlot[Option[((Int, Int), Int)]] = ui::WindowSlot::new(fn() { Option::None })
+
 let stack_timer : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: workspace_switch.mbt:41:1:48:60

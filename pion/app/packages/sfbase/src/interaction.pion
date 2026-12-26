@@ -1,3 +1,4 @@
+import "hostapi"
 import "signals"
 import "ui"
 import "view"
@@ -10,7 +11,8 @@ import "view"
 // answer pushing a page that waits in turn), are one interaction, told once the last is over (client.metric
 // `interaction`, the cores' `ui.interaction`): with the kind of page it began on (page_kind, never an id or a name),
 // the waits it went through, whether one was cut short by its most or the last given up, and the topics still
-// unanswered where one was cut (page_untold).
+// unanswered where one was cut (page_untold). Profiles pages additionally record warm opens, wide sidebar entries,
+// and first presented frame timings (cancelled when left, superseded, or unpresented).
 
 ///|
 /// What interaction_timing is told of an interaction.
@@ -54,6 +56,7 @@ pub struct ProfilesCacheReport {
 pub struct ProfilesCacheTiming {
   pub now_ms : () -> Double
   pub tell : (ProfilesCacheReport) -> Unit
+  pub enabled : () -> Bool
 }
 
 ///|
@@ -88,9 +91,87 @@ struct Interaction {
 ///|
 /// Nothing told and none under way, between test runs (called from `sfbase`'s `reset`).
 pub fn interaction_reset() -> Unit {
+  interaction_reset_gen.v += 1
   interaction_timing.v = Option::None
   profiles_cache_timing.v = Option::None
   interaction_now.v = Option::None
+  profiles_act_gen.set(0)
+  press_go_depth.set(0)
+  press_go_before.set(Option::None)
+  press_opened_stay.set(Option::None)
+}
+
+///|
+/// Monotonic reset counter; callbacks captured before `interaction_reset()` ignore later sinks.
+pub fn interaction_reset_gen() -> Int {
+  interaction_reset_gen.v
+}
+
+///|
+/// Bumps the per-window Profiles activation generation so superseded `after_drawn_frame` callbacks cancel cleanly.
+pub fn profiles_activation_changed() -> Int {
+  let next = profiles_act_gen.get() + 1
+  profiles_act_gen.set(next)
+  next
+}
+
+///|
+/// Tracks the exact stack stay opened by a timed `press_wait`'s `go()` callback so `stack_waits_timed` suppresses
+/// only that duplicate warm push without affecting independent navigations.
+fn run_timed_press_go(go : () -> Unit) -> Unit {
+  let before = signals::untracked(fn() { app.nav.top_stay() })
+  let prev_depth = press_go_depth.get()
+  let prev_before = press_go_before.get()
+  let reset_g = interaction_reset_gen.v
+  press_go_depth.set(prev_depth + 1)
+  press_go_before.set(Some(before))
+  if prev_depth == 0 {
+    press_opened_stay.set(Option::None)
+  }
+  go()
+  if reset_g != interaction_reset_gen.v {
+    return
+  }
+  let after = signals::untracked(fn() { app.nav.top_stay() })
+  if prev_depth == 0 && after != before && press_opened_stay.get() is Option::None {
+    // Keep the exact monotonic `(serial, stint)` until `stack_waits_timed` observes it (it may run after `event_afters`),
+    // or a later `run_timed_press_go` / `interaction_reset` replaces it. Never clear in `ui::after_frame` here.
+    press_opened_stay.set(Some((after, reset_g)))
+  }
+  press_go_depth.set(prev_depth)
+  press_go_before.set(prev_before)
+}
+
+///|
+fn clear_press_opened_stay(stay : (Int, Int)) -> Unit {
+  match press_opened_stay.get() {
+    Some((s, rg)) if rg == interaction_reset_gen.v && s == stay => press_opened_stay.set(Option::None)
+    _ => ()
+  }
+}
+
+///|
+fn take_press_opened_stay(stay : (Int, Int)) -> Bool {
+  if press_go_depth.get() > 0 {
+    match press_go_before.get() {
+      Some(before) if before != stay =>
+      match press_opened_stay.get() {
+        Option::None => {
+          press_opened_stay.set(Some(((-1, -1), interaction_reset_gen.v)))
+          return true
+        }
+        _ => return false
+      }
+      _ => ()
+    }
+  }
+  match press_opened_stay.get() {
+    Some((s, rg)) => {
+      press_opened_stay.set(Option::None)
+      rg == interaction_reset_gen.v && s == stay && s.0 >= 0
+    }
+    Option::None => false
+  }
 }
 
 ///|
@@ -114,26 +195,34 @@ pub fn is_profiles_page_kind(kind : String) -> Bool {
 
 ///|
 /// Records a Profiles page open that did not wait for `interaction_now` (warm switch or wide Profiles sidebar entry),
-/// waiting only for the first drawn frame (`ui::after_drawn_frame`). Never mutates `interaction_now`.
+/// waiting only for the first presented frame (`ui::after_drawn_frame` guarded by `!hostapi::frame_unpresented()`).
+/// Never mutates `interaction_now`.
 pub fn profiles_interaction_open(page : String, via : String, warm : Bool) -> Unit {
   if interaction_timing.v is Option::None || !is_profiles_page_kind(page) {
     return
   }
+  let reset_g = interaction_reset_gen.v
+  let act_g = profiles_activation_changed()
+  let stay = signals::untracked(fn() { app.nav.top_stay() })
   let from = telemetry_now_ms()
   ui::after_drawn_frame(fn() {
+    if reset_g != interaction_reset_gen.v {
+      return
+    }
     match interaction_timing.v {
       Some(tell) => {
         let at = telemetry_now_ms()
         let elapsed = if at > from { at - from } else { 0.0 }
+        let cancelled = hostapi::frame_unpresented() || profiles_act_gen.get() != act_g || signals::untracked(fn() { app.nav.top_stay() }) != stay
         tell(InteractionTiming::{
           page,
           via,
           ready_ms: elapsed,
           cut: false,
-          cancelled: false,
+          cancelled,
           untold: "",
           warm: Some(warm),
-          first_frame_ms: Some(elapsed),
+          first_frame_ms: if cancelled { Option::None } else { Some(elapsed) },
         })
       }
       Option::None => ()
@@ -213,7 +302,11 @@ pub fn interaction_wait_ended(cut : Bool, cancelled : Bool, untold : Array[Strin
         return
       }
       i.ended_at = at
+      let reset_g = interaction_reset_gen.v
       ui::after_frame(fn() {
+        if reset_g != interaction_reset_gen.v {
+          return
+        }
         match interaction_now.v {
           Some(j) if physical_equal(i, j) && j.open <= 0 => interaction_tell(j, j.ended_at)
           _ => ()
@@ -249,10 +342,33 @@ fn interaction_tell(i : Interaction, at : Double) -> Unit {
       }
       return
     }
+    let reset_g = interaction_reset_gen.v
+    let act_g = profiles_act_gen.get()
+    let stay = match press_opened_stay.get() {
+      Some((s, rg)) if rg == reset_g && s.0 >= 0 && i.via.contains("press") => s
+      _ => signals::untracked(fn() { app.nav.top_stay() })
+    }
     let ready_mono = telemetry_now_ms()
     ui::after_drawn_frame(fn() {
+      if reset_g != interaction_reset_gen.v {
+        return
+      }
       match interaction_timing.v {
         Some(tell) => {
+          let cancelled = hostapi::frame_unpresented() || profiles_act_gen.get() != act_g || signals::untracked(fn() { app.nav.top_stay() }) != stay
+          if cancelled {
+            tell(InteractionTiming::{
+              page: i.page,
+              via,
+              ready_ms,
+              cut: i.cut,
+              cancelled: true,
+              untold,
+              warm: Some(false),
+              first_frame_ms: Option::None,
+            })
+            return
+          }
           let drawn = telemetry_now_ms()
           let after = if drawn > ready_mono { drawn - ready_mono } else { 0.0 }
           tell(InteractionTiming::{
@@ -327,9 +443,11 @@ pub fn stack_waits_timed(v : view::View, src : Source, ready : (Page) -> Bool, m
     seen_stay.v = Some(now.1)
     ended(false)
     if now.0 && stack_timer.v == token && interaction_wait_began("stack", app.nav.top()) {
+      clear_press_opened_stay(now.1)
       waiting.v = Some((app.nav.top(), now.1, v.cause_at()))
     } else if !now.0 && stack_timer.v == token {
-      if was_seen is Some(prev) && prev != now.1 && (!wide || app.nav.top_over()) {
+      let from_press = take_press_opened_stay(now.1)
+      if !from_press && was_seen is Some(prev) && prev != now.1 && (!wide || app.nav.top_over()) {
         let kind = page_kind(app.nav.top())
         if is_profiles_page_kind(kind) {
           profiles_interaction_open(kind, "stack", true)

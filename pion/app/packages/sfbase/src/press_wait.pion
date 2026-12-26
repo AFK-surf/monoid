@@ -189,17 +189,34 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
         w.answered()
       } else {
         let _ = w.run_in_origin(fn() {
+          let was_timed = w.timed
           match w.held {
             Some(h) => {
               w.held = Option::None
-              w.timed_end(true, false)
+              w.timed = false
               w.end()
-              h.close_then(go)
+              if was_timed {
+                if h.still() {
+                  h.close_then(fn() {
+                    run_timed_press_go(go)
+                    interaction_wait_ended(true, false, [])
+                  })
+                } else {
+                  interaction_wait_ended(true, true, [])
+                }
+              } else {
+                h.close_then(go)
+              }
             }
             Option::None => {
-              w.timed_end(true, false)
+              w.timed = false
               w.end()
-              go()
+              if was_timed {
+                run_timed_press_go(go)
+                interaction_wait_ended(true, false, [])
+              } else {
+                go()
+              }
             }
           }
         })
@@ -260,8 +277,14 @@ fn PressWait::answered(self : PressWait) -> Unit {
             return
           }
           let _ = self.run_in_origin(fn() {
-            self.timed_end(false, false)
-            (self.go)()
+            let was_timed = self.timed
+            self.timed = false
+            if was_timed {
+              run_timed_press_go(self.go)
+              interaction_wait_ended(false, false, [])
+            } else {
+              (self.go)()
+            }
           })
         }, fn() {
           if !self.origin_live() {
@@ -275,8 +298,15 @@ fn PressWait::answered(self : PressWait) -> Unit {
         })
       }
       Option::None => {
+        let was_timed = self.timed
+        self.timed = false
         self.end()
-        (self.go)()
+        if was_timed {
+          run_timed_press_go(self.go)
+          interaction_wait_ended(false, false, [])
+        } else {
+          (self.go)()
+        }
       }
     }
   })
