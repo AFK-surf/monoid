@@ -152,6 +152,40 @@ test "a failure's notice: what happened, why beside it, what failed said under i
   }
 }
 
+test "a failure from before codes that went on to promise or ask something is read as the code it would have now" {
+  for key in NC_BEFORE_CODES {
+    for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
+      let mut said = i18n::tr(lang, key)
+      let args : Array[(String, base_codec::Json)] = []
+      for a in [("model", "Opus 5"), ("runtime", "Codex"), ("profile", "Work")] {
+        if said.contains("{" + a.0 + "}") {
+          said = said.replace("{" + a.0 + "}", a.1)
+          args.push((a.0, base_codec::json_str(a.1)))
+        }
+      }
+      let code = [("key", base_codec::json_str(key)), ("failed", base_codec::json_bool(true))]
+      if args.length() > 0 { code.push(("args", base_codec::json_obj(args))) }
+      let mut text = "⚠️ " + said
+      if key == "station.notice.noResultSaid" {
+        code.push(("restAt", base_codec::json_int(utf16_len(text + "\n\n"))))
+        text = text + "\n\n> All **done**\n>\n> - but the tests"
+      }
+      for reader in ["zh", "en"] {
+        let old = notice_shown(text, None, false, None, reader, "")
+        ncc_same(base_codec::json_stringify(old), base_codec::json_stringify(notice_shown(text, Some(base_codec::json_obj(code)), false, None, reader, "")), key + " in " + lang + " to " + reader)
+      }
+    }
+  }
+  // (read back, it is what happened alone)
+  let quota = ncc_msg(1, "⚠️ 额度已用完，恢复后自动继续") // non-ui: a station's words from before codes, given
+  let past = ncc_notice(ncc_chat([quota, ncc_msg(2, "Stopped the current task")], "zh")[0])
+  ncc_must(j_str(past, "words") == "额度用完了" && base_codec::json_get(past, "note").is_none(), "what happened: " + base_codec::json_stringify(past)) // non-ui: the catalog's zh words, expected
+  // (any other words are the station's as they are, as are those of what is no failure)
+  for text in ["⚠️ This turn failed; reply to retry it", "⚠️ 's limit is spent, not your quota; resumes on refill", "Agent exited; reply to resume"] {
+    ncc_same(j_str(notice_shown(text, None, false, None, "zh", ""), "words"), text.replace("⚠️ ", ""), "words of its own")
+  }
+}
+
 test "the words a notice quotes after its own (restAt) come from its text as they are" {
   let text = "Ada said on still.fail:\n\ncan you look at #42?"
   let code = "{\"key\":\"station.cc.said\",\"args\":{\"who\":\"Ada\"},\"restAt\":25}"

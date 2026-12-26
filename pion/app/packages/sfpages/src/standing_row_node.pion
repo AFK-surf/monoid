@@ -190,7 +190,7 @@ fn standing_face_node(v : view::View, s : () -> Standing) -> Unit {
           agent_avatar_node(of, fn() { who().0 }, fn() { who().1 }, bare=true) |> ignore
         } else {
           let icon = fn() { match s().face { .Mark(name) => name, .Agent(_, _) => "" } }
-          sf::icon_node(of, "", standing_mark, .By(fn() { if s().ring == .Stopped { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon, loc=loc) |> ignore
+          pb_invar_icon_node(of, "", standing_mark, .By(fn() { if s().ring == .Stopped { sf::theme().p.text } else { sf::theme().p.muted } }), name_now=icon) |> ignore
         }
       }, loc=loc)
       face.box(fn(ring) {
