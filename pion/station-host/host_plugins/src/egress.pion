@@ -223,27 +223,8 @@ fn too_large() -> proto::PolicyError {
   proto::policy_err("http_body", "the answer is larger than the host takes")
 }
 
-/// One request of the plugin, within `call_deadline`; `secret(key, host)` gives a secret for `host` (the vault's
-/// word), and each value given is kept in `given` so nothing echoing it is handed back to the plugin.
-pub fn fetch(
-  m : proto::Manifest,
-  method : String,
-  url : String,
-  headers : Array[proto::Header],
-  body_said : String,
-  secret_ref : String,
-  secret : (String, String) -> Result[Secret, proto::PolicyError],
-  net : Net,
-  given : Array[String],
-  call_deadline : Int64,
-  stop : host_runtime::CancelToken,
-  clock : () -> Int64,
-  body_encoding~ : String = proto::BODY_UTF8,
-) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
-  begin_fetch(m, method, url, headers, body_said, secret_ref, secret, net, given, call_deadline, stop, clock, body_encoding=body_encoding)?.finish()
-}
-
-/// `fetch` begun: its first request on its way, so others may be begun beside it. `finish` is called once for each.
+/// One request of the plugin, begun: its first hop on its way, so others may be begun beside it. `finish` is called once
+/// for each.
 struct Fetch {
   m : proto::Manifest
   headers : Array[proto::Header]
@@ -276,6 +257,8 @@ fn only_reads(method : String) -> Bool {
   method == "GET" || method == "HEAD"
 }
 
+// It ends within `call_deadline`; `secret(key, host)` gives a secret for `host` (the vault's word), and each value given is
+// kept in `given` so nothing echoing it is handed back to the plugin.
 fn begin_fetch(
   m : proto::Manifest,
   method : String,

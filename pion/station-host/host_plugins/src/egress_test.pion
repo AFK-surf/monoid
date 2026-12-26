@@ -7,6 +7,25 @@ import "station_sys"
 import "host_runtime"
 import "plugin_proto" as proto
 
+// A request begun and ended with none beside it.
+fn fetch(
+  m : proto::Manifest,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  body_said : String,
+  secret_ref : String,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  call_deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  body_encoding~ : String = proto::BODY_UTF8,
+) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+  begin_fetch(m, method, url, headers, body_said, secret_ref, secret, net, given, call_deadline, stop, clock, body_encoding=body_encoding)?.finish()
+}
+
 fn linear_m() -> proto::Manifest {
   match proto::parse_manifest(linear_manifest()) {
     Ok(m) => m
