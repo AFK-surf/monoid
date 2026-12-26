@@ -624,6 +624,10 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
         let summed = signals::computed(fn(_) { sfpages::profiles_side_summary(settings::items(topic(), "items"), (src.now)()) }, loc="src/sfdesk/places_side_node.pion@stillfail")
         let summary = fn() { summed.get() }
         sf::nav_item_node(line, list_at, fn() { lit("ov") }, profiles_overview_label, fn(_) {
+          let prev = signals::untracked(fn() { place_route(src, w, "profiles") })
+          if !(prev == Some(.ProfilesOverview) || prev == Some(.Profiles("")) || prev is Option::None) {
+            sfbase::profiles_interaction_open("Setting ProfilesOverview", "sidebar", true)
+          }
           sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), settings::Route::ProfilesOverview)
           sfbase::show_chosen()
         }, fn(m) { sf::icon_node(m, "chart", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, profiles_overview_label, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
@@ -636,6 +640,10 @@ fn profiles_side_node(s : view::View, src : sfbase::Source, tips : sf::TipLayer,
       } else if made_as == 5 {
         let share_sum = signals::computed(fn(_) { sfpages::profiles_sharing_summary(list()) }, same=fn(a, b) { a == b }, loc="src/sfdesk/places_side_node.pion@stillfail")
         sf::nav_item_node(line, list_at, fn() { lit("sh") }, fn() { sf::t("web-pages.profiles.sharing.title") }, fn(_) {
+          let prev = signals::untracked(fn() { place_route(src, w, "profiles") })
+          if !(prev is Some(.ProfilesManage(_))) {
+            sfbase::profiles_interaction_open("Setting ProfilesManage", "sidebar", true)
+          }
           sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), settings::Route::ProfilesManage(""))
           sfbase::show_chosen()
         }, fn(m) { sf::icon_node(m, "select-all", sf::nav_mark_side, .By(fn() { sf::theme().p.text }), loc="src/sfdesk/places_side_node.pion@stillfail") |> ignore }, fn(t) { sf::nav_title_node(t, fn() { sf::t("web-pages.profiles.sharing.title") }, loc="src/sfdesk/places_side_node.pion@stillfail") }, lines=fn(ls) {
@@ -971,10 +979,15 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     let r = signals::untracked(now)
     sfbase::profile_carry(r.station, r.id, settings::field(r.said, "profile"))
     let at = sfbase::profile_shown_at(r.station, r.id)
+    let sync_call = signals::ref_new(true)
     sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(w.id, route)), at, fn() {
+      if sync_call.v {
+        sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
+      }
       sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), route)
       sfbase::show_chosen()
     })
+    sync_call.v = false
   }
   // (what is wrong with it, in its tone's words, on a line of its own; the station it runs on is its page's to say)
   let row_lines = fn(ls : view::View) {

@@ -469,3 +469,142 @@ pub fn ov_cache_view(core : settings::Core, workspace : () -> String, span : () 
 pub fn ov_cache_rows(v : Option[core_bus::TypedModelCacheView]) -> Array[OvCacheRow] {
   match v { Some(view) => collections::arr_map(view.rows.items.to_array(), ov_cache_row_of); Option::None => [] }
 }
+
+///|
+struct ProfilesCacheObs {
+  via : String
+  warm : Bool
+  from_ms : Double
+  from_cause : Double
+  mut answered_at : Double
+  mut due : () -> Unit
+  mut done : Bool
+}
+
+///|
+/// Observes `modelCache` readiness (both `ov_cache_span()` and `"d7"`, checking `.value` or `.error` on the same
+/// topic keys with zero extra subscriptions and zero change to page rendering or `ready` semantics) through the first
+/// drawn frame, reporting `ui.profiles_cache` via `sfbase::profiles_cache_timing`. No-op when unset.
+fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> settings::Here) -> Unit {
+  if sfbase::profiles_cache_timing.v is Option::None {
+    return
+  }
+  let ready_sig = signals::computed(fn(_) {
+    let ws = here().workspace
+    let sp = ov_cache_span()
+    let answered = fn(span : String) -> Bool {
+      let r = (core.topic)("modelCache", collections::ordered_map_from_array([
+        ("scope", codec::Json::String(ws)),
+        ("span", codec::Json::String(span)),
+      ])).get()
+      r.value is Some(_) || r.error is Some(_)
+    }
+    if sp == "d7" { answered("d7") } else { answered(sp) && answered("d7") }
+  }, same=fn(a, b) { a == b })
+  let active : signals::Ref[Option[ProfilesCacheObs]] = signals::ref_new(Option::None)
+  let last_cause : signals::Ref[Double] = signals::ref_new(-1.0)
+  let finish = fn(obs : ProfilesCacheObs, cut : Bool, cancelled : Bool) {
+    if obs.done {
+      return
+    }
+    obs.done = true
+    (obs.due)()
+    obs.due = fn() { }
+    match sfbase::profiles_cache_timing.v {
+      Some(timing) => {
+        let now = (timing.now_ms)()
+        let cache_ready_ms = if obs.answered_at >= 0.0 {
+          if obs.answered_at > obs.from_ms { obs.answered_at - obs.from_ms } else { 0.0 }
+        } else {
+          -1.0
+        }
+        let first_frame_ms = if !cancelled && !cut && obs.answered_at >= 0.0 {
+          if now > obs.answered_at { now - obs.answered_at } else { 0.0 }
+        } else {
+          -1.0
+        }
+        let duration_ms = if now > obs.from_ms { now - obs.from_ms } else { 0.0 }
+        (timing.tell)(sfbase::ProfilesCacheReport::{
+          page: "Setting ProfilesOverview",
+          via: obs.via,
+          warm: obs.warm,
+          cache_ready_ms,
+          first_frame_ms,
+          duration_ms,
+          cut,
+          cancelled,
+        })
+      }
+      Option::None => ()
+    }
+  }
+  let cancel_active = fn() {
+    match active.v {
+      Some(obs) => {
+        active.v = Option::None
+        finish(obs, false, true)
+      }
+      Option::None => ()
+    }
+  }
+  let schedule_draw = fn(obs : ProfilesCacheObs) {
+    ui::after_drawn_frame(fn() {
+      if !obs.done {
+        active.v = Option::None
+        finish(obs, false, false)
+      }
+    })
+  }
+  let begin = fn(via : String, warm : Bool) {
+    let timing = match sfbase::profiles_cache_timing.v {
+      Some(t) => t
+      Option::None => return
+    }
+    let cause = v.cause_at()
+    if via != "mount" && last_cause.v == cause {
+      return
+    }
+    cancel_active()
+    last_cause.v = cause
+    let from_ms = (timing.now_ms)()
+    let obs = ProfilesCacheObs::{ via, warm, from_ms, from_cause: cause, answered_at: -1.0, due: fn() { }, done: false }
+    active.v = Some(obs)
+    if warm {
+      obs.answered_at = from_ms
+      schedule_draw(obs)
+    } else {
+      obs.due = v.at_moment(cause + 3000.0, fn() {
+        if !obs.done {
+          active.v = Option::None
+          finish(obs, true, false)
+        }
+      }, loc="src/sfpages/profiles_cache.pion@stillfail")
+    }
+  }
+  let started : signals::Ref[Bool] = signals::ref_new(false)
+  v.reacts(fn() { ready_sig.get() }, fn(ok) {
+    if !started.v {
+      started.v = true
+      begin("mount", ok)
+    } else if ok {
+      match active.v {
+        Some(obs) if !obs.done && obs.answered_at < 0.0 => {
+          match sfbase::profiles_cache_timing.v {
+            Some(timing) => {
+              obs.answered_at = (timing.now_ms)()
+              schedule_draw(obs)
+            }
+            Option::None => ()
+          }
+        }
+        _ => ()
+      }
+    }
+  })
+  v.on_leaving(cancel_active) |> ignore
+  v.on_rest(cancel_active, wake=fn() {
+    begin("wake", signals::untracked(fn() { ready_sig.get() }))
+  })
+  |> ignore
+  v.owns(cancel_active) |> ignore
+}

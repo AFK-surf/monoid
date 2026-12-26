@@ -111,3 +111,15 @@ test "worst frame GPU wait attributes pass through client metrics" {
   let got = base_codec::json_stringify(client_metric_attrs(attrs))
   uft_must(got == "{\"worst_gpu_backend\":\"webgl2\",\"worst_gpu_sync_calls\":3,\"worst_gpu_sync_ms\":6.38,\"worst_gpu_compiling\":2}", "worst_gpu allowlist mismatch: " + got)
 }
+
+///|
+test "profiles telemetry attributes pass allowlist and unknown keys are dropped" {
+  let attrs = base_codec::json_obj([
+    ("warm", base_codec::json_bool(true)),
+    ("first_frame_ms", base_codec::json_int(18)),
+    ("cache_ready_ms", base_codec::json_int(42)),
+    ("warm_secret", base_codec::json_str("drop")),
+  ])
+  let got = base_codec::json_stringify(client_metric_attrs(attrs))
+  uft_must(got == "{\"warm\":true,\"first_frame_ms\":18,\"cache_ready_ms\":42}", "profiles allowlist mismatch: " + got)
+}
