@@ -51,6 +51,8 @@ fn nt_msg(
   software~ : codec::Json = codec::Json::Null,
   reportable~ : Bool = false,
   state~ : String = "",
+  failure~ : String = "",
+  dismissed~ : Bool = false,
   at~ : Double = 0.0,
   then~ : String = "",
   retry~ : Bool = false,
@@ -85,6 +87,8 @@ fn nt_msg(
     let standing : Array[(String, codec::Json)] = [("session", settings::str("s-c1")), ("state", settings::str(state))]
     if at > 0.0 { standing.push(("at", nt_num(at))) }
     if then != "" { standing.push(("then", settings::str(then))) }
+    if failure != "" { standing.push(("failure", settings::str(failure))) }
+    if dismissed { standing.push(("dismissed", codec::Json::True)) }
     n.push(("standing", settings::obj(standing)))
   }
   if link >= 0 { n.push(("linkAt", nt_num(link.to_double()))) }

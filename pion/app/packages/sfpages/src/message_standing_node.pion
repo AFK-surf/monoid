@@ -171,8 +171,17 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
     Option::None => ("", "")
   }
   let goes_on = stands is Some(st) && st.goes_on()
+  let runs = (n.install is Some(i) && i.state == "installing") || (n.notice_software is Some(s) && s.kind == "updating")
+  // The offer belongs to this row. Acknowledge only the failure, never a station offer that may have changed.
+  let failure = match stands {
+    Some(st) if state == "stopped" && !runs && n.notice_retry_session == "" && st.failure != "" => Some(st)
+    _ => Option::None
+  }
+  let dismissed = failure is Some(st) && st.dismissed
   let ways = standing_ways(n, state, goes_on)
-  let main = if elsewhere is Some(_) {
+  let main = if dismissed {
+    Option::None
+  } else if elsewhere is Some(_) {
     elsewhere
   } else if !goes_on && ways.length() > 0 {
     Some(ways.remove(0))
@@ -181,11 +190,12 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
   }
   if n.notice_retry_session != "" {
     ways.push(.Call(sf::t(if state == "retry" { "web-main.chat.standing.stopRetry" } else { "web-main.chat.standing.stopWait" }), "session.cancelRetry", n.notice_retry_session))
+  } else if failure is Some(st) {
+    if !dismissed { ways.push(.DismissFailure(st.failure)) }
   } else if sw is Some(_) {
     // (a wait stopped puts the offer away too: nothing more to say it with)
     ways.push(let_go)
   }
-  let runs = (n.install is Some(i) && i.state == "installing") || (n.notice_software is Some(s) && s.kind == "updating")
   let clock : StandingClock = match stands {
     Some(st) => match (st.state, st.at) {
       ("retry", Some(at)) => .Retries(at)
@@ -204,6 +214,8 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
       .Turns
     } else if goes_on {
       .Waits
+    } else if dismissed {
+      .NoRing
     } else if stands is Some(_) || main is Some(_) || note != "" {
       .Stopped
     } else {
@@ -217,7 +229,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
       _ => ""
     },
     clock,
-    note: collections::arr_filter([note, room.1], fn(x) { x != "" }).join("\n"),
+    note: if dismissed { note } else { collections::arr_filter([note, room.1], fn(x) { x != "" }).join("\n") },
     main,
     others: ways,
   }
@@ -247,6 +259,7 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
     match a {
       .Call(_, call, session) => sfbase::doing(key_of(call, session)) || sfbase::core_doing(src, [call], [("station", at_station()), ("key", session)])
       .Install(i) => install_busy(src, at_station(), i)
+      .DismissFailure(failure) => sfbase::doing(sfbase::failure_dismiss_key(failure))
       .Software(s) => !src.read_only && s.kind != "settings" && software_notice_busy(src, false, at_station(), s)
       _ => false
     }
@@ -257,7 +270,8 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
   }
   let off = fn(a : StandingAct) -> Bool {
     if opens_page(a) { return src.read_only }
-    src.read_only || (row.offline)() || (row.moving)() || (!busy(a) && any_busy())
+    // The client can dismiss a failure even when the station is offline.
+    src.read_only || (!(a is StandingAct::DismissFailure(_)) && (row.offline)()) || (row.moving)() || (!busy(a) && any_busy())
   }
   let dismiss = fn(sw : sfbase::ChatSwitchStation) {
     (src.call)("chat.dismissSwitchStation", settings::obj([
@@ -290,6 +304,7 @@ fn standing_does(v : view::View, src : sfbase::Source, here : MessageNodeHere, m
         })
       }
       .Install(i) => install_runtime(src, station, i)
+      .DismissFailure(failure) => sfbase::dismiss_failure(src, settings::workspace_of(station), failure, of_station=station)
       .Software(s) => software_notice_act(src, signals::untracked(fn() { (row.offline)() }), station, s)
       .Profile(_) =>
       match signals::untracked(m) {

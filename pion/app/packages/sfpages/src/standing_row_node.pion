@@ -38,6 +38,7 @@ enum StandingAct {
   Elsewhere(String)
   Move(String, Bool)
   Dismiss(String)
+  DismissFailure(String)
 }
 
 ///|
@@ -50,6 +51,7 @@ fn StandingAct::words(self : StandingAct) -> String {
     .Elsewhere(words) => words
     .Move(words, _) => words
     .Dismiss(words) => words
+    .DismissFailure(_) => sf::t("web-main.attention.dismiss")
   }
 }
 

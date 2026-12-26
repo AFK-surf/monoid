@@ -684,7 +684,7 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     notice_note: match n { Some(x) => x.note.unwrap_or(""); _ => "" },
     notice_said: match n { Some(x) => x.said.unwrap_or(""); _ => "" },
     notice_said_md: match n { Some(x) => md_json_incremental(x.said_md, pm_nsmd, p_nsmd); _ => Option::None },
-    notice_standing: match n { Some(x) => collections::opt_map(x.standing, fn(st) { NoticeStanding::{ session: st.session, state: st.state, at: ct_opt_d(st.at), goes: st.then.unwrap_or("") } }); _ => Option::None },
+    notice_standing: match n { Some(x) => collections::opt_map(x.standing, fn(st) { NoticeStanding::{ session: st.session, state: st.state, at: ct_opt_d(st.at), goes: st.then.unwrap_or(""), failure: st.failure.unwrap_or(""), dismissed: st.dismissed.unwrap_or(false) } }); _ => Option::None },
     chats: match m.chats { Some(cs) => collections::arr_map(cs.to_array(), ct_linked_chat); _ => [] },
     proposal: m.proposal,
   }

@@ -361,7 +361,8 @@ pub struct LinkedChat {
 /// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), for the station
 /// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's
 /// calls of the hour to drop (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words;
-/// or `stopped`, till a person has it go on (`at`: when what stopped it is over).
+/// or `stopped`, till a person has it go on (`at`: when what stopped it is over). `failure` is the bell's key for
+/// this turn alone, where the viewer can dismiss it. Dismissing it leaves the turn stopped.
 
 #derive(Eq)
 pub struct NoticeStanding {
@@ -369,6 +370,8 @@ pub struct NoticeStanding {
   pub state : String
   pub at : Option[Double]
   pub goes : String
+  pub failure : String
+  pub dismissed : Bool
 }
 
 ///|
