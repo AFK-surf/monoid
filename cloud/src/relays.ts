@@ -18,7 +18,7 @@ export type Listed = { url: string; name: string; target: string | null; quarant
 export type Relays = { own: string; listed: Listed[]; mesh?: MeshRelay[] };
 
 /** This cloud's own relay. */
-export const ownRelay = (env: { PUBLIC_ORIGIN: string; RELAY_URL?: string }): string => env.RELAY_URL || env.PUBLIC_ORIGIN;
+export const ownRelay = (env: { PUBLIC_ORIGIN: string; RELAY_URL?: string }): string => env.RELAY_URL?.trim() || env.PUBLIC_ORIGIN.trim();
 
 /** Active relays a station and a device home on: the cloud's own first, then its non-quarantined list, each once. */
 export const relayUrls = (r: Relays): string[] => {
@@ -59,7 +59,8 @@ export function relays(r: Relays, includeEntries = false): { mesh_relays?: MeshR
 }
 
 /** What a relay is called: its name on the list, else its host. */
-export const relayName = (r: Relays, url: string): string => r.listed.find((l) => sameUrl(l.url) === sameUrl(url) && l.name !== "")?.name ?? new URL(url).host;
+export const relayName = (r: Relays, url: string): string =>
+  r.listed.find((l) => sameUrl(l.url) === sameUrl(url) && l.name !== "")?.name ?? ((URL.canParse(url) ? new URL(url).host : "") || url);
 
 /** At most this many relays of a workspace's own (directory.ts setRelays). */
 export const MAX_RELAYS = 4;
@@ -70,9 +71,15 @@ export const sameUrl = (url: string): string => (URL.canParse(url) ? new URL(url
 /** A relay's URL as one is kept: https (http too where `insecure`, a local setup), no account, query or fragment, no
  * trailing slash; null when it is none. */
 export function relayUrl(raw: unknown, insecure = false): string | null {
-  if (typeof raw !== "string" || !URL.canParse(raw.trim())) return null;
-  const url = new URL(raw.trim());
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || /[\u0000-\u001f\u007f?#]/.test(trimmed) || !URL.canParse(trimmed)) return null;
+  const url = new URL(trimmed);
   if (!(url.protocol === "https:" || (insecure && url.protocol === "http:")) || url.username || url.password || url.search || url.hash) return null;
+  const schemeEnd = trimmed.indexOf("://");
+  if (schemeEnd === -1) return null;
+  const authority = trimmed.slice(schemeEnd + 3).split(/[/\\]/, 1)[0]!;
+  if (authority.includes("@")) return null;
   return url.href.replace(/\/+$/, "");
 }
 
@@ -81,7 +88,7 @@ export function parseRelays(kept: unknown): string[] {
   if (typeof kept !== "string") return [];
   try {
     const list: unknown = JSON.parse(kept);
-    return Array.isArray(list) ? list.filter((u): u is string => typeof u === "string") : [];
+    return Array.isArray(list) ? list.filter((u): u is string => typeof u === "string" && u.trim() !== "") : [];
   } catch {
     return [];
   }
@@ -96,12 +103,22 @@ export const WAY_KINDS = ["lan", "tailnet", "direct"] as const;
 export function waysOf(r: Relays, own: string[], off: string[]): WayView[] {
   const isOff = (id: string) => off.some((o) => sameUrl(o) === sameUrl(id));
   const oursOff = off.includes("ours");
+  const seen = new Set(allRelayUrls(r).map(sameUrl));
+  const custom: string[] = [];
+  for (const url of own) {
+    const trimmed = url.trim();
+    if (!trimmed) continue;
+    const key = sameUrl(trimmed);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    custom.push(trimmed);
+  }
   return [
     ...relayUrls(r).map((url): WayView => {
       const name = r.listed.find((l) => sameUrl(l.url) === sameUrl(url) && l.name !== "")?.name;
       return { id: url, kind: "relay", ...(name ? { name } : {}), on: !oursOff && !isOff(url) };
     }),
-    ...own.map((url): WayView => ({ id: url, kind: "relay", own: true, on: !isOff(url) })),
+    ...custom.map((url): WayView => ({ id: url, kind: "relay", own: true, on: !isOff(url) })),
     ...WAY_KINDS.map((kind): WayView => ({ id: kind, kind, on: !off.includes(kind) })),
   ];
 }
