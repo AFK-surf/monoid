@@ -11,17 +11,23 @@ let client: CoreClient | null = null;
 /** The page's core client, started on first use. */
 export function core(): CoreClient {
   if (!client) {
-    client = connectCore();
+    const created = connectCore();
+    client = created;
     // What this device is, said once: the core decides what follows from it (phone or computer, the name it signs in
     // as, the app a message is sent from). A core from before it has the page say those itself.
     const builtAt = (import.meta as { env?: { DEV?: boolean } }).env?.DEV ? 0 : BUILT_AT;
-    client.call("client.device", {
-      app: "web",
-      build: typeof __BUILD__ === "string" ? __BUILD__ : "",
-      ...(builtAt > 0 ? { builtAt } : {}),
-      userAgent: navigator.userAgent,
-      locale: navigator.language ?? "",
-    }).catch(() => undefined);
+    try {
+      const nav = typeof navigator !== "undefined" ? navigator : undefined;
+      created.call("client.device", {
+        app: "web",
+        build: typeof __BUILD__ === "string" ? __BUILD__ : "",
+        ...(builtAt > 0 ? { builtAt } : {}),
+        userAgent: nav?.userAgent ?? "",
+        locale: nav?.language ?? "",
+      }).catch(() => undefined);
+    } catch {
+      // Device identification is best-effort; never fail core() initialization on a synchronous throw.
+    }
   }
   return client;
 }
@@ -56,7 +62,11 @@ const IDLE: TopicState<never> = { value: undefined, error: null, loading: false 
 
 /** The same key for the same topic, whatever order its fields were written in. */
 export function topicKey(topic: Topic): string {
-  return JSON.stringify(Object.entries(topic).sort(([a], [b]) => (a < b ? -1 : 1)));
+  return JSON.stringify(
+    Object.entries(topic)
+      .filter(([, value]) => value !== undefined)
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
+  );
 }
 
 function entry(key: string, topic?: Topic): Entry {
@@ -74,15 +84,29 @@ function entry(key: string, topic?: Topic): Entry {
 function linger(key: string, e: Entry): void {
   if (e.drop) clearTimeout(e.drop);
   e.drop = setTimeout(() => {
-    if (e.listeners.size > 0) return;
-    e.unsubscribe?.();
+    e.drop = null;
+    if (e.listeners.size > 0 || entries.get(key) !== e) return;
+    const unsubscribe = e.unsubscribe;
+    e.unsubscribe = null;
     entries.delete(key);
+    try {
+      unsubscribe?.();
+    } catch {
+      // Entry is already evicted; do not let an unsubscribe error break cleanup.
+    }
   }, e.linger ?? LINGER_MS);
 }
 
-function update(e: Entry, state: TopicState<unknown>): void {
+function update(key: string, e: Entry, state: TopicState<unknown>): void {
+  if (entries.get(key) !== e) return;
   e.state = state;
-  for (const listener of e.listeners) listener();
+  for (const listener of Array.from(e.listeners)) {
+    try {
+      listener();
+    } catch {
+      // Continue notifying other subscribers of the same topic.
+    }
+  }
 }
 
 function listen(key: string, topic: Topic, listener: () => void): () => void {
@@ -90,17 +114,28 @@ function listen(key: string, topic: Topic, listener: () => void): () => void {
   if (e.drop) clearTimeout(e.drop);
   e.drop = null;
   e.listeners.add(listener);
-  e.unsubscribe ??= core().subscribe(
-    topic,
-    // A value clears an earlier error: the topic is readable again.
-    (value) => update(e, { value, error: null, loading: false }),
-    (error) => update(e, { value: e.state.value, error, loading: false }),
-    // Boundary invalidation clears any held value immediately so stale data is never rendered or acted on.
-    () => update(e, e.state.loading ? { ...e.state, waiting: true } : { value: undefined, error: null, loading: true, waiting: true }),
-  );
+  if (!e.unsubscribe) {
+    try {
+      e.unsubscribe = core().subscribe(
+        topic,
+        // A value clears an earlier error: the topic is readable again.
+        (value) => update(key, e, { value, error: null, loading: false }),
+        (error) => update(key, e, { value: e.state.value, error, loading: false }),
+        // Boundary invalidation clears any held value immediately so stale data is never rendered or acted on.
+        () => update(key, e, e.state.loading ? { ...e.state, waiting: true } : { value: undefined, error: null, loading: true, waiting: true }),
+      );
+    } catch (error) {
+      e.listeners.delete(listener);
+      if (e.listeners.size === 0 && entries.get(key) === e) entries.delete(key);
+      throw error;
+    }
+  }
+  let active = true;
   return () => {
+    if (!active) return;
+    active = false;
     e.listeners.delete(listener);
-    if (e.listeners.size === 0) linger(key, e);
+    if (e.listeners.size === 0 && entries.get(key) === e) linger(key, e);
   };
 }
 
