@@ -1,4 +1,5 @@
 import "base_codec"
+import "station_sys"
 
 // Unit tests for `feishu_api_files.pion` helpers (sanitization, retry-delay parsing, JSON MIME detection, path guards).
 // Full loopback mock-HTTP E2E runs in `pion/station-host/host_connects/tests/src/feishu_api_files_e2e.pion`.
@@ -48,4 +49,121 @@ test "parity(feishu-api-files): rejects managing endpoints, traversal paths, and
   debug_assert(feishu_api_execute("http://127.0.0.1:1", "id", "sec", "/tmp", "POST /open-apis/im/v1/messages", empty, noop_sleep).is_err(), "POST messages blocked")
   debug_assert(feishu_api_execute("http://127.0.0.1:1", "id", "sec", "/tmp", "GET /open-apis/../etc/passwd", empty, noop_sleep).is_err(), "traversal blocked")
   debug_assert(feishu_api_execute("http://127.0.0.1:1", "id", "sec", "/tmp", "TRACE /open-apis/im/v1/chats", empty, noop_sleep).is_err(), "unsupported method blocked")
+}
+
+fn feishu_test_split_http(raw : String) -> (String, String) {
+  let sep = raw.index_of("\r\n\r\n")
+  if sep < 0 { (raw, "") } else { (raw.slice(0, sep), raw.slice(sep + 4, raw.length())) }
+}
+
+test "feishu_api DELETE sends non-empty JSON body and omits empty body on local and peer paths" (w : World) {
+  station_sys::set_world(w)
+  let base = "/tmp/feishu-delete-test-" + clock_monotonic_us().to_string()
+  let data_dir = base + "/data"
+  debug_assert(fs_mkdir_p(w, data_dir), "mkdir data")
+  let _ = fs_write(
+    w,
+    data_dir + "/config.json",
+    "{\"connects\":[{\"id\":\"fs\",\"kind\":\"feishu\",\"feishu\":{\"appId\":\"cli_del\",\"appSecret\":\"sec_del\",\"domain\":\"feishu\"},\"bind\":{\"runtime\":\"claude\"}}]}",
+  )
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let base_url = "http://127.0.0.1:" + port.to_string()
+  let reqs_ch : Channel[String] = Channel::new(8)
+  let out_ch : Channel[Result[Unit, String]] = Channel::new(1)
+  let srv_stop = AtomicInt::new(0)
+  let noop_sleep = fn(_ms : Int64) -> Unit { () }
+  let prev_feishu = env_get(w, "STILLFAIL_FEISHU_API")
+  let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), base_url.as_cstr(), 1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 { tcp_close(w, fd); break }
+        let mut raw = ""
+        while true {
+          let chunk = tcp_read(w, fd, 16384)
+          if chunk == "" { break }
+          raw = raw + chunk
+          let sep = raw.index_of("\r\n\r\n")
+          if sep >= 0 {
+            let head = raw.slice(0, sep)
+            let cl_s = http_header_value(head, "content-length")
+            let cl = if cl_s == "" { 0 } else { feishu_parse_positive_int(cl_s) }
+            let want = if cl < 0 { 0 } else { cl }
+            if raw.to_bytes().length() - (sep + 4) >= want { break }
+          }
+        }
+        let resp = if raw.starts_with("POST /open-apis/auth/v3/tenant_access_token/internal ") {
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"code\":0,\"tenant_access_token\":\"tok-del\",\"expire\":7200}"
+        } else {
+          let _ = reqs_ch.send(raw)
+          "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n{\"code\":0,\"data\":{}}"
+        }
+        let _ = tcp_write(w, fd, resp)
+        tcp_close(w, fd)
+      }
+    })
+    let del_local = base_codec::json_obj([
+      ("id_list", base_codec::json_arr([base_codec::json_str("ou_1")])),
+      ("query", base_codec::json_obj([("member_id_type", base_codec::json_str("open_id"))])),
+    ])
+    let del_empty = base_codec::json_obj([
+      ("query", base_codec::json_obj([("type", base_codec::json_str("file"))])),
+    ])
+    let del_peer = base_codec::json_obj([
+      ("id_list", base_codec::json_arr([base_codec::json_str("ou_2")])),
+      ("query", base_codec::json_obj([("member_id_type", base_codec::json_str("open_id"))])),
+    ])
+    let res : Result[Unit, String] = match feishu_api_execute(base_url, "cli_del", "sec_del", base, "DELETE /open-apis/im/v1/chats/oc_1/members", del_local, noop_sleep) {
+      Err(e) => Err("local DELETE with body failed: " + e)
+      Ok(_) => match feishu_api_execute(base_url, "cli_del", "sec_del", base, "DELETE /open-apis/drive/v1/files/file_1", del_empty, noop_sleep) {
+        Err(e) => Err("local empty DELETE failed: " + e)
+        Ok(_) => match feishu_api_call_with_head(w, data_dir, "fs", "ws", "ws", "DELETE /open-apis/im/v1/chats/oc_2/members", del_peer) {
+          Err(e) => Err("peer DELETE with body failed: " + e)
+          Ok(_) => match feishu_api_call_with_head(w, data_dir, "fs", "ws", "ws", "DELETE /open-apis/drive/v1/files/file_2", del_empty) {
+            Err(e) => Err("peer empty DELETE failed: " + e)
+            Ok(_) => Ok(())
+          }
+        }
+      }
+    }
+    srv_stop.store(1)
+    let wake = tcp_connect(w, "127.0.0.1", port)
+    if wake >= 0 { tcp_close(w, wake) }
+    let _ = out_ch.send(res)
+  })
+  match prev_feishu {
+    Some(v) => { let _ = setenv("STILLFAIL_FEISHU_API".as_cstr(), v.as_cstr(), 1) }
+    None => { let _ = unsetenv("STILLFAIL_FEISHU_API".as_cstr()) }
+  }
+  tcp_close(w, listener)
+  let _ = station_sys::unlink(data_dir + "/config.json")
+  let _ = station_sys::rmdir(data_dir)
+  let _ = station_sys::rmdir(base)
+  match out_ch.recv().unwrap_or(Err("no outcome")) {
+    Ok(_) => ()
+    Err(e) => panic(e)
+  }
+  let (h1, b1) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h1.starts_with("DELETE /open-apis/im/v1/chats/oc_1/members?member_id_type=open_id HTTP/1.1"), "local DELETE query appended: " + h1)
+  debug_assert(http_header_value(h1, "content-type").contains("application/json"), "local DELETE sets JSON content-type")
+  debug_assert(b1 == "{\"id_list\":[\"ou_1\"]}", "local DELETE sends JSON body: " + b1)
+
+  let (h2, b2) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h2.starts_with("DELETE /open-apis/drive/v1/files/file_1?type=file HTTP/1.1"), "local empty DELETE query appended: " + h2)
+  debug_assert(http_header_value(h2, "content-type") == "", "local empty DELETE omits content-type")
+  debug_assert(b2 == "", "local empty DELETE omits body: " + b2)
+
+  let (h3, b3) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h3.starts_with("DELETE /open-apis/im/v1/chats/oc_2/members?member_id_type=open_id HTTP/1.1"), "peer DELETE query appended: " + h3)
+  debug_assert(http_header_value(h3, "content-type").contains("application/json"), "peer DELETE sets JSON content-type")
+  debug_assert(b3 == "{\"id_list\":[\"ou_2\"]}", "peer DELETE sends JSON body: " + b3)
+
+  let (h4, b4) = feishu_test_split_http(reqs_ch.recv().unwrap_or(""))
+  debug_assert(h4.starts_with("DELETE /open-apis/drive/v1/files/file_2?type=file HTTP/1.1"), "peer empty DELETE query appended: " + h4)
+  debug_assert(http_header_value(h4, "content-type") == "", "peer empty DELETE omits content-type")
+  debug_assert(b4 == "", "peer empty DELETE omits body: " + b4)
 }
