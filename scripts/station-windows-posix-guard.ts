@@ -143,11 +143,29 @@ export function findViolations(files: Iterable<readonly [path: string, source: s
   return errors;
 }
 
+// Pion reads what a C function returns by its own declaration. On Windows `long` has 32 bits, so a `long` -1 declared
+// as Int64 is read as 4294967295 there and as -1 everywhere else.
+export function findLongNatives(files: Iterable<readonly [path: string, source: string]>): string[] {
+  const errors: string[] = [];
+  for (const [path, source] of files) {
+    const code = source.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*/g, (comment) => comment.replace(/[^\n]/g, " "));
+    for (const m of code.matchAll(/^(?!static\b|typedef\b)([A-Za-z_][\w \t*]*?\b(\w+)\s*\([^()]*\))\s*[{;]/gm)) {
+      if (!/\blong\b/.test(m[1]!.replace(/\blong\s+long\b/g, ""))) continue;
+      errors.push(`${path}:${code.slice(0, m.index).split("\n").length}: ${m[2]} — use int64_t, long has 32 bits on Windows`);
+    }
+  }
+  return errors;
+}
+
+function tracked(...patterns: string[]): string[] {
+  return execFileSync("git", ["ls-files", "-z", "--", ...patterns], { cwd: ROOT, encoding: "utf8" }).split("\0").filter(Boolean);
+}
+
 export function scanRepository() {
-  const files = execFileSync("git", ["ls-files", "-z", "--", HOST + "*.pion"], { cwd: ROOT, encoding: "utf8" })
-    .split("\0")
-    .filter(productionFile);
-  const violations = findViolations(files.map((path) => [path, readFileSync(resolve(ROOT, path), "utf8")] as const));
+  const read = (path: string) => [path, readFileSync(resolve(ROOT, path), "utf8")] as const;
+  const files = tracked(HOST + "*.pion").filter(productionFile);
+  const natives = tracked(HOST + "*.c", HOST + "*.h");
+  const violations = [...findViolations(files.map(read)), ...findLongNatives(natives.map(read))];
   return { count: files.length, violations };
 }
 
