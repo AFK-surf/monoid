@@ -28,6 +28,10 @@ pub let MAX_TRANSCRIPT_SEGMENT : Int64 = 1000000L
 /// spelled in base64 inside a `multipart/form-data` body, in one answer (`MAX_RESULT_BYTES`) and one request
 /// (`MAX_HTTP_BODY`). A longer recording is cancelled, never cut.
 pub let MAX_STT_BATCH_AUDIO : Int = 655360
+/// Bounds on `provider.runtime` effects (`runtime_io_write`, `runtime_emit`, and restored >32 KiB blobs).
+pub let MAX_RUNTIME_IO_BYTES : Int = 1048576
+pub let MAX_RUNTIME_EMIT_BYTES : Int = 1048576
+pub let MAX_RUNTIME_RESTORED_BYTES : Int = 4194304
 
 /// Address prefixes of the host's own conversations, which no external channel may resemble.
 pub let RESERVED_THREAD_PREFIXES : ImmArray[String] = [
@@ -145,6 +149,80 @@ pub fn opens_sockets(m : Manifest, c : OpClass) -> Bool {
   }
 }
 
+fn is_runtime_event_type(t : String) -> Bool {
+  t == "session.ready" || t == "text_delta" || t == "thinking_delta" || t == "tool_call" || t == "tool_result" ||
+  t == "permission_request" || t == "usage" || t == "turn.ended" || t == "error"
+}
+
+fn has_json_str(ev : Json, key : String) -> Bool {
+  match jget(ev, key) {
+    Some(Json::Str(_)) => true
+    _ => false
+  }
+}
+
+fn has_json_int(ev : Json, key : String) -> Bool {
+  match jget(ev, key) {
+    Some(Json::Int(_)) => true
+    _ => false
+  }
+}
+
+fn has_json_id(ev : Json, key : String) -> Bool {
+  match jget(ev, key) {
+    Some(Json::Str(_)) | Some(Json::Int(_)) => true
+    _ => false
+  }
+}
+
+fn check_runtime_event_with_max(ev : Json, max_bytes : Int) -> Result[Unit, PolicyError] {
+  match ev {
+    Json::Obj(_) => ()
+    _ => return Err(policy_err("runtime_event", "a runtime event must be a JSON object"))
+  }
+  let t = match jstr(ev, "type") {
+    Some(t) if is_runtime_event_type(t) => t
+    Some(t) => return Err(policy_err("runtime_event", "unknown runtime event type `" + t + "`"))
+    None => return Err(policy_err("runtime_event", "a runtime event must have a string `type`"))
+  }
+  let ok_fields = if t == "session.ready" {
+    has_json_str(ev, "runtimeSessionId")
+  } else if t == "text_delta" || t == "thinking_delta" {
+    has_json_str(ev, "text")
+  } else if t == "tool_call" {
+    has_json_str(ev, "callId") && has_json_str(ev, "name")
+  } else if t == "tool_result" {
+    has_json_str(ev, "callId")
+  } else if t == "permission_request" {
+    has_json_id(ev, "requestId") && has_json_str(ev, "outcome")
+  } else if t == "usage" {
+    has_json_int(ev, "inputTokens") || has_json_int(ev, "outputTokens") || has_json_int(ev, "cachedReadTokens") ||
+    has_json_int(ev, "cachedWriteTokens") || has_json_int(ev, "totalTokens") || has_json_int(ev, "used") ||
+    has_json_int(ev, "size")
+  } else if t == "turn.ended" {
+    has_json_str(ev, "turnId") && has_json_str(ev, "stopReason")
+  } else {
+    has_json_str(ev, "message")
+  }
+  if !ok_fields {
+    return Err(policy_err("runtime_event", "runtime event `" + t + "` is missing required fields"))
+  }
+  if json_text(ev).length() > max_bytes {
+    return Err(policy_err("runtime_event_too_large", "runtime events are at most " + max_bytes.to_string() + " bytes"))
+  }
+  Ok(())
+}
+
+/// Validates a normalized `monoid-runtime-v1` event before host-side blob placeholder restoration.
+pub fn check_runtime_event(ev : Json) -> Result[Unit, PolicyError] {
+  check_runtime_event_with_max(ev, MAX_RUNTIME_EMIT_BYTES)
+}
+
+/// Validates a normalized `monoid-runtime-v1` event after host-side blob placeholder restoration (up to 4 MiB).
+pub fn check_runtime_event_restored(ev : Json) -> Result[Unit, PolicyError] {
+  check_runtime_event_with_max(ev, MAX_RUNTIME_RESTORED_BYTES)
+}
+
 /// Checks effect `e`, asked for while serving an operation of class `c`, against manifest `m`.
 /// KV quotas are checked here per entry; a host holding the store checks the total with
 /// `check_kv_op` as it applies a put.
@@ -160,6 +238,9 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
   }
   match e {
     Effect::HttpRequest(_, method, url, headers, body, secret_ref, enc) => {
+      if c == OpClass::Runtime && m.capabilities.http.outbound.length() == 0 {
+        return Err(policy_err("effect_forbidden", "a runtime operation needs granted `capabilities.http` for HTTP requests"))
+      }
       let mok = method == "GET" || method == "POST" || method == "PUT" || method == "PATCH" || method == "DELETE" ||
       method == "HEAD"
       if !mok {
@@ -208,7 +289,7 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     }
     Effect::WsConnect(_, url, secret_ref) => {
       if !opens_sockets(m, c) {
-        return Err(policy_err("effect_forbidden", "only connect, chat and speech-to-text plugins open WebSockets"))
+        return Err(policy_err("effect_forbidden", "only connect, chat, and speech-to-text plugins open WebSockets"))
       }
       let u = check_outbound_with(m, NetKind::Ws, url, opts)?
       let _ = secret_plan(m, secret_ref, u)?
@@ -243,6 +324,7 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     } else {
       Ok(())
     }
+    Effect::WsClose(_, _) => Ok(())
     Effect::EmitTranscript(_, segment, text, _) =>
     if m.contributes.provider != Some("stt") {
       Err(policy_err("effect_forbidden", "only speech-to-text providers say transcripts"))
@@ -252,6 +334,20 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
       Err(policy_err("transcript", "a transcript's text is UTF-8 of at most " + MAX_TRANSCRIPT_TEXT.to_string() + " bytes"))
     } else {
       Ok(())
+    }
+    Effect::RuntimeIoWrite(_, data) =>
+    if m.contributes.provider != Some("runtime") {
+      Err(policy_err("effect_forbidden", "only runtime providers write runtime frames"))
+    } else if !bounded_utf8(data, MAX_RUNTIME_IO_BYTES, false) {
+      Err(policy_err("runtime_io", "a runtime frame is 1.." + MAX_RUNTIME_IO_BYTES.to_string() + " bytes of UTF-8"))
+    } else {
+      Ok(())
+    }
+    Effect::RuntimeEmit(_, ev) =>
+    if m.contributes.provider != Some("runtime") {
+      Err(policy_err("effect_forbidden", "only runtime providers emit runtime events"))
+    } else {
+      check_runtime_event(ev)
     }
     Effect::KvGet(_, k) => check_kv_op(m, 0L, k, 0)
     Effect::KvPut(_, k, v) => check_kv_op(m, 0L, k, v.length())

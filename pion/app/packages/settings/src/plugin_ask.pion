@@ -89,6 +89,7 @@ fn plugin_named(x : String) -> String {
     "score" => "web-pages.plugins.ask.hook.score"
     "credentials" => "web-pages.plugins.ask.provider.credentials"
     "signal" => "web-pages.plugins.ask.provider.signal"
+    "runtime" => "web-pages.plugins.ask.provider.runtime"
     _ => return x
   }
   tr(key)

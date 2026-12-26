@@ -101,6 +101,8 @@ pub fn permissions(m : Manifest) -> Array[Permission] {
     out.push(perm("hooks.events", c.hook_events, Tier::Tier2Networked, "接收工作区事件：" + join(c.hook_events, "、")))
   }
   match c.provider {
+    Some("runtime") =>
+    out.push(perm("provider", ["runtime"], Tier::Tier2Networked, "接入外部智能体运行时（可读写智能体会话输入输出）"))
     Some(k) => out.push(perm("provider", [k], Tier::Tier1PureWorkspace, "作为集成提供方：" + k))
     None => ()
   }
