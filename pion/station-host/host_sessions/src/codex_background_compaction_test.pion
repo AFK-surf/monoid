@@ -4,9 +4,10 @@
 import "base_codec"
 import "station_sys"
 
-// A new chat's turn and one of a chat that ran before, on an app-server that says `agent` at its start or, taken up
-// from the process before (`left`), in the output it left; the config each thread was opened with.
-fn cbc_configs(dir : String, agent : String, left : Bool) -> Array[base_codec::Json] {
+// A new chat's turn, with config of its own, and one of a chat that ran before, with none, on an app-server that says
+// `agent` at its start or, taken up from the process before (`left`), in the output it left: how each thread was
+// opened, and the config it was opened with.
+fn cbc_opened(dir : String, agent : String, left : Bool) -> Array[String] {
   let said = "\"result\":{\"userAgent\":" + base_codec::json_stringify(base_codec::json_str(agent)) + "}"
   let made = fake_codex()
   let codex = if left {
@@ -16,17 +17,18 @@ fn cbc_configs(dir : String, agent : String, left : Bool) -> Array[base_codec::J
   let own = "{\"model\":\"m\",\"config\":{\"features.apps\":false,\"model_context_window\":200000}}"
   let turns = [
     cx_make_turn(dir, "new", "t-new", "", own, rdl_prompt_json("hi"), false, codex.state.sessions).0,
-    cx_make_turn(dir, "old", "t-old", "thr-old", own, rdl_prompt_json("hi"), false, codex.state.sessions).0,
+    cx_make_turn(dir, "old", "t-old", "thr-old", "{\"model\":\"m\"}", rdl_prompt_json("hi"), false, codex.state.sessions).0,
   ]
   let res = codex.run(turns, fn(method, _) { if method == "initialize" { Some((said, [])) } else { None } }, run=CodexRun::{ ..CodexRun::none(), taken: left })
   debug_assert(res.is_ok() && codex.ends() == ["t-new", "t-old"], agent + ": both turns ended well: " + codex.ends().join(", "))
-  let configs : Array[base_codec::Json] = []
+  let opened : Array[String] = []
   for f in codex.sent {
     let method = field(f, "method")
-    if method == "thread/start" || method == "thread/resume" { configs.push(prop(prop(f, "params"), "config")) }
+    if method != "thread/start" && method != "thread/resume" { continue }
+    let params = prop(f, "params")
+    opened.push(method + " " + field(params, "threadId") + " " + base_codec::json_stringify(prop(params, "config")))
   }
-  debug_assert(configs.length() == 2, agent + ": one opened, one resumed: " + codex.asked())
-  configs
+  opened
 }
 
 test "codex background compaction: every thread is opened asking for it, of an app-server new enough alone" (w : World) {
@@ -43,12 +45,13 @@ test "codex background compaction: every thread is opened asking for it, of an a
   for left in [false, true] {
     for one in agents {
       let (agent, asked) = one
-      for config in cbc_configs(dir, agent, left) {
-        let said = agent + (if left { ", left: " } else { ": " }) + base_codec::json_stringify(config)
-        // (a plain `true` alone, never a table: a Codex without the feature would open no thread)
-        debug_assert(match prop(config, "features.async_compaction") { Bool(true) => asked; Null => !asked; _ => false }, said)
-        debug_assert(prop(config, "features.apps") is Bool(false) && base_codec::json_stringify(prop(config, "model_context_window")) == "200000", "the thread's own kept: " + said)
-      }
+      let opened = cbc_opened(dir, agent, left)
+      // (a plain `true`, never a table: a Codex without the feature would open no thread; the thread's own config kept)
+      let own = "\"features.apps\":false,\"model_context_window\":200000"
+      let want = if asked {
+        ["thread/start  {" + own + ",\"features.async_compaction\":true}", "thread/resume thr-old {\"features.async_compaction\":true}"]
+      } else { ["thread/start  {" + own + "}", "thread/resume thr-old null"] }
+      debug_assert(opened == want, agent + (if left { ", left: " } else { ": " }) + opened.join(" | "))
     }
   }
   rl_rm_tree(dir)
