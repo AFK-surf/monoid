@@ -39,7 +39,7 @@ async function jobEnds(data: string) {
 test("extreme: one cold corpus, bounded overflow reads and mixed job search after a low disk restart", {
   skip: process.platform !== "linux" ? "Linux process accounting" : skip, timeout: 10_000,
 }, async t => {
-  const { sample, io } = await import("../steady/linux.ts");
+  const { sample, io, threadReads } = await import("../steady/linux.ts");
   const hz = Number(execFileSync("getconf", ["CLK_TCK"]));
   const { grantKeys } = makeGrantKeysAndSigner();
   for (const overflow of [false, true]) {
@@ -111,13 +111,17 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
         assert.match(out, /CHAT\/seed-0\b/);
         assert.doesNotMatch(out, /ordinary/);
       };
-      const budget = async (name: string, asks: number, readMB: number, cpuMs: number, run: () => Promise<void>) => {
-        const start = sample(pid), before = io(pid);
+      // `by`: the pool that answers, its reads alone counted. The station builds its indexes from the rows given
+      // above whenever it comes to them, so the whole process may read the same text again beside the asks.
+      const budget = async (name: string, asks: number, readMB: number, cpuMs: number, run: () => Promise<void>, by?: string) => {
+        const start = sample(pid), before = io(pid), had = by ? threadReads(pid, by) : null;
         await run();
-        const end = sample(pid), after = io(pid);
+        const end = sample(pid), after = io(pid), has = by ? threadReads(pid, by) : null;
         const ms = (end.ticks - start.ticks) * 1000 / hz / asks;
-        const bytes = (after.rchar - before.rchar) / asks;
-        t.diagnostic(JSON.stringify({ name, asks, ms, bytes, rssKB: end.rss, elapsed: end.ms - start.ms }));
+        const whole = (after.rchar - before.rchar) / asks;
+        const bytes = has ? [...has].reduce((sum, [tid, n]) => sum + n - (had!.get(tid) ?? 0), 0) / asks : whole;
+        t.diagnostic(JSON.stringify({ name, asks, ms, bytes, whole, rssKB: end.rss, elapsed: end.ms - start.ms }));
+        assert.ok(bytes > 0, name + ": nothing read by " + (by ?? "the station"));
         assert.ok(bytes < readMB * MB, name + " read bytes/ask " + bytes);
         assert.ok(ms < cpuMs, name + " CPU ms/ask " + ms);
         assert.ok(end.rss < 768 * 1024, name + " RSS KB " + end.rss);
@@ -129,10 +133,10 @@ test("extreme: one cold corpus, bounded overflow reads and mixed job search afte
           await list();
           await list();
           await Promise.all(Array.from({ length: 4 }, list));
-        });
+        }, "waits");
         assert.ok(existsSync(join(tree, "2047")), "active workspace retained");
       } else {
-        await budget("cold", 8, 4, 180, async () => { await Promise.all(Array.from({ length: 8 }, list)); });
+        await budget("cold", 8, 4, 180, async () => { await Promise.all(Array.from({ length: 8 }, list)); }, "waits");
         await budget("mixed", 1, 64, 500, async () => {
           const [result] = await Promise.all([ask("search", { query: "findthis", kinds: ["message", "job"] }), jobEnds(a.data)]);
           assert.match(result, /job sample/);
