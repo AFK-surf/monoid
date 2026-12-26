@@ -54,3 +54,39 @@ test("a skip key written as a string or a computed literal is a skip", () => {
   assert.equal(n('helper({ "skip": !pinnedPion() });'), 1);
   assert.equal(n('test("x", { "skip": readerSkip(pinnedPion(), "no reader") }, f);'), 0);
 });
+
+test("t.skip under else, nested if, short-circuit, ternary, and bracket calls is checked", () => {
+  assert.equal(n('test("a", (t) => {\n  const bin = nativeReaderBinary();\n  if (bin) { run(bin); } else { t.skip("no reader"); }\n});'), 1);
+  assert.equal(n('test("a", (t) => {\n  const bin = nativeReaderBinary();\n  if (bin === null) {\n    if (process.platform !== "win32") t.skip("no reader");\n  }\n});'), 1);
+  assert.equal(n('test("a", (t) => {\n  const bin = nativeReaderBinary();\n  !bin && t.skip("no reader");\n});'), 1);
+  assert.equal(n('test("a", (t) => {\n  const bin = nativeReaderBinary();\n  bin === null ? t.skip("no reader") : run(bin);\n});'), 1);
+  assert.equal(n('test("a", (t) => {\n  const bin = nativeReaderBinary();\n  if (bin === null) t["skip"]("no reader");\n});'), 1);
+});
+
+test("combining readerSkip/givenElsewhere or a comment with a hand-written skip still fails", () => {
+  assert.equal(n('const a = pionBinary();\nconst skip = readerSkip(a, "no a") || (pinnedPion() === undefined && "no b");\ntest("x", { skip }, () => {});'), 1);
+  assert.equal(n('const station = mbStationBinary();\nconst reader = pionBinary();\nconst skip = givenElsewhere(station, "no station") || (reader === null && "no reader");\ntest("x", { skip }, () => {});'), 1);
+  assert.equal(n('const skip = /* readerSkip() */ (pionBinary() === null && "no reader");\ntest("x", { skip }, () => {});'), 1);
+  assert.equal(n('const skip = readerSkip(pionBinary(), "no reader") || givenElsewhere(mbStationBinary(), "no station");\ntest("x", { skip }, () => {});'), 0);
+});
+
+test("opt-in must be a real comment, not text inside a string literal", () => {
+  assert.equal(n('test("a", { skip: !pionBinary() && "see // opt-in: docs" }, () => {});'), 1);
+  assert.equal(n('test("a", { skip: !pionBinary() && "not asked" }, () => {}); // opt-in: manual run'), 0);
+});
+
+test("shadowed variables and property names do not resolve to outer reader consts", () => {
+  assert.equal(n('const bin = pionBinary();\ntest("a", (t) => {\n  let bin = getFlag();\n  if (bin === null) t.skip("flag off");\n});'), 0);
+  assert.equal(n('const bin = pionBinary();\nfunction run(bin: string | null) {\n  test("a", (t) => {\n    if (bin === null) t.skip("arg off");\n  });\n}'), 0);
+  assert.equal(n('const x = pionBinary();\ntest("a", (t) => {\n  if (cfg.x === null) t.skip("cfg off");\n});'), 0);
+});
+
+test("parenthesized or type-asserted test options objects are unwrapped and checked", () => {
+  assert.equal(n('test("x", { skip: readerSkip(pinnedPion(), "no reader") } as TestOptions, () => {});'), 0);
+  assert.equal(n('test("x", ({ skip: readerSkip(pinnedPion(), "no reader") }), () => {});'), 0);
+  assert.equal(n('test("x", ({ skip: !pinnedPion() }), () => {});'), 1);
+  assert.equal(n('test("x", { skip: !pinnedPion() } as TestOptions, () => {});'), 1);
+  const hits = readerSkips("station/test/x.test.ts", 'test("x", { skip: !pinnedPion() } as TestOptions, () => {});');
+  assert.equal(hits.length, 1);
+  assert.match(hits[0]!.text, /^skip:/);
+});
