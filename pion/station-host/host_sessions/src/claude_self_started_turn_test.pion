@@ -64,7 +64,7 @@ test "claude_self_started_turn drains a rejected turn before writing a queued us
   debug_assert(!input.sessions.waiting(),"no report from rejected turn")
   let t = match slot.box.receive() { Some(t) => t; _ => panic("queued prompt lost") }
   debug_assert((agent.turn)(t,[]).is_ok())
-  debug_assert(writes.length() == 2 && writes[1] == user_line("new"))
+  debug_assert(writes.length() == 2 && clr_words(writes[1]) == user_line("new"))
   debug_assert(self_turn_answers(input) == ["t-1:fresh"])
   slot.box.release(w)
   input.inbox.release(w)
@@ -100,7 +100,7 @@ test "claude_self_started_turn yields to a queued prompt after init and status w
   debug_assert(writes.length() == 0 && !input.sessions.waiting())
   let t = match slot.box.receive() { Some(t) => t; _ => panic("queued prompt lost") }
   debug_assert((agent.turn)(t,[]).is_ok())
-  debug_assert(writes == [user_line("title")])
+  debug_assert(writes.length() == 1 && clr_words(writes[0]) == user_line("title"))
   debug_assert(self_turn_answers(input) == ["t-1:fresh"])
   slot.box.release(w)
   input.inbox.release(w)

@@ -32,11 +32,16 @@ fn written_id_for(db : sql_db::Db, key : String, turn : String, p : PendingInput
   if kept.is_ok() { uuid } else { "" }
 }
 
-// `line` (a prompt's or a steer's) as Claude Code is written it, under the name its `mark` says.
-fn line_named(line : String, mark : String) -> String {
-  if mark == "" || !line.starts_with("{") { return line }
-  let uuid = match base_codec::json_parse(mark) { Ok(m) => field(m, "uuid"); Err(_) => "" }
-  if uuid == "" { line } else { "{\"uuid\":" + base_codec::json_stringify(base_codec::json_str(uuid)) + "," + line.slice(1, line.length()) }
+// The name `mark` (written_marks.pion) gives its write, "" for none.
+fn mark_name(mark : String) -> String {
+  if mark == "" { return "" }
+  match base_codec::json_parse(mark) { Ok(m) => field(m, "uuid"); Err(_) => "" }
+}
+
+// `line` (a prompt's or a steer's) as Claude Code is written it, under `name`.
+fn line_named(line : String, name : String) -> String {
+  if name == "" || !line.starts_with("{") { return line }
+  "{\"uuid\":" + base_codec::json_stringify(base_codec::json_str(name)) + "," + line.slice(1, line.length())
 }
 
 // `turn` of `key` begins, with a message or none, on whatever runtime: the names of those before it go, or they would keep

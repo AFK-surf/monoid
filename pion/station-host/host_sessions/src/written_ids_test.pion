@@ -68,8 +68,8 @@ test "written ids: the file says which it had, which it never had, and else noth
 test "written ids: a line is written under the name its mark says" {
   let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
   let line = "{\"type\":\"user\",\"message\":{}}"
-  debug_assert(line_named(line, written_mark("t", Some(p), uuid="u-1")) == "{\"uuid\":\"u-1\",\"type\":\"user\",\"message\":{}}")
-  for mark in ["", "no mark", written_mark("t", Some(p))] { debug_assert(line_named(line, mark) == line, "as it was: " + mark) }
+  debug_assert(line_named(line, mark_name(written_mark("t", Some(p), uuid="u-1"))) == "{\"uuid\":\"u-1\",\"type\":\"user\",\"message\":{}}")
+  for mark in ["", "no mark", written_mark("t", Some(p))] { debug_assert(mark_name(mark) == "" && line_named(line, mark_name(mark)) == line, "as it was: " + mark) }
   debug_assert(writes_at_once("2.1.142") && writes_at_once("2.2.0") && writes_at_once("3.0.0") && !writes_at_once("2.1.141") && !writes_at_once("2.0.300") && !writes_at_once("") && !writes_at_once("2.1"))
 }
 
