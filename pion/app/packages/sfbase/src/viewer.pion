@@ -194,8 +194,8 @@ pub struct Viewer {
   pub file : Attachment
   pub name : String
   pub drive : Option[DriveFile]
-  // The first value identifies the drive page even after another page has covered it.
-  mut drive_stay : Option[(Int, Int)]
+  // The drive page keeps its serial across folder changes.
+  mut drive_serial : Option[Int]
   pub named : Bool
   pub kind : Option[PKind]
   pub mime : String
@@ -831,7 +831,7 @@ pub fn peek_for_preview(src : Source, params : codec::Json, f : (Result[codec::J
 /// menu's 在侧边打开, the preview's 移到侧边), or, false, over everything in the viewer of its own. Anything not put in a tab opens over everything in that
 /// viewer, what the tabs beside the page play paused; `start`: where a film or a song starts there (ms), else where it
 /// was left.
-pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double, return_to_viewer? : Bool, drive_stay? : (Int, Int)) -> Unit {
+pub fn open_preview(station : String, key : String, a : Attachment, drive? : Option[DriveFile], steps? : Stepping, named? : Bool, at? : String, beside? : Bool, full? : Bool, start? : Double, return_to_viewer? : Bool, drive_serial? : Int) -> Unit {
   preview_choice.v += 1
   let drive = match drive { Some(x) => x, None => Option::None }
   let steps = match steps { Some(x) => x, None => .NoSteps }
@@ -902,7 +902,7 @@ pub fn open_preview(station : String, key : String, a : Attachment, drive? : Opt
   if !chat_display() { tab_players_pause() }
   pv_strip.leaving = Option::None
   let v = new_viewer(station, key, a, drive, steps, named=named, at=at)
-  v.drive_stay = drive_stay
+  v.drive_serial = drive_serial
   // (from its start too, where that is where it was asked from: a tab's 全屏 at 0:00)
   if start >= 0.0 {
     v.start_at = start
@@ -929,7 +929,7 @@ pub fn new_viewer(station : String, key : String, a : Attachment, drive : Option
     file: a,
     name: base_name(a.path),
     drive: drive,
-    drive_stay: Option::None,
+    drive_serial: Option::None,
     named: named,
     kind: kind,
     mime: mime,
@@ -3638,7 +3638,7 @@ pub fn Viewer::go(self : Viewer, c : ui::Ctx, src : Source, dir : Int, velocity 
       n.awake_said()
       // (the foot band kept while a phone's browser says none for its keyboard: where this one rests, the next rests)
       n.foot_held = self.foot_held
-      n.drive_stay = self.drive_stay
+      n.drive_serial = self.drive_serial
       viewer.set(Some(n))
       pv_strip.near.remove(n.thumb_id())
       // (its whole picture let go of once the strip no longer slides it out: pv_previews_gone)

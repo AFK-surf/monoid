@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "headless"
 import "settings"
+import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
@@ -103,6 +104,38 @@ test "a browser's tab: back from a drive picture uncovers Files and then the ori
 }
 
 ///|
+test "a browser's tab: jumping to Home from before a reload closes the drive picture" {
+  new_run()
+  let (src, png, chat) = drive_picture_fixture("首页截图.png")
+  sfbase::open_chat(chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=4, pointing=.Finger, native=.Finger)
+  let nav = sfbase::app.nav
+  t.run_for(ui::move_most_ms)
+  let docs = sfbase::DriveAt::{ station: chat.station, root: Some(sffixture::fix_docs), path: "" }
+  sfbase::open_page(.Drive(docs))
+  nav_rested(t)
+  if !t.drive("tap 首页截图.png\n").contains("EXIT 0") { panic("tap picture") }
+  t.run_for(ui::move_most_ms)
+  let picture = collections::opt_unwrap(sfbase::viewer.get())
+  if picture.drive is None || picture.bytes.get() != Some(png) || !picture.in_tree || !picture.occupies_screen() {
+    panic("expected a full-screen drive picture")
+  }
+  if nav.pages() != [.Home, .Chat(chat), .Drive(docs)] || sfbase::history_tops().0.length() != 1 ||
+  sfbase::web_place_said() != (1, "/o/ws1/st1/s-c1", false) { panic("expected only the chat in back history") }
+
+  // The tab still has Home one entry before the reloaded chat. Jump there in a single popstate.
+  t.post(sfbase::web_page_channel, "{\"go\":-2,\"link\":\"\"}")
+  t.run_for(ui::move_most_ms)
+  nav_rested(t)
+  if nav.pages() != [.Home] || !sfbase::history_tops().0.is_empty() || sfbase::web_place_said() != (0, "/", false) {
+    panic("the old Home entry did not replace the app's history")
+  }
+  if sfbase::preview_open() || sfbase::pv_leaving.get() is Some(_) || picture.in_tree || picture.occupies_screen() {
+    panic("drive picture still covers Home after the browser jump")
+  }
+}
+
+///|
 test "browser back keeps the same drive picture across folders and uncovers the original chat on leaving its folder" {
   new_run()
   let (src, png, chat) = drive_picture_fixture("首页截图.png")
@@ -167,5 +200,111 @@ test "browser back keeps the same drive picture across folders and uncovers the 
   if nav.pages() != [.Home, .Chat(chat)] || nav.top_stay().0 != original || nav.has_active_serial(d) { panic("back to original chat") }
   if sfbase::preview_open() || sfbase::pv_leaving.get() is Some(_) || picture.in_tree || picture.occupies_screen() || layers() != chat_layers {
     panic("chat still covered: original=\{picture.up_still()}, mounted=\{picture.in_tree}, layers=\{layers()}, expected=\{chat_layers}")
+  }
+}
+
+///|
+test "browser back from a drive picture with File Info open closes both and lets the original chat take input" {
+  new_run()
+  let (src, png, chat) = drive_picture_fixture("首页截图.png")
+  sfbase::open_chat(chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=4, pointing=.Finger, native=.Finger)
+  t.run_for(ui::move_most_ms)
+  let nav = sfbase::app.nav
+  let original = nav.top_stay().0
+  let chat_layers = w5_overlays_open()
+  let route = "/o/ws1/st1/s-c1"
+  let docs = sfbase::DriveAt::{ station: chat.station, root: Some(sffixture::fix_docs), path: "" }
+  sfbase::open_page(.Drive(docs))
+  nav_rested(t)
+  if !t.drive("tap 首页截图.png\n").contains("EXIT 0") { panic("tap picture") }
+  t.run_for(ui::move_most_ms)
+  let picture = collections::opt_unwrap(sfbase::viewer.get())
+  if picture.drive is None || picture.bytes.get() != Some(png) { panic("drive picture not loaded") }
+
+  // Open the folder on the chat stack, then widen the tab for the picture's File Info button.
+  t.resize(1280.0, 844.0)
+  t.draw()
+  if !picture.up_still() || !picture.in_tree { panic("lost the drive picture on resize") }
+  let (x, y, w, h) = t.get(.Button, label=sf::t("web-main.preview.info")).rect
+  t.tap(x + w / 2.0, y + h / 2.0)
+  t.run_for(ui::move_most_ms)
+  let info = sf::last_presented()
+  if !sf::presented_open_of(info) || t.find("PNG") is None || !picture.occupies_screen() {
+    panic("File Info did not open over the picture")
+  }
+  if nav.top() != .Drive(docs) || web_places(t) != [("replace", route, 0), ("push", route, 1)] {
+    panic("expected one browser step back to the chat")
+  }
+
+  // The tab moves under both layers. Check them before a tap can dismiss either one.
+  t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"https://workspace.invalid/o/ws1/st1/s-c1\"}")
+  t.run_for(ui::move_most_ms)
+  nav_rested(t)
+  presented_rested(t)
+  if nav.pages() != [.Home, .Chat(chat)] || nav.top_stay().0 != original || sfbase::web_place_said() != (0, route, false) {
+    panic("browser back did not restore the original chat")
+  }
+  let sheet = sf::presented_drawn_of(info)
+  let covered = sfbase::preview_open() || picture.in_tree || picture.occupies_screen()
+  if sheet || covered || w5_overlays_open() != chat_layers {
+    panic("after browser back: File Info=\{sheet}, picture=\{covered}, layers=\{w5_overlays_open()}")
+  }
+
+  let hint = if t.find("发消息") is Some(_) { "发消息" } else { "按空格输入" }
+  if t.find(hint) is None { panic("chat input missing after browser back") }
+  t.tap_text(hint)
+  t.type_text("after file info")
+  t.frame()
+  let draft = collections::ordered_map_get_mapkey(sfbase::writings, draft_key(chat))
+  if !(draft is Some(d) && d.text.get() == "after file info") { panic("original chat did not take input") }
+}
+
+///|
+test "browser back keeps the unsaved stroke on a drive picture after leaving its folder" {
+  for home in [false, true] {
+    new_run()
+    let (src, png, chat) = drive_picture_fixture("首页截图.png")
+    sfbase::open_chat(chat)
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, platform=4, pointing=.Finger, native=.Finger)
+    t.run_for(ui::move_most_ms)
+    let nav = sfbase::app.nav
+    let docs = sfbase::DriveAt::{ station: chat.station, root: Some(sffixture::fix_docs), path: "" }
+    sfbase::open_page(.Drive(docs))
+    nav_rested(t)
+    let serial = nav.top_stay().0
+    if !t.drive("tap 首页截图.png\n").contains("EXIT 0") { panic("tap picture") }
+    t.run_for(ui::move_most_ms)
+    let picture = collections::opt_unwrap(sfbase::viewer.get())
+    if picture.drive is None || picture.bytes.get() != Some(png) || nav.top() != .Drive(docs) ||
+    !nav.has_active_serial(serial) || sfbase::history_tops().0.length() != 1 { panic("expected the drive picture one step over the chat") }
+
+    pressed(t, .Button, sf::t("web-main.annotate.image"))
+    pressed(t, .Button, sfbase::pv("android-chat.marks.tool.pen"))
+    let (x, y, w, h) = collections::opt_unwrap(picture.marks_rect(t.time()))
+    t.drag(x + w * 0.2, y + h * 0.3, x + w * 0.8, y + h * 0.7)
+    t.draw()
+    let stroke = fn() {
+      let m = sfbase::marking
+      if !m.on || m.shapes.length() != 1 || m.shapes[0].kind != "pen" || m.past.length() != 1 { panic("expected one undoable stroke") }
+      m.shapes[0].pts
+    }
+    let points = stroke().copy()
+
+    // The tab goes back to the chat or jumps past it to Home from before the reload.
+    if home {
+      t.post(sfbase::web_page_channel, "{\"go\":-2,\"link\":\"\"}")
+    } else {
+      t.post(sfbase::web_page_channel, "{\"go\":-1,\"link\":\"https://workspace.invalid/o/ws1/st1/s-c1\"}")
+    }
+    t.run_for(ui::move_most_ms)
+    nav_rested(t)
+    let target : Array[sfbase::Page] = if home { [.Home] } else { [.Home, .Chat(chat)] }
+    if nav.pages() != target || nav.has_active_serial(serial) { panic("browser did not leave the drive page: home=\{home}") }
+    if !picture.up_still() || !picture.in_tree || !picture.occupies_screen() || stroke() != points {
+      panic("lost the marked picture on browser back: home=\{home}")
+    }
+    pressed(t, .Button, sfbase::pv("android-chat.marks.undo"))
+    if !sfbase::marking.on || !sfbase::marking.shapes.is_empty() { panic("could not undo the original stroke") }
   }
 }

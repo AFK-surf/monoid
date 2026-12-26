@@ -11,8 +11,8 @@
 pub fn open_drive_file(file : DriveFile, near : Array[DriveFile], beside? : Bool, from_page? : Bool) -> Unit {
   let beside = match beside { Some(v) => v, None => false }
 
-  let stay = if !beside && from_page.unwrap_or(true) && web_tab_here() && display_in.v == 0 && app.nav.top() is .Drive(_) {
-    Some(app.nav.top_stay())
+  let serial = if !beside && from_page.unwrap_or(true) && web_tab_here() && display_in.v == 0 && app.nav.top() is .Drive(_) {
+    Some(app.nav.top_stay().0)
   } else {
     Option::None
   }
@@ -20,5 +20,5 @@ pub fn open_drive_file(file : DriveFile, near : Array[DriveFile], beside? : Bool
     .InFolder(near)
   } else {
     .NoSteps
-  }, beside=beside, drive_stay?=stay)
+  }, beside=beside, drive_serial?=serial)
 }
