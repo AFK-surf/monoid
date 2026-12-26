@@ -1775,7 +1775,12 @@ test "Jump to latest while Find loads the rest of a chat keeps the count and the
   latest_before_find(.Bring, false)
 }
 
+test "Reopening an empty Find bar during the Find typing delay discards the previous query" {
+  latest_before_find(.Reopen, false)
+}
+
 enum FindDelay {
+  Reopen
   Typing
   Bring
   Match
@@ -1789,7 +1794,7 @@ fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
   let base = long_source(l, found=20)
   let asked : Array[String] = []
   let held : Array[Made] = []
-  let wait_for_match = !(delay is Typing)
+  let wait_for_match = !(delay is Typing || delay is Reopen)
   let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
     match name {
       "chat.send" => asked.push(name)
@@ -1826,6 +1831,17 @@ fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
   t.wheel(800.0, 400.0, -600.0)
   long_run(t, l, long_rest_ms)
   find_typed(t, "第20条")
+  if delay is Reopen {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+    if sfpages::find_chat() != "" { panic("Find did not close") }
+    t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+    if sfpages::find_chat() != sfpages::chat_key(long_ref) || !asked.is_empty() { panic("expected to reopen before the first search") }
+    long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
+    if !asked.is_empty() || sfpages::find_query() != "" || sfpages::find_position() != (0, 0) || long_drawn(t, 20, h) {
+      panic("the previous query ran in the empty bar")
+    }
+    return
+  }
   if wait_for_match {
     long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
     if held.length() != 1 { panic("expected the pending match") }
@@ -1851,6 +1867,14 @@ fn latest_before_find(delay : FindDelay, send : Bool) -> Unit {
   if sfpages::find_position() != (1, 1) || !collections::arr_iter(t.words()).any(fn(word) { word.5 > 0.0 && word.0 == "1/1" }) { panic("the search should still show one result") }
   if asked.contains("chat.around") || !long_drawn(t, long_count, h) {
     panic("late search moved the page: " + asked.join(","))
+  }
+  if delay is Typing {
+    // A deliberate step can visit the one match that arrived after the reader chose the end.
+    let step = if send { sf::t("web-main.find.next") } else { sf::t("web-main.find.prev") }
+    asked.clear()
+    t.click(.Button, label=step)
+    long_run(t, l, long_opened_ms)
+    if asked.join(",") != "chat.around" || !long_drawn(t, 20, h) { panic("the arrow should bring the only match into view once") }
   }
 }
 

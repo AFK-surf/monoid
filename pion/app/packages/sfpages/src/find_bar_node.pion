@@ -87,9 +87,10 @@ pub fn find_bar_node(parent : view::View, src : sfbase::Source, r : sfbase::Chat
       guard typed != finding.asked.untracked() else { return }
       // Order this edit with navigation now, before the typing delay.
       let gen = sfbase::chat_generation(key)
+      let search = finding.search
       let now = fn() {
-        // (closed meanwhile: nothing asked)
-        guard finding.chat.untracked() == key else { return }
+        // Closing and reopening the same chat also retires the pending edit.
+        guard finding.chat.untracked() == key && finding.search == search else { return }
         match signals::untracked(thread) {
           Some(th) => {
             let st = match signals::untracked(fn() { sfbase::chat_view_now(src, r) }) {

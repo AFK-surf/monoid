@@ -98,6 +98,7 @@ pub struct Finding {
   pub total : signals::Signal[Int]
   priv mut index : Option[FindIndex]
   priv mut search : Int
+  priv mut unvisited : Bool
   pub mut moves : Int
   pub bringing : signals::Signal[Bool]
   pub mut start : Double
@@ -120,6 +121,7 @@ fn new_finding() -> Finding {
     total: signals::signal(0, same=fn(a, b) { a == b }),
     index: None,
     search: 0,
+    unvisited: false,
     moves: 0,
     bringing: signals::signal(false, same=fn(a, b) { a == b }),
     start: -1.0,
@@ -235,6 +237,7 @@ fn find_found_forget(finding : Finding) -> Unit {
   finding.total.set(0)
   finding.index = None
   finding.search += 1
+  finding.unvisited = false
   finding.moves = 0
   finding.bringing.set(false)
   finding.start = -1.0
@@ -407,7 +410,12 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
           finding.total.set(settings::number(Some(j), "total").to_int())
         }
         // Keep the count even if a newer action took over the scroll.
-        if sfbase::chat_generation(key) == gen && (finding.at.get(), finding.k.get()) != was {
+        let moved = (finding.at.get(), finding.k.get()) != was
+        if sfbase::chat_generation(key) != gen {
+          if moved { finding.unvisited = finding.at.get() >= 0 }
+        } else if moved || (by != 0 && finding.unvisited) {
+          // An explicit step can select the same match if the earlier answer only updated the count.
+          finding.unvisited = false
           find_go(finding, list)
         }
       }
@@ -428,6 +436,7 @@ fn find_move(finding : Finding, src : sfbase::Source, key : String, list : FindL
 fn find_ask(finding : Finding, src : sfbase::Source, station : String, thread : Double, key : String, list : FindList, query : String, navigation? : Int) -> Unit {
   let gen = navigation.unwrap_or(sfbase::chat_generation(key))
   finding.search += 1
+  finding.unvisited = false
   let search = finding.search
   finding.asked.set(query)
   let q = utf16::trim(query, chars=" ")
