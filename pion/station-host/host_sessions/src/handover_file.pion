@@ -1046,7 +1046,7 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
 // covering non-input `resume` and `nudge` opens without misclassifying already-running `resume` turns).
 fn is_aborted_recovery_open(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, error : Option[String]) -> Bool {
   if !run.opening || error != Some("station stopped") || run.pending.is_some() { return false }
-  if has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  if can_give(db, owner, key) { return false }
   turn_can_be_left_open(db, key, run.turn)
 }
 

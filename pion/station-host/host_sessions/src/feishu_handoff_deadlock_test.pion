@@ -560,13 +560,19 @@ test "feishu_handoff_deadlock: fb44_revoked pre_turn_exhausted sets subscription
   debug_assert(text_column(wt_turn3, "outcome") == "failed" && int_column(wt_turn3, "about_thread") == 302L && int_column(wt_turn3, "about_n") == 1L && text_column(wt_turn3, "about_ts") != "", "duplicate subquery must bind turn-wt-3 to existing failed notice n=1")
 
   // Phase 2 (`handle_native_chat_handoff_prepared`): native chat waiting_timers failure shares the
-  // same `handle_pre_turn_exhausted_failed` path and makes the failed turn retryable via `retry_failed_checked`.
+  // same `handle_pre_turn_exhausted_failed` path and makes the failed turn retryable via `retry_failed_checked`,
+  // beside a message 取消 left in its other thread, which waits for a person and begins nothing in its stead.
   debug_assert(
     db.exec(
       "INSERT INTO sessions(key,connect,scope,title,created_by,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws) VALUES('chat:wt-native','chat','thread','WT Native','alice@example.com','claude','cc-gone',0,'claude-opus-5-5','/w','tok-wtn',1000,1000,'ws-1');" +
       "INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_by,created_at) VALUES(303,'chat','CHAT','wtn','chat:wt-native','WT Native','alice@example.com',1000);" +
       "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(303,'chat:wt-native','chat',1000,NULL);" +
-      "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at,thread) VALUES('turn-wtn','chat:wt-native','resume','aborted','handoff: profile unavailable locally',1000,1001,303);",
+      "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at,thread) VALUES('turn-wtn','chat:wt-native','resume','aborted','handoff: profile unavailable locally',1000,1001,303);" +
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(304,'chat','CHAT','wtl','chat:wt-native',900);" +
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at,left_at) VALUES(304,'chat:wt-native','chat',900,NULL);" +
+      "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(304,1,'message','m-left','person','alice@example.com','left for a person',900);" +
+      "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(304,1,'chat:wt-native',NULL);" +
+      "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at,thread) VALUES('turn-left','chat:wt-native','message','failed','other: stopped while waiting',900,950,304);",
     ).is_ok(),
     "seed native chat waiting_timers session",
   )

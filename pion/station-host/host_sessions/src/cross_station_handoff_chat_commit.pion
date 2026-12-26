@@ -307,7 +307,8 @@ fn handle_native_chat_handoff_prepared(
   let fail_cleanup = fn(s : Scope, err : String, retain : Bool) -> Unit {
     let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
     clear_handoff_stage(owner, outcome.key, token=Some(outcome.token))
-    if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key) } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
+    // (it did not go: what came while it was held for that is looked at)
+    if !retain { let _ = owner.failover.handoff_in_flight.remove(outcome.key); owner.inbox_changed = true } else { handoff_schedule_recover_backoff(owner, owner.mono_ms()) }
     handoff_batch_finished(Some(w), db, owner, outcome.key, token=Some(outcome.token))
     if outcome.reason == "manual" && !outcome.deferred {
       handoff_emit_warn(now_ms, "manual handoff failed", [

@@ -86,7 +86,9 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-rec','s-rec',2,'resume',1000)").is_ok(), "turn rec")
   owner.active.set("s-rec", hr_mk_running("t-rec", 2L, None, opening=true))
 
-  // 3) In-flight non-input nudge open (`kind='nudge'`, opening=true).
+  // 3) In-flight non-input nudge open (`kind='nudge'`, opening=true), beside a message 取消 left: a person's to give, no
+  // input that would begin a turn there instead.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(3,1,'900.1','message','person','lin@example.com','left for a person',900);INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(3,1,'s-nudge',NULL);INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail) VALUES('t-left','s-nudge',3,'message',900,950,'failed','other: stopped while waiting')").is_ok(), "left by 取消")
   debug_assert(db.exec("INSERT INTO turns(id,session_key,thread,kind,started_at) VALUES('t-nudge','s-nudge',3,'nudge',1000)").is_ok(), "turn nudge")
   owner.active.set("s-nudge", hr_mk_running("t-nudge", 3L, None, opening=true))
 
@@ -144,6 +146,7 @@ test "parity(handover-recovery): settle_for_handover preserves aborted non-input
   let mut saw_nudge = false
   for pair in resumed {
     debug_assert(pair.1.contains(station_drivers::RESUME_AFTER_RESTART), "resume prompt includes RESUME_AFTER_RESTART for " + pair.0)
+    debug_assert(!pair.1.contains("left for a person"), "what 取消 left is not given with it")
     if pair.0 == "s-rec" { saw_rec = true }
     if pair.0 == "s-nudge" { saw_nudge = true }
   }

@@ -145,6 +145,7 @@ struct TurnOwner {
   // The cascade deletes under way, by op. The actor alone starts, steps, commits and drains one, so they are no part of
   // `rooms`, which pool jobs hold.
   cascades : Map[Int64,CascadeDeleteState]
+  // An inbox is to be looked at (`deliver_pending`) before the actor waits for anything: only a look at every one takes it back.
   mut inbox_changed : Bool
   assets : String
   site_instructions : String
@@ -992,18 +993,20 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
 fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[RetryFailedOutcome, RetryFailedErr] {
   if owner.leaving() { return Err(RetryFailedErr::RetryTransient(503, STATION_STOPPING)) }
   let about = retry_failed_preflight_checked(db, owner, key, raw_body)?
-  let taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, hub_action_key, replayed)
-  keep_own_try(db, owner, key)
-  match taken {
-    // (no turn began yet. Written only now: refused, by the store maybe, it leaves what waits for a person so)
-    Ok(RetryFailedOutcome::ViaDeliverPending) | Ok(RetryFailedOutcome::Waiting) => match left_asked(db, key) {
-      Ok(_) => taken
-      // (kept for its login it goes on as that comes; else the next look at the inbox holds it again, so the person is told,
-      // and no turn is to take the place its account's lender was asked for)
-      Err(err) => if owner.active.contains(key) { io_eprintln(w, err.message); taken } else { owner.release_slot(key); Err(RetryFailedErr::RetryTransient(500, err.message)) }
-    }
-    _ => taken
+  hold_now(db, owner, key)
+  owner.failover.pressed = key
+  let mut taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, hub_action_key, replayed)
+  // (written only as it is taken: refused, or its chat told why none can start, what waits for a person stays so)
+  if !(taken is Err(_) || taken is Ok(RetryFailedOutcome::TerminalNotice)) && left_asked(db, key) is Err(err) {
+    // (kept for its login it goes on as that comes; else the next look at the inbox holds it again, so the person is told,
+    // and no turn is to take the place its account's lender was asked for)
+    if owner.active.contains(key) { io_eprintln(w, err.message) } else { owner.release_slot(key); taken = Err(RetryFailedErr::RetryTransient(500, err.message)) }
   }
+  // (no turn begun: the place let go of with it may be what a notice beside it waited for)
+  if taken is Err(_) || taken is Ok(RetryFailedOutcome::TerminalNotice) { owner.inbox_changed = true }
+  owner.failover.pressed = ""
+  keep_own_try(db, owner, key)
+  taken
 }
 
 fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, about : (Int64, Map[String, base_codec::Json], Map[String, base_codec::Json], Option[CmftPrepared]), hub_action_key : Option[(station_store::HubInboxScope, Int, String)], replayed : Bool) -> Result[RetryFailedOutcome, RetryFailedErr] {
@@ -1016,7 +1019,6 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   // now does, and is told where there is none)
   let past_cap = cap_paused && (text_column(last, "profile") == "" || text_column(last, "profile") == text_column(srow, "profile"))
   let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
-  hold_now(db, owner, key)
   // (tried again by itself: a person's press makes that try now. A Hub card, which offers it for a full account alone
   // (cap_action.pion), is settled by the turn it starts or a login it waits for, neither of which this is)
   if is_retrying_wait(last) && hub_action_key.is_none() {
@@ -1025,7 +1027,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   }
   // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
   if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
-  if !cap_paused && owner.failed_input.contains(key) && !held_unanswered(owner, key) {
+  if !cap_paused && (owner.failed_input.contains(key) || was_left(last)) && !held_unanswered(owner, key) {
     match give_held_now(w, s, e, db, owner, key) { Some(given) => return given; None => () }
   }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {

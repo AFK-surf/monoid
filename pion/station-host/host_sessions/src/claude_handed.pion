@@ -560,6 +560,8 @@ fn drain_waiting_login_starts_with(s : Scope, owner : TurnOwner, release : (host
         owner.release_slot(key)
         if owner.stopping.get(key) == Some(turn) { let _ = owner.stopping.remove(key) }
         wake_turn_waiters(owner, key)
+        // (said after the stop, it waited for that place alone)
+        owner.inbox_changed = true
       }
       _ => { let _ = owner.failover.login_holds.remove(key) }
     }
@@ -715,8 +717,9 @@ fn replay_parked_with(s : Scope, owner : TurnOwner, profile : String, release : 
     let key = parked_key(p)
     let_go_login_hold(owner, key, release)
     ask(s, p)
-    // (one that started nothing leaves its session free: those waiting for it told, as a stop's drain tells them)
-    if !owner.active.contains(key) { wake_turn_waiters(owner, key) }
+    // (one that started nothing leaves its session free: those waiting for it told, as a stop's drain tells them, and
+    // what was said meanwhile looked at)
+    if !owner.active.contains(key) { wake_turn_waiters(owner, key); owner.inbox_changed = true }
   }
 }
 

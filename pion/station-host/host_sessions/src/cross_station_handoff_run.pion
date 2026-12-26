@@ -1025,6 +1025,9 @@ fn handle_cross_station_handoff_done(
   let _ = owner.failover.handoff_active_jobs.remove(outcome.key)
   if outcome.retain_in_flight {
     handoff_schedule_recover_backoff(owner, owner.mono_ms())
+  } else {
+    // (it did not go: what came while it was held for that is looked at)
+    owner.inbox_changed = true
   }
   match outcome.pending_reply {
     Some(done) => {
@@ -1101,7 +1104,7 @@ fn handle_pre_turn_exhausted_failed(
   owner.failover.handoff_skip_preturn.set(key, "skip")
   if retain_in_flight { return }
   let has_pending = match station_store::has_pending_db(db, key) {
-    Ok(v) => v
+    Ok(v) => v && can_give(db, owner, key)
     Err(_) => true
   }
   if has_pending {

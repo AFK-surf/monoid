@@ -889,6 +889,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       let hear = fn(s : Scope, keys : Array[String]) -> Unit {
         if serving && keys.length() > 0 { match deliver_pending(w,s,engine,db,owner,only_keys=Some(keys)) { Err(e) => io_eprintln(w,e); _ => () } }
       }
+      // (what waited before it serves is looked at as it begins to: catch_up.pion)
+      let look_asked = fn() -> Bool { remoting.notified || (serving && owner.inbox_changed) }
       let active_ids : Map[String, Array[String]] = Map::new()
       // (what it keeps, told once a round for `stillfail heap`: actor_live.pion)
       let live = ActorLive::new()
@@ -946,7 +948,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
-        if remoting.notified {
+        if look_asked() {
           remoting.notified = false
           match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
         } else if catch_up.delay(owner.mono_ms()) == 0L {
@@ -1274,7 +1276,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         let said_ts_wait = sayer.pending_said_ts.next_delay_ms(owner.mono_ms())
         if said_ts_wait >= 0L && (wait_ms < 0L || said_ts_wait < wait_ms) { wait_ms = said_ts_wait }
-        if owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
+        if look_asked() || owner.rooms.has_pending_cascade_steps() || owner.rooms.has_pending_publish_overview() || owner.rooms.has_pending_thread_commands() {
           wait_ms = 0L
         }
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
@@ -1470,9 +1472,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               run_member_fg_guarded(s, db_path, ask.method, fn(s : Scope) -> Unit {
                 route(s)
                 // (what a member's request queued for an agent, a card decided told it: hub.ts `notify` delivers at once, in
-                // the request's own turn whoever answers it, a read lane or a pool too: left for the next one to look at, an
-                // agent's call that comes first would drop it)
-                if owner.inbox_changed { owner.inbox_changed = false; match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+                // the request's own turn whoever answers it, a read lane or a pool too)
+                if owner.inbox_changed { match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
               actor_read_done(owner.data, db, read_mark)
             }
@@ -1628,10 +1629,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   let _ = bind_platform_users(w, db, data, owner, remoting.events, owner.wall_ms(w), publish, f.users, extra_live_emails=f.still_members(w, data, owner.wall_ms(w)))
                 }
               }
-              Some(Notified(_)) => {
-                owner.inbox_changed = true
-                match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
-              }
+              Some(Notified(_)) => match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
               Some(Told(name, data_json, to_json, key)) => {
                 apply_told_event(remoting, admin, copies, name, data_json, to_json, key)
                 if name == "thread" { hear(s, hearers_of_raw(db, "[" + data_json + "]")) }
@@ -1874,7 +1872,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               }
               Some(Http(command,done)) => {
                 let done = match command { Mcp(_,_) | McpScoped(_,_,_) => done.followed(owner.notices.bell); _ => done }
-                owner.inbox_changed = match command { Message(_,_) | JobNotify(_,_) => true; _ => false }
+                match command { Message(_,_) | JobNotify(_,_) => owner.inbox_changed = true; _ => () }
                 let r = match command {
                   Connects(method,path,query,lang,body) => { connects_door.route_local(w,s,engine,db,owner,remoting.events.local_viewer(),method,path,query,body,lang,done,profiles.pending_overviews,member_events=Some(remoting.events)); continue }
                   Mcp(auth,body) => match mcp(w,s,stop,db,jobs,schedule,owner,auth,body,plane,upkeep,vault,remoting,waits,grants,connect_pool,devices,connects,moves,done,passwords=passwords,app=app,traces=Some(traces),mcp_trace_done=Some(mcp_trace_done),runs=runs,submit_settings=Some(submit_settings),on_configured=Some(fn(s : Scope, k : String, eff : ConfigureEffect) -> Unit { after_session_configured(w,s,engine,db,owner,k,eff,now_switch=false) }),updates=ops.updates) { Some(r) => r; None => continue }

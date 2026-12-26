@@ -946,8 +946,6 @@ fn deliver_pending_with(
   on_steered~ : Option[(String, Int64, String) -> Unit] = None,
   // (what waited as the station began to serve, given a step at a time: catch_up.pion)
   step~ : Option[CatchUpStep] = None,
-  // (the chat a person pressed 重试 in, retry_now.pion)
-  pressed~ : String = "",
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
@@ -960,13 +958,13 @@ fn deliver_pending_with(
   for work in batches {
     if let Some(st) = step {
       let (k, mark) = match work {
-        InputWork(b) => (text_column(b.session, "key"), b.newest() + b.commands.length().to_string())
+        InputWork(b, _) => (text_column(b.session, "key"), b.newest() + b.commands.length().to_string())
         AutoWork(k, _) => (k, "auto")
       }
       match catch_up.take(st, k, mark, queue.is_queued(k), owner.mono_ms()) { CatchUpTake::Look => (); CatchUpTake::Pass => continue; CatchUpTake::Stop => break }
     }
-    let batch = match work {
-      InputWork(b) => b
+    let (batch, places) = match work {
+      InputWork(b, p) => (b, p)
       AutoWork(k, intent) => {
         if let Some(run) = on_auto && !owner.leaving() { drain_auto(s, db, owner, k, intent, blocked, run) }
         continue
@@ -975,7 +973,7 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
-    if catch_up.on { cap_place_taken(db, owner, key) }
+    if catch_up.on && places { cap_place_taken(db, owner, key) }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     let held = fn(why : String) -> Unit { owner.failover.spans.sends.held(key, why) }
@@ -993,7 +991,8 @@ fn deliver_pending_with(
       continue
     }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
-    // (what a turn given up on may have read stays: held_said.pion)
+    // (what 取消 left waits for a person, retry_now.pion; so does what a turn given up on may have read, held_said.pion)
+    if hold_left(db, owner, key, batch) is Err(_) { continue }
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()
     // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`.
@@ -1007,8 +1006,6 @@ fn deliver_pending_with(
       }
       _ => ()
     }
-    // (what 取消 left waits for a person: retry_now.pion)
-    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
     hydrate_restored_retry_wait(db, owner, key, newest)
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
@@ -1236,7 +1233,7 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
   Ok(true)
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "") -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
   // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
@@ -1364,15 +1361,15 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed)
+      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=owner.failover.pressed == key)
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
     step~,
-    pressed~,
   ) }) }
   if only_keys.is_some() { return give(s, None) }
+  owner.inbox_changed = false
   owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
 }
