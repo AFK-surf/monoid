@@ -198,9 +198,11 @@ export class CoreDirectory extends DurableObject<Env> {
 
     initSchema(this.#db, { freePlan: () => this.migrateFreePlan(), stationMembers: () => this.migrateStationMembers(), stationCapFloor: () => this.migrateStationCapFloor() }, (db) => this.enterprise.initSchema(db));
     if (sockets.where(env) === "objects") this.handOff();
-    // (an org binding's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
+    // (an org binding's or live activity's end is the alarm's to keep: set again as the object starts, as storage may have lost it)
     const ends = this.enterprise.earliestExpiry(db);
     if (typeof ends === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(ends * 1000));
+    const nextActivity = this.#db.one("SELECT MIN(expires) AS at FROM activity_push")?.at;
+    if (typeof nextActivity === "number") void ctx.blockConcurrencyWhile(() => this.#sockets.activityExpiry(nextActivity));
     // What deliveries a restart cut short still owe.
     if (this.#db.one("SELECT 1 AS x FROM outbox LIMIT 1") || this.#db.one("SELECT 1 AS x FROM hub_kick_outbox WHERE state = 'pending' LIMIT 1")) {
       void ctx.blockConcurrencyWhile(() => this.#sockets.arm());
@@ -254,7 +256,7 @@ export class CoreDirectory extends DurableObject<Env> {
    * `sweepExpiredBindings`).
    */
   protected sweep(now: number): boolean {
-    const next = this.enterprise.sweepExpiredBindings(nowSeconds());
+    const next = this.enterprise.sweepExpiredBindings(Math.floor(now / 1000));
     if (next !== null) void this.#sockets.activityExpiry(next * 1000);
     return this.#sockets.sweep(now);
   }
@@ -468,13 +470,14 @@ export class CoreDirectory extends DurableObject<Env> {
   }
 
   userClassicChanged(sub: string, classic: ClassicPrefs, rev: number, notifyPrimary = false): void {
+    if (!Number.isInteger(rev) || rev <= 0) return;
+    const row = this.#db.one("SELECT classic_rev FROM users WHERE sub = ?", sub);
+    if (!row) return;
+    const keptRev = row.classic_rev as number | null;
+    if (keptRev !== null && keptRev > rev) return;
     const normalized = normalizeClassicPrefs(classic);
-    const serialized = serializeClassicPrefs(normalized);
-    if (Number.isInteger(rev) && rev > 0) {
-      const row = this.#db.one("SELECT classic_rev FROM users WHERE sub = ?", sub);
-      if (row && (row.classic_rev === null || (row.classic_rev as number) < rev)) {
-        this.#db.run("UPDATE users SET classic = ?, classic_rev = ? WHERE sub = ?", serialized, rev, sub);
-      }
+    if (keptRev === null || keptRev < rev) {
+      this.#db.run("UPDATE users SET classic = ?, classic_rev = ? WHERE sub = ?", serializeClassicPrefs(normalized), rev, sub);
     }
     if (notifyPrimary) {
       this.#sockets.sendPrimaryAccount(sub, { type: "classic", classic: normalized, rev });
@@ -917,15 +920,16 @@ export class CoreDirectory extends DurableObject<Env> {
   }
 
   adminHubConfig(): AdminHubConfig {
-    return this.#hub.adminConfig(this.env.PUBLIC_ORIGIN);
+    return this.#hub.adminConfig(this.env.PUBLIC_ORIGIN ?? "");
   }
 
   adminSetHubConfig(by: string, input: { url?: unknown; mode?: unknown }): AdminHubConfig {
-    return this.#hub.setConfig(by, input, this.env.PUBLIC_ORIGIN.startsWith("http://"), this.env.PUBLIC_ORIGIN);
+    const origin = this.env.PUBLIC_ORIGIN ?? "";
+    return this.#hub.setConfig(by, input, origin.startsWith("http://"), origin);
   }
 
   adminRotateHubKey(by: string, force = false): AdminHubConfig {
-    return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN, force);
+    return this.#hub.rotateKey(by, this.env.PUBLIC_ORIGIN ?? "", force);
   }
 
   workspaceL4es(sub: string, workspace: string) {
@@ -1013,22 +1017,24 @@ export class CoreDirectory extends DurableObject<Env> {
   }
 
   hubWakeTarget(jwt: string, bodySha256B64: string, workspace: string, station: string) {
+    const origin = this.env.PUBLIC_ORIGIN ?? "";
     return this.#hub.wakeTarget(
       jwt,
       bodySha256B64,
       workspace,
       station,
-      this.env.PUBLIC_ORIGIN,
-      this.env.PUBLIC_ORIGIN.startsWith("http://"),
+      origin,
+      origin.startsWith("http://"),
     );
   }
 
   verifyHubLoad(jwt: string, bodySha256B64: string): Promise<"ok" | "unauthorized" | "unavailable"> {
+    const origin = this.env.PUBLIC_ORIGIN ?? "";
     return this.#hub.verifyHubLoad(
       jwt,
       bodySha256B64,
-      this.env.PUBLIC_ORIGIN,
-      this.env.PUBLIC_ORIGIN.startsWith("http://"),
+      origin,
+      origin.startsWith("http://"),
     );
   }
 
@@ -1109,18 +1115,28 @@ export class Directory extends CoreDirectory {}
 
 /** Each directory's calls since they were last kept, by `hour family`: counted in memory, so a call that only reads writes nothing. */
 const counted = new WeakMap<CoreDirectory, Map<string, number>>();
+const countedMethods = new WeakSet<object>();
 export function countDirectoryCalls(target: CoreDirectory): void {
   for (const name of Object.getOwnPropertyNames(target)) {
-    const prototype = target as unknown as Record<string, unknown>;
-    const method = prototype[name];
-    if (name === "createEnterprise" || UNCOUNTED.has(name) || typeof method !== "function") continue;
+    const desc = Object.getOwnPropertyDescriptor(target, name);
+    const method = desc?.value;
+    if (
+      !desc ||
+      (desc.writable === false && !desc.configurable) ||
+      name === "createEnterprise" ||
+      UNCOUNTED.has(name) ||
+      typeof method !== "function" ||
+      countedMethods.has(method)
+    ) continue;
     const family = FAMILIES[name] ?? "other";
-    prototype[name] = function (this: CoreDirectory, ...args: unknown[]) {
+    const wrapper = function (this: CoreDirectory, ...args: unknown[]) {
       const counts = counted.get(this) ?? counted.set(this, new Map()).get(this)!;
       const k = `${Math.floor(nowSeconds() / 3600)} ${family}`;
       counts.set(k, (counts.get(k) ?? 0) + 1);
       return (method as (...a: unknown[]) => unknown).apply(this, args);
     };
+    countedMethods.add(wrapper);
+    Object.defineProperty(target, name, { ...desc, value: wrapper });
   }
 }
 countDirectoryCalls(CoreDirectory.prototype);
