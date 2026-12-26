@@ -525,7 +525,7 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
 }
 
 /// The chat list and the open thread can carry different versions of an agent. Give the bell's key
-/// to a notice only when both name the same latest failed turn, including the entry it refers to.
+/// to a notice only when both name the same latest failure, including a turn that ended without a result.
 fn notice_failure(station : String, row : base_codec::Json, agents : Array[session_state::RawSession], email : String, viewer : String) -> Option[(Int, String)] {
   if json_is_archived(row) || is_led_subchat(row) || session_state::row_state(agents) != Some("failed") { return None }
   let listed = session_state::raw_sessions_of_row(row)
@@ -534,9 +534,12 @@ fn notice_failure(station : String, row : base_codec::Json, agents : Array[sessi
   let (shown_at, ai) = latest_failure(agents)
   if i < 0 || ai < 0 || at != shown_at || listed[i].key() != agents[ai].key() { return None }
   let turn = base_codec::json_get(listed[i].as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
-  let shown = base_codec::json_get(agents[ai].as_json(), "lastTurn")
-  if j_str(turn, "outcome") != "failed" ||
-  ca_turn_about(base_codec::json_get(turn, "about")) != ca_turn_about(j_get_opt(shown, "about")) { return None }
+  let shown = base_codec::json_get(agents[ai].as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
+  // An interruption can date the bell's alert for another agent's failure, but has no failure badge of its own.
+  let status = session_state::shown_status(listed[i])
+  if session_state::badge_of_status(status) != Some("failed") || status != session_state::shown_status(agents[ai]) ||
+  j_str(turn, "outcome") != j_str(shown, "outcome") ||
+  ca_turn_about(base_codec::json_get(turn, "about")) != ca_turn_about(base_codec::json_get(shown, "about")) { return None }
   Some((ai, failure_key_at(station, row, at)))
 }
 
@@ -643,8 +646,7 @@ pub fn mark_turn_notices(
       }
       for mk in marks { notice = notice_marked(notice, mk, key) }
       let (failure_key, dismissed) = match (failure, failure_dismissed) {
-        (Some((i, k)), Some(gone)) if i == ai && state == "stopped" && failed && notice.failed &&
-        status == "failed" && detail != "other: stopped while waiting" && !marks.contains("continueSession") =>
+        (Some((i, k)), Some(gone)) if i == ai && state == "stopped" && notice.failed =>
         (Some(k), if gone(k) { Some(true) } else { None })
         _ => (None, None)
       }

@@ -547,7 +547,42 @@ test "重新登录 opens its account's page and 软件设置 its station's, aski
 }
 
 ///|
-test "停止等待 of a wait that may go on elsewhere lets that offer go with it; 忽略 lets it go alone" {
+test "dismiss a stopped turn with a station offer once, keeping its details and ways on" {
+  let view = sfbase::ChatView::{ ..nt_view(), switch_station: Some(st_switch()) }
+  let failure = "ws1/st1/thread:7@1024"
+  for one in [("换账号", "session.reassign"), ("继续", "session.retry")] {
+    let (label, call) = one
+    let calls : Array[(String, codec::Json)] = []
+    let gone = signals::signal(false)
+    let m = fn() {
+      nt_msg(words="额度用完了", failed=true, state="stopped", failure=failure, dismissed=gone.get(), cont=call == "session.retry", reassign=call == "session.reassign", detail=nt_failed_said)
+    }
+    let t = nt_new(760.0, nt_src(calls=calls), m, view=fn() { view }, comma=true)
+    let labels = ["去 Maple 接着做", label, "忽略", "详情"]
+    if st_buttons(t, labels) != "on on on on" || t.all(.Button, label="忽略").length() != 1 { panic("before dismissal: " + nt_drawn(t)) }
+    nt_click(t, "忽略")
+    if calls.length() != 1 || calls[0].0 != "prefs.set" || settings::strings(settings::field(Some(calls[0].1), "failsGone"), "ws1") != [failure] {
+      panic("expected only the failure dismissal, asked " + collections::arr_map(calls, fn(c) { c.0 }).join(", "))
+    }
+    // The core confirms the failure without changing the station offer.
+    gone.set(true)
+    t.run_for(ui::move_most_ms)
+    if st_buttons(t, labels) != "none on none on" || nt_drawn(t).contains("Maple") { panic("after dismissal: " + nt_drawn(t)) }
+    let row = standing_of(Some(m()), view.switch_station, view)
+    if row.ring != .NoRing || row.main is Some(_) || row.title != "额度用完了" { panic(st_line(row)) }
+    for e in sfbase::entries_of(sfbase::ChatView::{ ..view, messages: [m()] }) {
+      if e is sfbase::Entry::SwitchStation(_) { panic("the offer appeared at the chat's end") }
+    }
+    calls.clear()
+    nt_click(t, "详情")
+    if !nt_says(t, "Error: request timed out after 600s") { panic("lost details: " + nt_drawn(t)) }
+    nt_click(t, label)
+    nt_one_call(calls, call)
+  }
+}
+
+///|
+test "停止等待 lets the station offer go with it; without a failure key 忽略 lets the offer go alone" {
   let view = sfbase::ChatView::{ ..nt_view(), switch_station: Some(st_switch()) }
   let dismissed = fn(calls : Array[(String, codec::Json)]) {
     let of = collections::arr_filter(calls, fn(c) { c.0 == "chat.dismissSwitchStation" })
@@ -562,11 +597,19 @@ test "停止等待 of a wait that may go on elsewhere lets that offer go with it
   if calls.length() != 2 || calls[0].0 != "session.cancelRetry" { panic("the wait not stopped first") }
   dismissed(calls)
   let stood : Array[(String, codec::Json)] = []
-  let stopped = nt_new(760.0, nt_src(calls=stood), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true, failure="a") }, view=fn() { view })
+  let stopped = nt_new(760.0, nt_src(calls=stood), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true) }, view=fn() { view })
   if st_buttons(stopped, ["去 Maple 接着做", "继续", "忽略"]) != "on on on" { panic("stopped, it offers: " + nt_drawn(stopped)) }
   nt_click(stopped, "忽略")
   if stood.length() != 1 { panic("more than the offer let go of") }
   dismissed(stood)
+  let alone : Array[(String, codec::Json)] = []
+  let offer = nt_frame(760.0, fn(f, here) {
+    message_standing_node(f, nt_src(calls=alone), here, fn() { None }, fn() { view.switch_station }, sf::LiveMap::new(), sf::LiveMap::new())
+  }, view=fn() { view })
+  offer.run_for(ui::move_most_ms)
+  nt_click(offer, "忽略")
+  if alone.length() != 1 { panic("more than the standalone offer let go of") }
+  dismissed(alone)
   // (not offered of a chat put away, or whose station is not reached)
   for held in [sfbase::ChatView::{ ..view, archived: true }, sfbase::ChatView::{ ..view, offline: true }] {
     let t = nt_new(760.0, nt_src(), fn() { nt_msg(words="额度用完了", failed=true, state="stopped", cont=true) }, view=fn() { held })

@@ -10,9 +10,9 @@ fn cfn_core() -> ClientCore {
   core
 }
 
-fn cfn_agent(key : String, seq : Int, ended : Int) -> String {
+fn cfn_agent(key : String, seq : Int, ended : Int, outcome : String = "failed", detail : String = "network: reset", more : String = "") -> String {
   let n = seq.to_string()
-  "{\"key\":\"" + key + "\",\"connect\":\"chat\",\"lastTurn\":{\"kind\":\"message\",\"outcome\":\"failed\",\"detail\":\"network: reset\"," +
+  "{\"key\":\"" + key + "\",\"connect\":\"chat\"" + more + ",\"lastTurn\":{\"kind\":\"message\",\"outcome\":\"" + outcome + "\",\"detail\":\"" + detail + "\"," +
   "\"endedAt\":" + ended.to_string() + ",\"about\":{\"thread\":8,\"seq\":" + n + ",\"ts\":\"t" + n + "\"}}}"
 }
 
@@ -31,13 +31,9 @@ fn cfn_seed(core : ClientCore, seq : Int, agents : String, owner : String = "\"m
   cfn_entry(core, seq)
 }
 
-fn cfn_entry(core : ClientCore, seq : Int, failed : Bool = true) -> Unit {
+fn cfn_entry(core : ClientCore, seq : Int, code : String = "station.notice.network", text : String = "⚠️ Disconnected\n\n```\nconnection reset\n```", failed : Bool = true) -> Unit {
   let n = seq.to_string()
-  let content = if failed {
-    "\"text\":\"⚠️ Disconnected\\n\\n```\\nconnection reset\\n```\",\"noticeCode\":{\"key\":\"station.notice.network\",\"failed\":true}"
-  } else {
-    "\"text\":\"compacted\",\"noticeCode\":{\"key\":\"station.notice.compacted\",\"failed\":false}"
-  }
+  let content = "\"text\":" + b6a_json(base_codec::json_str(text)) + ",\"noticeCode\":{\"key\":\"" + code + "\",\"failed\":" + failed.to_string() + "}"
   io_put_entry(core, 8, seq, "{\"thread\":8,\"n\":" + n + ",\"kind\":\"message\",\"ts\":\"t" + n + "\",\"authorKind\":\"ember\",\"author\":\"station\",\"at\":5000," + content + "}")
 }
 
@@ -53,11 +49,11 @@ fn cfn_notice(page : base_codec::Json) -> base_codec::Json {
   present::cj_at(messages[messages.length() - 1], "notice")
 }
 
-fn cfn_check(page : base_codec::Json, key : String, gone : Bool) -> Unit {
+fn cfn_check(page : base_codec::Json, key : String, gone : Bool, action : String = "againSession", detail : Option[String] = Some("connection reset")) -> Unit {
   let notice = cfn_notice(page)
   let standing = present::cj_at(notice, "standing")
-  imt_must(cj_string(standing, "state") == Some("stopped") && cj_string(notice, "againSession") == Some("k") &&
-    cj_string(notice, "detail") == Some("connection reset"), "stopped with retry and detail: " + b6a_json(notice))
+  imt_must(cj_string(standing, "state") == Some("stopped") && cj_string(notice, action) == Some("k") &&
+    cj_string(notice, "detail") == detail, "stopped with " + action + " and original detail: " + b6a_json(notice))
   imt_must(cj_string(standing, "failure") == Some(key), "expected " + key + " on " + b6a_json(notice))
   imt_must(if gone { base_codec::json_get(standing, "dismissed") is Some(base_codec::Json::Bool(true)) } else { base_codec::json_get(standing, "dismissed").is_none() }, "dismissed: " + b6a_json(notice))
 }
@@ -126,6 +122,50 @@ fn cfn_absent(notice : base_codec::Json, state : String) -> Unit {
     base_codec::json_get(standing, "dismissed").is_none(), "expected " + state + " without a failure key: " + b6a_json(notice))
 }
 
+/// Dismissing the alert updates both subscriptions, leaving this notice's own action and detail intact.
+fn cfn_dismiss_action(core : ClientCore, action : String, detail : Option[String]) -> Unit {
+  let key = DL_ST + "/c8@5000"
+  let bell = ch_topic(core, 2, "{\"topic\":\"workspaceMarks\"}")
+  imt_must(b6a_json(bell).contains("\"failure\":\"" + key + "\""), "bell: " + b6a_json(bell))
+  let page = cfn_open(core, 1)
+  cfn_check(page, key, false, action~, detail~)
+  let _ = ops_frames(core)
+  cfn_write(core, 3, false, key)
+  let frames = ops_frames(core)
+  cfn_check(b6a_follow(page, frames, 1), key, true, action~, detail~)
+  imt_must(!b6a_json(b6a_follow(bell, frames, 2)).contains(key), "failure still in the bell")
+}
+
+test "chat failure notice: stopping retries with a held message leaves a dismissible failure" {
+  let core = cfn_core()
+  // Stopping a retry clears the wait, but the station keeps the failure and the original notice.
+  let held = ",\"process\":\"cold\",\"startFailed\":true,\"pending\":1"
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000, detail="other: stopped while waiting", more=held))
+  cfn_entry(core, 1, code="station.notice.networkRetrying", text="⚠️ Connection interrupted")
+  cfn_dismiss_action(core, "againSession", None)
+}
+
+test "chat failure notice: a failed turn can be continued and dismissed independently" {
+  for example in [
+    ("station.notice.blocked", "blocked: blocked request", ""),
+    ("station.notice.denied", "denied: blocked request", ""),
+    ("station.notice.context", "context: blocked request", ",\"runtimeSessionId\":\"r\",\"contextActions\":[\"compact\"],\"compactionTimes\":[6000]"),
+  ] {
+    let core = cfn_core()
+    mt_run(core.db, "UPDATE station SET json=json_set(json, '$.continueFailed', json('true')) WHERE address=? AND kind='overview'", params=[base_codec::json_str(DL_ST)])
+    cfn_seed(core, 1, cfn_agent("k", 1, 5000, detail=example.1, more=example.2))
+    cfn_entry(core, 1, code=example.0, text="⚠️ Stopped\n\n```\nblocked request\n```")
+    cfn_dismiss_action(core, "continueSession", Some("blocked request"))
+  }
+}
+
+test "chat failure notice: a completed turn without a result is unexpected and dismissible" {
+  let core = cfn_core()
+  cfn_seed(core, 1, cfn_agent("k", 1, 5000, outcome="completed", detail=""))
+  cfn_entry(core, 1, code="station.notice.noResult", text="⚠️ This turn stopped without a result; reply to continue")
+  cfn_dismiss_action(core, "continueSession", None)
+}
+
 test "chat failure notice: only a participant who started an active, independent chat" {
   for owner in [
     "\"mine\":true,\"creator\":{\"id\":\"u-lee\"}",
@@ -153,9 +193,7 @@ test "chat failure notice: waits, interruptions and ordinary notices have no key
     (failed.replace("network: reset", "rate_limit: pause"), "refill"),
     (failed.replace("network: reset", "other: session_cap"), "slot"),
     (failed.replace("network: reset", "other: rate_cap"), "calls"),
-    (failed.replace("network: reset", "other: stopped while waiting"), "stopped"),
     (failed.replace("failed", "aborted").replace("network: reset", "other: cut off by restart"), "stopped"),
-    (failed.replace("failed", "completed"), "stopped"),
   ] {
     let core = cfn_core()
     cfn_seed(core, 1, example.0)
@@ -163,8 +201,35 @@ test "chat failure notice: waits, interruptions and ordinary notices have no key
   }
   let core = cfn_core()
   cfn_seed(core, 1, failed)
-  cfn_entry(core, 1, failed=false)
+  cfn_entry(core, 1, code="station.notice.compacted", text="compacted", failed=false)
   cfn_absent(cfn_notice(cfn_open(core, 1)), "stopped")
+}
+
+test "chat failure notice: a real completion or abort has no alert to dismiss" {
+  for agent in [
+    cfn_agent("k", 1, 5000, outcome="completed", detail="").replace("\"kind\":", "\"ending\":\"all_done\",\"kind\":"),
+    cfn_agent("k", 1, 5000, outcome="aborted", detail="other: stopped while waiting"),
+  ] {
+    let core = cfn_core()
+    cfn_seed(core, 1, agent)
+    let notice = cfn_notice(cfn_open(core, 1))
+    imt_must(base_codec::json_get(notice, "standing").is_none() && !ig_marks(core).contains("/c8@5000"), "finished: " + b6a_json(notice))
+  }
+}
+
+test "chat failure notice: the list and the thread must agree on outcome and status even at the same entry" {
+  let failed = cfn_agent("k", 1, 5000)
+  let unexpected = cfn_agent("k", 1, 5000, outcome="completed", detail="")
+  // An absent outcome can also read as unexpected. A failed start can override the same completed turn.
+  let missing = unexpected.replace("\"completed\"", "null")
+  let held = cfn_agent("k", 1, 5000, outcome="completed", detail="", more=",\"startFailed\":true,\"pending\":1")
+  for pair in [(failed, unexpected), (unexpected, failed), (missing, unexpected), (held, unexpected)] {
+    let core = cfn_core()
+    cfn_seed(core, 1, pair.0)
+    mt_run(core.db, "INSERT INTO session (station, key, listed, ord, summary) VALUES (?, 'k', 1, 0, ?)", params=[base_codec::json_str(DL_ST), base_codec::json_str(pair.1)])
+    imt_must(ig_marks(core).contains("/c8@5000"), "the bell has an alert")
+    cfn_absent(cfn_notice(cfn_open(core, 1)), "stopped")
+  }
 }
 
 test "chat failure notice: only the latest agent's own notice, regardless of agent order" {

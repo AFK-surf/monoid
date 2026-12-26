@@ -172,24 +172,29 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
   }
   let goes_on = stands is Some(st) && st.goes_on()
   let runs = (n.install is Some(i) && i.state == "installing") || (n.notice_software is Some(s) && s.kind == "updating")
-  // A station offer has its own 忽略. Dismissing a failure changes only the emphasis of the stopped turn.
-  let stopped = state == "stopped" && !runs && n.notice_retry_session == "" && sw is None
-  let dismissed = stopped && stands is Some(st) && st.dismissed
+  // The offer belongs to this row. Acknowledge only the failure, never a station offer that may have changed.
+  let failure = match stands {
+    Some(st) if state == "stopped" && !runs && n.notice_retry_session == "" && st.failure != "" => Some(st)
+    _ => Option::None
+  }
+  let dismissed = failure is Some(st) && st.dismissed
   let ways = standing_ways(n, state, goes_on)
-  let main = if elsewhere is Some(_) {
+  let main = if dismissed {
+    Option::None
+  } else if elsewhere is Some(_) {
     elsewhere
-  } else if !goes_on && !dismissed && ways.length() > 0 {
+  } else if !goes_on && ways.length() > 0 {
     Some(ways.remove(0))
   } else {
     Option::None
   }
   if n.notice_retry_session != "" {
     ways.push(.Call(sf::t(if state == "retry" { "web-main.chat.standing.stopRetry" } else { "web-main.chat.standing.stopWait" }), "session.cancelRetry", n.notice_retry_session))
+  } else if failure is Some(st) {
+    if !dismissed { ways.push(.DismissFailure(st.failure)) }
   } else if sw is Some(_) {
     // (a wait stopped puts the offer away too: nothing more to say it with)
     ways.push(let_go)
-  } else if stopped && !dismissed && stands is Some(st) && st.failure != "" {
-    ways.push(.DismissFailure(st.failure))
   }
   let clock : StandingClock = match stands {
     Some(st) => match (st.state, st.at) {
@@ -224,7 +229,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
       _ => ""
     },
     clock,
-    note: collections::arr_filter([note, room.1], fn(x) { x != "" }).join("\n"),
+    note: if dismissed { note } else { collections::arr_filter([note, room.1], fn(x) { x != "" }).join("\n") },
     main,
     others: ways,
   }
