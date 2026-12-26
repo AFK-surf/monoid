@@ -2,12 +2,14 @@ import "base_codec"
 import "host_shim"
 import "mesh_door"
 import "station_common"
+import "station_mesh"
 
 // What one ask carried, counted for its asker (host_upkeep copies_sent.pion; Node peer.ts `METER`): the bytes its
 // stream took of it (its head and the bytes after it, each write counted once the stream took it, so one that failed
 // counts what went before), the bytes that came back on it (its answer's head and bytes, those of an answer cut short
 // too), and the path of the connection it went on, asked of that connection as its stream opened (`conn.paths`: the
-// endpoint's or the front's own now, never a kept one); not known by the time the answer came, it stays unknown.
+// endpoint's or the front's own now, never a kept one) and rechecked while a long transfer runs so mid-stream
+// migration onto a relay charges the relay budget and stops once exhausted.
 pub struct AskMeter {
   pub sent : AtomicInt
   pub recv : AtomicInt
@@ -18,14 +20,20 @@ pub struct AskMeter {
   pub lan_only : Bool
   pub path_limit : String
   tier_code : AtomicInt
+  pub relay_sent : AtomicInt
+  pub relay_recv : AtomicInt
+  // Max cumulative relay bytes allowed on this meter (< 0: unchecked).
+  relay_limit : AtomicInt
   closing : Option[(Int64,AtomicInt,Int)]
 }
 
-pub fn AskMeter::new(lan_only~ : Bool = false, path_limit~ : String = "") -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only, path_limit: if lan_only { "lan" } else { path_limit }, tier_code: AtomicInt::new(0), closing: None } }
+pub fn AskMeter::new(lan_only~ : Bool = false, path_limit~ : String = "") -> AskMeter { AskMeter::{ sent: AtomicInt::new(0), recv: AtomicInt::new(0), path: AtomicInt::new(0), lan_only: lan_only, path_limit: if lan_only { "lan" } else { path_limit }, tier_code: AtomicInt::new(0), relay_sent: AtomicInt::new(0), relay_recv: AtomicInt::new(0), relay_limit: AtomicInt::new(-1), closing: None } }
 
 // A shutdown ask may use an existing LAN connection while the caller is still draining.
 pub fn AskMeter::during_close(self : AskMeter, until_us : Int64, stop : AtomicInt, draining : Int) -> AskMeter {
-  AskMeter::{ ..self, lan_only: true, path_limit: "lan", closing: Some((until_us/1000L,stop,draining)) }
+  let out = AskMeter::{ ..self, lan_only: true, path_limit: "lan", closing: Some((until_us/1000L,stop,draining)) }
+  out.set_relay_limit(0L)
+  out
 }
 
 fn AskMeter::close_stopped(self : AskMeter, now : Int64) -> Bool {
@@ -54,19 +62,57 @@ let LAN_WAIT_MS : Int64 = 3000L
 let LAN_ASK_MS : Int64 = 250L
 
 pub let NOT_DIRECT_WHY : String = "that station is not reached directly"
+pub let RELAY_QUOTA_WHY : String = "relay backup quota reached"
+
+// Body write piece size for metered asks: 1 MiB on LAN/direct (keeps small bodies single-write and avoids slowing
+// fast links), tightened to 256 KiB once on a budgeted relay so quota cut-off bounds overshoot.
+let METERED_BODY_PIECE : Int = 1048576
+let RELAY_BODY_PIECE : Int = 262144
+// Minimum interval between mid-stream `conn.paths` rechecks: fast LAN/direct transfers under 1 s do zero extra probes.
+let METER_PATH_RECHECK_MS : Int64 = 1000L
 
 pub fn AskMeter::tier(self : AskMeter) -> String {
   match self.tier_code.load() { 1 => "lan"; 2 => "direct"; 3 => "relay"; _ => "unknown" }
+}
+
+pub fn AskMeter::on_relay(self : AskMeter) -> Bool {
+  self.tier_code.load() == 3 || self.path.load() == 2
+}
+
+pub fn AskMeter::set_relay_limit(self : AskMeter, limit : Int64) -> Unit {
+  if limit < 0L {
+    self.relay_limit.store(-1)
+  } else if limit > 2000000000L {
+    self.relay_limit.store(2000000000)
+  } else {
+    self.relay_limit.store(limit.to_int())
+  }
+}
+
+pub fn AskMeter::relay_sent(self : AskMeter) -> Int64 { self.relay_sent.load().to_int64() }
+
+pub fn AskMeter::relay_recv(self : AskMeter) -> Int64 { self.relay_recv.load().to_int64() }
+
+pub fn AskMeter::relay_bytes(self : AskMeter) -> Int64 { (self.relay_sent.load() + self.relay_recv.load()).to_int64() }
+
+pub fn AskMeter::relay_limit(self : AskMeter) -> Int64 { self.relay_limit.load().to_int64() }
+
+fn AskMeter::relay_quota_exceeded(self : AskMeter) -> Bool {
+  let cap = self.relay_limit.load()
+  cap >= 0 && self.on_relay() && self.relay_bytes() >= cap.to_int64()
 }
 
 fn AskMeter::allows(self : AskMeter, tier : String) -> Bool {
   self.path_limit == "any" || tier == "lan" || (self.path_limit == "direct" && tier == "direct")
 }
 
-// A stream can migrate after opening. Only its opening path is checked.
-fn AskMeter::admit(self : AskMeter, tier : String) -> Bool {
+fn AskMeter::note_tier(self : AskMeter, tier : String) -> Unit {
   self.tier_code.store(match tier { "lan" => 1; "direct" => 2; "relay" => 3; _ => 0 })
   self.path.store(match tier { "lan" => 1; "direct" => 1; "relay" => 2; _ => 0 })
+}
+
+fn AskMeter::admit(self : AskMeter, tier : String) -> Bool {
+  self.note_tier(tier)
   self.allows(tier)
 }
 
@@ -109,7 +155,83 @@ fn written_by(op : mesh_door::ShellEnvelope) -> Int {
 // A write of `n` bytes the stream took.
 fn Exchange::metered_write(self : Exchange, n : Int) -> Unit {
   if n <= 0 { return }
-  match self.meter { Some(m) => { let _ = m.sent.fetch_add(n) }; None => () }
+  match self.meter {
+    Some(m) => {
+      let _ = m.sent.fetch_add(n)
+      if m.on_relay() { let _ = m.relay_sent.fetch_add(n) }
+    }
+    None => ()
+  }
+}
+
+// Bytes received on a metered stream.
+fn Exchange::metered_recv(self : Exchange, n : Int) -> Unit {
+  if n <= 0 { return }
+  match self.meter {
+    Some(m) => {
+      let _ = m.recv.fetch_add(n)
+      if m.on_relay() { let _ = m.relay_recv.fetch_add(n) }
+    }
+    None => ()
+  }
+}
+
+fn Exchange::meter_body_piece(self : Exchange) -> Int {
+  match self.meter {
+    Some(m) => if m.on_relay() && m.relay_limit.load() >= 0 { RELAY_BODY_PIECE } else { METERED_BODY_PIECE }
+    None => 0
+  }
+}
+
+// Sends the next piece of `q.body` (single write for non-metered or small bodies; bounded chunks for large metered
+// bodies so mid-stream migration onto a relay can be observed and cut off at the relay budget).
+fn Plane::send_body_piece(self : Plane, q : Exchange, now : Int64) -> Unit {
+  match q.body {
+    Some(b) if q.body_at < b.length() => {
+      let cap = q.meter_body_piece()
+      if cap <= 0 || (q.body_at == 0 && b.length() <= cap) {
+        q.body = None
+        q.body_at = b.length()
+        q.deadline = now + ANSWER_MS
+        self.exchange_write(q, WriteBody, mesh_door::direct_istream_write(q.stream, b))
+        return
+      }
+      let rem = b.length() - q.body_at
+      let n = if rem < cap { rem } else { cap }
+      let chunk = b.slice(q.body_at, q.body_at + n)
+      q.body_at = q.body_at + n
+      if q.body_at >= b.length() { q.body = None }
+      q.deadline = now + ANSWER_MS
+      self.exchange_write(q, WriteBody, mesh_door::direct_istream_write(q.stream, chunk))
+    }
+    _ => {
+      q.body = None
+      q.deadline = now + ANSWER_MS
+      self.exchange_write(q, Finish, mesh_door::direct_istream_finish(q.stream))
+    }
+  }
+}
+
+// Periodically refreshes the active connection path on long metered transfers without stalling fast LAN/direct sends.
+fn Plane::recheck_meter_path(self : Plane, q : Exchange, now : Int64) -> Unit {
+  if q.meter.is_none() || q.connection < 0L { return }
+  if now - q.path_checked_at < METER_PATH_RECHECK_MS { return }
+  q.path_checked_at = now
+  self.meter_path(q)
+}
+
+// Aborts an active metered exchange cleanly when it is on a relay and has exhausted its remaining relay budget.
+fn Plane::meter_quota_stop(self : Plane, q : Exchange, now : Int64) -> Bool {
+  match q.meter {
+    Some(m) if m.relay_quota_exceeded() => {
+      match q.source { Some(f) => { let _ = f.close(); q.source = None }; None => () }
+      q.body = None
+      self.remove_active(q)
+      self.end_exchange(q, Err(RELAY_QUOTA_WHY), now)
+      true
+    }
+    _ => false
+  }
 }
 
 // The path of the connection an ask's stream opened on, asked of it now.
@@ -128,12 +250,9 @@ fn Plane::meter_path(self : Plane, q : Exchange) -> Unit {
 }
 
 // The selected path's kind of a `conn.paths` answer kept.
-fn AskMeter::path_said(self : AskMeter, json : String) -> Unit {
-  match selected_path_kind(decoded(json)) {
-    "direct" => self.path.store(1)
-    "relay" => self.path.store(2)
-    _ => ()
-  }
+pub fn AskMeter::path_said(self : AskMeter, json : String) -> Unit {
+  let tier = station_mesh::path_tier(decoded(json))
+  if tier != "unknown" { self.note_tier(tier) }
 }
 
 // An answer to `meter_path`; false if `d` is none.
@@ -150,28 +269,4 @@ fn Plane::meter_path_completed(self : Plane, d : host_shim::ShellDone) -> Bool {
     }
     None => false
   }
-}
-
-// The selected path's kind in a `conn.paths` answer (Node peer.ts `pathKind`): "relay" where it names a relay,
-// "direct" where an address, "" where neither or none is selected. Shell (`{"value":[...]}`), front (`{"paths":[...]}`)
-// or a bare array.
-pub fn selected_path_kind(raw : base_codec::Json) -> String {
-  let paths = match raw {
-    Arr(xs) => xs
-    Obj(_) => match base_codec::json_get(raw, "paths") {
-      Some(Arr(xs)) => xs
-      _ => match base_codec::json_get(raw, "value") {
-        Some(Arr(xs)) => xs
-        _ => return ""
-      }
-    }
-    _ => return ""
-  }
-  for p in paths {
-    if !station_common::json_bool_field(p, "selected").unwrap_or(false) { continue }
-    match base_codec::json_get(p, "relay") { Some(Str(r)) if r != "" => return "relay"; _ => () }
-    match base_codec::json_get(p, "ip") { Some(Str(a)) if a != "" => return "direct"; _ => () }
-    return ""
-  }
-  ""
 }
