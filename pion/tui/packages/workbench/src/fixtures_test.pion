@@ -292,6 +292,103 @@ test "Down to a long last message keeps the chat at the end for the next reply" 
   }
 }
 
+fn pickup_reply(seq : Int64) -> codec::Json {
+  let lines = []
+  for i in 1..<33 { lines.push("Pack " + i.to_string() + " is ready for pickup.") }
+  object([("seq", int(seq)), ("author", str("Kai")), ("text", str(lines.join("\n")))])
+}
+
+test "chat reader shows the held message that x will discard below a long reply" {
+  for height in [16, 7] {
+    let ui = zh_new("reading")
+    let _ = ui.open_workspace("team")
+    let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+    let held = test_json(
+      #|{"id":"later","text":"Check the west gate.","state":"sending","held":true}
+    )
+    let _ = ui.topic("chat", chat_params(), object([
+      ("messages", codec::Json::Array([pickup_reply(1L)])), ("outbox", codec::Json::Array([held])),
+    ]))
+    let screen = cellbuf::ScreenBuf::new(72, height)
+    let terminal = tuitest::Terminal::new(72, height)
+    let _ = roundtrip(ui, screen, terminal)
+    for k in [27, 57353, 57352, 57353, 57353] {
+      let _ = key(ui, k)
+      let _ = roundtrip(ui, screen, terminal)
+    }
+    if height == 7 {
+      need(ui.visible_height == 1 && terminal.snapshot().contains("Check the west gate."), "show text in the only row")
+      let _ = key(ui, 57353)
+      let _ = roundtrip(ui, screen, terminal)
+    }
+    let shown = terminal.snapshot()
+    match key(ui, 120)[0] {
+      Action::CallOp(op, raw) => need(op == "chat.discard" && words(raw, "id") == "later", "x discards the held message")
+      _ => panic("expected a discard request")
+    }
+    need(shown.contains("Check the west gate."), "show the held message before discarding it")
+  }
+}
+
+test "chat reader shows live activity after selecting a long reply" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let _ = ui.topic("chat", chat_params(), object([("messages", codec::Json::Array([pickup_reply(1L)]))]))
+  let params = test_json("{\"station\":\"team/maple\",\"key\":\"layout\"}")
+  let _ = ui.topic("live", params, test_json(
+    #|{"activity":{"now":{"key":"pickup","text":"Checking the schedule"}}}
+  ))
+  let screen = cellbuf::ScreenBuf::new(72, 16)
+  let terminal = tuitest::Terminal::new(72, 16)
+  need(roundtrip(ui, screen, terminal).contains("Checking the schedule"), "activity is present")
+  for k in [27, 106, 107, 106] {
+    let _ = key(ui, k)
+    let _ = roundtrip(ui, screen, terminal)
+  }
+  need(terminal.snapshot().contains("Checking the schedule"), "show the activity when j selects it")
+}
+
+test "chat reader keeps a visible earlier message in view as a long reply arrives" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let a = object([("seq", int(1L)), ("text", str("When?"))])
+  let b = object([("seq", int(2L)), ("text", str("At noon."))])
+  let c = object([("seq", int(3L)), ("author", str("Rin")), ("text", str("Use the west gate."))])
+  let d = object([("seq", int(4L)), ("text", str("See you there."))])
+  let _ = ui.topic("chat", chat_params(), object([("messages", codec::Json::Array([a, b, c, d]))]))
+  let screen = cellbuf::ScreenBuf::new(72, 16)
+  let terminal = tuitest::Terminal::new(72, 16)
+  need(roundtrip(ui, screen, terminal).contains("Use the west gate.") && ui.visible_height == 9, "Rin is already visible")
+  let _ = key(ui, 27)
+  let _ = key(ui, 57352)
+  let _ = roundtrip(ui, screen, terminal)
+  let _ = ui.topic("chat", chat_params(), object([("messages", codec::Json::Array([a, b, c, d, pickup_reply(5L)]))]))
+  let shown = roundtrip(ui, screen, terminal)
+  let _ = key(ui, 113)
+  need(ui.composer.quote.contains("Use the west gate."), "q quotes Rin")
+  need(shown.contains("Use the west gate."), "keep Rin visible after the new reply")
+}
+
+test "chat reader avoids showing only a separator in a one-line viewport" {
+  let ui = zh_new("reading")
+  let _ = ui.open_workspace("team")
+  let _ = ui.open_chat(ChatTarget::{station: "team/maple", session: "layout", thread: 42L})
+  let a = object([("seq", int(1L)), ("text", str("Where?"))])
+  let c = object([("seq", int(3L)), ("text", str("See you there."))])
+  let _ = ui.topic("chat", chat_params(), object([("messages", codec::Json::Array([a, pickup_reply(2L), c]))]))
+  let screen = cellbuf::ScreenBuf::new(72, 7)
+  let terminal = tuitest::Terminal::new(72, 7)
+  let _ = roundtrip(ui, screen, terminal)
+  need(ui.visible_height == 1, "one line of chat fits")
+  for k in [27, 57354, 57354, 57354, 57352] {
+    let _ = key(ui, k)
+    let _ = roundtrip(ui, screen, terminal)
+  }
+  need(terminal.snapshot().contains("Kai") || terminal.snapshot().contains("Pack "), "show more than a blank separator")
+}
+
 test "composer routes editor, real chat send, matching outbox, and mouse scroll lock" {
   let ui = zh_demo()
   let _ = ui.handle(input::Event::Paste("中文\ntwo\nthree\nfour\nfive\nsix".to_bytes()))

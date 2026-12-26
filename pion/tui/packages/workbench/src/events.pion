@@ -149,19 +149,9 @@ fn Workbench::reader_key(self : Workbench, key : Int) -> Array[Action] {
     let delta = if key == 57353 || key == 106 { 1 } else { -1 }
     let previous = self.selected_message
     self.selected_message = widgets::clamp(self.selected_message + delta, 0, messages.length() + list(self.chat, "outbox").length())
-    let i = self.selected_message
-    if i != previous && i < messages.length() && self.visible_height > 0 && self.history_width > 0 {
-      self.rebuild_transcript(self.history_width)
-      self.rebuild_tail(self.history_width)
-      let start = self.message_starts[i]
-      let end = self.message_starts[i + 1]
-      // Down to the end must still follow new replies, even if the last message fills several screens.
-      let bottom = end - self.visible_height
-      let top = if delta > 0 && end == self.transcript_size() && self.visible_height > 1 { bottom }
-      else if bottom >= start {
-        if self.scroll.offset >= start && self.scroll.offset <= bottom { self.scroll.offset } else { start }
-      } else { widgets::clamp(self.scroll.offset, bottom, start) }
-      return self.scroll_chat(top - self.scroll.offset)
+    // Repeated Down must not scroll the last outbox entry off screen while x can still discard it.
+    if self.selected_message != previous || self.selected_message > messages.length() {
+      return self.scroll_to_selection(messages.length(), delta)
     }
     return self.scroll_chat(delta)
   } else if key == 13 { return self.open_message(self.selected_message) }

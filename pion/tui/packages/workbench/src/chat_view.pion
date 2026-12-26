@@ -174,6 +174,7 @@ fn Workbench::rebuild_transcript(self : Workbench, width : Int) -> Unit {
       first(words(entry, "waits"), if words(entry, "state") == "sent" { tui_words::tr("tui.ui.chat.sent") } else { tui_words::tr("tui.ui.chat.sending") })
     }
     self.push_line(hint + (if flag(entry, "held") || (failed && !flag(entry, "unsure")) { "  ·  " + tui_words::tr("tui.ui.chat.hintCancel") } else { "" }), widgets::style(if failed { theme.error_red } else { theme.muted }, -1, 0), row)
+    self.message_starts.push(self.transcript.length())
   }
   for entry in self.pending {
     self.push_wrapped(entry.text, text_ink, -1, width)
@@ -321,6 +322,32 @@ fn Workbench::outbox_action(self : Workbench, retry : Bool) -> Array[Action] {
   self.pending = kept
   self.history_dirty = true
   result
+}
+
+fn Workbench::scroll_to_selection(self : Workbench, count : Int, delta : Int) -> Array[Action] {
+  if self.visible_height <= 0 || self.history_width <= 0 { return self.scroll_chat(delta) }
+  self.rebuild_transcript(self.history_width)
+  self.rebuild_tail(self.history_width)
+  let i = self.selected_message
+  // Activity is selected before the outbox but drawn after it, in the live tail.
+  let (start, end) = if i == count {
+    (self.transcript.length(), self.transcript_size())
+  } else {
+    let slot = if i < count { i } else { i - 1 }
+    (self.message_starts[slot], self.message_starts[slot + 1])
+  }
+  if start == end { return self.scroll_chat(delta) }
+  let bottom = end - self.visible_height
+  // Never leave just the blank separator in a one-line view.
+  let top = if self.visible_height == 1 { start }
+  else if delta > 0 && end == self.transcript_size() && bottom > 0 { bottom }
+  else if bottom >= start {
+    if self.scroll.offset >= start && self.scroll.offset <= bottom { self.scroll.offset } else { start }
+  } else { widgets::clamp(self.scroll.offset, bottom, start) }
+  let actions = self.scroll_chat(top - self.scroll.offset)
+  // Selecting an older message pauses follow even when no scrolling was needed.
+  if i < count - 1 { self.scroll.locked = true }
+  actions
 }
 
 fn Workbench::scroll_chat(self : Workbench, delta : Int) -> Array[Action] {
