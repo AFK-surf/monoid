@@ -1,0 +1,30 @@
+import "collections"
+
+// What can be done with a chat now, said in one place: its keys (sfdesk's chat_body_nodes), ⌘K (sfdesk's
+// switcher_offered) and the Mac's menu bar (menu_lit) offer an action by this alone, so none of them shows one that
+// another would do nothing for.
+
+///|
+/// Whether a stop ends something of agent `a`: at work, queued, or keeping watch.
+pub fn agent_stops(a : Agent) -> Bool {
+  a.status == "running" || a.status == "queued" || a.status_lead == "watch"
+}
+
+///|
+/// Whether chat `r`, its view `v`, can do its action `action` (the keymap's Chat) now. A stop or the archive of one going
+/// to another station can still be asked for, and says why not yet.
+pub fn chat_can(r : ChatRef, v : ChatView, action : String) -> Bool {
+  let at = chat_thread_station(r, v)
+  match action {
+    // (offline it waits with the draft and goes up once the station is reached)
+    "composer.file" => v.moving is None && !chat_move_asked(r.station, r.session)
+    "chat.find" => v.thread is Some(_)
+    "chat.history" => v.agents.length() > 0
+    "chat.stop" => collections::arr_iter(v.agents).any(agent_stops)
+    "chat.archive" => !v.archived
+    // (neither where the org of the chat's workspace hid it from the person)
+    "chat.jobs" => jobs_allowed_at(at)
+    "chat.screen" => chat_has_remote(v) && remote_allowed_at(at)
+    _ => true
+  }
+}

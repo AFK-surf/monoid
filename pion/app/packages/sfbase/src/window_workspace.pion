@@ -200,11 +200,7 @@ fn workspace_window_gone(wid : Int) -> Unit {
 pub fn workspace_window_front(ws : String) -> Bool {
   match signals::untracked(fn() { workspace_shown_elsewhere(ws) }) {
     Some(wid) => {
-      if wid == 0 {
-        first_window_back()
-      } else {
-        ui::window_front_here(wid) |> ignore
-      }
+      shell_window_front(wid)
       true
     }
     Option::None => false
@@ -219,11 +215,7 @@ pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
   guard signals::untracked(fn() { workspace_shown_elsewhere(ws) }) is Some(wid) else { return false }
   // (that window to the front first: what `f` brings to the front then (a chat's window of its own, a page's) the last,
   // never taken back from it)
-  if wid == 0 {
-    first_window_back()
-  } else {
-    ui::window_front_here(wid) |> ignore
-  }
+  shell_window_front(wid)
   // (a window opened for it whose tree is not made yet: done there as it is, never in the shell in place)
   workspace_window_waits(wid, f)
   true
@@ -264,6 +256,30 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
 fn first_window_back() -> Unit {
   window_shell_first_back()
   hostapi::window_front_id(0) |> ignore
+}
+
+///|
+/// Shell `sid`'s window (the first, or a workspace's own) to the front, the first shown again where it was hidden.
+fn shell_window_front(sid : Int) -> Unit {
+  if sid == 0 {
+    first_window_back()
+  } else {
+    ui::window_front_here(sid) |> ignore
+  }
+}
+
+///|
+/// The app's own actions (menu_own: 设置, a new chat, ⌘K, the shortcuts) in a window of a page alone (its tree's `root`),
+/// which has none of them: done in the window that is the app whole for it (the one it was opened from), brought to the
+/// front.
+pub fn shell_actions(root : view::View) -> Unit {
+  for action in menu_own() {
+    menu_action(root, action, fn() {
+      let sid = current_shell()
+      shell_window_front(sid)
+      ui::as_window(sid, fn() { settings::ask_action(action) })
+    })
+  }
 }
 
 ///|

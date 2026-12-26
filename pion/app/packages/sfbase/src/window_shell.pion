@@ -629,8 +629,8 @@ pub fn window_shells_reset() -> Unit {
 
 ///|
 /// Whether the shell of window `wid` runs the process's own loops now (the prefs' language and switches, the station
-/// updates' restart, what the core is told the app shows, the menu bar): one shell at a time, the first window's till
-/// it closes. Followed.
+/// updates' restart, what the core is told the app shows, the menu bar with no window of the app's in front): one shell
+/// at a time, the first window's till it closes. Followed.
 pub fn process_host_is(wid : Int) -> Bool {
   process_host.get() == window_shell_of(wid)
 }

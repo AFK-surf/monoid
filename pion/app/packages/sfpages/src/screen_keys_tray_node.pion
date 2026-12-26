@@ -160,7 +160,7 @@ fn keys_tray_head(tray : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
             sf::style_node(pill, fn() {
               if item.picked() { keys_tray_tab().then(tile_lit()) } else if c.press_shown() { keys_tray_tab().then(tile_pressed()) } else { keys_tray_tab() }
             }, in_row=true, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
-            sf::words_node(pill, fn() { sf::t(key) }, fn() { if item.picked() { keys_tray_tab_on_words } else { keys_tray_tab_words } }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail") |> ignore
+            sf::key_words_node(pill, fn() { sf::t(key) }, fn() { if item.picked() { keys_tray_tab_on_words } else { keys_tray_tab_words } }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/screen_keys_tray_node.pion@stillfail")
           |> ignore
           sf::focus_ring_node(c)

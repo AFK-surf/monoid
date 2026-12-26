@@ -1981,7 +1981,7 @@ pub fn reset() -> Unit {
   bar_timing_reset()
   review_reset()
   links_reset()
-  menu_bar_given.v = ""
+  menu_doers.set([])
   shell.v = bare_shell()
   beside_room_now.set(false)
   tab_full_reset()

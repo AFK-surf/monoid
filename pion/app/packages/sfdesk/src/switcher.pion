@@ -127,7 +127,7 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
       |> ignore
       // (↑ ↓ choose a line with the cursor in its field)
       sfpages::finder_keys_node(p)
-      p.on_action("chat.switch", fn(_) { p.focus_let_go(); close(); true }) |> ignore
+      sfbase::menu_action(p, "chat.switch", fn() { p.focus_let_go(); close() })
       // (what it holds as far in as its look says, past its own ground, edge and shadow: Look's `words`, its ground
       // first)
       let words_in = fn() { look().words }
@@ -284,8 +284,9 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
       let remote_ok = sfbase::workspace_feature_allowed(settings::workspace_of(r.station), "remote")
       match view {
         Some(v) => {
-          if sfbase::chat_has_remote(v) && remote_ok {
-            offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(sfbase::chat_remote_ref(r, v), v.screens, v.can_terminal()) }))
+          let can = fn(action : String) { sfbase::chat_can(r, v, action) }
+          if can("chat.screen") {
+            offer(action_offered("chat.screen", "monitor", fn() { sfbase::chat_remote_first(src, r, v) }))
           }
           if v.can_terminal() && sfpages::terminals_here() && (src.asks_terminals)() && remote_ok {
             all.push(sfpages::Offered::{
@@ -298,7 +299,10 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
               typed: true,
               version: "",
               station: "",
-              run: fn() { sfbase::chat_remote_first(sfbase::chat_remote_ref(r, v), [], true) },
+              run: fn() {
+                let at = sfbase::chat_remote_ref(r, v)
+                sfbase::open_terminal(at.station, "new", "", at.session)
+              },
             })
           }
           if v.can_browser() && remote_ok {
@@ -321,13 +325,13 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
           let moving = v.moving is Some(_) || sfbase::chat_move_asked(r.station, r.session)
           let open = !v.archived && !v.offline && !moving
           // (its station offline too: the core holds the archive till it is reached)
-          if !v.archived && !moving {
+          if can("chat.archive") && !moving {
             offer(action_offered("chat.archive", "archive", fn() { archive_asked(src, w, r, v, chat) }))
           }
-          if v.agents.length() > 0 {
+          if can("chat.history") {
             offer(action_offered("chat.history", "thread", fn() { history_toggle(src, r, v) }))
           }
-          if agents_working(v) && !moving {
+          if can("chat.stop") && !moving {
             offer(action_offered("chat.stop", "stop", fn() { stop_agents(src, r, v) }))
           }
           if open {

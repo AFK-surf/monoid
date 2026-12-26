@@ -1,7 +1,6 @@
 import "codec"
 import "collections"
 import "dmath"
-import "hostapi"
 import "paint"
 import "sf"
 import "signals"
@@ -1202,7 +1201,7 @@ fn deck_head_node(deck : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
             sf::style_node(pill, fn() {
               if item.picked() { keys_tray_tab().then(tile_lit()) } else if c.press_shown() { keys_tray_tab().then(tile_pressed()) } else { keys_tray_tab() }
             }, in_row=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
-            sf::words_node(pill, fn() { sf::t(key) }, fn() { if item.picked() { keys_tray_tab_on_words } else { keys_tray_tab_words } }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
+            sf::key_words_node(pill, fn() { sf::t(key) }, fn() { if item.picked() { keys_tray_tab_on_words } else { keys_tray_tab_words } }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
           }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
           |> ignore
           sf::focus_ring_node(c)
@@ -1219,7 +1218,7 @@ fn deck_head_node(deck : view::View, pg : ScreenPage, hide : () -> Unit) -> Unit
       x.box(fn(c) {
         sf::style_node(c, fn() { if x.press_shown() { deck_system_pill().then(tile_pressed()) } else { deck_system_pill() } }, in_row=true, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
         sf::icon_node(c, "keyboard", keys_tray_icon, .By(fn() { ui::tree_theme().color(.Fg) }), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
-        sf::words_node(c, fn() { sf::t("web-pages.screen.deck.system") }, fn() { keys_tray_tab_words }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
+        sf::key_words_node(c, fn() { sf::t("web-pages.screen.deck.system") }, fn() { keys_tray_tab_words }, loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
       }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
@@ -1314,27 +1313,6 @@ fn deck_keys_node(deck : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 }
 
 ///|
-/// The style of a keycap's label inside a key `w` wide at `scale`: `base` as it stands where it fits with 3pt to
-/// spare, else scaled down (never under 7pt) so multi-character keycaps stay whole instead of truncating to `F...`.
-fn deck_key_words_fit(label : String, base : ui::TextStyle, w : Double, scale : Double) -> ui::TextStyle {
-  let wl = ui::style_words(base)
-  let px = ui::sp_at(scale, wl.size)
-  let avail = sf::dmax(0.0, w - 3.0)
-  let style_bits = (if ui::tree_theme().tabular { hostapi::style_tabular } else { 0 }) | hostapi::style_face(hostapi::face_ui)
-  let measured = ui::measure_text_width(label, px, weight=wl.weight, style_bits=style_bits)
-  if avail <= 0.0 || measured <= avail {
-    return base
-  }
-  let mut target_px = sf::dmax(7.0, (px * avail / measured).floor())
-  while target_px > 7.0 && ui::measure_text_width(label, target_px, weight=wl.weight, style_bits=style_bits) > avail {
-    target_px = target_px - 0.5
-  }
-  let sp = if scale == 1.0 { target_px } else { ui::sp_from(scale, target_px) }
-  let line_sp = if wl.line > 0.0 { sp * (wl.line / wl.size) } else { sp * 1.2 }
-  base.then(ui::text_style(size=.Exact(sp, line_sp)))
-}
-
-///|
 /// Key `k` in `keys` at (`x`, `y`), `w` × `h`, its `corners`: its cap's words (a space's none); a modifier solid
 /// while it is held for the next key, in the accent with a bar under its words while locked; a digit's or a mark's
 /// the one over it while ⇧ is held (what it types then); read out by its name, pressed while held. Set closer where
@@ -1367,11 +1345,10 @@ fn deck_key_node(keys : view::View, u : ScreenUi, k : DeckKey, x : Double, y : D
       cap.says(.Is(Some(view::said(view::Role::Button, label=k.name))), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     }
     if k.cap != "" {
-      sf::words_node(cap, shows, fn() {
-        let base = if k.named { if narrow { deck_tight_words } else { deck_named_words } } else if narrow { deck_close_words } else { deck_char_words }
-        let look = deck_key_words_fit(shows(), base, w, cap.words_scale())
+      sf::key_words_node(cap, shows, fn() {
+        let look = if k.named { if narrow { deck_tight_words } else { deck_named_words } } else if narrow { deck_close_words } else { deck_char_words }
         if locked() { look.then(ui::text_style(color=.OnPrimary)) } else if held() { look.then(ui::text_style(color=.Bg)) } else { look }
-      }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
+      }, w=fn() { w - 3.0 }, air=if k.named { 3.0 } else { 0.0 }, h=h, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
       |> ignore
     }
     if k.mod_ != 0 {

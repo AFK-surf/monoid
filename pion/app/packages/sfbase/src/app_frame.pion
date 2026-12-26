@@ -880,12 +880,8 @@ fn system_said(json : String) -> Unit {
         monoid_link_system_wake()
         update_check(src, false)
       }
-      // 检查更新 from the menu bar (menu_bar.mbt)
-      // 检查更新 from the menu bar (menu_bar.mbt)
-      hostapi::SystemSaid::Menu("update.check") => update_from_menu(src)
-      // one of the pages' actions from the menu bar: done as its keys are (keymap.mbt ask_action)
-      // one of the pages' actions from the menu bar: done as its keys are (keymap.mbt ask_action)
-      hostapi::SystemSaid::Menu(action) => settings::ask_action(action)
+      // (an item of the menu bar chosen: menu_bar.pion)
+      hostapi::SystemSaid::Menu(action) => menu_chosen(src, action)
       // a package handed to the system's installer could not be installed
       // a package handed to the system's installer could not be installed
       .InstallAllow(_) => toast_later(sf::t("android-chat.file.allowInstall", args=[("app", sf::product())]))

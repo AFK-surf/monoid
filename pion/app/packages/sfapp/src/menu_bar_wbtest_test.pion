@@ -1,10 +1,13 @@
 import "codec"
 import "collections"
 import "hostapi"
+import "settings"
 import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "signals"
+import "ui"
 
 ///|
 test "the menu bar: the system's menus, the pages' actions with their keys here, 检查更新 the app's own, in the app's words" {
@@ -12,21 +15,21 @@ test "the menu bar: the system's menus, the pages' actions with their keys here,
   let prefs = fn(changed : collections::OrderedMap[String, Array[String]]) -> Option[codec::Json] { Some(codec::Json::Object(collections::ordered_map_from_array([("keymap", sffixture::fixture_keymap(changed))]))) }
   // (the app's words, as it says them as it starts)
   sf::set_words(sfbase::fill)
-  let zh = sfbase::menu_bar_json(prefs(collections::ordered_map_new()), false)
+  let zh = sfbase::menu_bar_json(prefs(collections::ordered_map_new()), ["chat.new"])
   if !(zh.contains("{\"title\":\"退出 {app}\",\"role\":\"quit\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:8: expected true") }
   if !(zh.contains("{\"title\":\"检查更新…\",\"action\":\"update.check\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:9: expected true") }
   if !(zh.contains("\"title\":\"窗口\"")) { panic("assertion failed at menu_bar_wbtest.mbt:10: expected true") }
   if !(zh.contains("\"role\":\"window\"")) { panic("assertion failed at menu_bar_wbtest.mbt:11: expected true") }
   // the menu of the app's icon in Windows' notification area: back, or quit
   if !(zh.contains("{\"title\":\"打开 {app}\",\"items\":[{\"title\":\"打开 {app}\",\"role\":\"show\"},{\"separator\":true},{\"title\":\"退出 {app}\",\"role\":\"quit\"}],\"role\":\"tray\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:13: expected true") }
-  // the pages' own: their keys, those of a chat only with one open
+  // the pages' own: their keys, lit what can be done alone
   if !(zh.contains("{\"title\":\"新建对话\",\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Mod+N\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:19: expected true") }
   if !(zh.contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":false,\"keys\":\"Shift+Mod+E\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:20: expected true") }
-  if !(sfbase::menu_bar_json(prefs(collections::ordered_map_new()), true).contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":true")) { panic("assertion failed at menu_bar_wbtest.mbt:21: expected true") }
+  if !(sfbase::menu_bar_json(prefs(collections::ordered_map_new()), ["chat.archive"]).contains("{\"title\":\"归档对话\",\"action\":\"chat.archive\",\"enabled\":true")) { panic("assertion failed at menu_bar_wbtest.mbt:21: expected true") }
   // keys changed in 快捷键: those
-  if !(sfbase::menu_bar_json(prefs(({ let pairs : Array[(String, Array[String])] = [("chat.new", ["Alt+Mod+N"])]; collections::ordered_map_from_array(pairs) })), false).contains("\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Alt+Mod+N\"")) { panic("assertion failed at menu_bar_wbtest.mbt:25: expected true") }
+  if !(sfbase::menu_bar_json(prefs(({ let pairs : Array[(String, Array[String])] = [("chat.new", ["Alt+Mod+N"])]; collections::ordered_map_from_array(pairs) })), ["chat.new"]).contains("\"action\":\"chat.new\",\"enabled\":true,\"keys\":\"Alt+Mod+N\"")) { panic("assertion failed at menu_bar_wbtest.mbt:25: expected true") }
   sf::set_language(Some("en"))
-  let en = sfbase::menu_bar_json(prefs(collections::ordered_map_new()), false)
+  let en = sfbase::menu_bar_json(prefs(collections::ordered_map_new()), [])
   sf::set_language(Option::None)
   if !(en.contains("{\"title\":\"Quit {app}\",\"role\":\"quit\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:33: expected true") }
   if !(en.contains("{\"title\":\"Paste\",\"role\":\"paste\"}")) { panic("assertion failed at menu_bar_wbtest.mbt:34: expected true") }
@@ -44,4 +47,390 @@ test "the menu bar's items are their keys: 收起/展开侧边栏 chosen folds t
   // done once: the frame after does nothing more
   t.frame()
   if !(sfdesk::wide.folded.get() == (!before)) { panic("assert_eq failed at menu_bar_wbtest.mbt:48") }
+}
+
+///|
+/// A Mac's desktop over the made-up core, its chat s-c1 (the list's first) open, windows of this run opening: what was
+/// asked of the core, the menu bar as the host last had it, and the windows the host was asked to bring to the front.
+struct MenuDesk {
+  t : ui::Tester
+  src : sfbase::Source
+  calls : Array[Made]
+  bar : signals::Ref[String]
+  fronted : Array[Int]
+  /// Fields the chats' views say in their own place, each by its chat's session, and how many times they changed.
+  over : signals::Signal[(Int, Array[(String, String, codec::Json)])]
+}
+
+///|
+fn menu_desk() -> MenuDesk {
+  new_run()
+  let calls : Array[Made] = []
+  let over : signals::Signal[(Int, Array[(String, String, codec::Json)])] = signals::signal_ref((0, []))
+  let base = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base,
+    topic_read: fn(name, params) {
+      // (its machine's browser has a tab, whether the chat's view says it has one or not)
+      if name == "screens" { return sfbase::Topic::{ value: browser_says(true, true, true, ["browser:u_mail"]), error: None, version: 1 } }
+      let kept = (base.topic_read)(name, params)
+      let (n, fields) = over.get()
+      guard name == "chat" && n > 0 && kept.value is Some(.Object(m)) else { return kept }
+      let session = settings::text(Some(codec::Json::Object(params)), "session")
+      let o = m.copy()
+      for f in fields {
+        if f.0 == session { o.set(f.1, f.2) }
+      }
+      sfbase::Topic::{ ..kept, value: Some(codec::Json::Object(o)), version: kept.version + 1000 * n }
+    },
+    call: fn(name, params, done) {
+      calls.push(Made::{ name: name, params: params, bytes: None, done: done })
+      (base.call)(name, params, done)
+    },
+  }
+  sfbase::open_chat(cw_chat)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1440.0, h=900.0, platform=0, windows_beside=true, loc="src/sfapp/menu_bar_wbtest_test.pion:desk@stillfail")
+  t.set_window_opens(true)
+  t.set_windows_in_process(true)
+  t.set_window_beside_size(1, 960.0, 780.0)
+  let fronted : Array[Int] = []
+  let h = hostapi::host()
+  let front = h.window_front_id
+  h.window_front_id = fn(wid) { fronted.push(wid); front(wid) }
+  MenuDesk::{ t: t, src: src, calls: calls, bar: menu_heard(t), fronted: fronted, over: over }
+}
+
+///|
+/// The menu bar as the host is given it from here on, the first window in front.
+fn menu_heard(t : ui::Tester) -> signals::Ref[String] {
+  let bar = signals::ref_new("")
+  let h = hostapi::host()
+  h.menu_setup = fn(json) { bar.v = json }
+  t.set_window_state(0, true, true)
+  // (given again as the words in it change)
+  for language in [Some("en"), None] {
+    sf::set_language(language)
+    t.run_for(ui::move_most_ms)
+  }
+  bar
+}
+
+///|
+/// The items of `bar` that can be chosen, those in `among` alone where it is said.
+fn menu_items_lit(bar : signals::Ref[String], among? : Array[String]) -> Array[String] {
+  guard codec::parse_json(bar.v) is Ok(.Array(menus)) else { panic("no menu bar given") }
+  let lit : Array[String] = []
+  for m in menus {
+    for item in settings::items(Some(m), "items") {
+      if settings::field(Some(item), "enabled") is Some(.True) { lit.push(settings::text(Some(item), "action")) }
+    }
+  }
+  match among {
+    Some(some) => collections::arr_filter(lit, fn(a) { some.contains(a) })
+    None => lit
+  }
+}
+
+///|
+/// The items that can be chosen are `want`.
+fn menu_lit_is(bar : signals::Ref[String], at : String, want : Array[String], among? : Array[String]) -> Unit {
+  let lit = menu_items_lit(bar, among?=among)
+  if lit.length() != want.length() || collections::arr_any(want, fn(a) { !lit.contains(a) }) {
+    panic("\{at}: lit are [\{lit.join(" ")}], not [\{want.join(" ")}]")
+  }
+}
+
+///|
+/// What can be chosen with the made-up chat s-c1 open at rest (nothing of its machine's to see, its agent done), but
+/// `less`, and `more`.
+fn menu_rest(less? : Array[String], more? : Array[String]) -> Array[String] {
+  let less = less.unwrap_or([])
+  let rest = ["settings", "chat.new", "chat.switch", "composer.file", "sidebar.toggle", "zoom.in", "zoom.out", "chat.history", "chat.jobs", "chat.next", "chat.find", "chat.archive", "shortcuts"]
+  let out = collections::arr_filter(rest, fn(a) { !less.contains(a) })
+  out.extend(more.unwrap_or([]))
+  out
+}
+
+///|
+/// Whether 设置 is what the window in place shows (its list, or beside the list its first page).
+fn settings_open() -> Bool {
+  match sfbase::app.nav.top() {
+    .Settings | .Setting(_) => true
+    _ => false
+  }
+}
+
+///|
+/// Item `action` of the bar chosen, window `wid` in front (-1: none of the app's).
+fn menu_choose(t : ui::Tester, action : String, wid : Int) -> Unit {
+  t.post(hostapi::system_channel, if wid < 0 { "{\"menu\":\"\{action}\"}" } else { "{\"menu\":\"\{action}\",\"wid\":\{wid}}" })
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Chat `session`'s view says `fields` in their own place from now on, and nothing else said so before.
+fn MenuDesk::says(self : MenuDesk, session : String, fields : Array[(String, codec::Json)]) -> Unit {
+  let (n, said) = self.over.untracked()
+  let now = collections::arr_filter(said, fn(f) { f.0 != session })
+  for f in fields { now.push((session, f.0, f.1)) }
+  self.over.set((n + 1, now))
+  self.t.run_for(ui::move_most_ms)
+}
+
+///|
+/// Chat `r`'s agents, each `status`.
+fn MenuDesk::agents(self : MenuDesk, r : sfbase::ChatRef, status : String) -> codec::Json {
+  let chat = signals::untracked(fn() { self.src.topic("chat", sfbase::chat_params(r)).get().value })
+  codec::Json::Array(collections::arr_map(settings::items(chat, "agents"), fn(a) {
+    guard a is .Object(m) else { return a }
+    let o = m.copy()
+    o.set("status", codec::Json::String(status))
+    codec::Json::Object(o)
+  }))
+}
+
+///|
+/// Chat `r` in a window of its own, in front.
+fn MenuDesk::window(self : MenuDesk, r : sfbase::ChatRef) -> Int {
+  if !sfbase::chat_window_open(self.src, r) { panic("no window of its own") }
+  self.t.run_for(ui::move_most_ms)
+  guard sfbase::chat_window_of(r.station, r.session) is Some(wid) else { panic("in no window") }
+  self.front(wid)
+  wid
+}
+
+///|
+fn MenuDesk::front(self : MenuDesk, wid : Int) -> Unit {
+  self.t.set_window_state(wid, true, true)
+  self.t.run_for(ui::move_most_ms)
+}
+
+///|
+test "the menu bar: of the open chat's items those it can do now are lit, as what it says changes" {
+  let d = menu_desk()
+  let yes = codec::Json::True
+  let none = codec::Json::Array([])
+  let states : Array[(String, Array[(String, codec::Json)], Array[String])] = [
+    ("at rest", [], menu_rest()),
+    ("archived", [("archived", yes)], menu_rest(less=["chat.archive"])),
+    ("no agent in it", [("agents", none)], menu_rest(less=["chat.history"])),
+    ("its agent at work", [("agents", d.agents(cw_chat, "running"))], menu_rest(more=["chat.stop"])),
+    ("its agent waiting its turn", [("agents", d.agents(cw_chat, "queued"))], menu_rest(more=["chat.stop"])),
+    ("not made yet", [("thread", codec::Json::Null)], menu_rest(less=["chat.find"])),
+    ("a browser alone on its machine", [("canBrowser", yes)], menu_rest(more=["chat.screen"])),
+    ("a terminal alone on its machine", [("canTerminal", yes)], menu_rest(more=["chat.screen"])),
+    ("at rest again", [], menu_rest()),
+  ]
+  for s in states {
+    d.says("s-c1", s.1)
+    menu_lit_is(d.bar, s.0, s.2)
+  }
+}
+
+///|
+test "the menu bar: what is over the open chat takes its items away till it is gone" {
+  let d = menu_desk()
+  let t = d.t
+  // ⌘K: closed by its item too
+  menu_choose(t, "chat.switch", 0)
+  menu_lit_is(d.bar, "⌘K open", ["chat.switch"])
+  menu_choose(t, "chat.switch", 0)
+  menu_lit_is(d.bar, "⌘K closed", menu_rest())
+  let escaped = fn(what : String) {
+    menu_lit_is(d.bar, what, [])
+    t.key(ui::key_escape)
+    t.run_for(ui::move_most_ms)
+    menu_lit_is(d.bar, what + " closed", menu_rest())
+  }
+  menu_choose(t, "shortcuts", 0)
+  escaped("the shortcuts")
+  sf::confirm("一", "二", "三", fn() { })
+  t.run_for(ui::move_most_ms)
+  escaped("a dialog")
+  // pages put over it: theirs, none of the chat's under them
+  menu_choose(t, "chat.new", 0)
+  menu_lit_is(d.bar, "a new chat", menu_rest(less=["chat.history", "chat.jobs", "chat.next", "chat.find", "chat.archive"]))
+  menu_choose(t, "settings", 0)
+  menu_lit_is(d.bar, "设置", ["settings", "chat.new", "chat.switch", "zoom.in", "zoom.out", "shortcuts"])
+  for _ in 0..<2 {
+    ui::go_back() |> ignore
+    t.run_for(ui::move_most_ms)
+  }
+  menu_lit_is(d.bar, "back on the chat", menu_rest())
+}
+
+///|
+test "the menu bar: 上一个对话 and 下一个对话 are lit while the list has a chat there" {
+  let d = menu_desk()
+  let t = d.t
+  let both = ["chat.prev", "chat.next"]
+  menu_lit_is(d.bar, "the list's first", ["chat.next"], among=both)
+  let mut n = 0
+  while menu_items_lit(d.bar, among=both).contains("chat.next") && n < 40 {
+    let from = open_title()
+    menu_choose(t, "chat.next", 0)
+    n += 1
+    if open_title() == from { panic("下一个对话 lit on \{from}, and nowhere to go") }
+    if !menu_items_lit(d.bar).contains("chat.prev") { panic("\{open_title()}: nothing before it, after \{from}") }
+  }
+  let end = open_title()
+  if n < 2 || n == 40 { panic("\{n} chats on, \{end}: not the list's end") }
+  menu_lit_is(d.bar, "the list's last, \{end}", ["chat.prev"], among=both)
+  // (its key is taken there still, and goes nowhere)
+  t.key(ui::key_code_down, mods=ui::mod_alt)
+  t.run_for(ui::move_most_ms)
+  if open_title() != end { panic("⌥↓ past the list's end: \{open_title()}") }
+  // the last taken out of the list: the one before it has none after it
+  guard sfbase::app.nav.top() is .Chat(last) else { panic("no chat open") }
+  menu_choose(t, "chat.prev", 0)
+  menu_lit_is(d.bar, "the one before it", both, among=both)
+  (d.src.call)("chat.archive", settings::obj([("station", codec::Json::String(last.station)), ("session", codec::Json::String(last.session)), ("archived", codec::Json::True)]), fn(_) { })
+  t.run_for(ui::move_most_ms)
+  menu_lit_is(d.bar, "the last archived", ["chat.prev"], among=both)
+}
+
+///|
+test "the menu bar: 最新消息 is lit while the chat is read away from it" {
+  let d = menu_desk()
+  let t = d.t
+  t.move_to(900.0, 400.0)
+  t.wheel(900.0, 400.0, -320.0)
+  t.run_for(ui::move_most_ms)
+  menu_lit_is(d.bar, "read further up", menu_rest(more=["chat.latest"]))
+  menu_choose(t, "chat.latest", 0)
+  menu_lit_is(d.bar, "at the newest", menu_rest())
+}
+
+///|
+test "the menu bar: 放大 and 缩小 are lit up to the largest and the smallest size, 实际大小 at any but its own; a window of its own's by its own size" {
+  let d = menu_desk()
+  let sizes = ["zoom.in", "zoom.out", "zoom.reset"]
+  let most = fn(action : String) {
+    let mut n = 0
+    while menu_items_lit(d.bar).contains(action) && n < 20 {
+      menu_choose(d.t, action, 0)
+      n += 1
+    }
+  }
+  most("zoom.out")
+  if ui::window_zoom() != 0.5 { panic("the smallest: \{ui::window_zoom()}") }
+  menu_lit_is(d.bar, "the smallest", ["zoom.in", "zoom.reset"], among=sizes)
+  most("zoom.in")
+  if ui::window_zoom() != 2.0 { panic("the largest: \{ui::window_zoom()}") }
+  menu_lit_is(d.bar, "the largest", ["zoom.out", "zoom.reset"], among=sizes)
+  let wid = d.window(cw_chat)
+  menu_lit_is(d.bar, "a chat's own window, as it was made", ["zoom.in", "zoom.out"], among=sizes)
+  menu_choose(d.t, "zoom.in", wid)
+  menu_lit_is(d.bar, "that window larger", sizes, among=sizes)
+  d.front(0)
+  if ui::window_zoom() != 2.0 { panic("the first's size changed with it: \{ui::window_zoom()}") }
+  menu_choose(d.t, "zoom.reset", 0)
+  menu_lit_is(d.bar, "the first as it was made", ["zoom.in", "zoom.out"], among=sizes)
+}
+
+///|
+test "the menu bar: with none of the app's windows in front it has the app's own alone, and one chosen brings the window back" {
+  for put_away in [false, true] {
+    let d = menu_desk()
+    d.t.set_window_state(0, !put_away, false, put_away=put_away)
+    d.t.run_for(ui::move_most_ms)
+    menu_lit_is(d.bar, "none in front", ["settings", "chat.new", "chat.switch", "shortcuts"])
+    menu_choose(d.t, "settings", -1)
+    if d.fronted != [0] || !ui::window_visible_of(0) { panic("put away \{put_away}: \{d.fronted.length()} brought to the front") }
+    if !settings_open() { panic("put away \{put_away}: 设置 not opened") }
+  }
+}
+
+///|
+test "the menu bar: with a chat's own window in front its items are that chat's, 停止 and 归档 done to it alone" {
+  let d = menu_desk()
+  let other = sfbase::chat_ref("ws1/st1", "s-c2")
+  d.says("s-c2", [("agents", d.agents(other, "running"))])
+  menu_lit_is(d.bar, "the first window in front", menu_rest())
+  let wid = d.window(other)
+  menu_lit_is(d.bar, "its window in front", menu_rest(less=["sidebar.toggle", "chat.next"], more=["chat.stop"]))
+  menu_choose(d.t, "chat.stop", wid)
+  menu_choose(d.t, "chat.archive", wid)
+  let stopped = named(d.calls, "session.stop")
+  let archived = named(d.calls, "chat.archive")
+  if stopped.length() != 1 || settings::text(Some(stopped[0].params), "key") != "s-c2" { panic("\{stopped.length()} stopped") }
+  if archived.length() != 1 || settings::text(Some(archived[0].params), "session") != "s-c2" { panic("\{archived.length()} archived") }
+  d.front(0)
+  menu_lit_is(d.bar, "the first in front again", menu_rest())
+  if open_title() != cw_chat.title { panic("the first's own chat left: \{open_title()}") }
+}
+
+///|
+test "a chat's own window in front: 设置, a new chat, ⌘K and the shortcuts, by their keys and from the menu bar, open in the app's window, brought to the front" {
+  let own : Array[(String, Char, () -> Bool)] = [
+    ("settings", ',', settings_open),
+    ("chat.new", 'n', fn() { sfbase::app.nav.top() is .NewChat }),
+    ("chat.switch", 'k', fn() { sfdesk::switcher_open() }),
+    ("shortcuts", '/', fn() { sfdesk::wide.keys_open.untracked() }),
+  ]
+  for by_key in [false, true] {
+    for a in own {
+      let d = menu_desk()
+      let wid = d.window(sfbase::chat_ref("ws1/st1", "s-c2"))
+      if by_key {
+        d.t.in_window(wid, fn() { d.t.key(ui::key_of_char(a.1), mods=ui::mod_cmd) })
+        d.t.run_for(ui::move_most_ms)
+      } else {
+        menu_choose(d.t, a.0, wid)
+      }
+      if d.fronted != [0] { panic("\{a.0}, by its key \{by_key}: \{d.fronted.length()} brought to the front") }
+      if !(a.2)() { panic("\{a.0}, by its key \{by_key}: not opened there") }
+    }
+  }
+}
+
+///|
+test "the menu bar: with a workspace's own window in front its items are done in it" {
+  let d = menu_desk()
+  guard collections::arr_iter(sfbase::workspace_in_view(d.src).1).find_first(fn(w) { w.id != "ws1" }) is Some(other) else { panic("one workspace alone") }
+  if !sfbase::workspace_window_open(other.id) { panic("no window of its own") }
+  d.t.run_for(ui::move_most_ms)
+  let wid = d.t.windows_beside()[0].0
+  d.front(wid)
+  menu_choose(d.t, "settings", wid)
+  let there = signals::ref_new(false)
+  d.t.in_window(wid, fn() { there.v = settings_open() })
+  if !there.v { panic("设置 not in that window") }
+  if open_title() != cw_chat.title { panic("the first's own chat left: \{open_title()}") }
+}
+
+///|
+test "the menu bar: the notification center's 上一条 and 下一条 are lit while there is one there" {
+  let (t, _, wid) = wn_open()
+  let bar = menu_heard(t)
+  let both = ["chat.prev", "chat.next"]
+  t.set_window_state(wid, true, true)
+  t.run_for(ui::move_most_ms)
+  menu_lit_is(bar, "its first", ["chat.next"], among=both)
+  menu_choose(t, "chat.next", wid)
+  menu_lit_is(bar, "its second", both, among=both)
+  for _ in 0..<3 { menu_choose(t, "chat.next", wid) }
+  if !wn_ended(t, wid) { panic("not at its end") }
+  menu_lit_is(bar, "its end", ["chat.prev"], among=both)
+}
+
+///|
+test "⌘⇧D and ⌘K of a chat whose machine has a browser alone open that; with nothing there neither has a way to it" {
+  let d = menu_desk()
+  guard sfbase::workspace_in_view(d.src).0 is Some(w) else { panic("no workspace") }
+  let offered = fn() { collections::arr_filter(sfdesk::switcher_offered(d.src, w, true), fn(o) { o.id == "chat.screen" }) }
+  let press = fn() {
+    d.t.key(ui::key_of_char('d'), mods=ui::mod_cmd | ui::mod_shift_key)
+    d.t.run_for(ui::move_most_ms)
+  }
+  press()
+  if offered().length() != 0 || browser_came(d.calls) != "" { panic("with nothing there: \{browser_came(d.calls)}") }
+  d.says("s-c1", [("canBrowser", codec::Json::True)])
+  press()
+  if browser_came(d.calls) != "its tab" { panic("⌘⇧D: \{browser_came(d.calls)}") }
+  let rows = offered()
+  if rows.length() != 1 { panic("⌘K offers \{rows.length()}") }
+  collections::opt_unwrap(ui::view_tree()).event(d.t.time(), rows[0].run)
+  d.t.run_for(ui::move_most_ms)
+  if browser_came(d.calls) != "its tab; its tab" { panic("⌘K: \{browser_came(d.calls)}") }
 }

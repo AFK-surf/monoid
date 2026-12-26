@@ -83,7 +83,7 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 // moved to 00_init_order.pion: round_side
 
 ///|
-/// Upright: the bar, 56 high, 6 in at its start and 10 at its end, 8 between.
+/// Upright: the bar, 56 high (higher where its words are set larger), 6 in at its start and 10 at its end, 8 between.
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: screen_bar
 
@@ -649,10 +649,6 @@ fn screen_corner_end(style : ui::Style, top? : Bool) -> ui::Style {
 ///|
 // kept across runs: a value (no field of it changes)
 // moved to 00_init_order.pion: key_tile_gap
-
-///|
-// kept across runs: a value (no field of it changes)
-// moved to 00_init_order.pion: key_tile_words
 
 ///|
 // kept across runs: a value (no field of it changes)

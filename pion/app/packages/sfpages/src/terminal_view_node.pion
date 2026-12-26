@@ -1806,26 +1806,27 @@ pub fn terminal_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Ter
   |> ignore
   // Bottom control deck on touch devices and single-pass inline 按键 tray on wide desktop (zero nested tray.show!)
   let build_ext_tiles = fn(ext : view::View) {
-    let combo_cols = if wide { combos.length() } else { 3 }
-    tiles_node(ext, combos.length(), combo_cols, key_tile_gap(), fn(row, i) {
-      let (label, seq) = combos[i]
-      center_tile_node(row, key_tile_box(), label, fn() {
-        raw_send(seq)
-        keep_catcher_focus()
-      }, fn(t) {
-        sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/terminal_view_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
+    let grid = fn(keys : Array[(String, () -> Unit)], narrow : Int) {
+      let cols = if wide { keys.length() } else { narrow }
+      tiles_node(ext, keys.length(), cols, key_tile_gap(), fn(row, i) {
+        let (label, act) = keys[i]
+        // (a row's are all as wide: their words at one size, clear of their grounds' sides)
+        let among : Array[String] = []
+        for j in (i / cols * cols)..<(i / cols * cols + cols) {
+          if j < keys.length() {
+            among.push(keys[j].0)
+          }
+        }
+        center_tile_node(row, key_tile_box(), label, fn() {
+          act()
+          keep_catcher_focus()
+        }, fn(t) {
+          sf::key_tile_words_node(t, fn() { label }, among=among, air=ui::Space::S1.px(), loc="src/sfpages/terminal_view_node.pion@stillfail")
+        })
       })
-    })
-    let fn_cols = if wide { nav_and_fn.length() } else { 6 }
-    tiles_node(ext, nav_and_fn.length(), fn_cols, key_tile_gap(), fn(row, i) {
-      let (label, act) = nav_and_fn[i]
-      center_tile_node(row, key_tile_box(), label, fn() {
-        act()
-        keep_catcher_focus()
-      }, fn(t) {
-        sf::words_node(t, fn() { label }, fn() { key_tile_words }, loc="src/sfpages/terminal_view_node.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/terminal_view_node.pion@stillfail") |> ignore
-      })
-    })
+    }
+    grid(collections::arr_map(combos, fn(c) { (c.0, fn() { raw_send(c.1) }) }), 3)
+    grid(nav_and_fn, 6)
   }
   v.show(deck_shown, fn(inner) {
     inner

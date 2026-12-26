@@ -1938,8 +1938,9 @@ fn switch_saying(terms : signals::Signal[codec::Json], screens : signals::Signal
 }
 
 ///|
-/// The station's next word `v` of one of its lists (switch_saying's `terms`, `screens`), told as the core's client tells
-/// one: an answer, so what it brings (the tab's ×) is there at once.
+/// The station's next word `v` of one of its lists (switch_saying's `terms`, `screens`), what it brings (the tab's ×)
+/// there at once: as in the app's window, which moves only for a cause said (View::transitions_only), and this rig's
+/// does not say so.
 fn switch_told(list : signals::Signal[codec::Json], v : codec::Json) -> Unit {
   view::answering(fn() { list.set(v) })
 }

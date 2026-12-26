@@ -11,7 +11,8 @@ import "view"
 // (@sf.hover_card_node, `padded` false): compact 3-row layout (head with running count, 3 used-% resource meters,
 // unified single-line network summary; or concise down reason), followed by a hairline divider and machine actions.
 // It reads no more than it shows: the workspace's stations (its name), the station (status, host meters, problems),
-// its screens, and how this device reaches it (`stationNet`) only while it is online.
+// its screens and its terminals (what its 屏幕 lists), and how this device reaches it (`stationNet`) only while it is
+// online.
 
 ///|
 /// The station card at `address` (`ws/station`) in `v`, with the frame's core as it is said
@@ -169,26 +170,23 @@ fn peek_station_of_row(v : Option[codec::Json]) -> Option[PeekStation] {
 
 ///|
 /// What a station's card in a hover card reads, each followed: its name as the workspace's stations say it
-/// (peek_name's), the station as its own page has it, its screens.
+/// (peek_name's), the station as its own page has it.
 struct PeekTopics {
   name : () -> String
   s : () -> Option[core_bus::TypedStationView]
   p : () -> Option[PeekStation]
-  screens : () -> Option[codec::Json]
 }
 
 ///|
 fn peek_station_topics(core : Core, address : String) -> PeekTopics {
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
   let station = (core.topic)("station", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(workspace_of(address))), ("station", str(address))]; collections::ordered_map_from_array(pairs) }))
-  let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   let said = signals::computed(fn(_) { (station_view_read.v)(station.get().value) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   let peek = signals::computed(fn(_) { peek_station_of_view_opt(said.get()) }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   PeekTopics::{
     name: fn() { peek_name_of(stations.get().value, address) },
     s: fn() { said.get() },
     p: fn() { peek.get() },
-    screens: fn() { screens.get().value },
   }
 }
 
@@ -463,9 +461,15 @@ fn peek_action_rows_node(
   address : String,
   s : () -> Option[PeekStation],
   online : () -> Bool,
-  screens : () -> Option[codec::Json],
   close : () -> Unit,
 ) -> Unit {
+  // (what its 屏幕 lists, asked while it shows: nothing else may have read it in this run, and a menu opens on what is
+  // told by then)
+  let at = fn() -> collections::OrderedMap[String, codec::Json] { collections::ordered_map_from_array([("station", str(address))]) }
+  let screens = (core.topic)("screens", at())
+  let terminals = (core.topic)("terminals", at())
+  let terminals_read = fn() { if (core.terminals_on)() { Some(terminals.get()) } else { None } }
+  p.reacts(fn() { (screens.get().value is Some(_), terminals_read() is Some(_)) }, at_start=false, fn(_) { })
   let can_retry = fn() { !online() || peek_reconnecting(s()) || peek_has_problem(s(), "silent") }
   p.show(can_retry, at_once=true, fn(rt) {
     let here_ws = Here::{ workspace: workspace_of(address), name: "", sub: "", email: "", person: "", picture: "" }
@@ -519,7 +523,7 @@ fn peek_action_rows_node(
     }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   sf::submenu_row_node(p, fn() { tr("android-misc.screen.section") }, fn() {
-    peek_screen_items(core, address, screens(), close)
+    peek_screen_items(core, address, screens.get(), terminals_read(), close)
   }, icon=fn() { "monitor" }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   p.show(fn() { peek_drive(s()) is Some(_) }, fn(d) {
     sf::submenu_row_node(d, fn() { tr("android-misc.drive.title") }, fn() {
@@ -543,14 +547,12 @@ fn peek_ways_node(
   online : () -> Bool,
 ) -> Unit {
   let close = fn() { }
-  // (its screens asked while it shows: its 屏幕 opens on them)
-  p.reacts(fn() { (st.screens)() is Some(_) }, at_start=false, fn(_) { })
   p.box(fn(sep) {
     sep.padding(.Is((10.0, 0.0, 10.0, 4.0)), loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
     sep.box(fn(l) { sf::style_node(l, fn() { sf::rule_line }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_peek_cards_node.pion@stillfail")
   |> ignore
-  peek_action_rows_node(p, core, address, st.p, online, st.screens, close)
+  peek_action_rows_node(p, core, address, st.p, online, close)
 }
 
 ///|

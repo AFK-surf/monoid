@@ -412,6 +412,17 @@ pub fn window_center_step(src : sfbase::Source, wid : Int, way : Int) -> Bool {
 }
 
 ///|
+/// Whether there is somewhere to go before (`way` -1) or after (1) the chat shown in window `wid`'s round: before, till
+/// its first; after, till its end. Followed.
+fn center_steps(round : CenterRound, wid : Int, way : Int) -> Bool {
+  if way > 0 { return !round.at.ended.get() }
+  let now = center_now(wid)
+  if round.at.ended.get() { return center_back(center_walk(round.rows.get(), wid), now) is Some(_) }
+  let walk = center_walk(round.rows.get(), wid, shown=now)
+  center_to(walk, center_index(walk, now), -1) is Some(_)
+}
+
+///|
 fn center_end(round : CenterRound) -> Unit {
   round.left.v = false
   round.at.ended.set(true)
@@ -528,7 +539,9 @@ pub fn window_center_frame(v : view::View, src : sfbase::Source, wid : Int, page
     center_take(round, inbox, x.2)
   })
   for way in [-1, 1] {
-    v.on_action(if way < 0 { "chat.prev" } else { "chat.next" }, fn(_) { window_center_step(src, wid, way) }) |> ignore
+    let action = if way < 0 { "chat.prev" } else { "chat.next" }
+    v.on_action(action, fn(_) { window_center_step(src, wid, way) }) |> ignore
+    sfbase::menu_lit(v, action, fn() { center_on(src) && center_steps(round, wid, way) })
   }
   v.on_action("attention.snooze", fn(_) { window_center_snooze(src, wid) }) |> ignore
   pages(v)
@@ -548,13 +561,8 @@ fn window_center_steps(slot : view::View, src : sfbase::Source, wid : Int, tips 
   slot.show(at_once=true, fn() { center_on(src) }, fn(on) {
     on.shrink(.Is(0.0)) |> ignore
     sf::bar_pill_group_node(on, height=sf::bar_group_h(), pad=sf::bar_group_pad, keys=sf::bar_key_side(), gap=2.0, adaptive=true, fn(p) {
-      sf::icon_button_node(p, "chevron-left", fn() { sf::t("web-main.attention.prev") }, fn() { window_center_step(src, wid, -1) |> ignore }, tips=tips, shortcut="chat.prev", disabled=fn() {
-        let now = center_now(wid)
-        if round.at.ended.get() { return center_back(center_walk(round.rows.get(), wid), now) is None }
-        let walk = center_walk(round.rows.get(), wid, shown=now)
-        center_to(walk, center_index(walk, now), -1) is None
-      }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
-      sf::icon_button_node(p, "chevron-right", fn() { sf::t("web-main.attention.next") }, fn() { window_center_step(src, wid, 1) |> ignore }, tips=tips, shortcut="chat.next", disabled=fn() { round.at.ended.get() }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+      sf::icon_button_node(p, "chevron-left", fn() { sf::t("web-main.attention.prev") }, fn() { window_center_step(src, wid, -1) |> ignore }, tips=tips, shortcut="chat.prev", disabled=fn() { !center_steps(round, wid, -1) }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
+      sf::icon_button_node(p, "chevron-right", fn() { sf::t("web-main.attention.next") }, fn() { window_center_step(src, wid, 1) |> ignore }, tips=tips, shortcut="chat.next", disabled=fn() { !center_steps(round, wid, 1) }, loc="src/sfdesk/window_center.pion@stillfail") |> ignore
       let place = signals::computed(fn(_) { if round.at.ended.get() || p.window_w() < 460.0 { "" } else { center_place(center_walk(round.rows.get(), wid, shown=center_now(wid)), center_now(wid)) } }, same=fn(a, b) { a == b }, loc="src/sfdesk/window_center.pion@stillfail")
       p.show(at_once=true, fn() { place.get() != "" }, fn(n) {
         n.padding(.Is((4.0, 0.0, 8.0, 0.0))).lines_up(.Is(Some(.Middle))) |> ignore

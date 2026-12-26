@@ -454,7 +454,7 @@ test "peek_screen_items puts 打开浏览器 before agent browser tabs and forma
       ]),
     ])),
   ]))
-  let out = peek_screen_items(core, "ws1/st1", screens, fn() { })
+  let out = peek_screen_items(core, "ws1/st1", Read::{ value: screens, error: Option::None, version: 1 }, Option::None, fn() { })
   let labels : Array[String] = []
   for entry in out {
     match entry {
@@ -518,7 +518,8 @@ test "the card's 屏幕 before its station answers: what it said last opens at o
   open_terminal_of.v = fn(station, terminal, cwd, watch) { did.push("terminal \{station} \{terminal} \{cwd} watch \{watch}") }
   let press = fn(label : String) {
     did.clear()
-    for entry in peek_screen_items(core, "ws1/st1", Some(screens.untracked()), fn() { did.push("closed") }) {
+    let told = fn(v : codec::Json) { Read::{ value: Some(v), error: Option::None, version: 1 } }
+    for entry in peek_screen_items(core, "ws1/st1", told(screens.untracked()), Some(told(terminals)), fn() { did.push("closed") }) {
       if entry is Some(item) && !item.heading && item.label == label { (item.select)() }
     }
     did.join("; ")

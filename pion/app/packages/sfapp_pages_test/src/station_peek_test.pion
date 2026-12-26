@@ -276,6 +276,69 @@ test "station screen submenu stays reachable outside its hover card and opens a 
 }
 
 ///|
+/// The card of ws1/st1 put up over a chat (`way`: on a phone, beside its bar's tag in a wide window, or over that tag, the
+/// pointer resting there) and its 屏幕 pressed. `told`: what its `screens` and its `terminals` say, the frame after each is
+/// first read, as what is kept of a station nothing has read yet in this run is told; none, never.
+fn peek_screens_first(way : String, told : (String) -> Option[codec::Json]) -> ui::Tester {
+  sfapp::new_run()
+  let base = sffixture::fixture("chat-station-tag")
+  let read : Array[String] = []
+  let heard = signals::signal("")
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    guard name == "screens" || name == "terminals" else { return (base.topic_read)(name, params) }
+    read.push(name)
+    sfbase::Topic::{ value: if heard.get().contains(name) { told(name) } else { Option::None }, error: Option::None, version: 1 }
+  } }
+  sfapp::open_fixture_over("chat-station-tag", src)
+  let (w, h, platform) = if way == "phone" { (390.0, 844.0, 2) } else { (1280.0, 800.0, 0) }
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp_pages_test/station_peek_test.pion:screens-first")
+  t.run_for(ui::move_most_ms)
+  if way == "tag" {
+    let tag = collections::arr_filter(t.locate("Willow"), fn(p) { p.1 > 600.0 && p.0 > 260.0 })[0]
+    t.move_to(tag.0, tag.1)
+    t.run_for(sfpages::hover_open_ms * 2.0)
+  } else {
+    settings::open_station_peek("ws1/st1", from=if way == "phone" { .Unanchored } else { .At(500.0, 30.0, 80.0, 24.0) })
+    t.run_for(ui::move_most_ms)
+  }
+  heard.set(read.join(" "))
+  t.frame()
+  let (x, y) = peek_row(t, "屏幕")
+  t.tap(x, y)
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+test "a machine's card opens its 屏幕 whole at the first press of a run, on a phone, beside a chat's bar and over its station's tag: what it lists is asked as the card shows; not told yet, what it waits for, never that it has none" {
+  let said = fn(more : Array[(String, codec::Json)]) {
+    let all : Array[(String, codec::Json)] = [("known", codec::Json::True), ("confirmed", codec::Json::False), ("outdated", codec::Json::False)]
+    for m in more { all.push(m) }
+    settings::obj(all)
+  }
+  let screen = settings::obj([("id", settings::str("desktop")), ("kind", settings::str("desktop")), ("title", settings::str("Willow 的屏幕"))])
+  let terminal = settings::obj([("id", settings::str("term-1")), ("by", settings::str("lin")), ("cwd", settings::str("/work/proj"))])
+  let kept = fn(name : String) {
+    Some(if name == "screens" { said([("control", codec::Json::True), ("screens", codec::Json::Array([screen]))]) } else { said([("open", codec::Json::True), ("terminals", codec::Json::Array([terminal]))]) })
+  }
+  let empty = fn(name : String) { Some(said([(name, codec::Json::Array([]))])) }
+  let (new_, none, wait) = (sf::t("web-pages.terminal.new"), sf::t("web-pages.screen.none"), "正在连接 Willow，稍等片刻再点")
+  for way in ["phone", "beside", "tag"] {
+    for x in [
+      ("kept", kept, ["Willow 的屏幕", settings::terminal_name("/work/proj"), new_]),
+      ("its terminals alone not told", fn(name) { if name == "screens" { empty(name) } else { Option::None } }, [wait]),
+      ("nothing told", fn(_) { Option::None }, [wait]),
+      ("none there", empty, [none]),
+    ] {
+      let (name, told, lists) = x
+      let t = peek_screens_first(way, told)
+      let came = collections::arr_filter(["Willow 的屏幕", settings::terminal_name("/work/proj"), new_, none, wait], fn(w) { t.find(w) is Some(_) })
+      if came != lists { panic(way + ", " + name + ": " + came.join(" | ")) }
+    }
+  }
+}
+
+///|
 test "a machine's screen opened from its card beside a chat, the new 远程 on: a tab beside the chat as any screen is, no sign-in's window" {
   sfapp::new_run()
   let base = sffixture::fixture("chat-station-tag")

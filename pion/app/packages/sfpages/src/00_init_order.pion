@@ -8503,7 +8503,7 @@ let round_side : Double = 40.0
 
 // origin: screen_styles.mbt:88:1:30:30
 fn screen_bar() -> ui::Style {
-  css_kept("row w=Full h=S14 pl=S1_5 pr=S2_5 gap=S2 align=ACenter")
+  css_kept("row w=Full min_h=S14 py=S1 pl=S1_5 pr=S2_5 gap=S2 align=ACenter")
 }
 
 // origin: screen_styles.mbt:94:1:38:38
@@ -9480,9 +9480,6 @@ let deck_tight_words : ui::TextStyle = ui::text_style(size=.Xs3, color=.Fg, weig
 
 // origin: screen_input_deck_node.pion
 let deck_named_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=ui::Weight::Medium, wrap=false)
-
-// origin: screen_styles.mbt
-let key_tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=.Semibold, wrap=false)
 
 // origin: screen_styles.mbt:795:1:34:34
 let tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, wrap=false)
