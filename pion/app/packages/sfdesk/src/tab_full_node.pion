@@ -258,6 +258,8 @@ fn tab_full_node(n : view::View, src : sfbase::Source, f : sfbase::TabFull, app_
   |> ignore
   // (a field of the page under it, the composer's, let go of: its keys, Escape too, no longer its)
   n.focus_let_go()
+  // (the app's own actions this layer's too: a page one opens puts it away, its chat no longer the page in view)
+  own_actions(n, src)
   // 移到侧边: the tab in its panel to stay, the panel brought over on the tape. One over the whole window alone
   // (`lone`) stays over it till the panel has it (the core's `chat.tabs.open` answered and its tabs saying it), so
   // nothing of it is drawn by neither meanwhile: what it holds (its page, its native view, its player) handed over as it

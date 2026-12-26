@@ -14,20 +14,41 @@ import "view"
 // brand.tsx's sidebar.toggle): ⌘K the switcher, ⌘N a new chat, ⌥↑ / ⌥↓ the chat before or after, ⌃1 … ⌃9 a workspace,
 // ⌘\ the sidebar, ⌘, settings, ⌘/ the shortcuts, ⌘[ / ⌘] back and forward, Esc what the frame opened closed: actions
 // of the shell's node, the keys as the core's prefs keep them on this device (settings' 快捷键: prefs.keymap, the
-// window's keymap). What none of them takes the page in the pane answers itself.
+// window's keymap). What none of them takes the page in the pane answers itself. The app's own (own_action) are each
+// layer's over the whole window too, and asked from a window with no page of them (sfbase's shell_actions).
 
 ///|
-/// The full-page browser is a modal input scope, so it also needs the shell's switch action.
-pub fn switcher_action(v : view::View, src : sfbase::Source) -> Unit {
-  sfbase::menu_action(v, "chat.switch", fn() {
-    guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
-    if !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able() {
-      switcher_toggle(fn() { v.focus_let_go() })
+/// One of the app's own actions (sfbase's menu_own: ⌘K, a new chat, 设置, the shortcuts) done in the window in place, by
+/// its key there or asked from another (sfbase's Shell `own`): ⌘K opened or closed (`wide_frame`: its panel; laid out
+/// Small the lists' search), the keyboard let go (`blur`); what any other opens seen, the search put by first. A new
+/// chat where the board is the page in view is a task written in it.
+pub fn own_action(src : sfbase::Source, action : String, wide_frame : Bool, blur : () -> Unit) -> Unit {
+  guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
+  if action == "chat.switch" {
+    if wide_frame || switching.untracked() {
+      switcher_toggle(blur)
       attention_set(false)
     } else {
       sfpages::search_summon(fn() { switcher_offered(src, w, false) }, sfbase::app.nav.top() != .Home)
     }
-  }, can=fn() { sfbase::workspace_in_view(src).0 is Some(_) })
+    return
+  }
+  switcher_put_by()
+  match action {
+    "chat.new" => if !sfpages::board_takes_new(src, !wide_frame) { new_chat() }
+    "settings" => open_settings()
+    "shortcuts" => wide.keys_open.set(!wide.keys_open.untracked())
+    _ => ()
+  }
+}
+
+///|
+/// The app's own actions (own_action) in node `v`: the shell's, and each layer's over all of it whose page the keyboard
+/// is in (a page over the whole window, ⌘K's panel: what is under one takes no key).
+pub fn own_actions(v : view::View, src : sfbase::Source) -> Unit {
+  for action in sfbase::menu_own() {
+    sfbase::menu_action(v, action, fn() { own_action(src, action, wide_at(v.window_w()), fn() { v.focus_let_go() }) }, can=fn() { sfbase::workspace_in_view(src).0 is Some(_) })
+  }
 }
 
 ///|
@@ -38,7 +59,7 @@ pub fn switcher_action(v : view::View, src : sfbase::Source) -> Unit {
 /// has it. Esc goes to what the frame opened over the page, the one on top first, then to the open chat's; what took
 /// none of it passes it on to the page.
 pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
-  let framed = fn() { !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able() }
+  let framed = fn() { wide_at(v.window_w()) }
   let blur = fn() { v.focus_let_go() }
   let act = fn(action : String, f : (sfbase::Workspace) -> Bool) {
     v.on_action(action, fn(_) {
@@ -49,27 +70,20 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     })
     |> ignore
   }
-  // (one of the menu bar's too, `f` done while `can`)
-  let menu = fn(action : String, can : () -> Bool, f : (sfbase::Workspace) -> Unit) {
-    sfbase::menu_action(v, action, fn() { if sfbase::workspace_in_view(src).0 is Some(w) { f(w) } }, can=fn() { sfbase::workspace_in_view(src).0 is Some(_) && can() })
-  }
   // (the search's field over the lists pressed with a mouse: ⌘K's panel where its window has it, as the key there,
   // one search to a window, not the finger's page in the side column and the panel over it both; a finger's, and
   // laid out Small, the search's page from the field. By the window the field is in, whichever shell's keys said it)
   sfpages::search_field_taken.v = fn(f) {
-    let panel = sf::pointer_rests() && (!(sf::layout(f.window_w()) is sf::Layout::Small) || sf::native_able())
+    let panel = sf::pointer_rests() && wide_at(f.window_w())
     if panel {
       switcher_summoned()
       attention_set(false)
     }
     panel
   }
-  switcher_action(v, src)
-  // (Home's board takes this action itself, including when the focus is elsewhere in the frame)
-  menu("chat.new", fn() { !(sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home) }, fn(_) { new_chat() })
-  menu("sidebar.toggle", fn() { framed() && !side_stays() }, fn(_) { sidebar_toggle() })
-  menu("settings", fn() { true }, fn(_) { open_settings() })
-  menu("shortcuts", fn() { true }, fn(_) { wide.keys_open.set(!wide.keys_open.untracked()) })
+  own_actions(v, src)
+  // (one of the menu bar's too)
+  sfbase::menu_action(v, "sidebar.toggle", sidebar_toggle, can=fn() { sfbase::workspace_in_view(src).0 is Some(_) && framed() && !side_stays() })
   // ⌘[ / ⌘] back and forward (history.forward): back as the system's back is, whose it is deciding (@ui.go_back; the
   // hosts' own Alt+← and a mouse's back button come so); forward what back took off put back (sfbase's app history:
   // go_forward), also from a mouse's forward button and Alt+→ (the hosts' key_forward: the keymap's nav.forward)

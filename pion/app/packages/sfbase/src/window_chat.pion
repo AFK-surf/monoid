@@ -444,7 +444,7 @@ pub fn chat_window_take_back(src : Source, r : ChatRef) -> Bool {
       })
     }
     if !in_workspace_window(settings::workspace_of(r.station), show) {
-      first_window_back()
+      shell_window_opens(0)
       show()
     }
   })

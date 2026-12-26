@@ -15,8 +15,8 @@ import "utf16"
 import "view"
 
 // The search (still.fail web/src/Switcher.tsx Finder, Found; web/src/mobile/Home.tsx SearchPage, FoundRow, FoundChatRow,
-// FoundItemRow; Switcher.css.ts, mobile/Home.css.ts mFound…): one in every tier, its words and what they find; where
-// it sits is its frame's (⌘K's panel over the window, the phone's page over Home's list: sfdesk's switcher.mbt, sfapp's
+// FoundItemRow; Switcher.css.ts, mobile/Home.css.ts mFound…): one in every tier, its words and what they find, each
+// window's own that is the app whole; where it sits is its frame's (⌘K's panel over the window, the phone's page over Home's list: sfdesk's switcher.mbt, sfapp's
 // search.mbt). What a few words find in the workspace is the core's `search` (its chats, the messages
 // that have them, what every station finds besides, each kind under its heading, a few of each; 查看更多 that kind
 // alone, the 全部 tab back to all), and what can be done here by its name the core's `commands.find` of what the frame
@@ -137,14 +137,14 @@ fn finder_effective_filters(kind : String, multi_ws : Bool) -> FinderFilters {
   FinderFilters::{
     archived: threads,
     station: kind != "command",
-    here: chats && multi_ws && finder.station.get() == "",
-    implied: chats && multi_ws && finder.station.get() != "",
+    here: chats && multi_ws && finder.v.station.get() == "",
+    implied: chats && multi_ws && finder.v.station.get() != "",
   }
 }
 
 fn finder_filter_key(query : String) -> SearchFilterKey {
-  let kind = finder.kind.get()
-  let here = finder.only_here.get()
+  let kind = finder.v.kind.get()
+  let here = finder.v.only_here.get()
   // Avoid subscribing to workspace capabilities for an unfiltered search.
   let opts = match finder_src.v {
     Some(src) if here => {
@@ -155,9 +155,9 @@ fn finder_filter_key(query : String) -> SearchFilterKey {
   }
   SearchFilterKey::{
     query, kind,
-    archived: !opts.archived || finder.archived.get(),
+    archived: !opts.archived || finder.v.archived.get(),
     only_here: opts.here && here,
-    station: if opts.station { finder.station.get() } else { "" },
+    station: if opts.station { finder.v.station.get() } else { "" },
   }
 }
 
@@ -224,7 +224,59 @@ struct Finder {
 }
 
 ///|
-// moved to 00_init_order.pion: finder
+// moved to 00_init_order.pion: finder (each window's own that is the app whole)
+
+///|
+/// The search as a window's shell starts it: nothing typed, nothing asked.
+fn finder_new() -> Finder {
+  Finder::{
+    tab_counts: finder_tab_counts(),
+    tab_rooms: finder_tab_counts(),
+    tab_shown: signals::signal("", same=fn(a, b) { a == b }),
+    tab_counts_scope: finder_default_count_scope(),
+    recent_local: signals::signal(collections::ordered_map_new(), same=fn(_, _) { false }),
+    focus_field: fn() { },
+    focus_generation: 0,
+    page_limit: signals::signal(50, same=fn(a,b) { a == b }),
+    auto_count: 0,
+    kind: signals::signal("", same=fn(a, b) { a == b }),
+    chosen: signals::signal(0, same=fn(a, b) { a == b }),
+    chosen_by_key: false,
+    chosen_shown: false,
+    field: ui::Field::new(),
+    query: "",
+    kept: signals::signal(Option::None, same=fn(_, _) { false }),
+    kept_of: (-1, finder_default_key(), 50),
+    failed_of: finder_default_key(),
+    failed: signals::signal(false, same=fn(a, b) { a == b }),
+    asked: signals::signal("", same=fn(a, b) { a == b }),
+    listed: sf::LiveArray::new(),
+    listed_for: signals::signal("", same=fn(a, b) { a == b }),
+    // (by the one array: a command's line holds the function it runs)
+    lines: signals::signal_ref([]),
+    picks: signals::signal([]),
+    keyed: signals::signal(0, same=fn(a, b) { a == b }),
+    archived: signals::signal(true),
+    only_here: signals::signal(false),
+    station: signals::signal(""),
+    released: signals::signal(false),
+    late_count: signals::signal(0, same=fn(a, b) { a == b }),
+    apply_late: fn() { false },
+    late_generation: 0,
+    flush_batch: fn() { },
+    enter_ready: fn() { true },
+    asked_at: Option::None,
+    open_gen: signals::signal(0),
+    pending_reset: Option::None,
+    pointer_lock: false,
+    pointer: (0.0, 0.0),
+    several: false,
+    commands_on: false,
+    labels: [],
+    held: Option::None,
+    idle_order: [],
+  }
+}
 
 ///|
 /// How the search read last is let go of as the search closes.
@@ -232,24 +284,24 @@ struct Finder {
 
 ///|
 fn finder_reset() -> Unit {
-  finder.recent_local.set(collections::ordered_map_new())
-  finder.flush_batch = fn() { }
-  finder.enter_ready = fn() { true }
-  finder.labels.clear()
+  finder.v.recent_local.set(collections::ordered_map_new())
+  finder.v.flush_batch = fn() { }
+  finder.v.enter_ready = fn() { true }
+  finder.v.labels.clear()
   finder_cleared()
-  finder.asked.set("")
-  finder.listed.clear(loc="src/sfpages/switcher.pion@stillfail")
-  finder.listed_for.set("")
+  finder.v.asked.set("")
+  finder.v.listed.clear(loc="src/sfpages/switcher.pion@stillfail")
+  finder.v.listed_for.set("")
 }
 
 ///|
 /// What one opening of the search leaves behind, put back as it closes (its frame says when): the `search` topic it
 /// read last let go of.
 pub fn finder_release() -> Unit {
-  finder.late_count.set(0)
-  finder.released.set(true)
+  finder.v.late_count.set(0)
+  finder.v.released.set(true)
   finder_unsubscribe()
-  finder.query = ""
+  finder.v.query = ""
 }
 
 fn finder_unsubscribe() -> Unit {
@@ -258,43 +310,43 @@ fn finder_unsubscribe() -> Unit {
     Option::None => ()
   }
   finder_leave.v = Option::None
-  finder.held = Option::None
+  finder.v.held = Option::None
 }
 
 pub fn finder_cleared() -> Unit {
   finder_reset_page()
   finder_release()
-  finder.tab_counts_scope = finder_default_count_scope()
-  finder.tab_counts.clear()
-  finder.tab_rooms.clear()
-  finder.released.set(false)
-  finder.archived.set(true)
-  finder.only_here.set(false)
-  finder.station.set("")
-  finder.pending_reset = None
-  finder.pointer_lock = false
-  finder.idle_order.clear()
-  finder.kind.set("")
-  finder.chosen.set(0)
-  finder.chosen_by_key = false
-  finder.query = ""
-  finder.field.set("")
+  finder.v.tab_counts_scope = finder_default_count_scope()
+  finder.v.tab_counts.clear()
+  finder.v.tab_rooms.clear()
+  finder.v.released.set(false)
+  finder.v.archived.set(true)
+  finder.v.only_here.set(false)
+  finder.v.station.set("")
+  finder.v.pending_reset = None
+  finder.v.pointer_lock = false
+  finder.v.idle_order.clear()
+  finder.v.kind.set("")
+  finder.v.chosen.set(0)
+  finder.v.chosen_by_key = false
+  finder.v.query = ""
+  finder.v.field.set("")
   // (as it is, nothing set: what is cleared as a page is built changes nothing it reads where it was clear)
   signals::untracked(fn() {
-    if finder.kept.get() is Some(_) {
-      finder.kept.set(Option::None)
+    if finder.v.kept.get() is Some(_) {
+      finder.v.kept.set(Option::None)
     }
-    if finder.lines.get().length() > 0 {
-      finder.lines.set([])
+    if finder.v.lines.get().length() > 0 {
+      finder.v.lines.set([])
     }
-    if finder.picks.get().length() > 0 {
-      finder.picks.set([])
+    if finder.v.picks.get().length() > 0 {
+      finder.v.picks.set([])
     }
   })
-  finder.kept_of = (-1, finder_default_key(), 50)
-  finder.failed_of = finder_default_key()
-  finder.failed.set(false)
-  finder.open_gen.set(finder.open_gen.untracked() + 1)
+  finder.v.kept_of = (-1, finder_default_key(), 50)
+  finder.v.failed_of = finder_default_key()
+  finder.v.failed.set(false)
+  finder.v.open_gen.set(finder.v.open_gen.untracked() + 1)
 }
 
 ///|
@@ -303,38 +355,38 @@ pub fn finder_start(words : String, kind? : String) -> Unit {
   let kind = match kind { Some(v) => v, None => "" }
 
   finder_cleared()
-  finder.query = words
-  finder.field.set(words)
-  finder_reset_page(); finder.kind.set(kind)
+  finder.v.query = words
+  finder.v.field.set(words)
+  finder_reset_page(); finder.v.kind.set(kind)
 }
 
 ///|
 /// The field the frame's editor writes the words in.
 pub fn finder_field() -> ui::Field {
-  finder.field
+  finder.v.field
 }
 
 ///|
 /// The kind looked at alone ("" every kind).
 pub fn finder_kind() -> String {
-  finder.kind.untracked()
+  finder.v.kind.untracked()
 }
 
 ///|
 /// What is typed now.
 pub fn finder_query() -> String {
-  finder.query
+  finder.v.query
 }
 
 ///|
 /// The words in the field as the frame's editor has them now: the first line chosen again when they change.
 pub fn finder_typed(words : String) -> Unit {
-  if words != finder.query {
+  if words != finder.v.query {
     finder_reset_page()
-    finder.query = words
-    if words == "" { finder.kind.set("") }
-    finder.chosen.set(0)
-    finder.chosen_by_key = false
+    finder.v.query = words
+    if words == "" { finder.v.kind.set("") }
+    finder.v.chosen.set(0)
+    finder.v.chosen_by_key = false
   }
 }
 
@@ -342,8 +394,8 @@ pub fn finder_typed(words : String) -> Unit {
 /// Esc: words typed, cleared first (a Mac's search field's Esc: the owner, 2026-11-16, 照苹果的来); then as
 /// finder_back. Whether it took it (else the frame closes the search).
 pub fn finder_escape() -> Bool {
-  if finder.field.text() != "" {
-    finder.field.set("")
+  if finder.v.field.text() != "" {
+    finder.v.field.set("")
     finder_typed("")
     return true
   }
@@ -353,12 +405,12 @@ pub fn finder_escape() -> Bool {
 ///|
 /// In one kind's list, back to all of them (the 全部 tab, back, and Esc with nothing typed). Whether it went back.
 pub fn finder_back() -> Bool {
-  if finder.kind.untracked() == "" {
+  if finder.v.kind.untracked() == "" {
     return false
   }
-  finder_reset_page(); finder.kind.set("")
-  finder.chosen.set(0)
-  finder.chosen_by_key = false
+  finder_reset_page(); finder.v.kind.set("")
+  finder.v.chosen.set(0)
+  finder.v.chosen_by_key = false
   true
 }
 
@@ -366,9 +418,9 @@ pub fn finder_back() -> Bool {
 /// Enter: the line chosen opened where it is shown chosen (`close` first, where the frame closes the search as one
 /// opens).
 pub fn finder_enter(close : () -> Unit) -> Unit {
-  if !(finder.enter_ready)() { return }
-  match collections::arr_get(finder.picks.untracked(), finder.chosen.untracked()) {
-    Some(k) if finder.chosen_shown => finder_go(finder.lines.untracked()[k], close)
+  if !(finder.v.enter_ready)() { return }
+  match collections::arr_get(finder.v.picks.untracked(), finder.v.chosen.untracked()) {
+    Some(k) if finder.v.chosen_shown => finder_go(finder.v.lines.untracked()[k], close)
     _ => ()
   }
 }
@@ -384,7 +436,7 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
   let kind = key.kind
   if kind != "" {
     params.set("kind", codec::Json::String(kind))
-    let limit = finder.page_limit.get()
+    let limit = finder.v.page_limit.get()
     if limit > 50 { params.set("limit",codec::Json::Number(limit.to_double(), None)) }
   }
   params
@@ -394,12 +446,12 @@ fn search_params(scope_ : String, query : String) -> collections::OrderedMap[Str
 /// The `search` topic asked with `params` held from now: the one held before let go of where it was asked otherwise,
 /// this one as the search closes (finder_cleared).
 fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, codec::Json]) -> Unit {
-  match finder.held {
+  match finder.v.held {
     Some(before) if before != params => (src.leave)("search", before, sfbase::TopicLeave::Legacy)
     Some(_) => return
     Option::None => ()
   }
-  finder.held = Some(params)
+  finder.v.held = Some(params)
   finder_src.v = Some(src)
   finder_leave.v = Some(fn() { (src.leave)("search", params, sfbase::TopicLeave::Legacy) })
 }
@@ -409,22 +461,22 @@ fn search_hold(src : sfbase::Source, params : collections::OrderedMap[String, co
 /// kept while the next is looked up.
 fn search_took(topic : sfbase::TopicState, query : String) -> Unit {
   let key = signals::untracked(fn() { finder_filter_key(query) })
-  finder.failed_of = key
-  finder.failed.set(topic.error is Some(_))
+  finder.v.failed_of = key
+  finder.v.failed.set(topic.error is Some(_))
   match topic.value {
     Some(v) => {
-      let limit = finder.page_limit.untracked()
+      let limit = finder.v.page_limit.untracked()
       let of = (topic.version, key, limit)
-      if finder.kept_of != of || finder.kept.untracked() is Option::None {
+      if finder.v.kept_of != of || finder.v.kept.untracked() is Option::None {
         let result = sfbase::search_view(v)
-        let growing = finder.kept_of.1 == key && limit > finder.kept_of.2
-        if growing && result.reading && finder.kept.untracked() is Some(prev) &&
+        let growing = finder.v.kept_of.1 == key && limit > finder.v.kept_of.2
+        if growing && result.reading && finder.v.kept.untracked() is Some(prev) &&
         finder_kind_len(result, key.kind) <= finder_kind_len(prev, key.kind) { return }
-        finder.kept_of = of
+        finder.v.kept_of = of
         if query == "" {
           finder_recent_set(finder_scope(), result.recent_queries)
         }
-        finder.kept.set(Some(idle_steady(result, query)))
+        finder.v.kept.set(Some(idle_steady(result, query)))
       }
     }
     Option::None => ()
@@ -441,7 +493,7 @@ fn idle_steady(view : sfbase::SearchView, query : String) -> sfbase::SearchView 
   }
   let key = fn(ch : sfbase::FoundChat) { ch.item.station + "/" + ch.item.id }
   let chats : Array[sfbase::FoundChat] = []
-  for k in finder.idle_order {
+  for k in finder.v.idle_order {
     match collections::arr_iter(view.chats).find_first(fn(ch) { key(ch) == k }) {
       Some(ch) => chats.push(ch)
       Option::None => ()
@@ -449,8 +501,8 @@ fn idle_steady(view : sfbase::SearchView, query : String) -> sfbase::SearchView 
   }
   for ch in view.chats {
     let k = key(ch)
-    if !finder.idle_order.contains(k) {
-      finder.idle_order.push(k)
+    if !finder.v.idle_order.contains(k) {
+      finder.v.idle_order.push(k)
       chats.push(ch)
     }
   }
@@ -467,7 +519,7 @@ fn search_of(src : sfbase::Source, scope_ : String, query : String) -> Option[sf
   let params = search_params(scope_, query)
   search_hold(src, params)
   search_took(src.topic("search", params).get(), query)
-  finder.kept.untracked()
+  finder.v.kept.untracked()
 }
 
 ///|
@@ -494,7 +546,7 @@ fn finder_first_is_strong_cmd(query : String, ls : Array[FindLine]) -> Bool {
 
 // In All, a synonym alone should never take Enter away from a content match.
 fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle_chats : Bool, commands : Array[(Listed, Offered)]) -> Array[FindLine] {
-  let raw = finder.field.text()
+  let raw = finder.v.field.text()
   let typed = !query_words.is_empty() || raw.trim() != ""
   let lines : Array[FindLine] = []
   finder_operators(lines, raw, view)
@@ -505,7 +557,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
       lines.push(FindLine::Head(title))
     }
   }
-  let kind = finder.kind.get()
+  let kind = finder.v.kind.get()
   let actions = if kind == "" || kind == "command" { commands } else { [] }
   let strong : Array[(Listed, Offered)] = []
   let weak : Array[(Listed, Offered)] = []
@@ -525,7 +577,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
   let tail = fn() {
     if strong.is_empty() { add_actions(weak, weak.length() > 3) }
   }
-  if typed && view is Option::None && finder.failed.get() {
+  if typed && view is Option::None && finder.v.failed.get() {
     lines.push(FindLine::Note(sf::t("android-chat.search.update")))
   }
   if !strong.is_empty() { add_actions(strong, strong.length() > 3 || !weak.is_empty()) }
@@ -535,7 +587,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
     return lines
   }
   if !typed && kind == "" {
-    let recent = collections::ordered_map_get_mapkey(finder.recent_local.get(), finder_scope()).unwrap_or([])
+    let recent = collections::ordered_map_get_mapkey(finder.v.recent_local.get(), finder_scope()).unwrap_or([])
     if !recent.is_empty() {
       lines.push(.RecentHead)
       for i, q in recent {
@@ -601,8 +653,8 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
       }
       let count = finder_more_count(v,kind)
       if typed && count > 0 {
-        let limit = finder.page_limit.get()
-        if finder.kept_of.2 != limit || v.reading {
+        let limit = finder.v.page_limit.get()
+        if finder.v.kept_of.2 != limit || v.reading {
           if !v.reading { lines.push(.Said(sf::t("web-main.switcher.pageLoading"))) }
         } else if limit >= 200 { lines.push(.Said(sf::t("web-main.switcher.pageEnd"))) }
         else { lines.push(.LoadMore(kind)) }
@@ -624,7 +676,7 @@ fn lines_of(view : Option[sfbase::SearchView], query_words : Array[String], idle
 /// A line picked (Enter, a press): a command done, a chat opened (a message at it, its words marked), something else
 /// where the core says it opens, each after `close`; 查看更多 its kind alone, the 全部 tab all again.
 fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
-  let words = match finder.kept.untracked() {
+  let words = match finder.v.kept.untracked() {
     Some(v) => v.words
     Option::None => []
   }
@@ -632,32 +684,32 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
     .Broaden(action, _) => {
       finder_reset_page()
       match action {
-        "all" => finder.kind.set("")
-        "archived" => finder.archived.set(true)
-        "everywhere" => finder.only_here.set(false)
+        "all" => finder.v.kind.set("")
+        "archived" => finder.v.archived.set(true)
+        "everywhere" => finder.v.only_here.set(false)
         _ => finder_clear_filters()
       }
-      finder.chosen.set(0)
-      finder.chosen_by_key = false
-      (finder.focus_field)()
+      finder.v.chosen.set(0)
+      finder.v.chosen_by_key = false
+      (finder.v.focus_field)()
     }
     .LoadMore(_) => finder_load_more()
     .Operator(q,_,_) | .Recent(q) => {
-      finder.field.set(q)
+      finder.v.field.set(q)
       finder_typed(q)
-      (finder.focus_field)()
+      (finder.v.focus_field)()
     }
     .More(kind) => {
-      finder_reset_page(); finder.kind.set(kind)
-      finder.chosen.set(0)
-      finder.chosen_by_key = false
+      finder_reset_page(); finder.v.kind.set(kind)
+      finder.v.chosen.set(0)
+      finder.v.chosen_by_key = false
     }
     .Command(_, o) => {
       close()
       (o.run)()
     }
     FindLine::Chat(ch) => {
-      finder_history("query", finder.query)
+      finder_history("query", finder.v.query)
       close()
       // (one of another workspace: its workspace put in view first, by the source the search was asked of)
       match finder_src.v {
@@ -666,12 +718,12 @@ fn finder_go(line : FindLine, close : () -> Unit) -> Unit {
       }
     }
     .Message(m) => {
-      finder_history("query", finder.query)
+      finder_history("query", finder.v.query)
       close()
       sfbase::open_chat_found(sfbase::chat_ref_of(m.chat), m.seq, words)
     }
     FindLine::Item(it) => {
-      finder_history("query", finder.query)
+      finder_history("query", finder.v.query)
       close()
       sfbase::open_found(it, src?=finder_src.v)
     }
@@ -799,8 +851,8 @@ fn FoundGrown::at(f : sf::Found, scale : Double) -> FoundGrown {
 fn finder_two(l : FindLine, stacked : Bool) -> Bool {
   match l {
     .Message(_) => true
-    FindLine::Item(it) => it.text != "" || sfbase::found_item_ago(it) != "" || (it.kind != "station" && finder.several && it.station_name != "")
-    FindLine::Chat(ch) => ch.found is Some(_) || ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.several && ch.item.station_name != "") || ch.item.ago != ""
+    FindLine::Item(it) => it.text != "" || sfbase::found_item_ago(it) != "" || (it.kind != "station" && finder.v.several && it.station_name != "")
+    FindLine::Chat(ch) => ch.found is Some(_) || ch.outside != "" || ch.archived || ch.item.hidden == Some(true) || (finder.v.several && ch.item.station_name != "") || ch.item.ago != ""
     .Command(_, o) => stacked && o.keys != ""
     _ => false
   }
@@ -823,12 +875,12 @@ pub fn found_stacked(width : Double) -> Bool {
 /// ↓ and ↑ in node `v`, which holds the search's field and its list (⌘K's panel, the search's page): each chooses the
 /// line after or before the one chosen, at its key's moment, and brings it into view (finder_list_node).
 fn finder_lock(tree : view::Tree) -> Unit {
-  finder.pointer = tree.pointer_said()
-  finder.pointer_lock = true
+  finder.v.pointer = tree.pointer_said()
+  finder.v.pointer_lock = true
 }
 
 fn finder_extra_tab() -> String {
-  match finder.kind.get() {
+  match finder.v.kind.get() {
     "member" => "member"
     "station" => "station"
     _ => ""
@@ -837,7 +889,7 @@ fn finder_extra_tab() -> String {
 
 fn finder_tabs() -> Array[String] {
   let tabs = ["", "chat", "message", "file", "job"]
-  if finder.commands_on { tabs.push("command") }
+  if finder.v.commands_on { tabs.push("command") }
   let extra = finder_extra_tab()
   if extra != "" { tabs.push(extra) }
   tabs
@@ -851,21 +903,21 @@ pub fn finder_keys_node(v : view::View, escape? : () -> Unit) -> Unit {
   let cycle = fn(back : Bool) {
     let tabs = finder_tabs()
     let mut i = 0
-    for j, t in tabs { if finder.kind.untracked() == t { i = j } }
+    for j, t in tabs { if finder.v.kind.untracked() == t { i = j } }
     finder_lock(v.tree)
-    finder_reset_page(); finder.kind.set(tabs[(i + (if back { tabs.length() - 1 } else { 1 })) % tabs.length()])
+    finder_reset_page(); finder.v.kind.set(tabs[(i + (if back { tabs.length() - 1 } else { 1 })) % tabs.length()])
     true
   }
-  v.on_action("finder.refresh", fn(_) { (finder.apply_late)() }, can=fn() { finder.late_count.untracked() != 0 }) |> ignore
+  v.on_action("finder.refresh", fn(_) { (finder.v.apply_late)() }, can=fn() { finder.v.late_count.untracked() != 0 }) |> ignore
   v.on_action("finder.next", fn(_) { cycle(false) }).on_action("finder.previous", fn(_) { cycle(true) }) |> ignore
   let step = fn(by : Int) -> Bool {
-    (finder.flush_batch)()
+    (finder.v.flush_batch)()
     finder_lock(v.tree)
-    let at = finder.chosen.untracked() + by
-    if at >= 0 && at < finder.picks.untracked().length() {
-      finder.chosen_by_key = at != finder_current_default()
-      finder.chosen.set(at)
-      finder.keyed.set(finder.keyed.untracked() + 1)
+    let at = finder.v.chosen.untracked() + by
+    if at >= 0 && at < finder.v.picks.untracked().length() {
+      finder.v.chosen_by_key = at != finder_current_default()
+      finder.v.chosen.set(at)
+      finder.v.keyed.set(finder.v.keyed.untracked() + 1)
     }
     true
   }
@@ -885,17 +937,17 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
   // Invar runs actions on this node in registration order. Publish the new
   // rows first, then let the combobox move its active option as usual.
   let before_move = fn(_ : view::ActionAt) {
-    (finder.flush_batch)()
+    (finder.v.flush_batch)()
     false
   }
   v.on_action(headless::combobox_next, before_move).on_action(headless::combobox_prev, before_move) |> ignore
   let picked = fn() {
-    let ls = finder.lines.get()
-    collections::arr_map(finder.picks.get(), fn(i) { finder_key(ls[i]) })
+    let ls = finder.v.lines.get()
+    collections::arr_map(finder.v.picks.get(), fn(i) { finder_key(ls[i]) })
   }
   let active = fn() {
-    match collections::arr_get(finder.picks.get(), finder.chosen.get()) {
-      Some(i) => collections::opt_map(collections::arr_get(finder.lines.get(), i), finder_key)
+    match collections::arr_get(finder.v.picks.get(), finder.v.chosen.get()) {
+      Some(i) => collections::opt_map(collections::arr_get(finder.v.lines.get(), i), finder_key)
       Option::None => None
     }
   }
@@ -909,8 +961,8 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
       Some(key) => {
         pressed.v = k
         match collections::arr_search(signals::untracked(picked), key) {
-          Option::Some(j) if j != finder.chosen.untracked() => {
-            finder.chosen.set(j)
+          Option::Some(j) if j != finder.v.chosen.untracked() => {
+            finder.v.chosen.set(j)
             changed.v = true
           }
           _ => ()
@@ -922,18 +974,18 @@ pub fn finder_combobox_node(v : view::View, label : () -> String, close : () -> 
     let by_press = pressed.v == Some(key)
     pressed.v = Option::None
     if by_press {
-      match collections::arr_iter(finder.lines.untracked()).find_first(fn(l) { finder_key(l) == key }) {
+      match collections::arr_iter(finder.v.lines.untracked()).find_first(fn(l) { finder_key(l) == key }) {
         Some(l) => finder_go(l, close)
         None => ()
       }
-    } else if finder.chosen_shown {
+    } else if finder.v.chosen_shown {
       finder_enter(close)
     }
   }, chosen=fn() { if sf::theme().chat_list.keys { active() } else { Option::None } }, moved=fn(_) {
     pressed.v = Option::None
     if changed.v {
-      finder.chosen_by_key = finder.chosen.untracked() != finder_current_default()
-      finder.keyed.set(finder.keyed.untracked() + 1)
+      finder.v.chosen_by_key = finder.v.chosen.untracked() != finder_current_default()
+      finder.v.keyed.set(finder.v.keyed.untracked() + 1)
     }
   }, loc="src/sfpages/switcher.pion@stillfail")
 }
@@ -957,32 +1009,32 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
 
   let theme = fn() { sf::theme().chat_list }
   // (the words as the field has them, as they are typed: the first line chosen again as they change)
-  v.reacts(fn() { finder.field.text() }, fn(words) { finder_typed(words) })
-  let query = signals::computed(fn(_) { finder_trim_query(finder.field.text()) }, loc="src/sfpages/switcher.pion@stillfail")
+  v.reacts(fn() { finder.v.field.text() }, fn(words) { finder_typed(words) })
+  let query = signals::computed(fn(_) { finder_trim_query(finder.v.field.text()) }, loc="src/sfpages/switcher.pion@stillfail")
   let query_words = signals::computed(fn(_) { words::parse_search_query(utf16::to_lower(query.get())).terms }, loc="src/sfpages/switcher.pion@stillfail")
   // what can be done by its name: the core's `commands.find` of what is offered, asked as what is asked changes;
   // while pending, match the offered commands against the last resolved labels
   finder_src.v = Some(src)
   let filter = fn() { finder_filter_key(query.get()) }
   let focus_field = match refocus { Some(f) => f; None => fn() { } }
-  finder.focus_generation += 1
-  let generation = finder.focus_generation
-  finder.focus_field = focus_field
+  finder.v.focus_generation += 1
+  let generation = finder.v.focus_generation
+  finder.v.focus_field = focus_field
   v.owns(fn() {
-    if finder.focus_generation == generation { finder.focus_field = fn() { } }
+    if finder.v.focus_generation == generation { finder.v.focus_field = fn() { } }
   }) |> ignore
   finder_filters_node(v, src, workspace, offered, at, focus_field, most().is_some())
   let asked = signals::computed(fn(_) { commands_params(words::parse_search_query(query.get()).clean_query, offered()).stringify() }, loc="src/sfpages/switcher.pion@stillfail")
-  v.reacts(fn() { (finder.open_gen.get(), asked.get()) }, fn(request) {
+  v.reacts(fn() { (finder.v.open_gen.get(), asked.get()) }, fn(request) {
     let (gen, a) = request
-    if finder.released.untracked() || offered().is_empty() {
+    if finder.v.released.untracked() || offered().is_empty() {
       return
     }
-    finder.asked.set(a)
+    finder.v.asked.set(a)
     let params = match codec::parse_json(a) { Ok(v3) => v3, Err(_) => codec::Json::Null }
     (src.call)("commands.find", params, fn(res) {
       match res {
-        Ok(v) if !finder.released.untracked() && finder.open_gen.untracked() == gen && finder.asked.untracked() == a => {
+        Ok(v) if !finder.v.released.untracked() && finder.v.open_gen.untracked() == gen && finder.v.asked.untracked() == a => {
           let listed : Array[Listed] = []
           for g in settings::items(Some(v), "groups") {
             let g = Some(g)
@@ -990,15 +1042,15 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
               listed.push(Listed::{ id: settings::text(Some(f), "id"), group: settings::text(g, "group"), heading: settings::text(g, "title"), label: settings::text(Some(f), "label") })
             }
           }
-          if query.untracked() == "" { finder.labels.clear() }
+          if query.untracked() == "" { finder.v.labels.clear() }
           for item in listed {
-            match collections::arr_search_by(finder.labels, fn(l) { l.id == item.id }) {
-              Some(index) => finder.labels[index] = item
-              None => finder.labels.push(item)
+            match collections::arr_search_by(finder.v.labels, fn(l) { l.id == item.id }) {
+              Some(index) => finder.v.labels[index] = item
+              None => finder.v.labels.push(item)
             }
           }
-          finder.listed.replace(listed, loc="src/sfpages/switcher.pion@stillfail")
-          finder.listed_for.set(a)
+          finder.v.listed.replace(listed, loc="src/sfpages/switcher.pion@stillfail")
+          finder.v.listed_for.set(a)
         }
         _ => ()
       }
@@ -1007,13 +1059,13 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let commands = signals::computed_by(fn(_) {
     let out : Array[(Listed, Offered)] = []
     let parsed = words::parse_search_query(query.get())
-    if finder.kind.get() == "" && ((parsed.has_operators && parsed.terms.is_empty()) || !parsed.from.is_empty() || !parsed.in_chat.is_empty() || parsed.after_ms.is_some() || parsed.before_ms.is_some()) { return out }
+    if finder.v.kind.get() == "" && ((parsed.has_operators && parsed.terms.is_empty()) || !parsed.from.is_empty() || !parsed.in_chat.is_empty() || parsed.after_ms.is_some() || parsed.before_ms.is_some()) { return out }
     let allowed = fn(l : Listed) { !words::query_excludes_hit(l.label,parsed.excludes) && words::query_phrases_match(l.label,parsed.phrases) }
     let all = offered()
-    if finder.listed_for.get() != asked.get() {
+    if finder.v.listed_for.get() != asked.get() {
       return collections::arr_filter(finder_local_commands(parsed.clean_query, all),fn(pair) { allowed(pair.0) })
     }
-    { let it = (finder.listed).iter(); while true { match (it.next)() { Some(l) => {
+    { let it = (finder.v.listed).iter(); while true { match (it.next)() { Some(l) => {
       for o in all {
         if o.id == l.id && allowed(l) {
           out.push((l, o))
@@ -1026,19 +1078,19 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   // what the words find: the `search` topic over the workspace (with none, the latest chats), the last view read kept
   // while the next is looked up; the one read held, the one before let go of (search_hold)
   let read_search = fn() {
-    if finder.released.get() { return None }
+    if finder.v.released.get() { return None }
     match workspace() {
       Some(w) => {
-        if finder.kind.get() == "command" { return None }
+        if finder.v.kind.get() == "command" { return None }
         let params = search_params(w.id, query.get())
         Some((params, src.topic("search", params).get()))
       }
       Option::None => None
     }
   }
-  v.reacts(fn() { (finder.open_gen.get(), read_search()) }, fn(request) {
+  v.reacts(fn() { (finder.v.open_gen.get(), read_search()) }, fn(request) {
     let (_, now) = request
-    if finder.released.untracked() { return }
+    if finder.v.released.untracked() { return }
     match now {
       Some((params, topic)) => {
         search_hold(src, params)
@@ -1048,10 +1100,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
   })
   // its lines, by their keys, each told what it is by its key; those to choose, and the one chosen
-  let lines = signals::computed_by(fn(_) { lines_of(finder.kept.get(), query_words.get(), idle_chats, commands.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
+  let lines = signals::computed_by(fn(_) { lines_of(finder.v.kept.get(), query_words.get(), idle_chats, commands.get()) }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
   let place : view::ListPlace[String] = view::ListPlace::new()
   place.on_sight(fn(s) {
-    let ls = finder.lines.untracked()
+    let ls = finder.v.lines.untracked()
     if ls.is_empty() || !(ls[ls.length()-1] is FindLine::LoadMore(_)) { return }
     let start = if ls.length() > 4 { ls.length()-4 } else { 0 }
     for i in start..<ls.length() {
@@ -1080,7 +1132,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   let pending_late : signals::Ref[Option[(Int, SearchFilterKey, Bool, Array[FindLine], Int)]] = signals::ref_new(None)
   let clear_late = fn() {
     pending_late.v = None
-    finder.late_count.set(0)
+    finder.v.late_count.set(0)
   }
   let commit_lines = fn(gen : Int, key : SearchFilterKey, ready : Bool, ls : Array[FindLine], limit : Int, streaming : Bool, refresh : Bool) {
     if !place.asking() { top_asked.v = false }
@@ -1092,7 +1144,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     if key_changed {
       if key.query != "" || previous.v.is_some() { finder_lock(v.tree) }
       previous.v = Some(key)
-      finder.pending_reset = Some(key)
+      finder.v.pending_reset = Some(key)
     }
     let picks : Array[Int] = []
     for i, l in ls {
@@ -1102,7 +1154,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
     // Only a keyboard selection pins a result. Keep the hover until a new
     // first row or first result arrives, even if the heading stays the same.
-    let was = finder.lines.untracked()
+    let was = finder.v.lines.untracked()
     // The list can apply follows_top before this handler runs. Its sight
     // then refers to the new first row. Otherwise it still names the old one.
     let at_top = (top_asked.v && place.asking()) ||
@@ -1111,15 +1163,15 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
         (!ls.is_empty() && finder_key(ls[0]) == s.first))
       Option::None => true
     })
-    let chosen = finder.chosen.untracked()
+    let chosen = finder.v.chosen.untracked()
     let default_chosen = finder_default_chosen(ls, picks, key.query)
-    let was_default = finder_default_chosen(was, finder.picks.untracked(), key.query)
-    let pinned = finder.chosen_by_key && chosen != was_default
+    let was_default = finder_default_chosen(was, finder.v.picks.untracked(), key.query)
+    let pinned = finder.v.chosen_by_key && chosen != was_default
     // Keep the rows and their counts together until the reader accepts the
     // latest snapshot. A larger page was requested explicitly.
-    if streaming && !key_changed && key.query != "" && finder.pending_reset.is_none() &&
+    if streaming && !key_changed && key.query != "" && finder.v.pending_reset.is_none() &&
     limit == last_committed_limit.v && !(ls.length() > 1 && ls[1] is FindLine::Operator(_, _, _)) &&
-    !finder.picks.untracked().is_empty() && (pinned || !at_top) {
+    !finder.v.picks.untracked().is_empty() && (pinned || !at_top) {
       let delta = finder_late_delta(was, ls)
       if delta != 0 {
         pending_late.v = Some((gen, key, ready, ls, limit))
@@ -1132,10 +1184,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
           if footer != was[last] {
             let shown = was.copy()
             shown[last] = footer
-            finder.lines.set(shown)
+            finder.v.lines.set(shown)
           }
         }
-        finder.late_count.set(delta)
+        finder.v.late_count.set(delta)
         return
       }
     }
@@ -1151,34 +1203,34 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
     let top_changed = !ls.is_empty() && (was.is_empty() || default_chosen != was_default ||
       finder_key(ls[0]) != finder_key(was[0]) ||
-      first_pick(ls, picks) != first_pick(was, finder.picks.untracked()))
-    if refresh || (finder.pending_reset == Some(key) && ready && !ls.is_empty()) {
+      first_pick(ls, picks) != first_pick(was, finder.v.picks.untracked()))
+    if refresh || (finder.v.pending_reset == Some(key) && ready && !ls.is_empty()) {
       bring_top(ls)
-      finder.chosen.set(default_chosen)
-      finder.chosen_by_key = false
-      finder.pending_reset = None
+      finder.v.chosen.set(default_chosen)
+      finder.v.chosen_by_key = false
+      finder.v.pending_reset = None
     } else if key_changed {
       bring_top(ls)
-      finder.chosen.set(default_chosen)
-      finder.chosen_by_key = false
-    } else if finder.pending_reset.is_none() && pinned && chosen < finder.picks.untracked().length() {
+      finder.v.chosen.set(default_chosen)
+      finder.v.chosen_by_key = false
+    } else if finder.v.pending_reset.is_none() && pinned && chosen < finder.v.picks.untracked().length() {
       finder_relocate(was, chosen, ls, picks)
     } else if at_top && !pinned && !ls.is_empty() && (top_asked.v || top_changed) {
       bring_top(ls)
       if chosen != default_chosen {
-        finder.chosen.set(default_chosen)
+        finder.v.chosen.set(default_chosen)
         finder_lock(v.tree)
       }
-    } else if finder.pending_reset.is_none() && chosen != was_default && chosen < finder.picks.untracked().length() {
+    } else if finder.v.pending_reset.is_none() && chosen != was_default && chosen < finder.v.picks.untracked().length() {
       finder_relocate(was, chosen, ls, picks)
     }
-    finder.lines.set(ls)
-    finder.picks.set(picks)
-    finder.tab_shown.set(key.kind)
+    finder.v.lines.set(ls)
+    finder.v.picks.set(picks)
+    finder.v.tab_shown.set(key.kind)
     // (the one chosen kept among them)
     let n = picks.length()
-    if finder.chosen.untracked() >= n {
-      finder.chosen.set(if n > 0 { n - 1 } else { 0 })
+    if finder.v.chosen.untracked() >= n {
+      finder.v.chosen.set(if n > 0 { n - 1 } else { 0 })
     }
   }
   // Hold only the first local replies for a query. Later replies, including
@@ -1199,25 +1251,27 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     // window changes kept_of.2 and bypasses staging for that append.
     let streaming = batch_flushed.v == Some((gen, key))
     batch_flushed.v = Some((gen, key))
-    commit_lines(gen, key, ready, ls, finder.kept_of.2, streaming, false)
+    commit_lines(gen, key, ready, ls, finder.v.kept_of.2, streaming, false)
   }
-  finder.late_generation += 1
-  let late_generation = finder.late_generation
+  finder.v.late_generation += 1
+  let late_generation = finder.v.late_generation
   v.owns(fn() {
-    if finder.late_generation == late_generation {
+    if finder.v.late_generation == late_generation {
       clear_late()
-      finder.apply_late = fn() { false }
+      finder.v.apply_late = fn() { false }
+      // (gone with the search open, its window closed: what was asked for it let go of)
+      finder_unsubscribe()
     }
   }) |> ignore
-  finder.apply_late = fn() {
+  finder.v.apply_late = fn() {
     match pending_late.v {
       Some((gen, key, ready, ls, limit)) => {
-        let active = finder.late_count.untracked() != 0
+        let active = finder.v.late_count.untracked() != 0
         clear_late()
-        if !active || finder.released.untracked() || finder.open_gen.untracked() != gen || signals::untracked(filter) != key { return false }
+        if !active || finder.v.released.untracked() || finder.v.open_gen.untracked() != gen || signals::untracked(filter) != key { return false }
         commit_lines(gen, key, ready, ls, limit, false, true)
         finder_lock(v.tree)
-        (finder.focus_field)()
+        (finder.v.focus_field)()
         true
       }
       None => false
@@ -1232,25 +1286,25 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     (switch_cancel.v)()
     switch_cancel.v = fn() { }
     switch_key.v = None
-    finder.asked_at = None
+    finder.v.asked_at = None
   }
-  finder.flush_batch = fn() {
-    if finder.released.untracked() { return }
+  finder.v.flush_batch = fn() {
+    if finder.v.released.untracked() { return }
     match batch_pending.v {
       Some((gen, key, ready, cmds_done, ls)) if ready || (cmds_done && finder_first_is_strong_cmd(key.query, ls)) => flush(gen, key, ready, ls)
       _ => ()
     }
   }
-  finder.enter_ready = fn() {
-    if finder.released.untracked() { return false }
+  finder.v.enter_ready = fn() {
+    if finder.v.released.untracked() { return false }
     match batch_pending.v {
       // The rows still shown are those the filter was changed over: Enter means the new filter's, not found yet.
       None if previous.v is Some(shown) && shown != signals::untracked(filter) => false
       None if last_ready.v => true
-      None if collections::arr_get(finder.picks.untracked(),finder.chosen.untracked()) is Some(i) && finder.lines.untracked()[i] is FindLine::Operator(_,_,_) => true
+      None if collections::arr_get(finder.v.picks.untracked(),finder.v.chosen.untracked()) is Some(i) && finder.v.lines.untracked()[i] is FindLine::Operator(_,_,_) => true
       // The deadline can pass while only the old chats are available.
-      None => match collections::arr_get(finder.picks.untracked(), finder.chosen.untracked()) {
-        Some(i) => finder_line_is_strong_cmd(finder.query, finder.lines.untracked()[i])
+      None => match collections::arr_get(finder.v.picks.untracked(), finder.v.chosen.untracked()) {
+        Some(i) => finder_line_is_strong_cmd(finder.v.query, finder.v.lines.untracked()[i])
         None => false
       }
       Some((gen, key, ready, _, ls)) => {
@@ -1262,43 +1316,43 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     }
   }
   v.reacts(fn() {
-    if finder.released.get() { return None }
+    if finder.v.released.get() { return None }
     let key = filter()
     let ls = lines.get()
     let local_coalesce = key.query != "" && (key.kind == "" || key.kind == "chat" || key.kind == "message" || key.kind == "command")
-    let cmds_done = (key.kind != "" && key.kind != "command") || signals::untracked(offered).is_empty() || finder.listed_for.get() == asked.get()
-    let current = finder.kept.get()
-    let search_failed = finder.failed.get() && finder.failed_of == key
-    let search_ready = key.kind == "command" || search_failed || signals::untracked(workspace).is_none() || (finder.kept_of.1 == key && current.is_some())
+    let cmds_done = (key.kind != "" && key.kind != "command") || signals::untracked(offered).is_empty() || finder.v.listed_for.get() == asked.get()
+    let current = finder.v.kept.get()
+    let search_failed = finder.v.failed.get() && finder.v.failed_of == key
+    let search_ready = key.kind == "command" || search_failed || signals::untracked(workspace).is_none() || (finder.v.kept_of.1 == key && current.is_some())
     let search_local_done = key.kind == "command" || search_failed || signals::untracked(workspace).is_none() || (match current {
-      Some(result) => finder.kept_of.1 == key && !result.local_reading
+      Some(result) => finder.v.kept_of.1 == key && !result.local_reading
       None => signals::untracked(workspace).is_none()
     })
     let ready = if key.kind == "command" { cmds_done } else { search_ready }
     let local_done = !local_coalesce || (cmds_done && search_local_done)
-    Some((finder.open_gen.get(), key, ready, cmds_done, local_done, ls))
+    Some((finder.v.open_gen.get(), key, ready, cmds_done, local_done, ls))
   }, fn(rendered) {
     let (gen, key, ready, cmds_done, local_done, ls) = match rendered {
       Some(value) => value
       None => { cancel(); switch_over(); clear_late(); return }
     }
     if ready || (switch_key.v is Some(held) && held != (gen, key)) { switch_over() }
-    if !ready && key.kind != "command" && switch_key.v is None && previous_gen.v == gen && !finder.lines.untracked().is_empty() &&
+    if !ready && key.kind != "command" && switch_key.v is None && previous_gen.v == gen && !finder.v.lines.untracked().is_empty() &&
     previous.v is Some(before) && before != key && before.query == key.query && key.query != "" {
       cancel()
       clear_late()
       switch_key.v = Some((gen, key))
       let asked_at = v.cause_at()
       switch_cancel.v = v.at_moment(asked_at + sf::later_ms, fn() {
-        if finder.released.untracked() || finder.open_gen.untracked() != gen || switch_key.v != Some((gen, key)) { return }
-        finder.asked_at = Some(asked_at)
+        if finder.v.released.untracked() || finder.v.open_gen.untracked() != gen || switch_key.v != Some((gen, key)) { return }
+        finder.v.asked_at = Some(asked_at)
         flush(gen, key, false, [FindLine::Wait(sf::t("common.reading"), false)])
       }, loc="src/sfpages/switcher.pion@stillfail")
     }
     if switch_key.v is Some(_) { return }
     if previous_gen.v != gen || previous.v != Some(key) {
       clear_late()
-      last_committed_limit.v = finder.kept_of.2
+      last_committed_limit.v = finder.v.kept_of.2
     }
     let tag = (gen, key)
     if local_done || batch_flushed.v == Some(tag) || (ls.length() > 1 && ls[1] is FindLine::Operator(_,_,_)) {
@@ -1314,18 +1368,18 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     if !fresh { return }
     batch_key.v = Some(tag)
     batch_cancel.v = v.at_moment(v.cause_at() + finder_local_batch_ms, fn() {
-      if finder.released.untracked() || finder.open_gen.untracked() != gen || batch_key.v != Some(tag) { return }
+      if finder.v.released.untracked() || finder.v.open_gen.untracked() != gen || batch_key.v != Some(tag) { return }
       match batch_pending.v {
         Some((pg, pk, pr, _, pls)) => flush(pg, pk, pr, pls)
         None => ()
       }
     }, loc="src/sfpages/switcher.pion@stillfail")
   })
-  let keys = signals::computed(fn(_) { collections::arr_map(finder.lines.get(), finder_key) }, loc="src/sfpages/switcher.pion@stillfail")
+  let keys = signals::computed(fn(_) { collections::arr_map(finder.v.lines.get(), finder_key) }, loc="src/sfpages/switcher.pion@stillfail")
   let of_key = signals::computed_by(fn(_) {
     let m : collections::OrderedMap[String, (FindLine, Int)] = collections::ordered_map_new()
     let mut k = 0
-    for l in finder.lines.get() {
+    for l in finder.v.lines.get() {
       let pick = if pickable(l) { k } else { -1 }
       if pickable(l) {
         k = k + 1
@@ -1335,10 +1389,10 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     m
   }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/switcher.pion@stillfail")
   // (chosen by the keys where the screen has them: shown so, Enter opens it)
-  v.reacts(fn() { theme().keys }, fn(on) { finder.chosen_shown = on })
+  v.reacts(fn() { theme().keys }, fn(on) { finder.v.chosen_shown = on })
   let chosen_key = signals::computed(fn(_) {
-    match collections::arr_get(finder.picks.get(), finder.chosen.get()) {
-      Some(i) => collections::opt_map(collections::arr_get(finder.lines.get(), i), finder_key)
+    match collections::arr_get(finder.v.picks.get(), finder.v.chosen.get()) {
+      Some(i) => collections::opt_map(collections::arr_get(finder.v.lines.get(), i), finder_key)
       Option::None => None
     }
   }, loc="src/sfpages/switcher.pion@stillfail")
@@ -1352,12 +1406,12 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
   // ↑ ↓: the line chosen brought into view only where it is not wholly in it, the list moved no further than that
   // (its top at the top where it lay over it, with its kind's heading over it where it is the first of its kind; its
   // foot at the foot, over the room that fades after the last line, where it lay under it); in view, the list stays
-  v.reacts(fn() { several.get() }, fn(on) { finder.several = on })
-  v.reacts(fn() { finder.keyed.get() }, at_start=false, fn(_) {
-    let ls = finder.lines.untracked()
-    match collections::arr_get(finder.picks.untracked(), finder.chosen.untracked()) {
+  v.reacts(fn() { several.get() }, fn(on) { finder.v.several = on })
+  v.reacts(fn() { finder.v.keyed.get() }, at_start=false, fn(_) {
+    let ls = finder.v.lines.untracked()
+    match collections::arr_get(finder.v.picks.untracked(), finder.v.chosen.untracked()) {
       Some(i) => {
-        if finder.chosen.untracked() == 0 && !ls.is_empty() {
+        if finder.v.chosen.untracked() == 0 && !ls.is_empty() {
           bring_top(ls)
           return
         }
@@ -1446,7 +1500,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     // (a line's block taken by the next line of its make to show as it no more does, or as the words typed bring
     // others, its key that one's: finder_line_shape; the room under its last line the list's end_room, no block of it:
     // never what holds what shows, so lines told after it shows come in under the list's top)
-    l.scrolls_reused(scroll, fn() { keys.get() }, follows_top=fn() { !finder.chosen_by_key || finder.chosen.untracked() == finder_current_default() }, est_of=fn(k) {
+    l.scrolls_reused(scroll, fn() { keys.get() }, follows_top=fn() { !finder.v.chosen_by_key || finder.v.chosen.untracked() == finder_current_default() }, est_of=fn(k) {
       match collections::ordered_map_get_mapkey(of_key.untracked(), k) {
         Some((line, _)) => signals::untracked(fn() {
           let f = theme().found
@@ -1475,7 +1529,7 @@ pub fn finder_list_node(v : view::View, combo : sf::SearchCombo, src : sfbase::S
     })
     |> ignore
     // (it goes quicker than it comes, its words kept as they were while it goes: finder_late_banner)
-    l.show(at_once=true, leave=if signals::untracked(ui::reduced_motion) { 0.0 } else { finder_late_leave_ms }, fn() { finder.late_count.get() != 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
+    l.show(at_once=true, leave=if signals::untracked(ui::reduced_motion) { 0.0 } else { finder_late_leave_ms }, fn() { finder.v.late_count.get() != 0 }, finder_late_banner, loc="src/sfpages/switcher.pion@stillfail")
   }, loc="src/sfpages/switcher.pion@stillfail")
   |> ignore
 }
@@ -1503,9 +1557,9 @@ fn finder_late_words(n : Int) -> String {
 
 fn finder_late_banner(slot : view::View) -> Unit {
   // (the count it came for kept as it goes: the count is back to none from the moment it is taken)
-  let said = signals::ref_new(finder.late_count.untracked())
+  let said = signals::ref_new(finder.v.late_count.untracked())
   let label = fn() {
-    let n = finder.late_count.get()
+    let n = finder.v.late_count.get()
     if n != 0 { said.v = n }
     finder_late_words(said.v)
   }
@@ -1515,7 +1569,7 @@ fn finder_late_banner(slot : view::View) -> Unit {
   // (taken by the hand, a cause: it goes its way out, as the list it holds out over moves for none, View::transitions_only)
   sf::action_box_node(slot, label, fn(_) {
     if slot.leaving() { return }
-    view::transition(fn() { (finder.apply_late)() |> ignore }, within=slot)
+    view::transition(fn() { (finder.v.apply_late)() |> ignore }, within=slot)
   }, fn(b) {
     // (a finger's 44pt round a 32pt pill, a pointer's the pill)
     sf::style_node(b, fn() {
@@ -1626,7 +1680,7 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
         let clear = fn() { sf::t("web-main.switcher.clearRecent") }
         sf::action_box_node(q, clear, fn(_) {
           finder_history("clear", "")
-          (finder.focus_field)()
+          (finder.v.focus_field)()
         }, fn(b) {
           // (a ground of its own under the hand, its words still ending where the times under it end: as far out
           // as its room in)
@@ -1649,7 +1703,7 @@ fn quiet_line_node(b : view::View, first : FindLine, line : () -> Option[(FindLi
       }
       .Wait(_, false) => {
         sf::style_node(q, fn() { f().wait.then(inset()) }, loc="src/sfpages/switcher.pion@stillfail")
-        let since = finder.asked_at.unwrap_or(q.cause_at())
+        let since = finder.v.asked_at.unwrap_or(q.cause_at())
         let ready = sf::waited_past_node(q, fn() { since }, sf::later_ms)
         q.box(fn(line) {
           sf::style_node(line, fn() { ui::style(row=true, gap=.S3) }, loc="src/sfpages/switcher.pion@stillfail")
@@ -1782,18 +1836,18 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
     row.reacts(k, fn(key) { forget(); bound.v = key; mounted.set(key, row) })
     row.owns(forget) |> ignore
     row.on_pointer_moved(fn() {
-      if finder.pointer_lock {
+      if finder.v.pointer_lock {
         let (x, y) = row.tree.pointer_said()
-        let dx = x - finder.pointer.0
-        let dy = y - finder.pointer.1
+        let dx = x - finder.v.pointer.0
+        let dy = y - finder.v.pointer.1
         if dx * dx + dy * dy < 4.0 { return }
-        finder.pointer_lock = false
+        finder.v.pointer_lock = false
       }
       if signals::untracked(keys) {
         match signals::untracked(line) {
           Some((_, pick)) if pick >= 0 => {
-            finder.chosen_by_key = false
-            finder.chosen.set(pick)
+            finder.v.chosen_by_key = false
+            finder.v.chosen.set(pick)
           }
           _ => ()
         }
@@ -1806,7 +1860,7 @@ fn found_line_node(b : view::View, src : sfbase::Source, combo : sf::SearchCombo
       match signals::untracked(now) {
         .Recent(q) => sf::menu([Some(sf::menu_item_of(sf::t("web-main.switcher.removeRecent"), icon="close", fn() {
           finder_history("remove", q)
-          (finder.focus_field)()
+          (finder.v.focus_field)()
         }))], from=sf::at_point(m.wx, m.wy))
         FindLine::Chat(ch) if ch.outside == "" && !ch.archived && row_menu_offered(ch.item) => {
           let from = sf::at_point(m.wx, m.wy)
@@ -2117,8 +2171,8 @@ fn found_outside_mark_node(e : view::View, ch : () -> Option[sfbase::FoundChat])
 }
 
 pub fn finder_escape_hint() -> String {
-  if finder.field.text() != "" { sf::t("web-main.switcher.hintClear") }
-  else if finder.kind.get() != "" { sf::t("common.back") }
+  if finder.v.field.text() != "" { sf::t("web-main.switcher.hintClear") }
+  else if finder.v.kind.get() != "" { sf::t("common.back") }
   else { sf::t("common.close") }
 }
 
@@ -2274,7 +2328,7 @@ fn finder_station_rows(parent : view::View, stations : () -> Array[sfbase::Stati
   }, loc="src/sfpages/switcher.pion@stillfail")
   let keys = fn() {
     let all = stations()
-    let selected = finder.station.get()
+    let selected = finder.v.station.get()
     let out : Array[String] = []
     if selected != "" && !collections::arr_iter(all).any(fn(st) { st.address == selected }) { out.push(selected) }
     for st in all {
@@ -2288,9 +2342,9 @@ fn finder_station_rows(parent : view::View, stations : () -> Array[sfbase::Stati
   parent.each(keys, fn(k) { k }, at_once=true, fn(slot, sig) {
     let address = sig.untracked()
     let name = fn() { finder_station_name(lookup(address)) }
-    let selected = fn() { finder.station.get() == address }
+    let selected = fn() { finder.v.station.get() == address }
     sf::panel_said_row_node(slot, fn() { [text::span(name())] }, fn() {
-      finder_reset_page(); finder.station.set(if finder.station.untracked() == address { "" } else { address })
+      finder_reset_page(); finder.v.station.set(if finder.v.station.untracked() == address { "" } else { address })
     }, name, chosen=selected, lead=fn(row, size) {
       finder_station_mark(row, fn() { lookup(address) }, size)
     }, end=fn() { if selected() { "✓" } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
@@ -2312,7 +2366,7 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
     let rows = named.get()
     match collections::ordered_map_get_mapkey(index, address) { Some(i) => collections::arr_get(rows, i); None => None }
   }
-  let station_name = fn() { finder_station_name(lookup(finder.station.get())) }
+  let station_name = fn() { finder_station_name(lookup(finder.v.station.get())) }
   let opener = sf::Opener::new()
   let archived = fn() { sf::t("web-main.switcher.hideArchived") }
   let here = fn() { sf::t("web-main.switcher.onlyHere") }
@@ -2333,9 +2387,9 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
   }
   let multi = fn() { sfbase::workspace_in_view(src).1.length() > 1 }
   let options = fn() {
-    finder_effective_filters(finder.kind.get(), multi())
+    finder_effective_filters(finder.v.kind.get(), multi())
   }
-  let station_visible = fn() { options().station && (stations().length() > 1 || finder.station.get() != "") }
+  let station_visible = fn() { options().station && (stations().length() > 1 || finder.v.station.get() != "") }
   let has_options = fn() {
     let o = options()
     o.archived || o.here || o.implied || station_visible()
@@ -2354,14 +2408,14 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
       pv.box(fn(col) {
         sf::style_node(col, fn() { ui::style(w=.Full, gap=.S1) }, loc="src/sfpages/switcher.pion@stillfail")
         col.show(at_once=true, fn() { options().archived }, fn(slot) {
-          slot.on_press(fn() { finder_reset_page(); finder.archived.set(!finder.archived.untracked()) }) |> ignore
-          sf::panel_switch_row_node(slot, archived, fn() { !finder.archived.get() }, fn(on) { finder_reset_page(); finder.archived.set(!on) }, loc="src/sfpages/switcher.pion@stillfail")
+          slot.on_press(fn() { finder_reset_page(); finder.v.archived.set(!finder.v.archived.untracked()) }) |> ignore
+          sf::panel_switch_row_node(slot, archived, fn() { !finder.v.archived.get() }, fn(on) { finder_reset_page(); finder.v.archived.set(!on) }, loc="src/sfpages/switcher.pion@stillfail")
         }, loc="src/sfpages/switcher.pion@stillfail")
         col.show(at_once=true, fn() { options().here || options().implied }, fn(slot) {
           let implied = fn() { options().implied }
-          slot.on_press(fn() { if !implied() { finder_reset_page(); finder.only_here.set(!finder.only_here.untracked()) } }) |> ignore
-          sf::panel_switch_row_node(slot, here, fn() { implied() || finder.only_here.get() }, fn(on) {
-            if !implied() { finder_reset_page(); finder.only_here.set(on) }
+          slot.on_press(fn() { if !implied() { finder_reset_page(); finder.v.only_here.set(!finder.v.only_here.untracked()) } }) |> ignore
+          sf::panel_switch_row_node(slot, here, fn() { implied() || finder.v.only_here.get() }, fn(on) {
+            if !implied() { finder_reset_page(); finder.v.only_here.set(on) }
           }, disabled=implied, note=fn() { if implied() { sf::t("web-main.switcher.stationScope") } else { "" } }, loc="src/sfpages/switcher.pion@stillfail")
         }, loc="src/sfpages/switcher.pion@stillfail")
         col.show(at_once=true, station_visible, fn(group) {
@@ -2377,8 +2431,8 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
   }
   // Refocus after the presenter has restored the opener, including a project step.
   v.reacts(fn() { opener.open() }, fn(drawn) {
-    if !drawn && !finder.released.untracked() {
-      v.at_moment(v.cause_at(), fn() { if !expanded() && !finder.released.untracked() { refocus() } }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+    if !drawn && !finder.v.released.untracked() {
+      v.at_moment(v.cause_at(), fn() { if !expanded() && !finder.v.released.untracked() { refocus() } }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }
   }, at_start=false)
   let band = fn(host : view::View, tabs : Bool) {
@@ -2395,11 +2449,11 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
       room.width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       room.grow(.Is(1.0), loc="src/sfpages/switcher.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/switcher.pion@stillfail").height(.By(fn() { Some(finder_band_height(true)) }), loc="src/sfpages/switcher.pion@stillfail") |> ignore
       room.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(host) {
-        finder.commands_on = !signals::untracked(offered).is_empty()
+        finder.v.commands_on = !signals::untracked(offered).is_empty()
         host.pick(at_once=true, finder_extra_tab, fn(row, _) {
           sf::style_node(row, fn() { ui::style(pl=sf::room_of(pad), pr=.S1, row=true, align=.ACenter, gap=.S1, h=.Fixed(finder_band_height(true))) }, loc="src/sfpages/switcher.pion@stillfail")
           let chips : collections::OrderedMap[String, view::View] = collections::ordered_map_new()
-          sf::chip_tabs_node(row, fn() { sf::t("web-main.switcher.search") }, finder_tabs(), fn() { finder.kind.get() }, fn(k) { finder_reset_page(); finder.kind.set(k); refocus() }, finder_tab_name, fn(c, k, item) {
+          sf::chip_tabs_node(row, fn() { sf::t("web-main.switcher.search") }, finder_tabs(), fn() { finder.v.kind.get() }, fn(k) { finder_reset_page(); finder.v.kind.set(k); refocus() }, finder_tab_name, fn(c, k, item) {
             let pill_h = fn() { finder_band_height(true) - 12.0 }
             let words_w = fn(badge : String) {
               c.words_redone() |> ignore
@@ -2439,8 +2493,8 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
             if collections::ordered_map_get_mapkey(chips, k) is Some(c) && c.alive() { c.tree.show_in_sight(c.id()) }
           }
           // (a tab pressed at the edge brought whole into sight as the list goes over to it, in the one change)
-          row.reacts(fn() { finder.tab_shown.get() }, reveal, at_start=false)
-          row.at_moment(row.cause_at(), fn() { reveal(finder.kind.untracked()) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
+          row.reacts(fn() { finder.v.tab_shown.get() }, reveal, at_start=false)
+          row.at_moment(row.cause_at(), fn() { reveal(finder.v.kind.untracked()) }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
         }, loc="src/sfpages/switcher.pion@stillfail")
       }) |> ignore
     }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -2488,13 +2542,13 @@ fn finder_filters_node(v : view::View, src : sfbase::Source, workspace : () -> O
           }
           let plain = fn() { "" }
           let no_mark = fn(_ : view::View) { }
-          let restore = fn() { finder_reset_page(); finder.archived.set(true) }
-          let everywhere = fn() { finder_reset_page(); finder.only_here.set(false) }
+          let restore = fn() { finder_reset_page(); finder.v.archived.set(true) }
+          let everywhere = fn() { finder_reset_page(); finder.v.only_here.set(false) }
           active(fn() { !effective().archived }, archived, plain, no_mark, fn(_) { restore(); refocus() }, restore)
           active(fn() { effective().only_here }, here, plain, no_mark, fn(_) { everywhere(); refocus() }, everywhere)
           active(fn() { effective().station != "" }, station_name, station_title, fn(b) {
-            finder_station_mark(b, fn() { lookup(finder.station.get()) }, 13.0, pill=true)
-          }, fn(_) { if btn_ref.v is Some(b) { filters(b) } }, fn() { finder_reset_page(); finder.station.set("") })
+            finder_station_mark(b, fn() { lookup(finder.v.station.get()) }, 13.0, pill=true)
+          }, fn(_) { if btn_ref.v is Some(b) { filters(b) } }, fn() { finder_reset_page(); finder.v.station.set("") })
         }) |> ignore
       }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
     }, loc="src/sfpages/switcher.pion@stillfail") |> ignore
@@ -2527,7 +2581,7 @@ fn finder_local_commands(query : String, all : Array[Offered]) -> Array[(Listed,
   let q = tokens.join(" ")
   let matches : Array[(Int, Int, Listed, Offered)] = []
   for i, o in all {
-    let l = match collections::arr_iter(finder.labels).find_first(fn(l) { l.id == o.id }) {
+    let l = match collections::arr_iter(finder.v.labels).find_first(fn(l) { l.id == o.id }) {
       Some(label) => label
       None if o.label != "" => Listed::{ id: o.id, group: o.group, heading: match o.group {
         "chat" => sf::t("web-main.switcher.group.chat")
@@ -2575,11 +2629,11 @@ fn finder_attached(row : view::View, list : view::View) -> Bool {
 }
 
 fn finder_relocate(was : Array[FindLine], chosen : Int, ls : Array[FindLine], picks : Array[Int]) -> Unit {
-  match collections::arr_get(finder.picks.untracked(), chosen) {
+  match collections::arr_get(finder.v.picks.untracked(), chosen) {
     Some(old) if old < was.length() => {
       let k = finder_key(was[old])
       for j, i in picks {
-        if finder_key(ls[i]) == k { finder.chosen.set(j); break }
+        if finder_key(ls[i]) == k { finder.v.chosen.set(j); break }
       }
     }
     _ => ()
@@ -2632,7 +2686,7 @@ fn FinderTabCounts::of(self : FinderTabCounts, k : String) -> Option[signals::Si
 }
 
 fn finder_tab_badge(k : String) -> String {
-  match finder.tab_counts.of(k) { Some(badge) => badge.get(), None => "" }
+  match finder.v.tab_counts.of(k) { Some(badge) => badge.get(), None => "" }
 }
 
 /// The figures tab `k` keeps room for beside its name, "" for none: two from the start, with nothing typed or found yet (a
@@ -2646,13 +2700,13 @@ fn finder_tab_room(k : String) -> String {
     let own = badge_zeros(finder_tab_badge(k), plus=false)
     return if own == "" { "" } else { own + "+" }
   }
-  if finder.tab_rooms.of(k) is Some(room) && room.get().length() > 2 { "000" } else { "00" }
+  if finder.v.tab_rooms.of(k) is Some(room) && room.get().length() > 2 { "000" } else { "00" }
 }
 
 /// Keeps each tab's most figures since the field was last empty (finder_tab_room): more letters typed take no room away.
 fn finder_keep_room() -> Unit {
   for k in finder_tabs() {
-    guard finder.tab_counts.of(k) is Some(badge) && finder.tab_rooms.of(k) is Some(room) else { continue }
+    guard finder.v.tab_counts.of(k) is Some(badge) && finder.v.tab_rooms.of(k) is Some(room) else { continue }
     let need = badge_zeros(badge.untracked(), plus=false)
     if need.length() > room.untracked().length() { room.set(need) }
   }
@@ -2672,23 +2726,23 @@ fn finder_badge(n : Int, more : Bool) -> String {
 fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
   let scope_key = FinderCountScope::{
     query: key.query,
-    archived: finder.archived.untracked(),
-    only_here: finder.only_here.untracked(),
-    station: finder.station.untracked(),
+    archived: finder.v.archived.untracked(),
+    only_here: finder.v.only_here.untracked(),
+    station: finder.v.station.untracked(),
   }
-  let counts = finder.tab_counts
-  if scope_key != finder.tab_counts_scope {
+  let counts = finder.v.tab_counts
+  if scope_key != finder.v.tab_counts_scope {
     counts.clear()
-    finder.tab_counts_scope = scope_key
+    finder.v.tab_counts_scope = scope_key
   }
   if key.query.trim() == "" {
-    finder.tab_rooms.clear()
+    finder.v.tab_rooms.clear()
     return
   }
   counts.command.set(finder_badge(commands, false))
   finder_keep_room()
-  if finder.kept_of.1 != key { return }
-  let v = match finder.kept.untracked() { Some(result) => result; None => return }
+  if finder.v.kept_of.1 != key { return }
+  let v = match finder.v.kept.untracked() { Some(result) => result; None => return }
   let all = key.kind == ""
   if all || key.kind == "chat" { counts.chat.set(finder_badge(v.chats.length(), v.chats_more)) }
   if all || key.kind == "message" {
@@ -2723,14 +2777,14 @@ fn finder_update_counts(key : SearchFilterKey, commands : Int) -> Unit {
 
 fn finder_clear_filters() -> Unit {
   finder_reset_page()
-  finder.archived.set(true)
-  finder.only_here.set(false)
-  finder.station.set("")
+  finder.v.archived.set(true)
+  finder.v.only_here.set(false)
+  finder.v.station.set("")
 }
 
 fn finder_broaden_lines(lines : Array[FindLine]) -> Unit {
   lines.push(.Note(sf::t("web-main.switcher.noMatch")))
-  let key = finder_filter_key(finder.query)
+  let key = finder_filter_key(finder.v.query)
   if key.kind != "" { lines.push(.Broaden("all", sf::t("web-main.switcher.broadenAll"))) }
   if !key.archived { lines.push(.Broaden("archived", sf::t("web-main.switcher.broadenArchived"))) }
   if key.only_here { lines.push(.Broaden("everywhere", sf::t("web-main.switcher.broadenEverywhere"))) }
@@ -2740,7 +2794,7 @@ fn finder_broaden_lines(lines : Array[FindLine]) -> Unit {
 }
 
 fn finder_scope() -> String {
-  match finder.held {
+  match finder.v.held {
     Some(params) => settings::text(Some(codec::Json::Object(params)), "scope")
     None => ""
   }
@@ -2748,9 +2802,9 @@ fn finder_scope() -> String {
 
 fn finder_recent_set(ws : String, queries : Array[String]) -> Unit {
   if ws == "" { return }
-  let cache = finder.recent_local.untracked()
+  let cache = finder.v.recent_local.untracked()
   cache.set(ws, queries)
-  finder.recent_local.set(cache)
+  finder.v.recent_local.set(cache)
 }
 
 fn finder_history(action : String, raw : String) -> Unit {
@@ -2759,7 +2813,7 @@ fn finder_history(action : String, raw : String) -> Unit {
   let src = match finder_src.v { Some(s) => s; None => return }
   let ws = finder_scope()
   if ws == "" { return }
-  let before = collections::ordered_map_get_mapkey(finder.recent_local.untracked(), ws).unwrap_or([])
+  let before = collections::ordered_map_get_mapkey(finder.v.recent_local.untracked(), ws).unwrap_or([])
   let next : Array[String] = []
   if action == "query" { next.push(q) }
   if action != "clear" {
@@ -2772,7 +2826,7 @@ fn finder_history(action : String, raw : String) -> Unit {
   finder_recent_set(ws, next)
   let params = settings::obj([("scope", codec::Json::String(ws)), (action, if action == "clear" { codec::Json::True } else { codec::Json::String(q) })])
   (src.call)("search.history", params, fn(answer) {
-    match collections::ordered_map_get_mapkey(finder.recent_local.untracked(), ws) {
+    match collections::ordered_map_get_mapkey(finder.v.recent_local.untracked(), ws) {
       Some(current) if physical_equal(current, next) => match answer {
         Ok(value) => if settings::field(Some(value), "queries").is_some() { finder_recent_set(ws, settings::strings(Some(value), "queries")) }
         Err(_) => finder_recent_set(ws, before)
@@ -2783,13 +2837,13 @@ fn finder_history(action : String, raw : String) -> Unit {
 }
 
 fn finder_current_default() -> Int {
-  finder_default_chosen(finder.lines.untracked(),finder.picks.untracked(),finder.query)
+  finder_default_chosen(finder.v.lines.untracked(),finder.v.picks.untracked(),finder.v.query)
 }
 
 fn finder_reset_page() -> Unit {
-  finder.late_count.set(0)
-  finder.page_limit.set(50)
-  finder.auto_count = 0
+  finder.v.late_count.set(0)
+  finder.v.page_limit.set(50)
+  finder.v.auto_count = 0
 }
 
 fn finder_trim_query(s : String) -> String {
@@ -2816,14 +2870,14 @@ fn finder_more_count(v : sfbase::SearchView, kind : String) -> Int {
 }
 
 fn finder_load_more(auto : Bool = false) -> Unit {
-  let limit = finder.page_limit.untracked()
-  if limit >= 200 || finder.kept_of.2 != limit || finder_trim_query(finder.query) == "" { return }
-  guard finder.kept.untracked() is Some(v) else { return }
-  if v.reading || finder.kept_of.1 != signals::untracked(fn() { finder_filter_key(finder_trim_query(finder.query)) }) { return }
-  let count = finder_more_count(v,finder.kind.untracked())
-  if count == 0 || (auto && count <= finder.auto_count) { return }
-  finder.auto_count = count
-  finder.page_limit.set(limit+50)
+  let limit = finder.v.page_limit.untracked()
+  if limit >= 200 || finder.v.kept_of.2 != limit || finder_trim_query(finder.v.query) == "" { return }
+  guard finder.v.kept.untracked() is Some(v) else { return }
+  if v.reading || finder.v.kept_of.1 != signals::untracked(fn() { finder_filter_key(finder_trim_query(finder.v.query)) }) { return }
+  let count = finder_more_count(v,finder.v.kind.untracked())
+  if count == 0 || (auto && count <= finder.v.auto_count) { return }
+  finder.v.auto_count = count
+  finder.v.page_limit.set(limit+50)
 }
 
 fn finder_operators(lines : Array[FindLine], raw : String, result : Option[sfbase::SearchView]) -> Unit {

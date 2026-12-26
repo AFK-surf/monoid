@@ -33,19 +33,36 @@ struct Search {
 }
 
 ///|
-// moved to 00_init_order.pion: search
+// moved to 00_init_order.pion: search (each window's own that is the app whole)
+
+///|
+/// The search as a window's shell starts it: closed.
+fn search_new() -> Search {
+  Search::{
+    before_open: fn() { },
+    open: false,
+    leaving: false,
+    from: 0.0,
+    summoned: false,
+    over: false,
+    offered: fn() { [] },
+    fly: 0,
+    said: signals::signal(0),
+    node: Option::None,
+  }
+}
 
 ///|
 /// The search opened, gone back or closed: what reads it told.
 fn search_told() -> Unit {
-  search.said.set(search.said.untracked() + 1)
+  search.v.said.set(search.v.said.untracked() + 1)
 }
 
 ///|
 /// The search as it stands, read: what reads it built again as it changes (search_told).
 fn search_read() -> Search {
-  search.said.get() |> ignore
-  search
+  search.v.said.get() |> ignore
+  search.v
 }
 
 ///|
@@ -66,14 +83,14 @@ pub fn open_search_mode(mode : String) -> Unit {
 ///|
 fn search_reset() -> Unit {
   search_at_start.v = Option::None
-  search.open = false
-  search.leaving = false
-  search.from = 0.0
-  search.summoned = false
-  search.over = false
-  search.offered = fn() { [] }
-  search.fly = 0
-  search.node = Option::None
+  search.v.open = false
+  search.v.leaving = false
+  search.v.from = 0.0
+  search.v.summoned = false
+  search.v.over = false
+  search.v.offered = fn() { [] }
+  search.v.fly = 0
+  search.v.node = Option::None
   search_told()
 }
 
@@ -83,35 +100,36 @@ fn search_reset() -> Unit {
 // moved to 00_init_order.pion: search_list_rise
 
 ///|
-/// Whether the search is open, and not on its way back.
-pub fn search_on() -> Bool {
+/// Whether the search is open and in view, not on its way back: with another page than the lists on top (`over`), one
+/// over the lists alone is under that page.
+pub fn search_in_view(over : Bool) -> Bool {
   let s = search_read()
-  s.open && !s.leaving
+  s.open && !s.leaving && (s.over || !over)
 }
 
 ///|
 /// The bottom bar out of the search's way while it is open: from the tap until it starts back.
 pub fn search_bar_away() -> Bool {
   search_read() |> ignore
-  search.open && !search.leaving && !search.over
+  search.v.open && !search.v.leaving && !search.v.over
 }
 
 ///|
 /// The field at the top of a list made once pressed (search_field_node: its top in the window, its width): the search
 /// opens from it, its page coming up from there as it is first built.
 fn search_open_from(from : Double) -> Unit {
-  if search.open && !search.leaving {
+  if search.v.open && !search.v.leaving {
     return
   }
-  (search.before_open)()
+  (search.v.before_open)()
   finder_cleared()
-  search.open = true
-  search.leaving = false
-  search.summoned = false
-  search.over = false
-  search.offered = fn() { [] }
-  search.from = from
-  search.fly = 1
+  search.v.open = true
+  search.v.leaving = false
+  search.v.summoned = false
+  search.v.over = false
+  search.v.offered = fn() { [] }
+  search.v.from = from
+  search.v.fly = 1
   search_told()
 }
 
@@ -121,8 +139,8 @@ pub fn search_start_now() -> Unit {
   match search_at_start.v {
     Some((q, k)) => {
       search_at_start.v = Option::None
-      search.open = true
-      search.fly = 2
+      search.v.open = true
+      search.v.fly = 2
       search_told()
       finder_start(q, kind=k)
     }
@@ -153,22 +171,22 @@ pub fn search_away_node(v : view::View) -> () -> Double {
 ///|
 /// ⌘K laid out Small (the shell's keys: sfdesk's keys.mbt), at the key's moment: the search open, its field at the top
 /// with the keys in it, rising into place, what can be done here (`offered`, as what it finds is built)
-/// among what it finds; `over` another page than the lists (a chat), drawn over it by the shell (search_over). Open
-/// already, closed.
+/// among what it finds; `over` another page than the lists (a chat), drawn over it by the shell (search_over). In view
+/// already (search_in_view), closed.
 pub fn search_summon(offered : () -> Array[Offered], over : Bool) -> Unit {
-  if search.open && !search.leaving {
+  if signals::untracked(fn() { search_in_view(over) }) {
     search_close_now()
     return
   }
-  (search.before_open)()
+  (search.v.before_open)()
   finder_cleared()
-  search.open = true
-  search.leaving = false
-  search.from = 0.0
-  search.summoned = true
-  search.over = over
-  search.offered = offered
-  search.fly = 3
+  search.v.open = true
+  search.v.leaving = false
+  search.v.from = 0.0
+  search.v.summoned = true
+  search.v.over = over
+  search.v.offered = offered
+  search.v.fly = 3
   search_told()
 }
 
@@ -183,30 +201,42 @@ pub fn search_pressed() -> Unit {
 /// The field's way up and back: from where it stood in the list (its top in the window) to the top, a Move as long as
 /// that (the list's rise at least).
 fn search_way() -> motion::Spec {
-  if search.fly == 3 { return motion::tween(if search.leaving { 110.0 } else { 140.0 }, ease=.Out) }
-  motion::moved(points=sf::dmax(search.from, search_list_rise))
+  if search.v.fly == 3 { return motion::tween(if search.v.leaving { 110.0 } else { 140.0 }, ease=.Out) }
+  motion::moved(points=sf::dmax(search.v.from, search_list_rise))
 }
 
 ///|
-/// Closed: the field the list's again, what was found let go.
+/// What is done before the search opens: the other search of its window closed (⌘K's panel, sfdesk's).
 pub fn search_before_open(f : () -> Unit) -> Unit {
-  search.before_open = f
+  search.v.before_open = f
 }
 
+///|
+/// The search closed at once, wherever it is.
 pub fn search_close_immediate() -> Unit {
-  if search.open {
-    match search.node { Some(n) => n.focus_let_go(); None => () }
+  if search.v.open {
+    match search.v.node { Some(n) => n.focus_let_go(); None => () }
     search_gone()
   }
 }
 
+///|
+/// The search over another page than the lists closed at once: a page opens under it that is to be seen.
+pub fn search_over_close() -> Unit {
+  if search.v.over {
+    search_close_immediate()
+  }
+}
+
+///|
+/// Closed: the field the list's again, what was found let go.
 fn search_gone() -> Unit {
-  search.fly = 0
-  search.open = false
-  search.leaving = false
-  search.summoned = false
-  search.over = false
-  search.offered = fn() { [] }
+  search.v.fly = 0
+  search.v.open = false
+  search.v.leaving = false
+  search.v.summoned = false
+  search.v.over = false
+  search.v.offered = fn() { [] }
   finder_cleared()
   search_told()
 }
@@ -352,13 +382,13 @@ fn search_field_node(line : view::View, at : sf::ListAt, reveal? : () -> Double)
 /// Whether the search is open over the lists (and whether it is going back to its field).
 pub fn search_opened() -> Bool {
   search_read() |> ignore
-  search.open
+  search.v.open
 }
 
 ///|
 pub fn search_leaving() -> Bool {
   search_read() |> ignore
-  search.leaving
+  search.v.leaving
 }
 
 // ── the page made once ─────────────────────────────────────────────────
@@ -371,20 +401,24 @@ pub fn search_leaving() -> Bool {
 pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> Option[sfbase::Workspace], inset : () -> Double, at : sf::ListAt) -> Unit {
   // its way up: from its field in the list (0) to the top (1), from the moment it opened; back as it goes back, gone
   // at that way's end
-  let up = motion::NodeWay::new(if search.fly == 1 || search.fly == 3 { 0.0 } else { 1.0 })
+  let up = motion::NodeWay::new(if search.v.fly == 1 || search.v.fly == 3 { 0.0 } else { 1.0 })
   let gone_due = signals::ref_new(fn() { })
   let fly = fn() {
-    match search.fly {
+    match search.v.fly {
       1 | 3 => up.go_from(v, 0.0, 1.0, search_way(), loc="src/sfpages/search.pion@stillfail")
       2 => up.put(1.0, loc="src/sfpages/search.pion@stillfail")
       _ => ()
     }
   }
   // (how it came up said for what goes away under it too (search_away_node): let go as it closes, search_gone)
-  search.node = Some(v)
+  search.v.node = Some(v)
   v.owns(fn() {
-    if search.node is Some(cur) && physical_equal(cur, v) {
-      search.node = Option::None
+    if search.v.node is Some(cur) && physical_equal(cur, v) {
+      search.v.node = Option::None
+      // (over a page, closed with the shell that had it there: its window laid out wide has ⌘K's panel)
+      if search.v.over {
+        search_gone()
+      }
     }
   })
   |> ignore
@@ -394,24 +428,24 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
     if leaving {
       up.go(v, 0.0, search_way(), loc="src/sfpages/search.pion@stillfail")
       (gone_due.v)()
-      gone_due.v = v.at_moment(up.end(), fn() { if search.leaving && search.node is Some(cur) && physical_equal(cur, v) { search_gone() } }, loc="src/sfpages/search.pion@stillfail")
+      gone_due.v = v.at_moment(up.end(), fn() { if search.v.leaving && search.v.node is Some(cur) && physical_equal(cur, v) { search_gone() } }, loc="src/sfpages/search.pion@stillfail")
     } else {
       (gone_due.v)()
       up.go(v, 1.0, search_way(), loc="src/sfpages/search.pion@stillfail")
       v.at_moment(v.cause_at(), later=true, fn() {
-        if search.open && !search.leaving {
+        if search.v.open && !search.v.leaving {
           match focus.v { Some(f) => f.ask_focus() |> ignore; None => () }
         }
       }, loc="src/sfpages/search.pion@stillfail") |> ignore
     }
   })
-  let summoned = search.fly == 3
+  let summoned = search.v.fly == 3
   // Cross the midpoint only once the outgoing home rows have faded.
   let appear = fn() { sf::dmax(0.0, 2.0 * up.shown(v) - 1.0) }
   let rise = fn() { (0.0, 8.0 * (1.0 - up.shown(v))) }
   let u = fn() { if summoned { 1.0 } else { up.shown(v) } }
   let close = fn() {
-    if search.over {
+    if search.v.over {
       v.focus_let_go()
       search_gone()
     }
@@ -430,7 +464,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
   v
   .over(.Is(true), loc="src/sfpages/search.pion@stillfail")
   .presses(.By(fn() { !search_read().leaving }))
-  .takes_back(fn() { if !search.leaving { back() } })
+  .takes_back(fn() { if !search.v.leaving { back() } })
   |> ignore
   v.box(fn(top) { top.height(.By(fn() { Some(inset()) }), loc="src/sfpages/search.pion@stillfail") |> ignore }, loc="src/sfpages/search.pion@stillfail") |> ignore
   let combo : signals::Ref[Option[sf::SearchCombo]] = signals::ref_new(Option::None)
@@ -469,7 +503,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
       // (as wide as the list's field there, narrowing to its room as 取消 comes in with its right edge)
       .margin(.By(fn() { (0.0, 0.0, -(1.0 - u()) * cancel_w(), 0.0) }), loc="src/sfpages/search.pion@stillfail")
       // (from where it stood in the list: its top in the window then, to where it rests)
-      .offset(.By(fn() { (0.0, (search.from - inset() - search_bar_top) * (1.0 - u())) }), loc="src/sfpages/search.pion@stillfail")
+      .offset(.By(fn() { (0.0, (search.v.from - inset() - search_bar_top) * (1.0 - u())) }), loc="src/sfpages/search.pion@stillfail")
       |> ignore
       // (the search's combobox: the field's slot, its list's lines the options: finder_combobox_node)
       combo.v = Some(finder_combobox_node(slot, fn() { sf::t("android-chat.search.field") }, close))
@@ -487,7 +521,7 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
       slot.reacts(fn() { finder_field().text() }, fn(words) { finder_typed(words) })
     }, loc="src/sfpages/search.pion@stillfail")
     |> ignore
-    sf::action_box_node(bar, fn() { sf::t("android-chat.search.cancel") }, fn(_) { if !search.leaving { search_close_now() } }, fn(k) {
+    sf::action_box_node(bar, fn() { sf::t("android-chat.search.cancel") }, fn(_) { if !search.v.leaving { search_close_now() } }, fn(k) {
       k
       .alpha(.By(u), loc="src/sfpages/search.pion@stillfail")
       .offset(.By(fn() { (cancel_w() * (1.0 - u()), 0.0) }), loc="src/sfpages/search.pion@stillfail")
@@ -499,13 +533,13 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
   |> ignore
   // what the words find (sfpages' finder: finder_list_node): a row opened, its page over this one, back to it; ↑ ↓
   // choose a line with the cursor in its field (finder_keys_node)
-  finder_keys_node(v, escape=fn() { if !search.leaving { escape() } })
+  finder_keys_node(v, escape=fn() { if !search.v.leaving { escape() } })
   v.box(fn(l) {
     // (coming in from half way, the lists under it gone by then: search_away_node's readers)
     if summoned { l.offset(.By(rise), loc="src/sfpages/search.pion@stillfail") |> ignore }
     l.grow(.Is(1.0), loc="src/sfpages/search.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/search.pion@stillfail").alpha(.By(appear), loc="src/sfpages/search.pion@stillfail") |> ignore
     sf::style_node(l, fn() { sf::list_line(at) }, loc="src/sfpages/search.pion@stillfail")
-    finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() { (search.offered)() }, // (a command's keys under its name where the list is narrow: a side column's always, across a
+    finder_list_node(l, collections::opt_unwrap(combo.v), src, workspace, fn() { (search.v.offered)() }, // (a command's keys under its name where the list is narrow: a side column's always, across a
       // phone's screen by its width)
       fn() {
         match at {
@@ -528,15 +562,15 @@ pub fn search_page_node(v : view::View, src : sfbase::Source, workspace : () -> 
 /// 取消, back or Esc on the search made once: the keyboard goes and the field goes back to the list (search_close's);
 /// opened by the keys, gone at once.
 fn search_close_now() -> Unit {
-  if !search.open || search.leaving {
+  if !search.v.open || search.v.leaving {
     return
   }
-  match search.node {
+  match search.v.node {
     Some(n) => n.focus_let_go()
     Option::None => ()
   }
   finder_release()
-  search.leaving = true
+  search.v.leaving = true
   search_told()
 }
 

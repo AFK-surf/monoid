@@ -1,4 +1,5 @@
 import "signals"
+import "ui"
 import "view"
 
 // What the app's own doings (links opened, notifications, the system's say) ask of the pages drawn: what is
@@ -8,8 +9,9 @@ import "view"
 pub struct Shell {
   pub home : () -> Unit
   pub close_overlays : () -> Unit
-  /// Whether ⌘K's search is open.
-  pub searching : () -> Bool
+  /// One of the app's own actions (menu_own) done here, asked from another window (own_action_in): asked before the
+  /// pages have said theirs (the window's first frame), done as they do (own_asked).
+  pub own : (String) -> Unit
   pub open_invite : (String) -> Unit
   pub open_login : (String, String) -> Unit
   pub behind : (Source) -> Unit
@@ -50,7 +52,7 @@ pub fn bare_shell() -> Shell {
   Shell::{
     home: nav_home,
     close_overlays: fn() { app.menu = false },
-    searching: fn() { false },
+    own: fn(action) { own_asked.v = action },
     open_invite: fn(_) { },
     open_login: fn(_, _) { },
     behind: fn(_) { },
@@ -343,6 +345,10 @@ pub fn open_detail(src : Source, r : ChatRef, tab : String) -> Unit {
 // moved to 00_init_order.pion: beside_room_now
 
 ///|
+/// The app's own action asked of the window before its pages said their shell ("" none), the last where there were more.
+// moved to 00_init_order.pion: own_asked
+
+///|
 /// The pages' shell `s` said (each frame they are drawn, or as the app begins again): beside_room_now told where
 /// what it says of the side panel changed.
 pub fn shell_set(s : Shell) -> Unit {
@@ -350,6 +356,12 @@ pub fn shell_set(s : Shell) -> Unit {
   let room = signals::untracked(s.beside_room)
   if room != beside_room_now.untracked() {
     beside_room_now.set(room)
+  }
+  // (what was asked before there was any, done as the frame that says this one ends)
+  let asked = own_asked.v
+  if asked != "" {
+    own_asked.v = ""
+    ui::after_frame(fn() { (shell.v.own)(asked) })
   }
 }
 

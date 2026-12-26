@@ -61,9 +61,9 @@ pub fn menu_lit(v : view::View, action : String, can : () -> Bool) -> Unit {
 }
 
 ///|
-/// The app's own of the bar's actions, which need no page: a page alone in a window asks them of the app's
-/// (shell_actions), and with none of the app's windows in front they bring one back (menu_chosen).
-fn menu_own() -> Array[String] {
+/// The app's own of the bar's actions, which need no page (done by sfdesk's own_action): a page alone in a window asks
+/// them of the app's (shell_actions), and with none of the app's windows in front they bring one back (menu_chosen).
+pub fn menu_own() -> Array[String] {
   ["settings", "chat.new", "chat.switch", "shortcuts"]
 }
 
