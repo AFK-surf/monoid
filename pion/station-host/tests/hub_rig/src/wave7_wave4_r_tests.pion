@@ -302,6 +302,9 @@ fn suite_wave7_waiting_progress_midturn(w : World) -> Unit {
               let op = match base_codec::json_get(j, "op") { Some(Str(v)) => v; _ => "" }
               if op == "leave" || op == "done" {
                 host_runtime::cancel(runner_stop)
+              } else if op == "attach" {
+                // (as the real runner answers at once: a turn taken up is read on only after its runner said what it took)
+                let _ = tcp_write(w, cfd, "{\"err\":0,\"keep\":null,\"op\":\"attached\",\"out\":0}\n")
               } else if op == "write" {
                 let raw_b64 = match base_codec::json_get(j, "data") { Some(Str(v)) => v; _ => "" }
                 match base_codec::base64_decode_strict(raw_b64) {
