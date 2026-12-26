@@ -9,8 +9,8 @@ import "utf16"
 import "view"
 
 // 远程's machines (`Place("remote")`'s canvas while no tab is shown, beside its list: remote_arc_node): 在线机器, a line
-// each pressed whole to connect (remote_launcher_node's remote_connect_machines_node), as few or as many as they are;
-// words to find them by only past a few machines. What is open and what runs on them is the list's, never listed here again. What is opened
+// each pressed whole to connect (remote_launcher_node's remote_connect_machines_node), as few or as many as they are,
+// those offline counted under them; words to find them by only past a few machines. What is open and what runs on them is the list's, never listed here again. What is opened
 // from here goes to 远程's tabs.
 
 ///|
@@ -41,8 +41,9 @@ fn remote_hub_open_pages() -> Array[sfbase::Page] {
 ///|
 /// 远程's machines as a page in `v` (a desktop's canvas while no tab is shown: remote_arc_canvas_node), over `src`, its
 /// frame `frame` (`width`: the pane's), `on_back` where it is gone back from, `said` what it says of itself told (a
-/// frame's bar), `shown` whether it shows (none: what holds it says, else as shown): 在线机器 alone, a line each, past a
-/// few the filter's line; what is open and what runs is the list's beside it (remote_arc_node), never here again.
+/// frame's bar), `shown` whether it shows (none: what holds it says, else as shown): 在线机器, a line each, and those
+/// offline under them, past a few the filter's line; what is open and what runs is the list's beside it
+/// (remote_arc_node), never here again.
 pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, on_back~ : () -> Unit, frame~ : () -> sf::PageFrame, said? : (sf::PageSaid) -> Unit, width? : () -> Double, tips? : sf::TipLayer, shown? : () -> Bool) -> Unit {
   match shown {
     Some(f) => v.lends(sfbase::page_shows_lent, f) |> ignore
@@ -90,12 +91,7 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
     if m.filters() && !head_holds() {
       out.push("find")
     }
-    if m.stations.get().is_empty() || m.listed().is_empty() {
-      out.push("empty")
-    }
-    if !m.listed().is_empty() {
-      out.push("machines")
-    }
+    out.push(if m.listed().is_empty() && m.away_listed().is_empty() { "empty" } else { "machines" })
     out
   }
   sf::page_node(v, fn() { sf::t("web-pages.remote.connect") }, blocks, fn(b, key) {
@@ -106,7 +102,7 @@ pub fn remote_hub_node(v : view::View, src : sfbase::Source, ws : () -> String, 
       }, loc="src/sfpages/remote_hub_node.pion@stillfail")
       |> ignore
     } else if key == "empty" {
-      remote_hub_empty_node(b, ws, fn() { m.stations.get().is_empty() })
+      remote_hub_empty_node(b, ws, fn() { m.stations.get().is_empty() && m.away.get().is_empty() })
     } else {
       // (its lines' grounds reaching past the page's words' line, their words on it)
       b.box(fn(c) {

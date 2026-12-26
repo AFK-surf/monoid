@@ -68,17 +68,30 @@ pub fn project_chat_head(db : sql::Sql, station : String, thread : Int, lang : S
   // row_answered only removes the question and changes pending. Asking it
   // here would read entry for a status none of these pages displays.
   let summary = match rec { Some(t) => Some(parse_json_or_null(t.json)); None => None }
+  let joined = match summary { Some(t) => thread_member_keys(t); None => [] }
   let agents = match summary {
-    Some(t) => chat_agents_raw_many(db, station, thread_member_keys(t), row, compact_jobs=true).0
+    Some(_) => chat_agents_raw_many(db, station, joined, row, compact_jobs=true).0
     None => session_state::raw_sessions_of_row(row)
   }
   let connect = j_opt_str_any(row, "connect")
-  let shown : Array[base_codec::Json] = []
+  let sessions : Array[base_codec::Json] = []
+  let running : Array[(String, String)] = []
   for a in agents {
     let session = session_shown(a, connect, reads, lang=lang).as_json()
+    sessions.push(session)
+    running.push((j_str(session, "key"), agent_model_said(j_opt_str(session, "modelName"), lang)))
+  }
+  // Named as the chat's own page names them.
+  let names = AgentNames::of(joined, running)
+  let shown : Array[base_codec::Json] = []
+  for i in 0..<sessions.length() {
     let fields : Array[(String, base_codec::Json)] = []
     for key in ["key", "workspace", "agentText", "runtime", "maker", "connect"] {
-      if let Some(v) = base_codec::json_get(session, key) { fields.push((key, v)) }
+      if key == "agentText" {
+        fields.push((key, base_codec::json_str(agent_told(names, running[i].0, running[i].1, j_str(sessions[i], key)))))
+      } else if let Some(v) = base_codec::json_get(sessions[i], key) {
+        fields.push((key, v))
+      }
     }
     shown.push(base_codec::json_obj([("session", base_codec::json_obj(fields))]))
   }

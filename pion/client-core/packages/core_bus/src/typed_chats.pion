@@ -6,7 +6,7 @@
 //
 // Also retains the shared `b*` / `j*` / `head_of_value` / `rows_same` / `bus_json_equal` helpers used by
 // the remaining unmigrated `core_bus` bridge files (`typed_chat`, `typed_chat_letters`, `typed_history`,
-// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`, `typed_kept`).
+// `typed_profile`, `typed_station`, `typed_station_parts`, `typed_connect`).
 
 import "base_codec"
 import "json"
@@ -18,6 +18,7 @@ pub enum TypedView {
   JobLog(TypedJobLogView)
   VaultUses(TypedVaultUsesView)
   LinkRooms(TypedLinkRoomsView)
+  PluginChats(TypedPluginChatsView)
   VaultItems(TypedVaultItemsView)
   Drive(TypedDriveView)
   UsageWorkload(TypedWorkloadView)
@@ -56,11 +57,14 @@ pub enum TypedView {
   AgentEnvForm(TypedAgentEnvForm)
   Station(TypedStationView)
   StationPart(TypedStationPart)
+  Host(TypedHost)
   Handover(TypedHandoverView)
   Tags(TypedTagsView)
   Workspaces(TypedWorkspacesView)
   Memberships(TypedMembershipsView)
   ChatGpus(TypedChatGpusView)
+  PreviewLoad(TypedPreviewLoadView)
+  Joinable(TypedJoinableView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -525,6 +529,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::JobLog(x), TypedView::JobLog(y)) => typed_job_log_same(x, y)
     (TypedView::VaultUses(x), TypedView::VaultUses(y)) => x == y
     (TypedView::LinkRooms(x), TypedView::LinkRooms(y)) => x == y
+    (TypedView::PluginChats(x), TypedView::PluginChats(y)) => x == y
     (TypedView::VaultItems(x), TypedView::VaultItems(y)) => x == y
     (TypedView::Drive(x), TypedView::Drive(y)) => x == y
     (TypedView::UsageWorkload(x), TypedView::UsageWorkload(y)) => x == y
@@ -563,11 +568,14 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => x == y
+    (TypedView::Host(x), TypedView::Host(y)) => x == y
     (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
     (TypedView::Memberships(x), TypedView::Memberships(y)) => x == y
     (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
+    (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
+    (TypedView::Joinable(x), TypedView::Joinable(y)) => x == y
     _ => false
   }
 }

@@ -28,6 +28,8 @@ struct RelayChat {
   d : ConnectDriver
   side : ChatSide
   woken : Array[String]
+  // (what its member's app was to be told of)
+  told : Array[String]
 }
 
 fn relay_station(name : String) -> (String, PluginTools) {
@@ -60,11 +62,16 @@ fn relay_settled(t : PluginTools) -> Array[ChatStart] {
 fn relay_driver(t : PluginTools, x : ChatStart, f : FakeWire, c : TestClock) -> RelayChat {
   let (m, sha, wasm) = must(t.chat_module(WS, locked(), RELAY), "module")
   let woken : Array[String] = []
+  let told : Array[String] = []
   let b = x.b
   let env = CallEnv::{ secret: fn(_p, k, h) { token_of(k, h) }, net: FakeNet::new().net(), stop: x.run.hard, now_ms: 1L, clock: fn() { c.now } }
-  let side = ChatSide::new(t.chat_seat(b.session), b.lang, fn(text) { woken.push(text) }, fn() { t.bound.reason(b.session, b.plugin) })
+  let side = ChatSide::new(t.chat_seat(b.session), b.lang, fn(text) { woken.push(text) }, fn(view) {
+    if t.bound.show(b, view) {
+      told.push(view)
+    }
+  }, fn() { t.bound.reason(b.session, b.plugin) })
   t.bound.loaded(b, x.run, m)
-  RelayChat::{ t, b, run: x.run, d: ConnectDriver::new(t, WS, RELAY, m, sha, wasm, f.wire(), env, fn(_m) { () }, chat=Some(side)), side, woken }
+  RelayChat::{ t, b, run: x.run, d: ConnectDriver::new(t, WS, RELAY, m, sha, wasm, f.wire(), env, fn(_m) { () }, chat=Some(side)), side, woken, told }
 }
 
 /// `session` bound to room `room` and its plugin started, as the chats' thread does it.
@@ -190,7 +197,7 @@ test "bound chat: one chat's faults stop that chat alone, until its member start
     server_says(bad.d, bad.d.conns()[0], heavy)
     c.now = c.now + 1000L
   }
-  ck(bad.d.quarantined && bad.side.faulted != "" && bad.woken.length() == 0, "stopped by its third fault within a minute")
+  ck(bad.d.quarantined && bad.side.faulted.starts_with("the plugin failed 3 times in a row in this chat: ") && bad.woken.length() == 0, "stopped by its third fault within a minute")
   ck(f.socks.get(1L) is Some(s) && !s.open, "its socket closed")
   bad.ends()
   let (state, why) = bad.state()
@@ -311,5 +318,57 @@ test "bound chat: a relay out of reach or a socket lost is dialed again after a 
   ck(newer() == 0, "never two at once")
   a.ends()
   ck(newer() == 1, "then the new one")
+  remove_tree(data)
+}
+
+// What the app of the chat's member is answered.
+fn RelayChat::asks(self : RelayChat, name : String, args : String) -> String {
+  let plane = host_mesh::PlaneInbox::new()
+  let v = relay_asked("").reply.viewer
+  let ask = host_mesh::MemberAsk::new(v, "POST", "/plugins/chats/ask", "{}", "", 1L, plane)
+  match self.t.bound.question(self.b.session, RELAY, ChatQuestion::{ name, args, lang: "en", reply: ask }) {
+    Err((status, code, _)) => return status.to_string() + " " + code
+    Ok(_) => ()
+  }
+  for it in self.run.inbox.waiting() {
+    self.d.take(it)
+  }
+  match plane.input.try_recv() {
+    Ok(Some(Told(_, status, _, body))) => status.to_string() + " " + body
+    _ => "unanswered"
+  }
+}
+
+test "bound chat: its member's app asks its plugin and is shown how it stands, told once until it read" (w : World) {
+  station_sys::set_world(w)
+  let f = FakeWire::new()
+  let c = TestClock::{ now: 1000L }
+  let (data, t) = relay_station("bound-app")
+  let a = relay_bound(t, f, c, CHAT_A, "one")
+  let b = relay_bound(t, f, c, CHAT_B, "two")
+  let view = fn(session : String) -> String {
+    for s in t.bound.standing(WS) {
+      if s.b.session == session {
+        return s.view
+      }
+    }
+    "none"
+  }
+  ck(view(CHAT_A) == "{\"room\":\"one\",\"joined\":true,\"unread\":0}" && view(CHAT_B).contains("\"two\""), "each its own: " + view(CHAT_A))
+  ck(a.told.length() == 1, "its app to be told")
+  server_says(a.d, a.d.conns()[0], relay_message("ann", "one"))
+  server_says(a.d, a.d.conns()[0], relay_message("ann", "two"))
+  ck(view(CHAT_A).contains("\"unread\":2") && a.told.length() == 1, "not told again before it read")
+  t.bound.shown(a.b)
+  let said = a.asks("forget", "null")
+  ck(said == "200 {\"ok\":true,\"data\":null}", "asked: " + said)
+  ck(view(CHAT_A).contains("\"unread\":0") && a.told.length() == 2, "and told of it")
+  ck(a.asks("else", "{}").contains("unknown_ask") && a.asks("forget", "{").starts_with("400 "), "refusals said")
+  ck(a.calls(w, "relay_read", "{}") == "{\"messages\":[]}", "let go of")
+  ck(t.bound.take_moved() == [WS] && t.bound.take_moved().length() == 0, "the workspace told once of what stands")
+  a.d.drain()
+  a.ends()
+  ck(t.bound.take_moved() == [WS] && a.asks("forget", "null") == "409 stopped", "no driver, no answer")
+  b.d.drain()
   remove_tree(data)
 }

@@ -793,10 +793,10 @@ export class DirectoryLocks {
     return true;
   }
 
-  /** The push registrations of the workspace's members that `where` (over `m`, its members) names. */
+  /** The push registrations of the workspace's members that `where` (over `m`, its members) names, newest first. */
   #pushesOf(workspace: string, where: string, ...args: SqlStorageValue[]): PushRegistration[] {
     const rows = this.#db.rows(
-      `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE ${where} ORDER BY p.id LIMIT ?`,
+      `SELECT ${PUSH_COLUMNS} FROM push p JOIN members m ON m.sub = p.sub AND m.workspace = ? WHERE ${where} ORDER BY p.id DESC LIMIT ?`,
       workspace, ...args, LOCK_PUSHES_MOST,
     ).map(pushRegistration);
     attachTokenPeers(this.#db, [rows]);

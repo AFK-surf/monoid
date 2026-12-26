@@ -1123,9 +1123,10 @@ pub fn fixture_screen_service(v : Option[codec::Json]) -> Unit {
 
 ///|
 /// 远程's place-remote modes: Maple online beside Willow, each under its heading with its ＋ (Willow's screens and
-/// terminals, Maple's display and a terminal).
-pub fn fixture_place_remote() -> Unit {
-  fx.mba_online = true
+/// terminals, Maple's display and a terminal); in place-remote-ws-away Maple offline, in place-remote-ws-none both.
+pub fn fixture_place_remote(mode : String) -> Unit {
+  fx.mba_online = mode != "place-remote-ws-away" && mode != "place-remote-ws-none"
+  fx.willow_away = mode == "place-remote-ws-none"
 }
 
 ///|
@@ -2111,6 +2112,7 @@ pub fn fixture_page(mode : String) -> String {
     // member and with Willow away)
     "settings-ws-plugins-member" | "settings-ws-plugins-resign" | "settings-ws-plugins-offline" | "settings-ws-plugins-many" => "ws-plugins"
     "settings-plugins-off" => "plugins"
+    "settings-plugin-chats" => "plugin:st1#monoid.example.chat-relay"
     "settings-plugin-quarantined" | "settings-plugin-member" | "settings-plugin-offline" => "plugin:st1#dev.example.audit-hook"
     "settings-backup-station" | "settings-backup-station-off" | "settings-backup-station-off-s3" | "settings-backup-station-declined" | "settings-backup-station-declined-two" | "settings-backup-station-joined" | "settings-backup-station-moved" | "settings-backup-station-moved-short" | "settings-backup-station-held" | "settings-backup-station-light" | "settings-backup-compact" | "settings-backup-s3-form" | "settings-backup-s3-form-partial" | "settings-backup-restore-s3" => "backup:ws1/st1"
     "settings-station-mark" | "settings-station-gpu" | "settings-station-gpu-many" | "settings-station-env" | "settings-station-processes" | "settings-station-lower" | "settings-station-versions" | "settings-station-update-failed" | "settings-station-updated" | "settings-station-back" | "settings-station-back-held" | "settings-station-override" | "settings-station-network" | "settings-station-away" | "settings-station-away-overview" | "settings-station-away-relays" | "settings-station-away-network" | "settings-station-legacy" | "settings-station-copies" | "settings-station-copies-alone" | "settings-station-copies-config" | "settings-station-copies-s3-form" | "settings-station-restore" | "settings-station-restore-offer" | "settings-station-restore-confirm" | "settings-station-restore-confirm-long" | "settings-station-restore-s3" | "settings-station-restored" | "settings-station-retire" | "settings-station-retire-panel" | "settings-station-retire-panel-pick" | "settings-station-retire-panel-none" | "settings-station-retire-panel-joined" | "settings-station-retire-panel-long" | "settings-station-retire-sending" | "settings-station-retire-sent" | "settings-station-retire-sent-failed" | "settings-station-retire-quiet" | "settings-station-retire-failed" | "settings-station-retire-accounts" | "settings-station-retire-done" | "settings-station-retire-done-left" | "settings-station-taking" | "settings-station-terminals" =>
@@ -4339,7 +4341,8 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
       Some(codec::Json::Array(fx_mcp_stations(mode)))
     } else {
       // (settings-stations-motion: 3 comes, then Maple goes)
-      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
+      // (place-remote-ws-one: Willow the only machine)
+      let all = if rigs_fixture_made() { [fx_station("ws1/st2")] } else if mode == "place-remote-ws-one" { [fx_station("ws1/st1")] } else { [fx_station("ws1/st1"), fx_station("ws1/st2")] }
       // (settings-stations-os: Cedar, a Windows machine, beside them)
       if fx.motion >= 1 || fx.retire_others >= 2 || fx.os_icons > 0 {
         all.push(fx_station("ws1/st3"))
@@ -4418,6 +4421,12 @@ pub fn fixture_topic(mode : String, name : String, params : collections::Ordered
     // open nor running of the person's own, its machines listed as its page)
     "screens" if mode == "place-remote-ws-blank" && text(Some(codec::Json::Object(params)), "station") == "ws1/st1" =>
     Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))]), obj([("id", str("sim:iphone")), ("kind", str("simulator")), ("title", str("iPhone 17 Pro")), ("width", codec::Json::Number(1206.0, Option::None)), ("height", codec::Json::Number(2622.0, Option::None)), ("line", str("iOS 26 · 1206 × 2622")), ("link", str(""))])])), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    // (place-remote-ws-one: Willow's display alone, its browser to make a tab of; nothing of it open yet)
+    "screens" if mode == "place-remote-ws-one" =>
+    Some(obj([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Willow 的屏幕")), ("width", codec::Json::Number(3024.0, Option::None)), ("height", codec::Json::Number(1964.0, Option::None)), ("line", str("3024 × 1964 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st1")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
+    // (place-remote-ws-refused: the person let in none of Willow's, Maple too old to say)
+    "screens" if mode == "place-remote-ws-refused" =>
+    Some(obj([("screens", codec::Json::Array([])), (if text(Some(codec::Json::Object(params)), "station") == "ws1/st1" { "denied" } else { "outdated" }, codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)]))
     "screens" if text(Some(codec::Json::Object(params)), "station") == "ws1/st2" && mode.starts_with("place-remote") =>
     Some(obj(collections::arr_concat([("screens", codec::Json::Array([obj([("id", str("desktop")), ("kind", str("desktop")), ("title", str("Maple 的屏幕")), ("width", codec::Json::Number(2560.0, Option::None)), ("height", codec::Json::Number(1440.0, Option::None)), ("line", str("2560 × 1440 · 无人在看")), ("link", str(""))])]) |> fx_remote_listed("ws1/st2")), ("browser", codec::Json::True), ("outdated", codec::Json::False), ("control", codec::Json::True), ("known", codec::Json::True), ("confirmed", codec::Json::True)], fx_remote_phones(mode))))
     // (Willow's: Maple is away, none of its own known)

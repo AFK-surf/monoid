@@ -426,7 +426,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.invitationsFor(email);
   }
 
-  acceptById(sub: string, email: string, id: string): WorkspaceView {
+  acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
     return this.#members.acceptById(sub, email, id);
   }
 
@@ -946,8 +946,8 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#compute.takeGrant(sub, workspace, state);
   }
 
-  l4esConnect(sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2]) {
-    return this.#compute.connect(sub, workspace, granted);
+  l4esConnect(sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2], options?: { structured?: boolean }) {
+    return this.#compute.connect(sub, workspace, granted, options);
   }
 
   l4esRetired(limit: number) {

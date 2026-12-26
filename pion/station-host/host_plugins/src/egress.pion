@@ -6,7 +6,8 @@
 // new name resolved and checked again. The secret is asked of the vault once a request and checked still in force
 // before each hop is sent. The shell keeps its connections (HTTP/2 or HTTP/1.1 keep-alive) by the checked addresses and
 // the name together, whichever plugin asks: one is shared only by requests that were each let through to those very
-// addresses. `identity` alone, at most `MAX_HTTP_BODY` of answer, within `HTTP_DEADLINE_MS` and the call's own deadline,
+// addresses. A server may close a kept one just as a request goes out on it: a GET or HEAD none of whose answer came is
+// sent once more, nothing else ever is. `identity` alone, at most `MAX_HTTP_BODY` of answer, within `HTTP_DEADLINE_MS` and the call's own deadline,
 // and ended as the station stops. Where the station goes out through a proxy (`Net::via`), so does the request, by the
 // name: the proxy resolves it (this machine may resolve nothing), an address the URL itself says is still checked, and
 // TLS through its tunnel is still verified for the name. There is no exception for loopback: tests point `resolve` and `send` elsewhere, and
@@ -36,17 +37,22 @@ pub struct HttpAsk {
   pub body : Option[Bytes]
 }
 
-/// An answer's head, and its body as it comes: `read(ms)` its next piece, None at its end.
-pub struct HttpAnswer {
+pub struct HttpHead {
   pub status : Int
   pub headers : Array[proto::Header]
+}
+
+/// A request on its way: `head(ms)` waits for its answer's head, asked once and first, `read(ms)` for its body's next
+/// piece, None at its end; `close` lets go of it, whatever came.
+pub struct HttpAnswer {
+  pub head : (Int) -> Result[HttpHead, String]
   pub read : (Int) -> Result[Option[Bytes], String]
   pub close : () -> Unit
 }
 
 /// How a host reaches the network: `via(url)` the proxy a request to it goes through ("" for none), `resolve(host, ms)`
-/// its addresses, `send(ask, ms)` a request over TLS to its checked
-/// addresses, up to its answer's head (a redirect as it came). Each ends within `ms`.
+/// its addresses, `send(ask, ms)` begins a request over TLS to its checked addresses and waits for nothing (a redirect is
+/// answered as it came). Each step ends within `ms`.
 pub struct Net {
   pub via : (String) -> String
   pub resolve : (String, Int) -> Result[Array[String], String]
@@ -116,24 +122,30 @@ pub fn system_net(wake : Int, via : (String) -> String) -> Result[Net, String] {
         }
       }
     },
-    send: fn(ask, ms) {
-      match shell_send(ask, env_ca()?, wake, ms) {
-        Ok(a) => Ok(a)
-        Err(e) => {
-          // (its address may be what changed)
-          match proto::parse_url(ask.url) {
-            Ok(u) => NAMES.with_lock(fn(n) { n.forget(u.host) })
-            Err(_) => ()
+    send: fn(ask, _ms) {
+      let a = shell_send(ask, env_ca()?, wake)?
+      Ok(HttpAnswer::{
+        ..a,
+        head: fn(ms) {
+          match (a.head)(ms) {
+            Ok(h) => Ok(h)
+            Err(e) => {
+              // (its address may be what changed)
+              match proto::parse_url(ask.url) {
+                Ok(u) => NAMES.with_lock(fn(n) { n.forget(u.host) })
+                Err(_) => ()
+              }
+              Err(e)
+            }
           }
-          Err(e)
-        }
-      }
+        },
+      })
     },
   })
 }
 
 /// `ask` through the shell, trusting `ca_pem` too where not "".
-pub fn shell_send(ask : HttpAsk, ca_pem : String, wake : Int, ms : Int) -> Result[HttpAnswer, String] {
+pub fn shell_send(ask : HttpAsk, ca_pem : String, wake : Int) -> Result[HttpAnswer, String] {
   let hs : Array[proto::Json] = []
   for h in ask.headers {
     hs.push(proto::Json::Arr([proto::js(h.name), proto::js(h.value)]))
@@ -152,7 +164,26 @@ pub fn shell_send(ask : HttpAsk, ca_pem : String, wake : Int, ms : Int) -> Resul
   if ca_pem != "" {
     fields.push(("caPem", proto::js(ca_pem)))
   }
-  let (text, _) = host_native::shell_run("stream.open", proto::json_text(proto::obj(fields)), ask.body, wake, ms)?
+  let call = host_native::shell_begin("stream.open", proto::json_text(proto::obj(fields)), ask.body)?
+  let mut said = ""
+  Ok(HttpAnswer::{
+    head: fn(ms) {
+      let (text, _) = call.finish(wake, ms)?
+      let (id, h) = head_of(text)?
+      said = id
+      Ok(h)
+    },
+    read: fn(ms) {
+      let (more, piece) = host_native::shell_run("stream.read", said, None, wake, ms)?
+      // (the end is said in the JSON: a piece may be empty)
+      if more.contains("\"end\"") { Ok(None) } else { Ok(Some(piece)) }
+    },
+    close: fn() { if said == "" { call.drop() } else { let _ = host_native::shell_run("stream.close", said, None, -1, 0) } },
+  })
+}
+
+// A `stream.open`'s answer: the stream as the next calls name it, and the head.
+fn head_of(text : String) -> Result[(String, HttpHead), String] {
   let j = proto::parse_json(text)?
   let id = match proto::jget(j, "id") {
     Some(v) => proto::obj([("id", v)])
@@ -169,17 +200,7 @@ pub fn shell_send(ask : HttpAsk, ca_pem : String, wake : Int, ms : Int) -> Resul
       _ => ()
     }
   }
-  let said = proto::json_text(id)
-  Ok(HttpAnswer::{
-    status: proto::jint_or(j, "status", 0L).to_int(),
-    headers,
-    read: fn(ms) {
-      let (more, piece) = host_native::shell_run("stream.read", said, None, wake, ms)?
-      // (the end is said in the JSON: a piece may be empty)
-      if more.contains("\"end\"") { Ok(None) } else { Ok(Some(piece)) }
-    },
-    close: fn() { let _ = host_native::shell_run("stream.close", said, None, -1, 0) },
-  })
+  Ok((proto::json_text(id), HttpHead::{ status: proto::jint_or(j, "status", 0L).to_int(), headers }))
 }
 
 // What is left of `deadline` by `clock`; the station's stop first.
@@ -202,11 +223,45 @@ fn too_large() -> proto::PolicyError {
   proto::policy_err("http_body", "the answer is larger than the host takes")
 }
 
-/// One request of the plugin, within `call_deadline`; `secret(key, host)` gives a secret for `host` (the vault's
-/// word), and each value given is kept in `given` so nothing echoing it is handed back to the plugin.
-pub fn fetch(
+/// One request of the plugin, begun: its first hop on its way, so others may be begun beside it. `finish` is called once
+/// for each.
+struct Fetch {
+  m : proto::Manifest
+  headers : Array[proto::Header]
+  secret_ref : String
+  secret : (String, String) -> Result[Secret, proto::PolicyError]
+  net : Net
+  given : Array[String]
+  call_deadline : Int64
+  stop : host_runtime::CancelToken
+  clock : () -> Int64
+  mut deadline : Int64
+  mut method : String
+  mut body : String
+  mut u : proto::ParsedUrl
+  mut held : Option[Secret]
+  // (the request on its way, sent again where `again` still allows it: one time in all, for one that only reads)
+  mut sent : Option[Sent]
+  mut again : Bool
+}
+
+// A request as it was sent, `ready`: whether the secret it carries is still in force.
+struct Sent {
+  ask : HttpAsk
+  ready : () -> Bool
+  answer : HttpAnswer
+}
+
+/// Whether a request of `method` only reads, so that one sent twice does no more than one sent once.
+fn only_reads(method : String) -> Bool {
+  method == "GET" || method == "HEAD"
+}
+
+// It ends within `call_deadline`; `secret(key, host)` gives a secret for `host` (the vault's word), and each value given is
+// kept in `given` so nothing echoing it is handed back to the plugin.
+fn begin_fetch(
   m : proto::Manifest,
-  method0 : String,
+  method : String,
   url : String,
   headers : Array[proto::Header],
   body_said : String,
@@ -218,8 +273,8 @@ pub fn fetch(
   stop : host_runtime::CancelToken,
   clock : () -> Int64,
   body_encoding~ : String = proto::BODY_UTF8,
-) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
-  let body0 = if body_encoding == proto::BODY_BASE64 {
+) -> Result[Fetch, proto::PolicyError] {
+  let body = if body_encoding == proto::BODY_BASE64 {
     match proto::b64_decode(body_said) {
       Some(b) => b
       None => return Err(proto::policy_err("http_body", "a `base64` body must be standard base64"))
@@ -227,7 +282,7 @@ pub fn fetch(
   } else {
     body_said
   }
-  if body0.length() > proto::MAX_HTTP_BODY {
+  if body.length() > proto::MAX_HTTP_BODY {
     return Err(proto::policy_err("http_body", "request bodies are at most " + proto::MAX_HTTP_BODY.to_string() + " bytes"))
   }
   let own = clock() + HTTP_DEADLINE_MS
@@ -237,70 +292,154 @@ pub fn fetch(
       return Err(proto::policy_err("http_header", "answers come as `identity` alone"))
     }
   }
-  let mut method = method0
-  let mut body = body0
-  let mut u = proto::check_outbound(m, proto::NetKind::Http, url)?
-  let mut hops = 0
-  let mut held : Option[Secret] = None
-  while true {
-    let proxy = (net.via)(url_of(u))
-    let ips = match u.ip {
-      Some(_) => [u.host]
-      None if proxy != "" => []
+  let u = proto::check_outbound(m, proto::NetKind::Http, url)?
+  let f = Fetch::{ m, headers, secret_ref, secret, net, given, call_deadline, stop, clock, deadline, method, body, u, held: None, sent: None, again: only_reads(method) }
+  f.hop()?
+  Ok(f)
+}
+
+/// `ms` went by on requests begun with this one while it was not looked at: its own time does not count them.
+fn Fetch::passed_over(self : Fetch, ms : Int64) -> Unit {
+  self.deadline = if self.deadline + ms < self.call_deadline { self.deadline + ms } else { self.call_deadline }
+}
+
+fn Fetch::left(self : Fetch) -> Result[Int, proto::PolicyError] {
+  left(self.deadline, self.stop, self.clock)
+}
+
+// The request to `u` as it stands now: its addresses checked, its secret added, sent.
+fn Fetch::hop(self : Fetch) -> Result[Unit, proto::PolicyError] {
+  let u = self.u
+  let proxy = (self.net.via)(url_of(u))
+  let ips = match u.ip {
+    Some(_) => [u.host]
+    None if proxy != "" => []
+    None => {
+      let ms = self.left()?
+      match (self.net.resolve)(u.host, if ms < DNS_MS { ms } else { DNS_MS }) {
+        Ok(ips) => ips
+        Err(e) => return Err(proto::policy_err("dns", e))
+      }
+    }
+  }
+  if ips.length() == 0 && proxy == "" {
+    return Err(proto::policy_err("dns", "no address for " + u.host))
+  }
+  for ip in ips {
+    proto::check_resolved(self.m, proto::NetKind::Http, ip)?
+  }
+  let headers = [proto::Header::{ name: "user-agent", value: "monoid-plugin" }, proto::Header::{ name: "accept-encoding", value: "identity" }]
+  for h in self.headers {
+    headers.push(h)
+  }
+  let mut ready : () -> Bool = fn() { true }
+  if self.secret_ref != "" {
+    let plan = proto::plan_secret(self.m, self.secret_ref, u)?
+    let s = match self.held {
+      Some(s) => s
       None => {
-        let ms = left(deadline, stop, clock)?
-        match (net.resolve)(u.host, if ms < DNS_MS { ms } else { DNS_MS }) {
-          Ok(ips) => ips
-          Err(e) => return Err(proto::policy_err("dns", e))
-        }
+        let s = (self.secret)(plan.secret_key, u.host)?
+        proto::check_secret_value(s.value)?
+        self.given.push(s.value)
+        self.held = Some(s)
+        s
       }
     }
-    if ips.length() == 0 && proxy == "" {
-      return Err(proto::policy_err("dns", "no address for " + u.host))
+    headers.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
+    ready = s.active
+  }
+  let body = if self.body != "" || self.method == "POST" || self.method == "PUT" || self.method == "PATCH" { Some(self.body.to_bytes()) } else { None }
+  self.send(HttpAsk::{ method: self.method, url: url_of(u), ips, proxy, headers, body }, ready)
+}
+
+// `ready` is asked right before the request is handed to be sent.
+fn Fetch::send(self : Fetch, ask : HttpAsk, ready : () -> Bool) -> Result[Unit, proto::PolicyError] {
+  let ms = self.left()?
+  if !ready() {
+    return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
+  }
+  match (self.net.send)(ask, ms) {
+    Ok(answer) => {
+      self.sent = Some(Sent::{ ask, ready, answer })
+      Ok(())
     }
-    for ip in ips {
-      proto::check_resolved(m, proto::NetKind::Http, ip)?
+    Err(e) => self.failed(e, ask, ready)
+  }
+}
+
+// Whether the shell's error is a connection lost under a request, never one that could not be made (an address or a
+// certificate refused is told as it is, at once): its HTTP client's word for the step that failed (`host_plugins/tests`
+// holds both on real sockets).
+fn lost_under_way(e : String) -> Bool {
+  e.contains("client error (SendRequest)")
+}
+
+// A request that failed before any of its answer came. A server may close a kept connection just as a request goes out
+// on it: one that only reads is sent once more, to the same checked addresses, within the same deadline.
+fn Fetch::failed(self : Fetch, e : String, ask : HttpAsk, ready : () -> Bool) -> Result[Unit, proto::PolicyError] {
+  // (one the stop or the deadline ended is said as that)
+  let _ = self.left()?
+  if !self.again || !lost_under_way(e) {
+    return Err(net_err(e))
+  }
+  self.again = false
+  self.send(ask, ready)
+}
+
+// The answer whole of the request on its way.
+fn Fetch::answered(self : Fetch) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+  while true {
+    let s = match self.sent {
+      Some(s) => s
+      None => break
     }
-    let hs : Array[proto::Header] = []
-    for h in headers {
-      hs.push(h)
-    }
-    let mut ready : () -> Bool = fn() { true }
-    if secret_ref != "" {
-      let plan = proto::plan_secret(m, secret_ref, u)?
-      let s = match held {
-        Some(s) => s
-        None => {
-          let s = secret(plan.secret_key, u.host)?
-          proto::check_secret_value(s.value)?
-          given.push(s.value)
-          held = Some(s)
-          s
-        }
+    self.sent = None
+    // (let go of whatever happens)
+    let head = match self.left() {
+      Ok(ms) => (s.answer.head)(ms)
+      Err(pe) => {
+        (s.answer.close)()
+        return Err(pe)
       }
-      hs.push(proto::Header::{ name: plan.header, value: plan.prefix + s.value })
-      ready = s.active
     }
-    let (status, rh, rb) = exchange(net, ips, proxy, u, method, hs, body, ready, deadline, stop, clock)?
-    if status == 301 || status == 302 || status == 303 || status == 307 || status == 308 {
-      let mut loc = ""
-      for h in rh {
-        if proto::ascii_lower(h.name) == "location" {
-          loc = h.value
-        }
+    match head {
+      Ok(h) => {
+        let body = read_answer(h, s.answer, s.ask.method == "HEAD", self.deadline, self.stop, self.clock)
+        (s.answer.close)()
+        return Ok((h.status, h.headers, body?))
       }
-      hops = hops + 1
-      if hops > MAX_REDIRECTS {
-        return Err(proto::policy_err("redirects", "more than " + MAX_REDIRECTS.to_string() + " redirects"))
+      Err(e) => {
+        (s.answer.close)()
+        self.failed(e, s.ask, s.ready)?
       }
-      u = proto::check_redirect(m, proto::NetKind::Http, u, loc, secret_ref)?
-      if status == 303 {
-        method = "GET"
-        body = ""
-      }
-      continue
     }
-    return Ok((status, rh, rb))
+  }
+  Err(net_err("nothing was sent"))
+}
+
+fn Fetch::finish(self : Fetch) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+  let mut hops = 0
+  while true {
+    let (status, rh, rb) = self.answered()?
+    if status != 301 && status != 302 && status != 303 && status != 307 && status != 308 {
+      return Ok((status, rh, rb))
+    }
+    let mut loc = ""
+    for h in rh {
+      if proto::ascii_lower(h.name) == "location" {
+        loc = h.value
+      }
+    }
+    hops = hops + 1
+    if hops > MAX_REDIRECTS {
+      return Err(proto::policy_err("redirects", "more than " + MAX_REDIRECTS.to_string() + " redirects"))
+    }
+    self.u = proto::check_redirect(self.m, proto::NetKind::Http, self.u, loc, self.secret_ref)?
+    if status == 303 {
+      self.method = "GET"
+      self.body = ""
+    }
+    self.hop()?
   }
   Err(proto::policy_err("unreachable", ""))
 }
@@ -310,47 +449,19 @@ fn url_of(u : proto::ParsedUrl) -> String {
   "https://" + (if u.host.contains(":") { "[" + u.host + "]" } else { u.host }) + (if u.port != 443 { ":" + u.port.to_string() } else { "" }) + u.path + (if u.query != "" { "?" + u.query } else { "" })
 }
 
-// `ready`: whether the secret the request carries is still in force, asked right before it is handed to be sent.
-fn exchange(net : Net, ips : Array[String], proxy : String, u : proto::ParsedUrl, method : String, hs : Array[proto::Header], body : String, ready : () -> Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
-  let headers = [proto::Header::{ name: "user-agent", value: "monoid-plugin" }, proto::Header::{ name: "accept-encoding", value: "identity" }]
-  for h in hs {
-    headers.push(h)
-  }
-  let given = if body != "" || method == "POST" || method == "PUT" || method == "PATCH" { Some(body.to_bytes()) } else { None }
-  let ms = left(deadline, stop, clock)?
-  if !ready() {
-    return Err(proto::policy_err("secret_unavailable", "the secret's use ended"))
-  }
-  let a = match (net.send)(HttpAsk::{ method, url: url_of(u), ips, proxy, headers, body: given }, ms) {
-    Ok(a) => a
-    Err(e) => {
-      // (one the stop or the deadline ended is said as that)
-      let _ = left(deadline, stop, clock)?
-      return Err(net_err(e))
-    }
-  }
-  // (once there, the answer is let go of whatever happens)
-  let out = match read_answer(a, method == "HEAD", deadline, stop, clock) {
-    Ok(text) => Ok((a.status, a.headers, text))
-    Err(pe) => Err(pe)
-  }
-  (a.close)()
-  out
-}
-
 // An answer's body whole, at most `MAX_HTTP_BODY`; one cut short is an error, never what came of it.
-fn read_answer(a : HttpAnswer, head_only : Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[String, proto::PolicyError] {
+fn read_answer(h : HttpHead, a : HttpAnswer, head_only : Bool, deadline : Int64, stop : host_runtime::CancelToken, clock : () -> Int64) -> Result[String, proto::PolicyError] {
   let mut said = -1L
-  for h in a.headers {
-    let name = proto::ascii_lower(h.name)
-    if name == "content-encoding" && proto::ascii_lower(h.value.trim()) != "identity" {
+  for x in h.headers {
+    let name = proto::ascii_lower(x.name)
+    if name == "content-encoding" && proto::ascii_lower(x.value.trim()) != "identity" {
       return Err(proto::policy_err("http_encoding", "answers come as `identity` alone"))
     }
     if name == "content-length" {
-      said = h.value.trim().to_int64().unwrap_or(-1L)
+      said = x.value.trim().to_int64().unwrap_or(-1L)
     }
   }
-  if head_only || a.status == 204 || a.status == 304 {
+  if head_only || h.status == 204 || h.status == 304 {
     return Ok("")
   }
   if said > proto::MAX_HTTP_BODY.to_int64() {

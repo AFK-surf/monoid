@@ -196,7 +196,7 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
   }
   let (host_topic, host_params) = sfpages::history_host_ask(station)
   let host_held = sfbase::topic_value_held(src, host_topic, host_params)
-  let host = fn() { host_held.get() }
+  let host = fn() { sfbase::host_view_of(host_held.get()) }
   let compacts = fn() { sfbase::chat_agent_raw_caps(a()).0 }
   let clears = fn() { let (_, cl, af) = sfbase::chat_agent_raw_caps(a()); cl || af }
   // (what is under way and what failed a moment ago, as the core's `doing` says: useContextActions)
@@ -284,15 +284,15 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
         match look() {
           Some(st) if st.name != "" => st.name
           _ =>
-          match settings::text(host(), "hostname") {
-            "" => sf::t("web-pages.chat.thisMachine")
-            h => h
+          match host() {
+            Some(h) if h.hostname != "" => h.hostname
+            _ => sf::t("web-pages.chat.thisMachine")
           }
         }
       }, fn() { wh_name }, fn() {
-        match settings::text(host(), "identity") {
-          "" => ""
-          i => " · " + i
+        match host() {
+          Some(h) if h.identity != "" => " · " + h.identity
+          _ => ""
         }
       }, fn() { wh_words }, loc="src/sfdesk/history.mbt:310:9-330:10@stillfail")
       .grow(.Is(1.0), loc="src/sfdesk/history.mbt:310:9-331:23@stillfail")
@@ -300,11 +300,12 @@ fn wh_details_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ke
       .basis(.Is(Some(0.0)), loc="src/sfdesk/history.mbt:310:9-333:30@stillfail")
       |> ignore
     }, fn(e) {
-      // (as this device says a CPU: idle or busy, @settings.meters_said)
+      // (as this device says a CPU: idle or busy, @settings.typed_meters_said)
       let low = fn() {
-        collections::arr_filter(settings::meters_said(settings::items(host(), "meters"), settings::cpu_busy_of(src.topic("prefs", collections::ordered_map_new()).get().value)), fn(m) {
-          settings::text(Some(m), "level") != "ok"
-        })
+        match host() {
+          Some(h) => collections::arr_filter(settings::typed_meters_said(h.meters.items, settings::cpu_busy_of(src.topic("prefs", collections::ordered_map_new()).get().value)), fn(m) { m.level != "ok" })
+          None => []
+        }
       }
       e.show(at_once=true, fn() { low().length() > 0 }, fn(x) { sfbase::meter_chips_node(x, low, tips=tips, loc="src/sfdesk/history.mbt:343:67-343:106@stillfail") }, loc="src/sfdesk/history.mbt:343:9-343:109@stillfail")
     })

@@ -6,6 +6,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { join } from "node:path";
+import type { Readable } from "node:stream";
 import { test, type TestContext } from "node:test";
 import { installScript } from "../src/install.ts";
 import { machine, running } from "./_install-helpers.ts";
@@ -303,7 +304,11 @@ async function hearing(context: TestContext, { old = false, silent = false } = {
   const arrived: Record<string, unknown>[] = [];
   const told: { slot: string; install: string; k: number; step: string; reason?: string }[] = [];
   let answered = 0;
-  let look = () => {};
+  const waiters = new Set<() => void>();
+  const cancels = new Set<() => void>();
+  const notify = () => {
+    for (const wake of [...waiters]) wake();
+  };
   const server = createServer((req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -315,24 +320,60 @@ async function hearing(context: TestContext, { old = false, silent = false } = {
       }
       assert.equal(req.url, "/v1/pair/install");
       told.push(said);
-      look();
+      notify();
       if (silent) return;
       answered++;
       res.end('{"ok":true}');
     });
   });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-  context.after(() => { server.closeAllConnections(); server.close(); });
+  context.after(() => {
+    for (const cancel of [...cancels]) cancel();
+    server.closeAllConnections();
+    server.close();
+  });
   const steps = (run: number) => told.filter((t) => Number(t.install) === run).sort((a, b) => a.k - b.k).map((t) => [t.slot, t.k, t.step, ...(t.reason ? [t.reason] : [])].join(" "));
   return {
     url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
     arrived, told, steps,
     answered: () => answered,
     /** What run `run` said, once it said `count` things. */
-    said: (run: number, count: number) => new Promise<string[]>((resolve) => {
-      look = () => { if (steps(run).length >= count) resolve(steps(run)); };
-      look();
-    }),
+    said: (run: number, count: number) => {
+      const current = steps(run);
+      if (current.length >= count) return Promise.resolve(current);
+      return new Promise<string[]>((resolve, reject) => {
+        const signal = AbortSignal.timeout(10_000);
+        const cleanup = () => {
+          waiters.delete(wake);
+          cancels.delete(onCancel);
+          signal.removeEventListener("abort", onAbort);
+        };
+        const wake = () => {
+          const got = steps(run);
+          if (got.length >= count) {
+            cleanup();
+            resolve(got);
+          }
+        };
+        const onAbort = () => {
+          cleanup();
+          reject(new Error(
+            `timed out waiting for install report run=${run} count=${count}; ` +
+            `arrived=${JSON.stringify(arrived)} told=${JSON.stringify(told)}`,
+          ));
+        };
+        const onCancel = () => {
+          cleanup();
+          reject(new Error(
+            `server closed waiting for install report run=${run} count=${count}; ` +
+            `arrived=${JSON.stringify(arrived)} told=${JSON.stringify(told)}`,
+          ));
+        };
+        waiters.add(wake);
+        cancels.add(onCancel);
+        signal.addEventListener("abort", onAbort, { once: true });
+      });
+    },
   };
 }
 
@@ -371,6 +412,19 @@ test("an installer that fails tells the app why, where a person can do something
     assert.equal(await fails("K7M4X2"), "K7 1 failed unwritable");
     chmodSync(join(t.data, "run"), 0o755);
   }
+});
+
+test("what an installer tells the app as it ends is on its way before its terminal closes", async (at) => {
+  const cloud = await hearing(at);
+  const tell = /^tell_app\(\) \{$[\s\S]*?^\}$/m.exec(installScript(cloud.url, "stable", "en"))![0];
+  const ends = `set -eu\norigin=${cloud.url} install_key=1 install_slot=K7 install_said=0\n${tell}\ntell_app failed unwritable\n`;
+  // (each holds descriptor 3, as all it begins does: that closed, its word was heard, or never will be)
+  await Promise.all(Array.from({ length: 20 }, () => new Promise((over) => {
+    const one = spawn("/usr/bin/python3", ["-c", TERMINAL, "sh", "-c", ends], { stdio: ["ignore", "ignore", "inherit", "pipe"] });
+    (one.stdio[3] as Readable).resume();
+    one.on("close", over);
+  })));
+  assert.deepEqual(cloud.steps(1), Array(20).fill("K7 1 failed unwritable"));
 });
 
 test("an installer that gave up on another says so to the app", async (at) => {

@@ -274,7 +274,12 @@ fn agent_card_head_node(p : view::View, a : () -> Option[core_bus::TypedChatAgen
     agent_card_mark_node(h, a)
     h.box(fn(w) {
       sf::style_node(w, fn() { agent_card_who() }, in_row=true, loc="src/sfpages/agent_card_node.pion@stillfail")
-      sf::words_node(w, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail") |> ignore
+      sf::words_node(w, fn() { match a() { Some(x) => x.session.agent_text; _ => "" } }, fn() { agent_card_label }, loc="src/sfpages/agent_card_node.pion@stillfail")
+      // (its end, all that may tell it from another, kept: cut in its middle)
+      .cuts(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")
+      .allow_ellipsis(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")
+      .cut_middle(.Is(true), loc="src/sfpages/agent_card_node.pion@stillfail")
+      |> ignore
       w.show(fn() { account() is Some(_) || windows().length() > 0 }, fn(ways) {
         // (beside its account's name where the line has the room for both whole; else under it, at the line's end)
         sf::style_node(ways, fn() { agent_card_account_ways() }, loc="src/sfpages/agent_card_node.pion@stillfail")

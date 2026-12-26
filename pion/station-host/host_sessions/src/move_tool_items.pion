@@ -892,7 +892,7 @@ fn MoveHandle::back_single_vault_with_deps(self : MoveHandle, w : World, data : 
         None => ()
       }
       let req = base_codec::json_obj(bfields)
-      let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(said) => { back_noted(notes, ck, said); chat_back_shown(data, lang, plane, ws, from, ck) }; Err(e) => Err(e) }
+      let came = match self.ask_step(lang, plane, ws, from, req, told) { Ok(said) => { back_noted(notes, ck, said); chat_back_shown(data, lang, plane, ws, from, ck) }; Err(e) => Err(self.back_refused(lang, plane, ws, from, e)) }
       match came {
         Ok(_) => {
           done_back.push(named(ck))

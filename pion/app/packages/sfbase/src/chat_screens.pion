@@ -3,7 +3,6 @@ import "collections"
 import "settings"
 import "sf"
 import "signals"
-import "utf16"
 import "view"
 
 // A chat's unified way to the remote capabilities of the station it runs on (screens, browser, terminals): from its bar
@@ -178,15 +177,6 @@ pub fn chat_remote_first(r : ChatRef, screens : Array[ChatScreen], can_terminal 
 }
 
 ///|
-fn chat_terminal_short(cwd : String) -> String {
-  let parts = collections::arr_filter((cwd.split("/")), fn(p) { utf16::len(p) > 0 })
-  match collections::arr_last(parts) {
-    Option::Some(last) => last
-    Option::None => if cwd == "" { sf::t("core-views.terminal.title") } else { cwd }
-  }
-}
-
-///|
 /// Build and show the unified remote menu for chat `r`.
 fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[ChatScreen], can_browser : Bool, can_terminal : Bool, terminals_val : Option[codec::Json], from : sf::Beside, along : view::Along, terms_sig? : Option[signals::Computed[TopicState]], screens_sig? : Option[signals::Computed[TopicState]], on_gone? : () -> Unit) -> Unit {
   let terms_sig = match terms_sig { Some(v2) => v2, None => Option::None }
@@ -348,7 +338,7 @@ fn chat_remote_menu_show(src : Option[Source], r : ChatRef, screens : Array[Chat
       let tid = settings::text(tv, "id")
       let cwd = settings::text(tv, "cwd")
       let chat_id = settings::text(tv, "chat")
-      let label = chat_terminal_short(cwd) + (if chat_id == r.session && r.session != "" { " · " + r.title } else { "" })
+      let label = settings::terminal_name(cwd) + (if chat_id == r.session && r.session != "" { " · " + r.title } else { "" })
       items_out.push(Some(sf::menu_item_of(label, icon="terminal", fn() {
         let mut live_watch = false
         match terms_sig {

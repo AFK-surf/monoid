@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, describe, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { modelOf } from "../assets/agents/cursor-bridge.mjs";
 import { CursorDriver, classifyFailure, cursorHome, outcomeOf, rulesFolder } from "../src/agents/cursor.ts";
 import { cursorCall, cursorOutput } from "./reference/live.ts";
 import type { AgentSession, OpenOptions, RuntimeEvent } from "../src/agents/runtime.ts";
@@ -133,9 +132,6 @@ describe("the Cursor driver", { concurrency: true }, () => {
   });
 
   test("the model named is the SDK's selection, its variant's parameters apart; another between turns is the next prompt's", async () => {
-    assert.deepEqual(modelOf("gpt-5.5[reasoning=high, fast=false]"), { id: "gpt-5.5", params: [{ id: "reasoning", value: "high" }, { id: "fast", value: "false" }] });
-    assert.deepEqual(modelOf("composer-2.5"), { id: "composer-2.5" });
-    assert.equal(modelOf(""), undefined);
     const d = driver();
     const o = options({ model: "composer-2.5" });
     const { push, until } = listen();

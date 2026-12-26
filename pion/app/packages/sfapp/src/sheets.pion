@@ -1196,7 +1196,7 @@ fn agent_row_node(p : view::View, label : String, value : () -> String, label_w 
 ///|
 /// An agent's head in its card (agent_title_row's, as nodes) in `col`, `a` as the chat says it now: three rows aligned
 /// on the sheet's 32pt text axis — Row 1 with its maker's mark on the left and its compact stop pill on the right
-/// (clearing an untitled dialog's close key), Row 2 with its full-width model title (up to 2 lines), Row 3 with its
+/// (clearing an untitled dialog's close key), Row 2 with its full-width model title (whole), Row 3 with its
 /// full-width status line.
 fn agent_title_node(col : view::View, src : sfbase::Source, r : sfbase::ChatRef, key : String, a : () -> Option[core_bus::TypedChatAgent]) -> Unit {
   col.box(fn(head) {

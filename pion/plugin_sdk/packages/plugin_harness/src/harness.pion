@@ -136,6 +136,8 @@ pub struct Harness {
   /// Whether that chat is bound to the plugin (`chat_bind`), and the sentences its agent was woken with, by key.
   mut bound : Bool
   pub wakes : Array[String]
+  /// What it showed its member's app of the chat (`ChatShow`), the latest last.
+  pub chat_views : Array[proto::Json]
   ws_refused : Array[String]
   mut next_conn : Int64
   pub conns : Array[WsConn]
@@ -190,6 +192,7 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     chat: "chat-1",
     bound: false,
     wakes: [],
+    chat_views: [],
     ws_refused: [],
     next_conn: 1L,
     conns: [],
@@ -664,6 +667,11 @@ pub fn Harness::chat_frame(self : Harness, conn : Int64, frame : String, binary 
   self.call(proto::OP_CHAT_WS_FRAME, proto::obj([("conn", proto::Json::Int(conn)), ("frame", proto::js(said)), ("binary", proto::Json::Bool(binary))]))
 }
 
+/// The app of the member who bound the chat asks `name` of the plugin.
+pub fn Harness::chat_ask(self : Harness, name : String, args : proto::Json, locale : String) -> Outcome {
+  self.call(proto::OP_CHAT_ASK, proto::obj([("name", proto::js(name)), ("args", args), ("locale", proto::js(locale))]))
+}
+
 // ---- speech-to-text sessions ----
 
 /// What the manifest says of its speech-to-text provider (None: it is none).
@@ -1100,6 +1108,10 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
     proto::Effect::ChatKvGet(id, _) | proto::Effect::ChatKvPut(id, _, _) | proto::Effect::ChatKvDel(id, _) => self.chat_kv_done(id, e)
     proto::Effect::ChatWake(id, key) => {
       self.wakes.push(key)
+      proto::AsyncResult::Ack(id)
+    }
+    proto::Effect::ChatShow(id, view) => {
+      self.chat_views.push(view)
       proto::AsyncResult::Ack(id)
     }
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>

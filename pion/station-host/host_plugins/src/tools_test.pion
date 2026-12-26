@@ -127,8 +127,7 @@ fn answer_of(pieces : Array[String], close : () -> Unit) -> HttpAnswer {
   }
   let mut at = 0
   HttpAnswer::{
-    status,
-    headers,
+    head: fn(_ms) { Ok(HttpHead::{ status, headers }) },
     read: fn(_ms) {
       if at < rest.length() {
         at = at + 1

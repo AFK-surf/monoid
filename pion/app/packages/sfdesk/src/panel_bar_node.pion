@@ -459,6 +459,7 @@ fn side_tabs_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, vie
     tabs: tabs,
     front: front,
     names: names,
+    keeps_end: side_history_tab,
     mark: fn(v, key, bright) { side_mark_node(v, src, r, view, key, bright) },
     on_select: fn(tab) { side_front_pressed(act, r, tab) },
     on_close: fn(key) { side_change(act, r, "close", Some(key)) },
@@ -524,7 +525,7 @@ fn side_title_node(n : view::View, src : sfbase::Source, r : sfbase::ChatRef, vi
   n.pick(tab, at_once=true, fn(m, tab) {
     m.row(.Is(true), loc="src/sfdesk/panel_bar_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/panel_bar_node.pion@stillfail").gap(.Is(8.0), loc="src/sfdesk/panel_bar_node.pion@stillfail").grow(.Is(1.0), loc="src/sfdesk/panel_bar_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
     side_mark_node(m, src, r, view, tab, fn() { true })
-    sf::words_node(m, fn() { side_tab_names(src, r, view(), tab).0 }, fn() { side_title_words }, loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
+    sf::words_node(m, fn() { side_tab_names(src, r, view(), tab).0 }, fn() { side_title_words }, loc="src/sfdesk/panel_bar_node.pion@stillfail").cut_middle(.Is(side_history_tab(tab)), loc="src/sfdesk/panel_bar_node.pion@stillfail") |> ignore
   }, loc="src/sfdesk/panel_bar_node.pion@stillfail")
 }
 

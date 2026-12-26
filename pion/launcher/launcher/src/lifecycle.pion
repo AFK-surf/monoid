@@ -180,11 +180,29 @@ fn stop(s : State, t : Int64, code : Int) -> Unit {
   }
 }
 
+// Build 0.1.17155 (#14884) added the "finish" / "finished" control op (all official builds are 0.1.<n>, cf. self_heal.pion).
+fn finish_capable_version(version : String) -> Bool {
+  let parts = version.split(".")
+  if parts.length() != 3 { return false }
+  let maj = whole(parts[0])
+  let min = whole(parts[1])
+  let pat = whole(parts[2])
+  maj == 0 && min == 1 && pat >= 17155
+}
+
+// For pion-prev, gate strictly on the verified probed a.engine.version (never ready.version, since pre-#14881
+// fallback binaries read --app/BUILD first and report the new app's version in ready).
+fn supports_finish(a : Child) -> Bool {
+  if a.engine.kind == "pion" { return true }
+  if a.engine.kind != "pion-prev" { return false }
+  finish_capable_version(a.engine.version)
+}
+
 // The app that ran this station is gone (--with-parent): the turns under way finish first. The station is asked at each
 // look (one taken over since is asked too) and says `finished` once none runs; one that cannot be asked stops now.
 fn parent_ended(s : State, t : Int64) -> Unit {
   let a = s.current
-  if a.id > 1 && a.fd > 2 && a.engine.kind == "pion" && a.taken && !a.ending { tell(a, "finish") } else { stop(s, t, 0) }
+  if a.id > 1 && a.fd > 2 && supports_finish(a) && a.taken && !a.ending { tell(a, "finish") } else { stop(s, t, 0) }
 }
 
 fn ready(s : State, a : Child, t : Int64, version : String) -> Unit {

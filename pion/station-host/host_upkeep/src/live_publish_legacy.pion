@@ -76,6 +76,7 @@ fn live_publish_legacy_locked(
   proven : Map[String,Bool], pass : Int,
   settled : (() -> Result[Unit,String]) -> Result[Unit,String],
   step_ms : Int64, step_staged : Int64,
+  prefetched_logs : Option[Map[String, Bytes]] = None,
 ) -> Result[Option[LivePass],String] {
   let gen = head.gen
   let written : Option[Map[String,Bool]] = Some(Map::new())
@@ -237,7 +238,7 @@ fn live_publish_legacy_locked(
   for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash,tf[hash]) } }
   let wire = station_replica::Head::{..head,transcript_files:Some(transcripts),transcript_manifest:None,partial:head.partial || partial || stepped}
   let retire_older = retire && !wire.partial && missing == 0
-  let logs = view.publish_logs(level,data,wire,heads,base,retire_older)?
+  let logs = view.publish_logs(level,data,wire,heads,base,retire_older,prefetched_logs=prefetched_logs)?
   s3_step("head",fn() { view.publish(heads,wire,meta,retire_older,logs=logs,settled=settled) })?
   for hash in inv.present.keys() { proven.set(hash,true) }
   if files_left { return Ok(None) }

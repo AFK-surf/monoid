@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Entry, apply, entryHash, fold, lockChain } from "../../shared/lock.ts";
-import { ed, signed } from "./lock-moved-world.ts";
+import { ed, signed } from "./support/lock/moved-world.ts";
 import * as rules from "../../shared/rules-runtime.ts";
 
 const WS = "01HFOLDFOLDFOLDFOLDFOLDFOL";

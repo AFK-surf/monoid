@@ -153,6 +153,36 @@ test "plugin chats: a member binds a chat of their own alone, unbinds it, and is
   s.over(w)
 }
 
+test "plugin chats: a member's app asks their chat's plugin and is shown how it stands, no one else's is" (w : World) {
+  let (s, tools) = pc_station(w, "plugin-app")
+  let mine = s.chat(w)
+  let rows : Array[String] = []
+  s.owner.told = Some(fn(given : Array[base_codec::Json]) -> Unit { for r in given { if field(r, "type") == "pluginChats" { rows.push(field(r, "ws") + "|" + field(r, "person")) } } })
+  let asks = fn(more : String, email : String) -> String {
+    match s.plugin_ask("/plugins/chats/ask", pc_body(mine, more=more), email=email) { Some((status, body)) => status.to_string() + body; None => "later" }
+  }
+  dh_check(asks(",\"name\":\"forget\"", "lin@example.com").starts_with("404"), "not bound yet")
+  let x = s.binds(tools, mine)
+  dh_check(tools.bound.show(x.b, "{\"unread\":2}") && !tools.bound.show(x.b, "{\"unread\":3}"), "told once until it is")
+  let _ = plugin_chat_said(s.db, s.owner, PluginChatWord::ViewShown(x.b), LK_NOW)
+  let _ = plugin_chat_said(s.db, s.owner, PluginChatWord::ChatsMoved("w1"), LK_NOW)
+  dh_check(rows == ["w1|lin@example.com", "w1|"], "whose apps read again: " + rows.join(" "))
+  dh_check(tools.bound.show(x.b, "{\"unread\":4}"), "news again")
+  let list = fn(email : String) -> String { match s.plugin_ask("/plugins/chats", "", method="GET", email=email) { Some((_, body)) => body; None => panic("no list") } }
+  dh_check(list("lin@example.com").contains("\"view\":{\"unread\":4}"), list("lin@example.com"))
+  dh_check(list("su@example.com").contains(mine) && !list("su@example.com").contains("view"), "how it stands alone")
+  dh_check(asks(",\"name\":\"forget\"", "su@example.com").starts_with("404") && asks("", "lin@example.com").starts_with("400"), "their own, by name")
+  dh_check(asks(",\"name\":\"forget\",\"args\":{\"n\":1}", "lin@example.com") == "later", "handed on")
+  let given = x.run.inbox.waiting()
+  match given[0] {
+    host_plugins::InboxItem::Ask(q) => dh_check(given.length() == 1 && q.name == "forget" && q.args == "{\"n\":1}", "as it was asked")
+    _ => panic("nothing asked")
+  }
+  tools.chat_ended(x.b, x.run, "")
+  dh_check(asks(",\"name\":\"forget\"", "lin@example.com").starts_with("409"), "no driver now")
+  s.over(w)
+}
+
 test "plugin chats: the bindings are taken up at the next start, and end as the chat is archived or gone" (w : World) {
   let (s, tools) = pc_station(w, "plugin-rows")
   let chats = [s.chat(w), s.chat(w), s.chat(w)]

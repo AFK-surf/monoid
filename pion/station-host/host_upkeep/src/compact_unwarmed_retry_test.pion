@@ -1,0 +1,488 @@
+// Wave 8-Hotfix-5 regression tests (zero sleep):
+// - Concurrent write making `compact_due` true after `dcu_warm_compact` early exit retries
+//   unlocked with 0 locked head/leaf GETs, 0 bundle GET/PUTs, and 0 idx PUTs in Round 1.
+// - Concurrent write making `sweep` true when Round 1 had `prelisted=None` retries unlocked,
+//   cleans Round 1's pre-uploaded bundle and stale prewrite pages, and commits in 1 C1 PUT.
+// - Non-contended (`cmp_contended=false`) and `v:pending` runs do not spin.
+import "station_replica"
+import "station_sys"
+
+fn hf5_reset_non_due_dirty(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+) -> (String, String, String) {
+  let c = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let d_rows = live_ok(c.entries("d:"))
+  debug_assert(d_rows.length() == 1, "expected one dirty bundle marker")
+  let d_key = d_rows[0].0
+  let dp = d_rows[0].1.split(" ")
+  let fresh_val = rig.now_ref[0].to_string() + " 0 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+  live_ok(c.set(d_key, Some(fresh_val)))
+  live_ok(c.commit([], rig.now_ref[0]))
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
+  let after = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let root_id = match after.state { Some(s) => s.root.unwrap_or(""); None => "" }
+  debug_assert(root_id != "", "expected non-empty root")
+  (d_key, fresh_val, root_id)
+}
+
+test "hotfix5: compact retries unlocked when concurrent write flips compact_due after early exit" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let (d_key, d_val, _) = hf5_reset_non_due_dirty(rig, t)
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+  let dp = d_val.split(" ")
+  let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+
+  let mut injected = false
+  let mut in_side = false
+  let mut inj_root = ""
+  let mut r1_lock = false
+  let mut r2 = false
+  let mut r1_head_gets = 0
+  let mut r1_leaf_gets = 0
+  let mut r1_bundle_gets = 0
+  let mut r1_bundle_puts = 0
+  let mut r1_idx_puts = 0
+  let mut r2_unlocked_bundle_puts = 0
+  let mut r2_locked_head_gets = 0
+  let mut r2_locked_leaf_gets = 0
+  let mut r2_locked_bundle_io = 0
+  let mut r2_idx_puts = 0
+  let all_pw_puts : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if r2 && key.contains("/objects/bundle/") { r2_unlocked_bundle_puts += 1 }
+      if w8b_is_idx_enc(key) { all_pw_puts.push(key) }
+    }
+    // Right as Round 1 acquires the lock (after clean early exit with snap=None, prewrite_aborted=false),
+    // concurrently mark `d:` immediately due (mimicking live_publish_commit / delete_batch).
+    if !injected && !in_side && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(sc.set(d_key, Some(due_val)))
+      live_ok(sc.commit([], rig.now_ref[0]))
+      let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
+      in_side = false
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !r2 {
+        r1_lock = true
+        if method == "GET" && key.contains("/objects/head/") { r1_head_gets += 1 }
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != inj_root { r1_leaf_gets += 1 }
+        if method == "GET" && key.contains("/objects/bundle/") { r1_bundle_gets += 1 }
+        if method == "PUT" && key.contains("/objects/bundle/") { r1_bundle_puts += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
+      } else {
+        if method == "GET" && key.contains("/objects/head/") { r2_locked_head_gets += 1 }
+        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != inj_root { r2_locked_leaf_gets += 1 }
+        if key.contains("/objects/bundle/") { r2_locked_bundle_io += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r2_idx_puts += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected && r2, "expected early-exit compact_due flip to trigger Round 2")
+  debug_assert(r1_head_gets == 0 && r1_leaf_gets == 0 && r1_bundle_gets == 0 && r1_bundle_puts == 0 && r1_idx_puts == 0,
+    "r1 must bail before work: head=" + r1_head_gets.to_string() + " leaf=" + r1_leaf_gets.to_string() +
+    " bget=" + r1_bundle_gets.to_string() + " bput=" + r1_bundle_puts.to_string() + " idx_put=" + r1_idx_puts.to_string())
+  debug_assert(r2_unlocked_bundle_puts >= 1 && r2_idx_puts == 1 &&
+    r2_locked_head_gets == 0 && r2_locked_leaf_gets == 0 && r2_locked_bundle_io == 0,
+    "r2 must pre-compact unlocked and commit 1 C1 PUT: u_bput=" + r2_unlocked_bundle_puts.to_string() +
+    " r2_put=" + r2_idx_puts.to_string() + " l_head=" + r2_locked_head_gets.to_string() +
+    " l_leaf=" + r2_locked_leaf_gets.to_string() + " l_b=" + r2_locked_bundle_io.to_string())
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 0, "dirty bundle marker retired")
+  debug_assert(!rig.bucket.objects.contains(old_pack), "old dirty pack deleted")
+  let ref_key = live_ok(vc.get("c:" + shared_sha)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  w8d_assert_no_orphan_idx(vc, rig.bucket.objects, all_pw_puts, "hf5 compact_due")
+  let bundles_after = archive_bundle_keys(rig.bucket.objects)
+  debug_assert(bundles_after.length() == bundles_before.length(),
+    "expected 0 orphan bundles: before=" + bundles_before.length().to_string() + " after=" + bundles_after.length().to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "hotfix5: compact retries unlocked when concurrent write flips sweep without prelist and cleans bundle" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, shared_sha, _, old_pack, orphan_path, _) = dcu_seed_split_fixture(rig, true, true)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+
+  let mut injected = false
+  let mut in_side = false
+  let mut inj_root = ""
+  let mut r1_lock = false
+  let mut r2 = false
+  let mut r1_lists = 0
+  let mut r1_idx_puts = 0
+  let mut r1_bundle_io = 0
+  let mut r1_leaf_gets = 0
+  let mut r2_lists = 0
+  let mut r2_idx_puts = 0
+  let mut r2_bundle_io = 0
+  let mut r2_leaf_gets = 0
+  let r1_bundles : Array[String] = []
+  let r1_pw_puts : Array[String] = []
+  let all_pw_puts : Array[String] = []
+  let mut markers : Array[(String, String)] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if !r2 && key.contains("/objects/bundle/") { r1_bundles.push(key) }
+      if w8b_is_idx_enc(key) {
+        if !r2 { r1_pw_puts.push(key) }
+        all_pw_puts.push(key)
+      }
+    }
+    // Right as Round 1 acquires the lock (after clean unlocked pre-compact with prelisted=None),
+    // mutate one bucket (stale <= 1 < 3) and clear swept_at so sweep flips false -> true.
+    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      markers = w8d_mutate_buckets(sc, ["B0"], "hf5-sweep-race", rig.now_ref[0])
+      let fc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      inj_root = match fc.state { Some(s) => s.root.unwrap_or(""); None => "" }
+      cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+      in_side = false
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 {
+      let is_list = method == "GET" && url.contains("list-type=2")
+      let pfx = if is_list { ca_query_param(url, "prefix").unwrap_or("") } else { "" }
+      let counted_list = is_list && (pfx.ends_with("/idx/") || pfx.ends_with("/objects/"))
+      if !r2 {
+        r1_lock = true
+        if counted_list { r1_lists += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
+        if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
+        if method == "GET" && !is_list && key.contains("/idx/") && dcu_idx_id(key) != inj_root { r1_leaf_gets += 1 }
+      } else {
+        if counted_list { r2_lists += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r2_idx_puts += 1 }
+        if key.contains("/objects/bundle/") { r2_bundle_io += 1 }
+        if method == "GET" && !is_list && key.contains("/idx/") && dcu_idx_id(key) != inj_root { r2_leaf_gets += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected && r2 && r1_bundles.length() >= 1, "expected sweep flip retry after pre-upload")
+  debug_assert(r1_lists == 0 && r1_idx_puts == 0 && r1_bundle_io == 0 && r1_leaf_gets == 0,
+    "r1 must bail with 0 LIST/idx PUT/bundle/leaf: list=" + r1_lists.to_string() +
+    " put=" + r1_idx_puts.to_string() + " b=" + r1_bundle_io.to_string() + " leaf=" + r1_leaf_gets.to_string())
+  debug_assert(r2_lists == 0 && r2_idx_puts == 1 && r2_bundle_io == 0 && r2_leaf_gets == 0,
+    "r2 must pre-LIST and commit 1 C1 PUT: list=" + r2_lists.to_string() +
+    " put=" + r2_idx_puts.to_string() + " b=" + r2_bundle_io.to_string() + " leaf=" + r2_leaf_gets.to_string())
+  for bk in r1_bundles {
+    debug_assert(!rig.bucket.objects.contains(bk), "r1 pre-uploaded bundle leaked: " + bk)
+  }
+  debug_assert(!rig.bucket.objects.contains(old_pack), "old dirty pack deleted")
+  debug_assert(!rig.bucket.objects.contains(orphan_path), "aged orphan swept and deleted")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  for pair in markers { debug_assert(live_ok(vc.get(pair.0)) == Some(pair.1), "B0 marker preserved") }
+  let ref_key = live_ok(vc.get("c:" + shared_sha)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  w8d_assert_no_orphan_idx(vc, rig.bucket.objects, all_pw_puts, "hf5 sweep")
+  hf4_assert_r1_cleaned(vc, rig.bucket.objects, r1_pw_puts, "hf5 sweep")
+  let bundles_after = archive_bundle_keys(rig.bucket.objects)
+  debug_assert(bundles_after.length() == bundles_before.length(),
+    "expected 0 orphan bundles: before=" + bundles_before.length().to_string() + " after=" + bundles_after.length().to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "hotfix5: compact does not retry when non-contended or when v:pending is set" (w : World) {
+  station_sys::set_world(w)
+  // Part A: unwarmed sweep triggered locally with cmp_contended=false commits in 1 lock entry.
+  let rig_nc = CaRig::new()
+  let (t_nc, _, _, _, _, orphan_nc, _) = dcu_seed_split_fixture(rig_nc, true, true)
+  let _ = hf5_reset_non_due_dirty(rig_nc, t_nc)
+  let mut nc_inj = false
+  let mut nc_was_locked = false
+  let mut nc_entries = 0
+  let base_nc = rig_nc.bucket.send("kept")
+  let cloud_nc = esu_cloud_with_hooks(rig_nc, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if !nc_inj && locked && method == "GET" && key.ends_with("/fence.enc") {
+      nc_inj = true
+      cb_run(rig_nc.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+    }
+    if nc_inj && locked && !nc_was_locked { nc_entries += 1 }
+    if nc_inj { nc_was_locked = locked }
+    base_nc(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_nc.compact(rig_nc.db, rig_nc.now_ref[0], false, workspace="ws"))
+  debug_assert(nc_inj && nc_entries == 1 && !rig_nc.bucket.objects.contains(orphan_nc),
+    "non-contended unwarmed sweep must not retry: entries=" + nc_entries.to_string())
+  rig_nc.db.close()
+  ca_cleanup(rig_nc.root)
+
+  // Part B: concurrent v:pending flip after early exit (cmp_contended=true, snap=None) commits in 1 lock entry.
+  let rig_vp = CaRig::new()
+  let (t_vp, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_vp, true, false)
+  let _ = hf5_reset_non_due_dirty(rig_vp, t_vp)
+  let mut vp_inj = false
+  let mut vp_in_side = false
+  let mut vp_was_locked = false
+  let mut vp_entries = 0
+  let base_vp = rig_vp.bucket.send("kept")
+  let cloud_vp = esu_cloud_with_hooks(rig_vp, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if !vp_inj && !vp_in_side && locked && method == "GET" && key.ends_with("/fence.enc") {
+      vp_inj = true
+      vp_in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let sc = live_ok(Catalog::open(rig_vp.cloud().client_of(t_vp), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(sc.set("w:" + old_blob(sc, "hf5-legacy"), Some("1")))
+      live_ok(sc.set("v:pending", Some("1")))
+      live_ok(sc.commit([], rig_vp.now_ref[0]))
+      vp_in_side = false
+    }
+    if !vp_in_side && vp_inj && locked && !vp_was_locked { vp_entries += 1 }
+    if !vp_in_side && vp_inj { vp_was_locked = locked }
+    base_vp(method, url, headers, body)
+  }, fn() {})
+  live_ok(cloud_vp.compact(rig_vp.db, rig_vp.now_ref[0], false, workspace="ws"))
+  debug_assert(vp_inj && vp_entries == 1,
+    "v:pending must not retry even when contended with snap=None: entries=" + vp_entries.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig_vp.db.close()
+  ca_cleanup(rig_vp.root)
+}
+
+fn hf5_add_non_due_dirty_bundle(
+  rig : CaRig,
+  t : station_replica::NormalizedS3Target,
+  tag : String,
+) -> (String, String, String, String) {
+  let live_bytes = (tag + "-live-keep-alive-item").to_bytes()
+  let dead_bytes = (tag + "-x").to_bytes()
+  let live_sha = crypto::sha256_hex(live_bytes)
+  let dead_sha = crypto::sha256_hex(dead_bytes)
+  let c = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  live_ok(c.stage_small(live_sha, live_bytes.length(), "live-s", fn() { Ok(live_bytes) }))
+  live_ok(c.stage_small(dead_sha, dead_bytes.length(), "live-s", fn() { Ok(dead_bytes) }))
+  live_ok(c.set("f:" + live_sha, Some("1")))
+  live_ok(c.set("f:" + dead_sha, Some("1")))
+  let files_b : Map[String, Int64] = Map::new()
+  let meta_b : Map[String, station_replica::FileMeta] = Map::new()
+  files_b.set(live_sha, live_bytes.length().to_int64())
+  meta_b.set(live_sha, station_replica::FileMeta::{
+    orig_sha256: live_sha, orig_size: live_bytes.length().to_int64(),
+    stored_sha256: live_sha, stored_size: live_bytes.length().to_int64(),
+    codec: "raw",
+  })
+  let gen_b = "dcb-01234567"
+  let head_b = station_replica::Head::{
+    light_files: None, v: 1, origin: CA_ORIGIN, workspace: "ws", gen: gen_b,
+    made: 1001L, to: 1L, name: "dcu-b", data_dir: "/example",
+    batches: [], files: files_b, transcript_files: None, transcript_manifest: None,
+    partial: false, chats: 0, messages: 0, bytes: 0L, runs: [],
+  }
+  let head_path = c.allocate("head")
+  let head_plain = live_ok(live_head_bytes(c, head_b, meta_b, Map::new()))
+  let view = live_ok(LiveView::new(c.client, "ws", CA_ORIGIN, c))
+  let head_ctx = station_replica::Sfb1Context::{ ws: "ws", origin: view.tag, logical_path: "head/" + gen_b }
+  let head_sealed = live_ok(station_replica::sfb1_seal(c.key, head_ctx, head_plain, live_ok(ca_nonce())))
+  live_ok(ca_s3_put(c.client, head_path, head_sealed))
+  live_ok(c.set("h:" + gen_b, Some(head_path)))
+  live_ok(c.set("g:" + gen_b, Some(crypto::sha256_hex((tag + "-ledger").to_bytes()))))
+  live_ok(c.commit([], rig.now_ref[0]))
+
+  let c2 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let live_loc = live_ok(c2.get("b:s:" + live_sha)).unwrap_or("")
+  let dead_loc = live_ok(c2.get("b:s:" + dead_sha)).unwrap_or("")
+  debug_assert(live_loc != "" && live_loc == dead_loc, "bundle B live and dead packed together")
+  let lp = live_loc.split(" ")
+  let old_pack_b = c2.base + "/objects/bundle/" + lp[0] + ".enc"
+  let d_key_b = "d:" + lp[1]
+  live_ok(c2.set("f:" + dead_sha, None))
+  live_ok(c2.release_cas(dead_sha))
+  live_ok(c2.commit([], rig.now_ref[0]))
+  let c3 = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  let raw_d = live_ok(c3.get(d_key_b)).unwrap_or("")
+  let dp = raw_d.split(" ")
+  debug_assert(dp.length() == 6, "expected dirty marker for bundle B")
+  let fresh_val = rig.now_ref[0].to_string() + " 0 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+  live_ok(c3.set(d_key_b, Some(fresh_val)))
+  live_ok(c3.commit([], rig.now_ref[0]))
+  (d_key_b, fresh_val, old_pack_b, live_sha)
+}
+
+test "hotfix5: compact retries when a second dirty bundle flips due while bundle A is already warmed" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, shared_a, _, old_pack_a, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let (d_key_b, d_val_b, old_pack_b, live_b) = hf5_add_non_due_dirty_bundle(rig, t, "hf5-b")
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=" + rig.now_ref[0].to_string())
+  let dp = d_val_b.split(" ")
+  let due_val_b = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+
+  let mut injected = false
+  let mut in_side = false
+  let mut r1_lock = false
+  let mut r2 = false
+  let mut r1_bundle_io = 0
+  let mut r1_idx_puts = 0
+  let mut r2_bundle_io = 0
+  let mut r2_idx_puts = 0
+  let r1_bundles : Array[String] = []
+  let r1_pw_puts : Array[String] = []
+  let all_pw_puts : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" {
+      if !r2 && key.contains("/objects/bundle/") { r1_bundles.push(key) }
+      if w8b_is_idx_enc(key) {
+        if !r2 { r1_pw_puts.push(key) }
+        all_pw_puts.push(key)
+      }
+    }
+    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(sc.set(d_key_b, Some(due_val_b)))
+      live_ok(sc.commit([], rig.now_ref[0]))
+      in_side = false
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !r2 {
+        r1_lock = true
+        if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
+      } else {
+        if key.contains("/objects/bundle/") { r2_bundle_io += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r2_idx_puts += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(injected && r2 && r1_bundles.length() >= 1,
+    "1->2 due dirty flip must trigger Round 2 after warming bundle A: r1_bundles=" + r1_bundles.length().to_string())
+  debug_assert(r1_bundle_io == 0 && r1_idx_puts == 0,
+    "r1 must bail with 0 bundle/idx I/O: b=" + r1_bundle_io.to_string() + " put=" + r1_idx_puts.to_string())
+  debug_assert(r2_bundle_io == 0 && r2_idx_puts == 1,
+    "r2 must pre-compact A+B unlocked and commit 1 C1 PUT: b=" + r2_bundle_io.to_string() + " put=" + r2_idx_puts.to_string())
+  for bk in r1_bundles {
+    debug_assert(!rig.bucket.objects.contains(bk), "r1 pre-uploaded bundle A leaked: " + bk)
+  }
+  debug_assert(!rig.bucket.objects.contains(old_pack_a) && !rig.bucket.objects.contains(old_pack_b), "both old dirty packs deleted")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 0, "both dirty markers retired")
+  let ref_a = live_ok(vc.get("c:" + shared_a)).unwrap_or("")
+  let ref_b = live_ok(vc.get("c:" + live_b)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_a)) == "dcu-shared-small-live-item".to_bytes(), "bundle A shared item intact")
+  debug_assert(live_ok(vc.read_small(ref_b)) == "hf5-b-live-keep-alive-item".to_bytes(), "bundle B live item intact")
+  w8d_assert_no_orphan_idx(vc, rig.bucket.objects, all_pw_puts, "hf5 1->2 dirty")
+  hf4_assert_r1_cleaned(vc, rig.bucket.objects, r1_pw_puts, "hf5 1->2 dirty")
+  let bundles_after = archive_bundle_keys(rig.bucket.objects)
+  debug_assert(bundles_after.length() == bundles_before.length(),
+    "expected 0 orphan bundles: before=" + bundles_before.length().to_string() + " after=" + bundles_after.length().to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}
+
+test "hotfix5: compact retries on isolated 0->1 dirty flip when snap and prelist are both present" (w : World) {
+  station_sys::set_world(w)
+  let rig = CaRig::new()
+  let (t, _, shared_sha, _, old_pack, _, _) = dcu_seed_split_fixture(rig, true, false)
+  let (d_key, d_val, _) = hf5_reset_non_due_dirty(rig, t)
+  cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET pending_compaction=1, swept_at=NULL")
+  let dp = d_val.split(" ")
+  let due_val = dp[0] + " 1 " + dp[2] + " " + dp[3] + " " + dp[4] + " " + dp[5]
+  let bundles_before = archive_bundle_keys(rig.bucket.objects)
+
+  let mut saw_prelist = false
+  let mut injected = false
+  let mut in_side = false
+  let mut r1_lock = false
+  let mut r2 = false
+  let mut r1_bundle_io = 0
+  let mut r1_idx_puts = 0
+  let mut r2_bundle_io = 0
+  let mut r2_idx_puts = 0
+  let r1_pw_puts : Array[String] = []
+  let all_pw_puts : Array[String] = []
+  let base_send = rig.bucket.send("kept")
+  let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
+    let key = dcu_url_key("kept", url)
+    if !in_side && r1_lock && !r2 && catalog_write_locks_held() == 0 { r2 = true }
+    if !in_side && catalog_write_locks_held() == 0 {
+      if method == "GET" && url.contains("list-type=2") { saw_prelist = true }
+      if method == "PUT" && w8b_is_idx_enc(key) {
+        if !r2 { r1_pw_puts.push(key) }
+        all_pw_puts.push(key)
+      }
+    }
+    // Flip `d:` from 0 -> 1 and set `swept_at=now` so locked `sweep=false` isolates `has_unwarmed_dirty`.
+    if !in_side && !injected && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let sc = live_ok(Catalog::open(rig.cloud().client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(sc.set(d_key, Some(due_val)))
+      live_ok(sc.commit([], rig.now_ref[0]))
+      cb_run(rig.db, "UPDATE cloud_catalog_upkeep SET swept_at=" + rig.now_ref[0].to_string())
+      in_side = false
+    }
+    if !in_side && injected && catalog_write_locks_held() > 0 && !url.contains("list-type=2") {
+      if !r2 {
+        r1_lock = true
+        if key.contains("/objects/bundle/") { r1_bundle_io += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r1_idx_puts += 1 }
+      } else {
+        if key.contains("/objects/bundle/") { r2_bundle_io += 1 }
+        if method == "PUT" && w8b_is_idx_enc(key) { r2_idx_puts += 1 }
+      }
+    }
+    base_send(method, url, headers, body)
+  }, fn() {})
+
+  live_ok(cloud.compact(rig.db, rig.now_ref[0], false, workspace="ws"))
+  debug_assert(saw_prelist && injected && r2, "isolated 0->1 dirty flip with snap+prelist must retry")
+  debug_assert(r1_bundle_io == 0 && r1_idx_puts == 0,
+    "r1 must bail with 0 bundle/idx I/O: b=" + r1_bundle_io.to_string() + " put=" + r1_idx_puts.to_string())
+  debug_assert(r2_bundle_io == 0 && r2_idx_puts == 1,
+    "r2 must pre-compact unlocked and commit 1 C1 PUT: b=" + r2_bundle_io.to_string() + " put=" + r2_idx_puts.to_string())
+  debug_assert(!rig.bucket.objects.contains(old_pack), "old dirty pack deleted")
+  let vc = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
+  debug_assert(live_ok(vc.entries("d:")).length() == 0, "dirty marker retired")
+  let ref_key = live_ok(vc.get("c:" + shared_sha)).unwrap_or("")
+  debug_assert(live_ok(vc.read_small(ref_key)) == "dcu-shared-small-live-item".to_bytes(), "shared item intact")
+  w8d_assert_no_orphan_idx(vc, rig.bucket.objects, all_pw_puts, "hf5 0->1 isolated")
+  hf4_assert_r1_cleaned(vc, rig.bucket.objects, r1_pw_puts, "hf5 0->1 isolated")
+  let bundles_after = archive_bundle_keys(rig.bucket.objects)
+  debug_assert(bundles_after.length() == bundles_before.length(),
+    "expected 0 orphan bundles: before=" + bundles_before.length().to_string() + " after=" + bundles_after.length().to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.db.close()
+  ca_cleanup(rig.root)
+}

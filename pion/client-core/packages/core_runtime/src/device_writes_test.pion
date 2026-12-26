@@ -87,3 +87,67 @@ test "close lets go of the observer and the shell waiter after a device write ti
   let _ = h.rt.run_ready()
   rat_must(answers.length() == 1,"late completion ignored")
 }
+
+test "device_writes told drain: close timeout releases queued queue_k waiters when a newer write is dirty" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let key = "handover/give"
+  let results : Array[String] = []
+  let push_res = fn(r : Result[Unit, String]) -> Unit {
+    results.push(match r { Ok(_) => "ok"; Err(e) => "err:" + e })
+  }
+  sess.device_writes.queue_k(h.sh, key, base_codec::json_int(1), push_res)
+  sess.device_writes.queue_k(h.sh, key, base_codec::json_int(2), push_res)
+  let _ = h.rt.run_ready()
+  let errors = runtime_flush_device(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+    rat_must(!done(), "write in flight")
+    false
+  })
+  rat_must(errors.contains(key + ": write timed out"), errors.join(", "))
+  rat_must(
+    results.length() == 2 && results[0].starts_with("err:") && results[1].starts_with("err:"),
+    "expected both queue_k waiters released with error, got: " + results.join(", "),
+  )
+  rat_must(sess.device_writes.told.length() == 0, "told map cleared after close timeout")
+}
+
+test "device_writes told drain: queue_delete superseding an in-flight queue_k settles waiters with error" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let key = "login"
+  let results : Array[String] = []
+  sess.device_writes.queue_k(h.sh, key, base_codec::json_int(1), fn(r : Result[Unit, String]) -> Unit {
+    results.push(match r { Ok(_) => "ok"; Err(e) => "err:" + e })
+  })
+  let _ = h.rt.run_ready()
+  sess.device_writes.queue_delete(h.sh, key)
+  rat_must(h.answer_storage("storage.set", key), "first set answered")
+  rat_must(h.answer_storage("storage.delete", key), "follow-up delete answered")
+  rat_must(
+    results.length() == 1 && results[0] == "err:deleted",
+    "expected superseded queue_k waiter settled with err:deleted, got: " + results.join(", "),
+  )
+  rat_must(sess.device_writes.told.length() == 0, "told map cleared after delete")
+}
+
+test "device_writes told drain: close timeout while delete is in flight releases a queued queue_k waiter" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  let key = "login"
+  let results : Array[String] = []
+  sess.device_writes.queue_delete(h.sh, key)
+  let _ = h.rt.run_ready()
+  sess.device_writes.queue_k(h.sh, key, base_codec::json_int(2), fn(r : Result[Unit, String]) -> Unit {
+    results.push(match r { Ok(_) => "ok"; Err(e) => "err:" + e })
+  })
+  let errors = runtime_flush_device(sess, fn(done : () -> Bool, _ms : Int64) -> Bool {
+    rat_must(!done(), "delete in flight")
+    false
+  })
+  rat_must(errors.contains(key + ": write timed out"), errors.join(", "))
+  rat_must(
+    results.length() == 1 && results[0].starts_with("err:"),
+    "expected queued queue_k waiter released on delete timeout, got: " + results.join(", "),
+  )
+  rat_must(sess.device_writes.told.length() == 0, "told map cleared after delete timeout")
+}

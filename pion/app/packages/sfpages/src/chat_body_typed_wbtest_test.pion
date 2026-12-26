@@ -265,7 +265,7 @@ test "a chat of a phone's size handed typed opens cold reading only the rows it 
   let body = tbt_open(run)
   let (ids, n) = tbt_draw(run, body, 8)
   tbt_must(n == json_n && ids == json_ids, "the rows: " + n.to_string() + " vs " + json_n.to_string())
-  tbt_must(sfbase::chat_typed_decoded.v - decoded0 == 8, "read into JSON: " + (sfbase::chat_typed_decoded.v - decoded0).to_string())
+  tbt_must(sfbase::chat_typed_decoded.v == decoded0, "read into JSON: " + (sfbase::chat_typed_decoded.v - decoded0).to_string())
   tbt_must(sfbase::chat_messages_read.v - read1 == 8, "read as Messages")
   // (one streams, 30 times: the last read again alone, each time)
   let msgs = tbt_msgs(1, 120)
@@ -279,9 +279,11 @@ test "a chat of a phone's size handed typed opens cold reading only the rows it 
   for t in 0..<30 {
     msgs[119] = tbt_msg(120, "流式第 " + t.to_string() + " 次")
     let d0 = sfbase::chat_typed_decoded.v
+    let r0 = sfbase::chat_messages_read.v
     tbt_say(run, tbt_chat(msgs))
     tbt_draw(run, body, 8) |> ignore
-    tbt_must(sfbase::chat_typed_decoded.v - d0 == 1, "streamed read into JSON: " + (sfbase::chat_typed_decoded.v - d0).to_string())
+    tbt_must(sfbase::chat_typed_decoded.v == d0, "streamed read into JSON: " + (sfbase::chat_typed_decoded.v - d0).to_string())
+    tbt_must(sfbase::chat_messages_read.v - r0 == 1, "streamed read as Messages: " + (sfbase::chat_messages_read.v - r0).to_string())
   }
   // (thirty older come before: none of them read, its foot the same)
   let older = tbt_msgs(-29, 30)
@@ -289,10 +291,11 @@ test "a chat of a phone's size handed typed opens cold reading only the rows it 
     older.push(m)
   }
   let d1 = sfbase::chat_typed_decoded.v
+  let r2 = sfbase::chat_messages_read.v
   tbt_say(run, tbt_chat(older))
   let (ids2, n2) = tbt_draw(run, body, 8)
   tbt_must(n2 == n + 30 && ids2.length() == 8, "older: " + n2.to_string())
-  tbt_must(sfbase::chat_typed_decoded.v - d1 == 0, "older read into JSON: " + (sfbase::chat_typed_decoded.v - d1).to_string())
+  tbt_must(sfbase::chat_typed_decoded.v == d1 && sfbase::chat_messages_read.v == r2, "older read")
   watched.stop()
   body.rest_unwatched()
   tbt_end(run)
@@ -457,13 +460,15 @@ test "a chat handed typed with words on their way and an outbox reads none of it
   tbt_must(n > 100, "its keys: " + n.to_string())
   tbt_must(sfbase::chat_typed_decoded.v == d0, "read into JSON for its keys: " + (sfbase::chat_typed_decoded.v - d0).to_string())
   // (the rows at its foot: those read alone)
+  let r0 = sfbase::chat_messages_read.v
   w.read(fn() {
     let now = keyed.read()
     for i in (now.keys.length() - 8)..<now.keys.length() {
       now.get(now.keys[i]) |> ignore
     }
   })
-  tbt_must(sfbase::chat_typed_decoded.v - d0 <= 8, "rows read: " + (sfbase::chat_typed_decoded.v - d0).to_string())
+  tbt_must(sfbase::chat_typed_decoded.v == d0, "rows read into JSON")
+  tbt_must(sfbase::chat_messages_read.v - r0 <= 8, "rows read: " + (sfbase::chat_messages_read.v - r0).to_string())
   w.stop()
   keyed.rest_unwatched()
   // (its last that is no system line has a card: that one alone read whole, for who answers what is on its way from here;
@@ -474,18 +479,19 @@ test "a chat handed typed with words on their way and an outbox reads none of it
     let made = sfbase::chat_view_made(carded)
     let head2 = sfbase::ChatView::{ ..made, messages: [], outbox: if in_outbox { made.outbox } else { [] } }
     let d1 = sfbase::chat_typed_decoded.v
+    let r1 = sfbase::chat_messages_read.v
     let keyed2 = chat_body_keyed(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, era, fn() { head2 }, ms2, sending=fn() { [sent] })
     let w2 = signals::watch(fn() { })
     w2.read(fn() { keyed2.read().keys |> ignore })
-    let read = sfbase::chat_typed_decoded.v - d1
-    tbt_must(read == (if in_outbox { 0 } else { 1 }), "the card alone read: " + read.to_string())
+    let read = sfbase::chat_messages_read.v - r1
+    tbt_must(sfbase::chat_typed_decoded.v == d1 && read == (if in_outbox { 0 } else { 1 }), "the card alone read: " + read.to_string())
     w2.stop()
     keyed2.rest_unwatched()
   }
 }
 
 ///|
-test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, ChatMessages::raw, and sf" {
+test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, ChatMessages::get, and sf" {
   let run = tbt_start(true)
   let list = run.sub.keyed("messages", ["seq", "outgoing"])
   let href = "https://example.com/doc"
@@ -520,10 +526,9 @@ test "typed chat streaming keeps md prefix pointers end-to-end across core_bus, 
     ])
   }
   let extract_md = fn(msgs : sfbase::ChatMessages) -> (String, Array[codec::Json]) {
-    guard msgs.raw("[1,null]") is Some(codec::Json::Object(o)) else { panic("raw msg missing") }
-    guard collections::ordered_map_get_mapkey(o, "text") is Some(codec::Json::String(text)) else { panic("text missing") }
-    guard collections::ordered_map_get_mapkey(o, "md") is Some(codec::Json::Array(md)) else { panic("md missing") }
-    (text, md)
+    guard msgs.get("[1,null]") is Some(msg) else { panic("msg missing") }
+    guard msg.md is Some(codec::Json::Array(md)) else { panic("md missing") }
+    (msg.text, md)
   }
   let check_sf = fn(text : String, md : Array[codec::Json], want_hits : Int, tag : String) {
     let tree = Some(codec::Json::Array(md))

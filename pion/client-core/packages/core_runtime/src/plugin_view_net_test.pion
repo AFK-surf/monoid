@@ -728,3 +728,45 @@ test "plugin view net: a plugin whose view makes no requests here, or whose gran
     pvt_must(got.length() == 1 && got[0] != "signin_required" && w.sent.is_empty(), "refused: " + got.join(","))
   }
 }
+
+test "plugin view net: a refresh without a new refresh token keeps the prior refresh expiry" {
+  // (a) Omitting both refresh_token and refresh_token_expires_in keeps the prior refresh_until in memory and on disk.
+  let w = pvt()
+  let h = w.run()
+  let ask = pvt_ask()
+  pvt_signed_in(w, h, ask)
+  w.wait(28_800_000L)
+  let a = pvt_get(h, ask)
+  let asked = w.say(200, "{\"access_token\":\"ghu_access-2\",\"token_type\":\"bearer\",\"expires_in\":28800}")
+  pvt_must(asked.body == "client_id=Iv23.example&grant_type=refresh_token&refresh_token=ghr_refresh-1", "refreshed with kept token")
+  let sent = w.say(200, "ok")
+  pvt_must(pvt_auth(sent) == "Bearer ghu_access-2" && a == ["200 ok"], "request used refreshed token: " + a.join(","))
+  pvt_must(pvt_status(h, ask) == "in:device" && pvt_status(w.run(), ask) == "in:device", "still signed in before original refresh expiry")
+  w.wait(15_811_200_000L)
+  pvt_must(pvt_status(h, ask) == "out", "signed out after original refresh expiry: " + pvt_status(h, ask))
+  pvt_must(pvt_status(w.run(), ask) == "out", "signed out across restart after original refresh expiry: " + pvt_status(w.run(), ask))
+
+  // (b) Omitting refresh_token while sending a new refresh_token_expires_in adopts the updated expiry.
+  let w2 = pvt()
+  let h2 = w2.run()
+  pvt_signed_in(w2, h2, ask)
+  w2.wait(28_800_000L)
+  let b = pvt_get(h2, ask)
+  let _ = w2.say(200, "{\"access_token\":\"ghu_access-2\",\"token_type\":\"bearer\",\"expires_in\":3600,\"refresh_token_expires_in\":7200}")
+  let _ = w2.say(200, "ok")
+  pvt_must(b == ["200 ok"] && pvt_status(h2, ask) == "in:device", "signed in before shortened refresh expiry")
+  w2.wait(7_200_000L)
+  pvt_must(pvt_status(h2, ask) == "out" && pvt_status(w2.run(), ask) == "out", "signed out at updated refresh expiry")
+
+  // (c) Rotating refresh_token without refresh_token_expires_in replaces refresh_until with none (non-expiring new token).
+  let w3 = pvt()
+  let h3 = w3.run()
+  pvt_signed_in(w3, h3, ask)
+  w3.wait(28_800_000L)
+  let c = pvt_get(h3, ask)
+  let _ = w3.say(200, "{\"access_token\":\"ghu_access-2\",\"token_type\":\"bearer\",\"expires_in\":28800,\"refresh_token\":\"ghr_refresh-2\"}")
+  let _ = w3.say(200, "ok")
+  pvt_must(c == ["200 ok"], "rotated refresh token succeeded")
+  w3.wait(15_811_200_000L)
+  pvt_must(pvt_status(h3, ask) == "in:device" && pvt_status(w3.run(), ask) == "in:device", "rotated non-expiring refresh token stays signed in")
+}

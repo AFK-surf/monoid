@@ -95,6 +95,8 @@ pub struct ChatMessages {
   pub mut made : Int
   mut times : Map[Int, MessageMade]
   mut elsewhere_times : Map[String, Int64]
+  // what the chat's agents were called as `items` were made
+  mut names : Option[AgentNames]
 }
 
 struct MessageMade {
@@ -106,7 +108,7 @@ struct MessageMade {
 }
 
 pub fn ChatMessages::new() -> ChatMessages {
-  ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0, times: Map::new(), elsewhere_times: Map::new() }
+  ChatMessages::{ edits: Map::new(), items: Map::new(), delivered: Map::new(), delivery_slot: 0, delivery_order: [], made: 0, times: Map::new(), elsewhere_times: Map::new(), names: None }
 }
 
 fn message_made_at(memo : Option[ChatMessages], next : Map[Int, MessageMade], seq : Int, source : base_codec::Json, now : Int64, offset : Int, lang : String) -> Int64 {

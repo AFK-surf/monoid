@@ -228,8 +228,12 @@ pub fn SseMcp::is_closed(self : SseMcp) -> Bool {
   self.closed.load() != 0 || host_runtime::cancelled(self.stop)
 }
 
-fn SseMcp::fail_all(self : SseMcp, why : String) -> Unit {
-  self.pending.with_lock(fn(m) {
+// Atomically marks closed and fails pending waiters under `self.pending` before cancelling
+// `self.stop`, so request() draining `reply_ch` after locking `self.pending` sees either its reply or `why`.
+fn SseMcp::close_and_fail(self : SseMcp, why : String) -> Bool {
+  let was_open = self.pending.with_lock(fn(m) {
+    let prev = self.closed.fetch_add(1)
+    let open = prev == 0 && !host_runtime::cancelled(self.stop)
     for id in m.keys() {
       match m.get(id) {
         Some(ch) => { let _ = ch.send((false, false, why)) }
@@ -237,15 +241,14 @@ fn SseMcp::fail_all(self : SseMcp, why : String) -> Unit {
       }
     }
     m.clear()
+    open
   })
+  host_runtime::cancel(self.stop)
+  was_open
 }
 
 pub fn SseMcp::close(self : SseMcp) -> Unit {
-  let prev = self.closed.fetch_add(1)
-  host_runtime::cancel(self.stop)
-  if prev == 0 {
-    self.fail_all("MCP server " + self.name + " closed")
-  }
+  let _ = self.close_and_fail("MCP server " + self.name + " closed")
 }
 
 fn sse_cstr(p : Ptr, cap : Int) -> String {
@@ -326,24 +329,22 @@ fn SseMcp::handle_event(
     Some(Num(d, _)) if d == d.floor() => d.to_int()
     _ => return None
   }
-  let ch_opt = self.pending.with_lock(fn(m) {
-    let ch_opt = m.get(id)
-    if ch_opt.is_some() { let _ = m.remove(id) }
-    ch_opt
-  })
-  match ch_opt {
-    Some(ch) => {
-      let reply = match base_codec::json_get(msg, "error") {
-        Some(e) if !(e is Null) => (false, false, rpc_error_text(e))
-        _ => match base_codec::json_get(msg, "result") {
-          Some(r) => (true, true, base_codec::json_stringify(r))
-          None => (true, false, "")
-        }
-      }
-      let _ = ch.send(reply)
+  let reply = match base_codec::json_get(msg, "error") {
+    Some(e) if !(e is Null) => (false, false, rpc_error_text(e))
+    _ => match base_codec::json_get(msg, "result") {
+      Some(r) => (true, true, base_codec::json_stringify(r))
+      None => (true, false, "")
     }
-    None => ()
   }
+  self.pending.with_lock(fn(m) {
+    match m.get(id) {
+      Some(ch) => {
+        let _ = m.remove(id)
+        let _ = ch.send(reply)
+      }
+      None => ()
+    }
+  })
   None
 }
 
@@ -435,9 +436,7 @@ pub fn SseMcp::pump_stream(
     hn_http_stream_close(stream_id)
     // Deliver the endpoint outcome before publishing close/cancel so finish_connect cannot discard it.
     let _ = endpoint_tx.send(Err(err))
-    let was_open = self.closed.fetch_add(1) == 0 && !host_runtime::cancelled(self.stop)
-    host_runtime::cancel(self.stop)
-    self.fail_all(err)
+    let was_open = self.close_and_fail(err)
     if was_open { on_exit(err) }
     return
   }
@@ -499,10 +498,8 @@ pub fn SseMcp::pump_stream(
     got_endpoint.seen = true
     let _ = endpoint_tx.send(Err(drop_reason))
   }
-  // Stream termination is terminal: mark closed and cancel stop so in-flight and future calls fail immediately.
-  let was_open = self.closed.fetch_add(1) == 0 && !host_runtime::cancelled(self.stop)
-  host_runtime::cancel(self.stop)
-  self.fail_all(drop_reason)
+  // Deliver pending request failures before publishing cancel so request() cannot mask drop_reason as "cancelled".
+  let was_open = self.close_and_fail(drop_reason)
   if was_open {
     on_exit(drop_reason)
   }
@@ -648,6 +645,20 @@ fn SseMcp::post(
   Ok(status)
 }
 
+fn decode_reply_item(item : (Bool, Bool, String)) -> Result[Option[base_codec::Json], String] {
+  let (ok, has_result, body) = item
+  if !ok { return Err(body) }
+  if !has_result { return Ok(None) }
+  match base_codec::json_parse(body) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }
+}
+
+fn drain_reply_ch(reply_ch : Channel[(Bool, Bool, String)]) -> Option[Result[Option[base_codec::Json], String]] {
+  match reply_ch.try_recv() {
+    Ok(Some(item)) => Some(decode_reply_item(item))
+    _ => None
+  }
+}
+
 fn SseMcp::request(
   self : SseMcp,
   w : World,
@@ -672,9 +683,15 @@ fn SseMcp::request(
   if ep == "" { return Err("SSE server " + self.name + " has no endpoint") }
   let id = self.next.fetch_add(1)
   let reply_ch : Channel[(Bool, Bool, String)] = Channel::new(1)
-  self.pending.with_lock(fn(m) {
-    m.set(id, reply_ch)
+  let registered = self.pending.with_lock(fn(m) {
+    if self.closed.load() != 0 || host_runtime::cancelled(self.stop) {
+      false
+    } else {
+      m.set(id, reply_ch)
+      true
+    }
   })
+  if !registered { return Err("MCP server " + self.name + " is closed") }
   let deadline = clock_monotonic_us() / 1000L + timeout_ms
   let remove_pending = fn() -> Unit {
     self.pending.with_lock(fn(pm) {
@@ -683,7 +700,13 @@ fn SseMcp::request(
   }
   let status = match self.post(w, ep, rpc_line(id, method, params), timeout_ms, stop=stop, headers_override=headers_override) {
     Ok(st) => st
-    Err(e) => { remove_pending(); return Err(e) }
+    Err(e) => {
+      remove_pending()
+      match drain_reply_ch(reply_ch) {
+        Some(res) => return res
+        None => return Err(e)
+      }
+    }
   }
   if status < 200 || status > 299 {
     remove_pending()
@@ -692,20 +715,22 @@ fn SseMcp::request(
   while true {
     if self.closed.load() != 0 || host_runtime::cancelled(eff_stop) {
       remove_pending()
-      return Err("cancelled")
+      match drain_reply_ch(reply_ch) {
+        Some(res) => return res
+        None => return Err("cancelled")
+      }
     }
     let left = deadline - clock_monotonic_us() / 1000L
     if left <= 0L {
       remove_pending()
-      return Err("timed out after " + (timeout_ms / 1000L).to_string() + "s")
+      match drain_reply_ch(reply_ch) {
+        Some(res) => return res
+        None => return Err("timed out after " + (timeout_ms / 1000L).to_string() + "s")
+      }
     }
     let slice = if left > SSE_WAIT_SLICE_MS { SSE_WAIT_SLICE_MS } else { left }
     match reply_ch.recv_timeout(slice) {
-      Ok(Some((ok, has_result, body))) => {
-        if !ok { return Err(body) }
-        if !has_result { return Ok(None) }
-        return match base_codec::json_parse(body) { Ok(v) => Ok(Some(v)); Err(e) => Err(e) }
-      }
+      Ok(Some(item)) => return decode_reply_item(item)
       Ok(None) => return Err("SSE stream closed by server")
       Err(_) => ()
     }

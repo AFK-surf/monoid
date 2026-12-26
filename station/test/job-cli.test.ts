@@ -1,17 +1,17 @@
 // `stillfail-job` as jobs run it: the station's real `stillfail-cli` (pion/cli, STILLFAIL_CLI: `native.ts run cli`)
-// installed as the station installs it (processes.ts `installJobCli`), run by name with no shell (Node's execFile, as
+// installed as the station installs it (support/jobs/job-cli.ts), run by name with no shell (Node's execFile, as
 // a script in Node, Python or Go runs it) and, on Windows, from Git Bash through its trampoline, against a stand-in
 // for the station's door (`/jobs/notify`, `/jobs/screen`). Windows' CI runs it on x64 and ARM64 (pipeline.yml).
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { after, before, test } from "node:test";
-import { platform, WINDOWS } from "../src/platform/index.ts";
-import { installJobCli } from "../src/platform/processes.ts";
+import { JOB_TRAMPOLINE, gitBash, installJobCli } from "./support/jobs/job-cli.ts";
 
+const WINDOWS = process.platform === "win32";
 const cli = process.env.STILLFAIL_CLI ?? "";
 const dir = mkdtempSync(join(tmpdir(), "job-cli-"));
 const bin = join(dir, "bin");
@@ -69,6 +69,13 @@ const run = async (file: string, args: string[], env: NodeJS.ProcessEnv = jobEnv
   return { code, stderr };
 };
 
+test("the trampoline these tests install is the one the Pion station writes, byte for byte", () => {
+  const source = readFileSync(new URL("../../pion/station-main/packages/station_jobs/src/jobs.pion", import.meta.url), "utf8");
+  const written = /^pub let JOB_TRAMPOLINE : String = ("(?:[^"\\\n]|\\.)*")\n\+ ("(?:[^"\\\n]|\\.)*")$/m.exec(source);
+  assert.ok(written !== null, "station_jobs declares JOB_TRAMPOLINE as two literals");
+  assert.equal(JSON.parse(written[1]!) + JSON.parse(written[2]!), JOB_TRAMPOLINE);
+});
+
 test("notify by name with no shell: the words as given, cmd's and the shell's special characters too", async () => {
   heard.length = 0;
   const words = 'direct & 100% "ok" ^ <done> | $HOME `id` \\ \'q\'';
@@ -93,7 +100,7 @@ test("screen and show by name: the screen taken, the command's code passed on, t
 
 test("Git Bash runs the trampoline: a /tmp path reaches the .exe as typed, not turned into a Windows one", { skip: !WINDOWS && "Git Bash is Windows'" }, async () => {
   heard.length = 0;
-  const sh = platform.posixShell();
+  const sh = gitBash();
   assert.deepEqual(await run(sh, ["-c", "stillfail-job notify /tmp/out.log ready && MSYS2_ARG_CONV_EXCL= stillfail-job screen sh -c 'exit 6'; echo $? >&2"]), { code: 0, stderr: "6\n" });
   assert.equal(heard.length, 3, heard.join("\n"));
   assert.equal(heard[0], "/jobs/notify /tmp/out.log ready");
@@ -112,7 +119,7 @@ test("on Windows a name with no extension runs PATHEXT's program, never the POSI
   const direct = await runAll("stillfail-job", ["screen", "demo-shim", "/tmp/arg1"], env);
   assert.equal(direct.code, 0, direct.stderr);
   assert.match(direct.stdout, /SHIM_OK "?\/tmp\/arg1"?/);
-  const bash = await runAll(platform.posixShell(), ["-c", "stillfail-job screen demo-shim /tmp/arg1"], env);
+  const bash = await runAll(gitBash(), ["-c", "stillfail-job screen demo-shim /tmp/arg1"], env);
   assert.equal(bash.code, 0, bash.stderr);
   assert.match(bash.stdout, /SHIM_OK "?\/tmp\/arg1"?/);
 });
@@ -121,10 +128,10 @@ test("Git Bash's trampoline gives the caller's MSYS2_ARG_CONV_EXCL back to the c
   const script = 'stillfail-job screen "$NODE_BIN" -e "console.log(JSON.stringify(process.env.MSYS2_ARG_CONV_EXCL))"';
   const unset: NodeJS.ProcessEnv = { ...jobEnv({ NODE_BIN: process.execPath }) };
   delete unset.MSYS2_ARG_CONV_EXCL;
-  const none = await runAll(platform.posixShell(), ["-c", script], unset);
+  const none = await runAll(gitBash(), ["-c", script], unset);
   assert.equal(none.code, 0, none.stderr);
   assert.equal(none.stdout.trim(), "undefined");
-  const set = await runAll(platform.posixShell(), ["-c", script], jobEnv({ NODE_BIN: process.execPath, MSYS2_ARG_CONV_EXCL: "FOO;BAR" }));
+  const set = await runAll(gitBash(), ["-c", script], jobEnv({ NODE_BIN: process.execPath, MSYS2_ARG_CONV_EXCL: "FOO;BAR" }));
   assert.equal(set.code, 0, set.stderr);
   assert.equal(set.stdout.trim(), '"FOO;BAR"');
 });

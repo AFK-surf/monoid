@@ -1,6 +1,17 @@
 // What the agents start (their runtimes, their jobs, the station's browser) runs at a lower CPU priority than the
 // station (station/src/ops/nice.ts): on a machine its agents keep busy, answering the station's clients is not held
 // behind a build on every core. What they start in turn is as low as they are.
+//
+// macOS keeps everything a LaunchAgent starts at one priority, whatever its `nice`, and lowers a thread as it uses the
+// CPU. The sessions actor's thread, the station's busiest, which everything waits for, then came after the builds: with
+// one on every core it got a tenth of the CPU it needed. So there that thread keeps its priority
+// (`keep_thread_priority`). The others are left as they are: they use little CPU, or nobody waits for them.
+
+extern "C" fn sts_thread_keep_priority() -> Int
+
+/// On macOS, the calling thread's CPU priority no longer falls as it uses the CPU; the threads and programs it starts
+/// are as any other. False where the system refused.
+pub fn keep_thread_priority() -> Bool { agent_nice() == 0 || sts_thread_keep_priority() == 1 }
 
 /// How much lower than the station: STILLFAIL_AGENT_NICE (0: as the station), else 10.
 pub fn agent_nice() -> Int { agent_nice_of(env_get("STILLFAIL_AGENT_NICE")) }

@@ -49,6 +49,21 @@ function treeOf(dir: string, paths = ["notes.md", "deep/er/blob.bin", "run.sh"])
   return out;
 }
 
+/// The move page of `s` toward `other`, and the chat `key` on it.
+const pageOf = async (s: Station, other: Station) => (await s.ask("GET", `/move?to=${other.id}`)).json;
+const chatOn = (p: any, key: string) => p?.modules?.find((m: any) => m.id === "chats")?.items?.find((x: any) => x.id === key);
+
+/// Wait for the move `from` was asked for (`how`; it follows one of the other kind, or `after` is when the one before
+/// it ended) to end with chat `key` in `state` ("there": on `to`), and give its page. One that failed is said at once, with why.
+const moveEnded = async (what: string, from: Station, to: Station, key: string, state: "here" | "there", how = state === "there" ? "move" : "back", after = 0) => {
+  const page = await until(what, async () => {
+    const p = await pageOf(from, to);
+    return p?.moving === null && p.last?.how === how && p.last.at > after && (p.last.failed !== null || chatOn(p, key)?.state === state) ? p : null;
+  }, () => `${from.tail()}\n--- ${to.name} ---\n${to.tail()}`, 60_000);
+  assert.equal(chatOn(page, key)?.state, state, `${what}: ${JSON.stringify(page.last)}`);
+  return page;
+};
+
 /// A row of a station's store now (the program writing it is another process: each read opened and closed).
 function rowOf<T>(s: Station, sql: string, ...args: (string | number)[]): T | undefined {
   const db = s.db();
@@ -231,18 +246,13 @@ test("a chat moved between two stations and back, each way, twice: move.open on 
 
       // ── moved: the other says moving is on there, the chat goes whole ──
       at = `${way}: move`;
-      const page = async (s: Station, other: Station) => (await s.ask("GET", `/move?to=${other.id}`)).json;
-      const itemOf = (p: any) => p?.modules?.find((m: any) => m.id === "chats")?.items?.find((x: any) => x.id === made.key);
-      await until(`${way}: the chat movable`, async () => itemOf(await page(from, to))?.state === "here", () => from.tail(), 30_000);
+      await until(`${way}: the chat movable`, async () => chatOn(await pageOf(from, to), made.key)?.state === "here", () => from.tail(), 30_000);
       const outStream = streams.get(from)!;
       const backStream = streams.get(to)!;
       const outStart = outStream.text().length;
       const moved = await from.ask("POST", "/move", { to: to.id, module: "chats", item: made.key, withNeeds: true });
       assert.equal(moved.status, 202, `${way}: ${moved.text}`);
-      await until(`${way}: the chat there`, async () => {
-        const p = await page(from, to);
-        return p?.moving === null && itemOf(p)?.state === "there" ? p : null;
-      }, () => `${from.tail()}\n--- ${to.name} ---\n${to.tail()}`, 60_000);
+      await moveEnded(`${way}: the chat there`, from, to, made.key, "there");
       assert.equal(rowOf<{ station: string }>(from, "SELECT station FROM handed_over WHERE session = ?", made.key)?.station, to.id);
       await toldMove(outStream, outStart, made.key, to, at);
       const there = await until(`${way}: its room there`, () => room(to), to.tail);
@@ -270,10 +280,7 @@ test("a chat moved between two stations and back, each way, twice: move.open on 
       const backStart = backStream.text().length;
       const back = await from.ask("POST", "/move/back", { from: to.id, module: "chats", item: made.key });
       assert.equal(back.status, 202, `${way}: ${back.text}`);
-      await until(`${way}: the chat home`, async () => {
-        const p = await page(from, to);
-        return p?.moving === null && itemOf(p)?.state === "here" ? p : null;
-      }, () => `${from.tail()}\n--- ${to.name} ---\n${to.tail()}`, 60_000);
+      await moveEnded(`${way}: the chat home`, from, to, made.key, "here");
       assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: not handed away any more`);
       assert.deepEqual(treeOf(room(from)!), files, `${way}: its files as they were`);
       await toldMove(backStream, backStart, made.key, from, at);
@@ -288,18 +295,12 @@ test("a chat moved between two stations and back, each way, twice: move.open on 
       at = `${way}: again`;
       const againStart = outStream.text().length;
       assert.equal((await from.ask("POST", "/move", { to: to.id, module: "chats", item: made.key, withNeeds: true })).status, 202);
-      await until(`${way}: there again`, async () => {
-        const p = await page(from, to);
-        return p?.moving === null && itemOf(p)?.state === "there" ? p : null;
-      }, () => `${from.tail()}\n--- ${to.name} ---\n${to.tail()}`, 60_000);
+      await moveEnded(`${way}: there again`, from, to, made.key, "there");
       await toldMove(outStream, againStart, made.key, to, at);
       at = `${way}: back again`;
       const backAgainStart = backStream.text().length;
       assert.equal((await from.ask("POST", "/move/back", { from: to.id, module: "chats", item: made.key })).status, 202);
-      await until(`${way}: home again`, async () => {
-        const p = await page(from, to);
-        return p?.moving === null && itemOf(p)?.state === "here" ? p : null;
-      }, () => `${from.tail()}\n--- ${to.name} ---\n${to.tail()}`, 60_000);
+      await moveEnded(`${way}: home again`, from, to, made.key, "here");
       await toldMove(backStream, backAgainStart, made.key, from, at);
       assert.equal(rowOf(from, "SELECT station FROM handed_over WHERE session = ?", made.key), undefined, `${way}: home again, not handed away`);
       assert.equal(rowOf<{ ws: string | null }>(to, "SELECT ws FROM sessions WHERE key = ?", made.key)?.ws, "handed:w1", `${way}: out of sight there again`);
@@ -320,3 +321,94 @@ test("a chat moved between two stations and back, each way, twice: move.open on 
   }
 });
 
+test("a chat moved without its files between stations with different accounts comes back the same way: in its own runtime session where it ran nowhere since, told where its files there are where it did, and stays there with the reason where it cannot", { skip, timeout: 150_000 }, async () => {
+  const twins = new Twins();
+  let at = "start";
+  try {
+    twins.plane = await controlPlane();
+    twins.client = await addon!.bind({ secretKey: randomBytes(32), alpns: [Buffer.from("client/1")], relayUrls: [], discovery: false, bindAddr: "127.0.0.1:0" });
+    closers.push(() => void twins.client.close().catch(() => undefined));
+    twins.scripts = fresh("scripts-light");
+    writeFileSync(join(twins.scripts, "nudge.sh"), script([["nudge", mcp(1, "chat_post", { to: "$TO", text: "named it", title: "Light chat", kind: "all_done", done: "named the chat" })]]));
+    // (an account each: neither station can run a chat on the other's)
+    twins.stations = [await twins.station("pion", { name: "one", peer: true, later: true }), await twins.station("pion", { name: "two", peer: true, later: true, account: "other" })];
+    for (const s of twins.stations) await twins.launch(s);
+    const [one, two] = twins.stations as [Station, Station];
+    await twins.wirePeers(twins.stations);
+
+    const said = await one.ask("POST", "/sessions", { runtime: "claude", profile: "cc" });
+    assert.equal(said.status, 200, said.text);
+    const made: Made = { key: said.json.key, thread: said.json.thread?.id ?? said.json.thread?.thread?.id };
+    const on = (s: Station) => ({ scripts: twins.scripts, stations: [s] }) as unknown as Twins;
+    const row = (s: Station) => rowOf<{ profile: string; rsid: string | null; workspace: string; ws: string | null }>(s, "SELECT profile, runtime_session_id AS rsid, workspace, ws FROM sessions WHERE key = ?", made.key)!;
+    const threadOn = (s: Station) => rowOf<{ thread: number }>(s, "SELECT thread FROM thread_sessions WHERE session = ? ORDER BY thread LIMIT 1", made.key)!.thread;
+    const note = () => rowOf<{ text: string }>(one, "SELECT text FROM moved_notes WHERE session = ?", made.key)?.text;
+    const post = (text: string): [string, string] => ["post", mcp(1, "chat_post", { to: "$TO", text, title: "Light chat", kind: "all_done", done: "answered" })];
+    const go = async () => {
+      const r = await one.ask("POST", "/move", { to: two.id, module: "chats", item: made.key, files: "without" });
+      assert.equal(r.status, 202, r.text);
+      await moveEnded(at, one, two, made.key, "there");
+      assert.equal(row(two).profile, "other", `${at}: on the account there`);
+    };
+    let ended = 0;
+    const back = async (state: "here" | "there") => {
+      const r = await one.ask("POST", "/move/back", { from: two.id, module: "chats", item: made.key });
+      assert.equal(r.status, 202, r.text);
+      const page = await moveEnded(at, one, two, made.key, state, "back", ended);
+      ended = page.last.at;
+      assert.equal(page.last.failed === null, state === "here", JSON.stringify(page.last));
+      return page.last;
+    };
+
+    at = "first turn";
+    await turn(on(one), [made], "light-first", [post("first on one")]);
+    writeFileSync(join(row(one).workspace, "notes.md"), "written on one\n");
+    const rsid = row(one).rsid;
+    assert.ok(rsid, "it has a runtime session");
+
+    at = "there and back with no turn between";
+    await go();
+    const quiet = await back("here");
+    assert.equal(row(one).profile, "cc");
+    assert.equal(row(one).rsid, rsid, "in its own runtime session");
+    assert.equal(note(), undefined, "nothing to tell its agent");
+    assert.equal(quiet.notes, undefined, `nor who moved it: ${JSON.stringify(quiet)}`);
+    assert.equal(readFileSync(join(row(one).workspace, "notes.md"), "utf8"), "written on one\n");
+
+    at = "there, a turn and a job of its own";
+    await go();
+    const there: Made = { key: made.key, thread: threadOn(two) };
+    await turn(on(two), [there], "light-there", [["job", mcp(1, "job_start", { name: "kept", command: "sleep 120" })], post("answered on two")]);
+    const room = row(two).workspace;
+    writeFileSync(join(room, "made-there.md"), "written on two\n");
+
+    at = "kept there by its job";
+    const kept = await back("there");
+    assert.match(kept.failed.error, /1 background jobs running on two/, JSON.stringify(kept));
+    assert.equal(row(one).ws, "handed:w1", "still away");
+    const job = rowOf<{ id: string }>(two, "SELECT id FROM jobs WHERE session_key = ?", made.key)!.id;
+    const [stopped] = await turn(on(two), [there], "light-stop", [["stop", mcp(1, "job_stop", { id: job })], post("stopped it on two")]);
+    assert.match(JSON.stringify(stopped!.stop), /is stopped/);
+
+    at = "back after it ran there";
+    const home = await back("here");
+    assert.equal(home.notes?.length, 1, JSON.stringify(home));
+    assert.equal(home.notes[0].item.id, made.key);
+    assert.ok(home.notes[0].why.includes(room) && home.notes[0].why.includes("two"), `who moved it is told where its files there are: ${home.notes[0].why}`);
+    assert.equal(row(one).profile, "cc");
+    assert.equal(row(one).rsid, null, "anew: its agent ran elsewhere");
+    assert.ok(note()?.includes(room), `told where its files there are: ${note()}`);
+    assert.equal(readFileSync(join(room, "made-there.md"), "utf8"), "written on two\n", "its files there stay");
+    assert.ok(!existsSync(join(row(one).workspace, "made-there.md")), "and none came");
+    assert.equal(row(two).ws, "handed:w1", "out of sight there");
+    await turn(on(one), [made], "light-home", [post("home on one")]);
+    const entries = await one.ask("GET", `/threads/${made.thread}/entries`);
+    const texts = (entries.json.entries as any[]).filter((e) => e.kind === "message").map((e) => String(e.text ?? ""));
+    for (const t of ["first on one", "answered on two", "stopped it on two", "home on one"]) assert.equal(texts.filter((x) => x === t).length, 1, `${t} once: ${JSON.stringify(texts)}`);
+  } catch (e) {
+    const said = twins.stations.map((x) => `\n--- ${x.name} ---\n${x.said.slice(-3000)}`).join("");
+    throw new Error(`[at ${at}] ${(e as Error).message}${said}`, { cause: e });
+  } finally {
+    await twins.stop();
+  }
+});

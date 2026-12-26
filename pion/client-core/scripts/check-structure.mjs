@@ -287,7 +287,7 @@ const STATION_ROW_WRITERS = {
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 // Rule 14: the topics a station routes by session, in order.
-const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear"];
+const SESSION_TOPICS = ["chat", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow", "chatSubchats", "chatWatch", "imageNear", "pluginChats"];
 const PROTOCOL_SRC = "packages/protocol/src/protocol.pion";
 // Rule 15: routes and parameters no station serves, each with the word its finding is told by.
 const NEVER_SERVED = [[/\/messages\/.*\/edit/, "edit-route"], [/\/cards\/.*\/answer/, "card-answer-route"], [/\/events\?after=/, "events-after-param"]];
@@ -361,11 +361,11 @@ const R22_UNTYPED_TOPICS = new Set([
   "boardDrafts", "chatFeedback", "chatJobs", "chatPeek", "chatRow",
   "chatSubchats", "chatWatch", "composer",
   "connection", "devices", "draft", "driveBrowse", "drivePlace",
-  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
-  "imageNear", "job", "jobs", "joinable", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
+  "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts",
+  "imageNear", "job", "jobs", "letters", "link", "linkPreview", "live", "lock", "lockDraft",
   "lockLive", "lockPrompts", "loginSessions", "longJobs", "machineLogin", "machineLoginScreen", "machineLogins",
   "memory", "messagePeek", "net", "newChat", "notify",
-  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "previewLoad", "profile",
+  "overview", "passwords", "pick", "plugin", "plugins", "prefs", "profile",
   "profileDetail", "profileModels", "profilePlaces", "profiles",
   "project", "projects", "releases", "resources", "rigs", "screenCard", "screens", "session", "sessions",
   "settings", "shareIn", "slackApp",
@@ -374,14 +374,14 @@ const R22_UNTYPED_TOPICS = new Set([
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 86;
+const R22_UNTYPED_MOST = 83;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).
-const R22_CB_JSON_FN_MOST = 83;
-const R22_CB_PUB_BRIDGE_MOST = 2;
-const R22_TV_DECODE_MOST = 12;
-const R22_APP_ROUNDTRIP_MOST = 2;
+const R22_CB_JSON_FN_MOST = 56;
+const R22_CB_PUB_BRIDGE_MOST = 1;
+const R22_TV_DECODE_MOST = 10;
+const R22_APP_ROUNDTRIP_MOST = 1;
 const R22_CB_JSON_FN = /^\s*(?:pub )?fn [A-Za-z0-9_]+.*base_codec::Json/;
 const R22_CB_PUB_RET = /-> (?:Typed|Option\[Typed|Rows\[Typed|Array\[Typed)/;
 const R22_APP_RT_KEYS = ["to_string", "wire_text", "view_text", "strip_null"];

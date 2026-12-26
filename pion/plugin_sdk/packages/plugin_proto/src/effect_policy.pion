@@ -17,6 +17,8 @@ pub let MAX_WS_PAYLOAD : Int = 262144
 /// Fixed placeholder in a text `ws_send` payload replaced by the host with the JSON-string-escaped secret value.
 pub let WS_SECRET_PLACEHOLDER : String = "{{MONOID_SECRET}}"
 pub let MAX_MESSAGE_TEXT : Int = 65536
+/// Most bytes of what a chat's plugin shows its member's app (`ChatShow`), as JSON text.
+pub let MAX_CHAT_VIEW : Int = 16384
 pub let MAX_SIGNAL_TARGET : Int = 256
 pub let MAX_SIGNAL_VALUE : Int = 1024
 /// Longest text one transcript effect says (UTF-8 bytes) and the highest segment number.
@@ -260,6 +262,14 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     Effect::ChatWake(_, key) =>
     if wake_text(m, key, "").is_none() {
       Err(policy_err("wake_unknown", "`contributes.chat.wake` has no such sentence"))
+    } else {
+      Ok(())
+    }
+    Effect::ChatShow(_, view) =>
+    if !chat_shows(m) {
+      Err(policy_err("effect_forbidden", "only a plugin bound to chats at `v1alpha2` or later shows how one stands"))
+    } else if json_text(view).length() > MAX_CHAT_VIEW {
+      Err(policy_err("chat_view", "what a chat shows is at most " + MAX_CHAT_VIEW.to_string() + " bytes of JSON"))
     } else {
       Ok(())
     }

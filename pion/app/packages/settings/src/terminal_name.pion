@@ -1,0 +1,35 @@
+import "collections"
+import "sf"
+import "utf16"
+
+// What a station's terminal is called wherever one is listed or shown (a station's 终端, 远程's list, a chat's 远程, the
+// station's card, a terminal's own page): one name for one terminal, so what was pressed is found again as it was read.
+
+///|
+/// `path`'s folders, one after another (`/` between them, or Windows' `\`).
+fn path_parts(path : String) -> Array[String] {
+  collections::arr_filter(path.replace("\\", "/").split("/"), fn(p) { utf16::len(p) > 0 })
+}
+
+///|
+/// Whether folder `cwd` is a person's home on a station (`~`, `/Users/<name>`, `/home/<name>`, root's, Windows'
+/// `C:\Users\<name>`): where a terminal opens with no folder asked for.
+pub fn terminal_home(cwd : String) -> Bool {
+  let parts = path_parts(cwd)
+  let n = parts.length()
+  if cwd.starts_with("/") {
+    (n == 1 && parts[0] == "root") || (n == 2 && (parts[0] == "Users" || parts[0] == "home" || (parts[0] == "var" && parts[1] == "root")))
+  } else {
+    (n == 1 && parts[0] == "~") || (n == 3 && parts[0].ends_with(":") && parts[1] == "Users")
+  }
+}
+
+///|
+/// A terminal in folder `cwd` as it is listed: the folder's last part (`~/still.fail`: still.fail). In a home, or with
+/// no folder said, 终端: a home's last part is its owner's name, which reads as a person or as the machine itself.
+pub fn terminal_name(cwd : String) -> String {
+  if cwd == "" || terminal_home(cwd) {
+    return sf::t("web-pages.terminal.title")
+  }
+  collections::arr_last(path_parts(cwd)).unwrap_or(cwd)
+}

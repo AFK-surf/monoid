@@ -15,7 +15,7 @@ test "sfskydive_native excludes all Monoid variant bundle IDs and titles" {
     }
   }
   let wins = skydive_exclude_windows()
-  for w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone", "Skydive", "QCC"] {
+  for w in ["still.fail preview", "still.fail", "youdid.wtf", "monoid", "monoid.zone", "Skydive", "Quick control computer", "QCC"] {
     if !wins.contains(w) {
       panic("missing excluded window title: " + w)
     }

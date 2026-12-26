@@ -109,3 +109,54 @@ test "upkeep visits distinct job ids in primary key order across batches" {
     debug_assert(asked[i - 1] < asked[i], "strictly increasing job ids")
   }
 }
+
+test "upkeep preserves scheduled .run exit and scope files past orphan age" {
+  debug_assert(exit_file_job_id("s1.run") == Some("s1"), ".run suffix stripped")
+  debug_assert(exit_file_job_id("s1.run.scope") == Some("s1"), ".run.scope suffix stripped")
+  debug_assert(exit_file_job_id("s1.run.tmp") == Some("s1"), ".run.tmp suffix stripped")
+  debug_assert(exit_file_job_id(".run") is None && exit_file_job_id(".run.scope") is None, "empty id rejected")
+
+  let day : Int64 = 86400000L
+  let now = 100L * day
+  let old_mtime = now - JOB_FILES_ORPHAN_MS - 1000L
+  let (mfs, fs) = ukt_fs(now)
+  // Active fenced scheduled command running >1h (`run_once` writes `<id>.run`, `.run.tmp`, `.run.scope`).
+  mfs.put_file("/data/jobs/exit/sched_live.run.scope", "", old_mtime)
+  mfs.put_file("/data/jobs/exit/sched_live.run.tmp", "0", old_mtime)
+  mfs.put_file("/data/jobs/exit/sched_live.run", "0", old_mtime)
+  // Running id passed directly via `running_ids`.
+  mfs.put_file("/data/jobs/exit/sched_up.run.scope", "", old_mtime)
+  // Ended schedule within `JOB_LOGS_KEPT_MS`, plus a genuine orphan.
+  let ended_at = now - 2L * JOB_FILES_ORPHAN_MS
+  mfs.put_file("/data/jobs/exit/sched_done.run", "0", old_mtime)
+  mfs.put_file("/data/jobs/exit/ghost.run.scope", "", old_mtime)
+
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  db.set("sched_live", ("running", None))
+  db.set("sched_done", ("exited", Some(ended_at)))
+  let asked : Array[String] = []
+  let lookup = fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    let out : Map[String, (String, Option[Int64])] = Map::new()
+    for id in ids {
+      asked.push(id)
+      match db.get(id) { Some(v) => out.set(id, v); None => () }
+    }
+    Ok(out)
+  }
+  let kt : Map[String, Int64] = Map::new()
+  let exists = fn(p : String) -> Bool { (fs.lstat)(p).is_some() }
+
+  let r1 = upkeep_files_with_ends(fs, "/data/jobs", ["sched_up"], [], now, lookup, known_terminal=Some(kt))
+  debug_assert(exists("/data/jobs/exit/sched_live.run.scope"), "live schedule .run.scope kept past 1h")
+  debug_assert(exists("/data/jobs/exit/sched_live.run.tmp"), "live schedule .run.tmp kept past 1h")
+  debug_assert(exists("/data/jobs/exit/sched_live.run"), "live schedule .run kept past 1h")
+  debug_assert(exists("/data/jobs/exit/sched_up.run.scope"), "running_ids schedule .run.scope kept")
+  debug_assert(exists("/data/jobs/exit/sched_done.run"), "ended schedule .run kept within 14d")
+  debug_assert(!exists("/data/jobs/exit/ghost.run.scope") && r1.collected == ["ghost"], "orphan .run.scope collected")
+  debug_assert(!asked.contains("sched_up") && kt.get("sched_done") == Some(ended_at), "sched_up skipped, sched_done cached")
+
+  // Past `JOB_LOGS_KEPT_MS`, the ended schedule's `.run` file is collected while the live schedule stays.
+  let r2 = upkeep_files_with_ends(fs, "/data/jobs", ["sched_up"], [], ended_at + JOB_LOGS_KEPT_MS, lookup, known_terminal=Some(kt))
+  debug_assert(!exists("/data/jobs/exit/sched_done.run") && r2.collected == ["sched_done"], "expired schedule .run collected")
+  debug_assert(exists("/data/jobs/exit/sched_live.run.scope"), "live schedule .run.scope still kept")
+}

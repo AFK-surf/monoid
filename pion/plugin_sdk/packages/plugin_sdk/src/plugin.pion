@@ -239,7 +239,18 @@ pub struct ChatPlugin {
   pub ws_frame : (Ctx, Int64, String, Bool) -> proto::InvokeResult
   /// `(ctx, timer id)`.
   pub timer : (Ctx, Int64) -> proto::InvokeResult
+  /// `(ctx, name, args, language)`: the app of the member who bound the chat asks something of the plugin, both in the
+  /// plugin's own words; what it answers goes back to the app. (An API of `v1alpha2` or later: `no_asks` before.)
+  pub ask : (Ctx, String, proto::Json, String) -> proto::InvokeResult
   pub resume : (Ctx, String, Array[proto::AsyncResult]) -> proto::InvokeResult
+}
+
+/// The `ChatPlugin::ask` of a plugin its app asks nothing of.
+pub fn no_asks(ctx : Ctx, name : String, args : proto::Json, locale : String) -> proto::InvokeResult {
+  ignore(ctx)
+  ignore(args)
+  ignore(locale)
+  fail("unknown_ask", "nothing is asked of this plugin as `" + name + "`")
 }
 
 fn run_chat(h : ChatPlugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::InvokeResult {
@@ -251,6 +262,8 @@ fn run_chat(h : ChatPlugin, op : Int, ctx : Ctx, req : proto::Json) -> proto::In
     (h.stop)(ctx, proto::jstr_or(req, "reason", "pause"))
   } else if op == proto::OP_CHAT_WS_FRAME {
     (h.ws_frame)(ctx, proto::jint_or(req, "conn", 0L), proto::jstr_or(req, "frame", ""), proto::jbool(req, "binary").unwrap_or(false))
+  } else if op == proto::OP_CHAT_ASK {
+    (h.ask)(ctx, proto::jstr_or(req, "name", ""), proto::jget(req, "args").unwrap_or(proto::Json::Null), proto::jstr_or(req, "locale", ""))
   } else {
     (h.timer)(ctx, proto::jint_or(req, "timer", 0L))
   }

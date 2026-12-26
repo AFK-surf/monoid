@@ -1563,7 +1563,7 @@ fn copies_s3_draft_wire(item : codec::Json) -> codec::Json {
 /// Dialog/sheet to add or edit an R2/S3 backup target, with connection test and one-time generated key display.
 /// When `on_save` is provided (workspace-wide draft mode), saving passes the built target entry to `on_save`
 /// instead of immediately calling `copies.setSettings` on a single station.
-pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup : Option[core_bus::TypedCopyBackup], editing : Option[core_bus::TypedCopyS3Target], show_attachments? : Bool, station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit], init_access? : String, init_secret? : String, init_enc? : String) -> Unit {
+pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup : Option[core_bus::TypedCopyBackup], editing : Option[core_bus::TypedCopyS3Target], show_attachments? : Bool, station_name? : String, on_save? : Option[(codec::Json, () -> Unit) -> Unit], on_saved? : Option[() -> Unit]) -> Unit {
   let on_save = match on_save { Some(x) => x, None => Option::None }
   let on_saved = match on_saved { Some(x) => x, None => Option::None }
 
@@ -1578,9 +1578,9 @@ pub fn copies_s3_form_dialog_t(core : settings::Core, address : String, backup :
   let f_bucket = ui::Field::new(text=match editing { Some(e) => e.bucket; Option::None => "" })
   let f_region = ui::Field::new(text=match editing { Some(e) if e.region != "" => e.region; _ => "auto" })
   let f_prefix = ui::Field::new(text=match editing { Some(e) => e.prefix; Option::None => "stillfail-backup" })
-  let f_access = ui::Field::new(text=init_access.unwrap_or(""))
-  let f_secret = ui::Field::new(text=init_secret.unwrap_or(""))
-  let f_enc = ui::Field::new(text=init_enc.unwrap_or(""))
+  let f_access = ui::Field::new(text="")
+  let f_secret = ui::Field::new(text="")
+  let f_enc = ui::Field::new(text="")
   let testing : signals::Signal[Bool] = signals::signal(false)
   let test_res : signals::Signal[Option[(Bool, String)]] = signals::signal(Option::None)
   let saving = fn() { address != "" && settings::is_doing(core, ["copies.setSettings"], [("station", address)]) }

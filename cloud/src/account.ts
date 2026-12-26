@@ -846,6 +846,7 @@ export class Account extends DurableObject<Env> {
     const ended = data.sessions.filter((s) => s.expires <= now || s.idle <= now).map((s) => s.id);
     if (ended.length === 0) return;
     data.sessions = data.sessions.filter((s) => s.expires > now && s.idle > now);
+    for (const id of ended) this.#active.delete(id);
     this.#liveSockets();
     // Keep the ended ids until the Directory has taken them: a failed call must leave the next alarm able to retry.
     await this.env.DIRECTORY.getByName("primary").revokeSessions(data.sub, ended);
@@ -1074,12 +1075,19 @@ export class Account extends DurableObject<Env> {
     return 204;
   }
 
-  /** Its apps in front now (`presence`), those not said again within PRESENCE_KEEP_MS let go: what a push asks (push.ts). */
+  /** Its apps in front now (`presence`), those not said again within PRESENCE_KEEP_MS or whose session ended let go: what a push asks (push.ts). */
   activePresence(): ActivePresence[] {
+    if (this.#active.size === 0) return [];
     const now = clock.now();
+    const nowSec = nowSeconds();
+    const data = this.data();
+    const live =
+      data && !data.blocked
+        ? new Set(data.sessions.filter((s) => s.expires > nowSec && s.idle > nowSec).map((s) => s.id))
+        : null;
     const out: ActivePresence[] = [];
     for (const [sid, a] of this.#active) {
-      if (a.expiresAt <= now) this.#active.delete(sid);
+      if (a.expiresAt <= now || !live?.has(sid)) this.#active.delete(sid);
       else out.push({ sid: a.sid, app: a.app, workspace: a.workspace, chat: a.chat });
     }
     return out;

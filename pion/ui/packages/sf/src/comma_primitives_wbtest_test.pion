@@ -296,6 +296,7 @@ test "tab_strip_node clears the mounted Comma pill on every return to Apple" {
       tabs: fn() { ["A", "B"] },
       front: fn() { "A" },
       names: fn(k) { (k, "Close " + k) },
+      keeps_end: fn(_) { false },
       mark: fn(_, _, _) { },
       on_select: fn(_) { },
       on_close: fn(_) { },
@@ -323,6 +324,44 @@ test "tab_strip_node clears the mounted Comma pill on every return to Apple" {
     }
   }
   t.dispose()
+  set_comma_look(saved)
+}
+
+///|
+test "tab_strip_node keeps the end of a name that is told from another's by it" {
+  let saved = comma_look_now()
+  let name = "Two tabs whose names part at their ends alone #2"
+  for kept in [true, false] {
+    let t = primitive_scene(true, .Wide, fn(root) {
+      root.row(.Is(true)) |> ignore
+      tab_strip_node(root, TabStripSpec::{
+        group_label: fn() { "Tabs" },
+        more_label: fn() { "More" },
+        tabs: fn() { ["A", "B"] },
+        front: fn() { "A" },
+        names: fn(k) { if k == "A" { ("A", "Close A") } else { (name, "Close " + name) } },
+        keeps_end: fn(k) { kept && k == "B" },
+        mark: fn(_, _, _) { },
+        on_select: fn(_) { },
+        on_close: fn(_) { },
+        on_move: fn(_, _) { },
+        on_menu: fn(_, _, _) { },
+        on_overflow: fn(_) { },
+        tips: TipLayer::new(fn() { Option::None }),
+        strip_h: 44.0,
+        panel_w: fn() { Some(552.0) },
+        words_front: tab_words_front,
+        words_lit: tab_words_lit,
+        words_rest: tab_words,
+      })
+    })
+    t.run_for(ui::move_most_ms)
+    let lines = t.lines_of(name)
+    if lines.length() != 1 || !lines[0].starts_with("Two") || !lines[0].contains("…") || lines[0].ends_with("#2") != kept {
+      panic("kept \{kept}: " + lines.join(" | "))
+    }
+    t.dispose()
+  }
   set_comma_look(saved)
 }
 

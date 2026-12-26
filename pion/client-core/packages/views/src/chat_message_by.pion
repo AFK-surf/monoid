@@ -11,9 +11,10 @@ fn build_message_by(
   legacy_sender : Option[String] = None,
   session : Option[(String, String, Option[String], base_codec::Json, Option[(String, String)])] = None,
   model_display : (base_codec::Json) -> Option[AgentModelDisplay] = fn(_) { None },
+  names : Option[AgentNames] = None,
 ) -> core_bus::TypedMessageBy {
   if author_kind == "agent" {
-    return message_agent_by(fields, author, session, lang, model_display)
+    return message_agent_by(fields, author, session, lang, model_display, names=names)
   }
   let mut name = match fields.author_name {
     Some(n) => n
@@ -41,13 +42,15 @@ fn build_message_by(
   }
 }
 
-/// `shownMessage` reads an entry's own identity before the session's current model and runtime.
+/// `shownMessage` reads an entry's own identity before the session's current model and runtime. Said while its agent ran
+/// otherwise, it names that, with the agent's own number where another of `names` runs so now.
 fn message_agent_by(
   fields : EntryFields,
   author : String,
   session : Option[(String, String, Option[String], base_codec::Json, Option[(String, String)])],
   lang : String,
   model_display : (base_codec::Json) -> Option[AgentModelDisplay],
+  names : Option[AgentNames] = None,
 ) -> core_bus::TypedMessageBy {
   let (session_name, session_runtime, session_model, session_raw, session_maker) = session.unwrap_or(("", "", None, base_codec::Json::Null, None))
   let identity = fields.agent_identity
@@ -58,6 +61,10 @@ fn message_agent_by(
   let runtime = j_opt_str(identity, "runtime").unwrap_or(said_runtime.unwrap_or(session_runtime))
   let has_session = session.is_some()
   let other_runtime = has_session && said_runtime.is_some() && said_runtime.unwrap_or("") != session_runtime
+  let ran = fn(model : Option[String], effort : Option[String]) -> String {
+    let name = match model { Some(id) => Some(model_display_name(id)); None => None }
+    agent_told(names, author, agent_model_said(name, lang), format_agent_label(model, effort, lang=lang))
+  }
   let (name, model, resolved_maker) = if historical {
     let model = j_opt_str(identity, "model")
     let effort = j_opt_str(identity, "effort")
@@ -79,17 +86,17 @@ fn message_agent_by(
           },
         )
         match model_display(raw_for_display) {
-          Some(display) => (display.label, display.maker)
-          None => (format_agent_label(model, effort, lang=lang), session_maker)
+          Some(display) => (agent_told(names, author, agent_model_said(Some(display.name), lang), display.label), display.maker)
+          None => (ran(model, effort), session_maker)
         }
       }
     } else {
-      (format_agent_label(model, effort, lang=lang), None)
+      (ran(model, effort), None)
     }
     (label, model, maker)
   } else if other_runtime {
     let label = match said_model {
-      Some(_) => format_agent_label(said_model, None, lang=lang)
+      Some(_) => ran(said_model, None)
       None => runtime_label(runtime)
     }
     (said_name.unwrap_or(label), said_model, None)

@@ -200,3 +200,141 @@ test "login_pty echo and kill racing natural exit stay safe" (w : World) {
     i += 1
   }
 }
+
+// What a login's end said: its output, whether all three of its ends came, and its exit code.
+struct LoginPtyEnd {
+  out : String
+  ended : Bool
+  code : Int
+}
+
+// Reads a login to its end, 15 s at most. `late` takes its output as consumed only once it says nothing for 600 ms.
+fn login_pty_read_to_end(eid : Int64, child : LoginChild, late : Bool) -> LoginPtyEnd {
+  let out = StringBuilder::new()
+  let mut out_eof = false
+  let mut err_eof = false
+  let mut exited = false
+  let mut code = -1
+  let mut unacked = 0
+  let deadline = host_shim::now_ms() + 15000L
+  while !(out_eof && err_eof && exited) && host_shim::now_ms() < deadline {
+    match host_shim::wait(600L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == eid => {
+        match station_sys::decode_sys_event(payload) {
+          Some(station_sys::SysEvent::ProcStdout(b)) => {
+            out.write_string(b.to_string())
+            if late { unacked += b.length() } else { child.ack_output(b.length()) }
+          }
+          Some(station_sys::SysEvent::ProcStdoutEof) => out_eof = true
+          Some(station_sys::SysEvent::ProcStderrEof) => err_eof = true
+          Some(station_sys::SysEvent::ProcExit(st)) => {
+            code = st.code
+            exited = true
+          }
+          _ => ()
+        }
+      }
+      _ => {
+        child.ack_output(unacked)
+        unacked = 0
+      }
+    }
+  }
+  LoginPtyEnd::{ out: out.to_string(), ended: out_eof && err_eof && exited, code: code }
+}
+
+// The pid the script said as `HOLDER=<pid>;`.
+fn login_pty_holder(out : String) -> Int {
+  let at = out.index_of("HOLDER=")
+  if at < 0 { return 0 }
+  let said = out.slice(at + 7, out.length())
+  let end = said.index_of(";")
+  let pid = js_parse_int(said).unwrap_or(0)
+  // (part of one, or one with other output in it, is another program's)
+  if end > 0 && said.slice(0, end) == pid.to_string() { pid } else { 0 }
+}
+
+// Ends the holder: it holds the login's terminal for a minute otherwise.
+fn login_pty_end_holder(out : String) -> Unit {
+  let pid = login_pty_holder(out)
+  debug_assert(pid > 1, "the holder's pid")
+  let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
+}
+
+// Linux leaves a terminal open to whoever holds it once its session leader ended (macOS takes it from them).
+test "login_pty: a login that ended is told ended while another program holds its terminal, its output whole" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let holder = "trap '' HUP; sleep 60 & printf \"HOLDER=$!;\"; "
+  let quiet = login_pty_spawn_sh(942500L, holder + "printf LAST; exit 3")
+  let end = login_pty_read_to_end(942500L, quiet, false)
+  login_pty_end_holder(end.out)
+  debug_assert(end.ended, "a login whose terminal another program holds is never told ended")
+  debug_assert(end.code == 3, "the login's own exit code")
+  debug_assert(end.out == "HOLDER=" + login_pty_holder(end.out).to_string() + ";LAST", "its output, not a byte short: " + end.out)
+  let _ = quiet.close()
+
+  // More than one read, and more than may wait unconsumed: the reader is paused as the login ends, its last words
+  // still in the terminal.
+  let big = login_pty_spawn_sh(942501L, holder + "head -c 263000 /dev/zero | tr '\\0' x; printf LAST")
+  let end2 = login_pty_read_to_end(942501L, big, true)
+  login_pty_end_holder(end2.out)
+  debug_assert(end2.ended && end2.code == 0, "a login ended while its output waits is told ended")
+  debug_assert(end2.out.ends_with("xLAST"), "the last words of a login whose output waited")
+  let xs = end2.out.length() - end2.out.index_of(";") - 1 - 4
+  debug_assert(xs == 263000, "not a byte of its output lost: " + xs.to_string())
+  let _ = big.close()
+}
+
+test "login_pty: a program that keeps writing to an ended login's terminal does not keep it" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() == "win32" { return }
+
+  let child = login_pty_spawn_sh(942510L, "trap '' HUP; printf FIRST; yes & printf \"HOLDER=$!;\"; exit 0")
+  let end = login_pty_read_to_end(942510L, child, false)
+  login_pty_end_holder(end.out)
+  debug_assert(end.ended && end.code == 0, "a login is kept by a program that writes on")
+  debug_assert(end.out.starts_with("FIRST"), "the login's own words")
+  let _ = child.close()
+}
+
+// Whether `pid` still runs (Linux: one ended whose status nobody took yet does not).
+fn login_pty_runs(pid : Int) -> Bool {
+  match station_sys::read_file_strict("/proc/" + pid.to_string() + "/stat") { Ok(b) => !b.to_string().contains(") Z "); Err(_) => false }
+}
+
+// On macOS the terminal is taken from its holders as the command ends, so the login is over before the kill is due.
+test "login_pty: a cancelled login's program that ignores the end of it is killed with it" (w : World) {
+  host_shim::set_world(w)
+  station_sys::set_world(w)
+  if station_sys::os_name() != "linux" { return }
+
+  // (what a command ignores, a program it starts ignores too; the command itself ends on SIGTERM after)
+  let child = login_pty_spawn_sh(942520L, "trap '' TERM HUP; sleep 60 & trap 'exit 0' TERM; printf \"HOLDER=$!;\"; wait; wait")
+  let mut out = ""
+  let ready = host_shim::now_ms() + 5000L
+  while !out.contains(";") && host_shim::now_ms() < ready {
+    match host_shim::wait(100L) {
+      Some(host_shim::HostEvent::Sys(id, payload)) if id == 942520L => match station_sys::decode_sys_event(payload) {
+        Some(station_sys::SysEvent::ProcStdout(b)) => out = out + b.to_string()
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  let holder = login_pty_holder(out)
+  debug_assert(holder > 1 && login_pty_runs(holder), "the program runs: " + out)
+  let asked = host_shim::now_ms()
+  debug_assert(child.kill(station_sys::SIG_TERM, true) == 0, "cancelled")
+  let end = login_pty_read_to_end(942520L, child, false)
+  let took = host_shim::now_ms() - asked
+  while login_pty_runs(holder) && host_shim::now_ms() < asked + 2000L { let _ = host_shim::wait(10L) }
+  let left = login_pty_runs(holder)
+  if left { login_pty_end_holder(out) }
+  debug_assert(end.ended && end.code == 0 && took < 2000L, "the login ended in time, on its own: " + took.to_string() + " ms")
+  debug_assert(!left, "its program runs on")
+  let _ = child.close()
+}

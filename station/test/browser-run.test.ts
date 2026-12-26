@@ -1,7 +1,8 @@
 // Deterministic unit and protocol tests for the zero-dependency Code-Act browser CLI
-// (assets/agents/browser-run.mjs): target parsing, tab reconciliation, packaging/quoting,
-// Farview mode, and real Gate + real BrowserAgentHold + real ScreenHub human takeover
-// enforcement on both top-level pages and OOPIF cross-origin iframes (no real Chrome).
+// (assets/agents/browser-run.mjs): target parsing, tab reconciliation, packaging, Farview mode, and a person's
+// takeover through the gate a chat's browser stands behind (support/browser), on both top-level pages and OOPIF
+// cross-origin iframes (no real Chrome). What an agent is told to run it by: the Pion station's
+// host_connects `browser_run_gate_test.pion`.
 // Real Chromium E2E lives in station/side/browser-run.test.ts.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -9,6 +10,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { WebSocketServer } from "ws";
 import {
   formatReadyFooter,
@@ -19,11 +21,11 @@ import {
   TakeoverError,
 // @ts-expect-error -- untyped ESM asset script
 } from "../assets/agents/browser-run.mjs";
-import { BrowserAgentHold } from "../src/browser/agent-hold.ts";
-import { farviewHowTo } from "../src/browser/farview.ts";
-import { Gate } from "../src/browser/gate.ts";
-import { BROWSER, BROWSER_RUN, howTo } from "../src/browser/tool.ts";
-import { ScreenHub } from "../src/screens/hub.ts";
+import { BrowserAgentHold } from "./support/browser/agent-hold.ts";
+import { Gate } from "./support/browser/gate.ts";
+import { ViewHub } from "./support/browser/view-hub.ts";
+
+const BROWSER_RUN = fileURLToPath(new URL("../assets/agents/browser-run.mjs", import.meta.url));
 
 const dirs: string[] = [];
 const scratch = (prefix = "browser-run-unit-") => {
@@ -66,29 +68,14 @@ test("reconcileTabs preserves labels, drops closed tabs, and tags popups with op
   );
 });
 
-test("packaging, shell quoting in howTo/farviewHowTo, and BROWSER schema size", () => {
+test("packaging, and the refusals told apart as a person's takeover", () => {
   assert.equal(basename(BROWSER_RUN), "browser-run.mjs");
   assert.ok(existsSync(BROWSER_RUN), "browser-run.mjs exists");
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
   assert.ok(String(pkg.scripts.build).includes("assets/agents/browser-run.mjs"), "build copies browser-run.mjs");
 
-  const chromeText = howTo(
-    { running: true, binary: "Chrome", headless: true, http: "http://127.0.0.1:9222", ws: "ws://127.0.0.1:9222/x", tabs: 1, viewing: 0 },
-    "ws://127.0.0.1:4000/browser/s1",
-  );
-  const idxFast = chromeText.indexOf("browser-run.mjs");
-  const idxMcp = chromeText.indexOf("chrome-devtools-mcp");
-  assert.ok(idxFast > 0 && idxFast < idxMcp, "browser-run.mjs is recommended before chrome-devtools-mcp");
-  assert.match(chromeText, /['"][^'"]*browser-run\.mjs['"]/);
-
-  const fvText = farviewHowTo(
-    { dir: "/opt/fv dir", host: "/opt/fv dir/bin/host.exe", agent: "/opt/fv dir/bin/agent.exe", engine: "farview", sessions: [] },
-    [{ id: "fv_1", title: "", url: "about:blank", attached: false, session: "chat:a", agent: 4123 }],
-  );
-  assert.match(fvText, /browser-run\.mjs['"] --farview ['"]\/opt\/fv dir\/bin\/agent\.exe['"] --port 4123/);
   assert.equal(isTakeoverMessage("alice is controlling browser:T1 right now, so Input.dispatchMouseEvent was not sent"), true);
   assert.equal(isTakeoverMessage("the person took the tab back"), true);
-  assert.ok(JSON.stringify(BROWSER).length < 1000);
 });
 
 test("Farview mode batches steps, ignores page body text mentioning takeover, and aborts on real taken refusal", async () => {
@@ -139,8 +126,8 @@ if (step === "go:https://example.test/app") {
   );
 });
 
-test("real Gate + real BrowserAgentHold + real ScreenHub: refuses top-level and OOPIF iframe takeover with data=taken (exit 2) and sends no Runtime.enable/DOM.enable", async () => {
-  const hub = new ScreenHub();
+test("the gate and the agent's hold: refuses top-level and OOPIF iframe takeover with data=taken (exit 2) and sends no Runtime.enable/DOM.enable", async () => {
+  const hub = new ViewHub();
   const hold = new BrowserAgentHold({ hub, name: () => "agent: test", later: () => () => {} });
   const observedMethods: string[] = [];
 
@@ -234,7 +221,7 @@ test("real Gate + real BrowserAgentHold + real ScreenHub: refuses top-level and 
   assert.ok(!observedMethods.includes("Runtime.enable"), "must never call Runtime.enable");
   assert.ok(!observedMethods.includes("DOM.enable"), "must never call DOM.enable");
 
-  // 2. Human takes control of browser:PAGE1 via real ScreenHub.
+  // 2. Human takes control of browser:PAGE1.
   const leaveHuman = hub.join("browser:PAGE1", { name: "alice", control: true, taken: true, tell: () => {} });
 
   // 3. Direct Gate check: OOPIF child session S_IF1 Runtime.evaluate is refused with data === "taken" and real BrowserAgentHold message.

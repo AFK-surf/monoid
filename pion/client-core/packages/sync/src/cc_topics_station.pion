@@ -232,7 +232,7 @@ fn ClientCore::evaluate_station_topic(self : ClientCore, id : Int64, topic : pro
       let now = self.choose_now()
       let address = s.address
       let online = s.online
-      let host_none = present::cj_none(host)
+      let host_none = host.is_none()
       let version = match s.version { base_codec::Json::Str(v) => Some(v); _ => None }
       let safe_mode_block = self.station_safe_mode_block(address, self.choose_guard(ws), version, self.choose_role(ws) == "owner", false)
       let link_message = match self.station_links.get(address) { Some(seen) => seen.message; None => None }

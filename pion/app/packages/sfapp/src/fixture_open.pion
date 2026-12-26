@@ -731,7 +731,7 @@ pub fn open_fixture_src(mode : String, src : sfbase::Source) -> Unit {
     sfpages::new_workspace_put(src, name="产品团队", code="ABCD-1234-EFGH", error_code="invite_code_invalid")
   }
   if mode.starts_with("place-remote") {
-    settings::fixture_place_remote()
+    settings::fixture_place_remote(mode)
     // (远程 is the first of the second bar: reached by sliding up to it, so that bar is the one in view, its ball on 远程;
     // place-remote-home stays on Home, the first bar in view, for a finger to slide up to 远程 from there)
     if mode != "place-remote-home" && !mode.starts_with("place-remote-pill") {
@@ -842,16 +842,36 @@ pub fn fixture_json(json : String) -> sfbase::Source {
   let calls = settings::items(Some(screen), "calls")
   let fallback = settings::flag(Some(screen), "fallback")
   let base = (sfbase::made().fixture)("")
-  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+  let value_of = fn(name : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
     let key : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("topic", codec::Json::String(name))])
     { let it = collections::ordered_map_iter_lazy(params); while true { match (it.next)() { Some((k, v)) => {
       key.set(k, v)
     }, None => break } } }
     let want = codec::Json::Object(key)
-    match collections::arr_iter(topics).find_first(fn(t) { t.0 == want }) {
-      Some((_, v)) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
+    collections::opt_map(collections::arr_iter(topics).find_first(fn(t) { t.0 == want }), fn(t) { t.1 })
+  }
+  // (a list of a topic's by key, as the core keeps it for the app: what is drawn of the file is what the app draws)
+  let lists : collections::OrderedMap[String, signals::KeyedList[String, codec::Json]] = collections::ordered_map_new()
+  let src : sfbase::Source = sfbase::Source::{ ..base, topic_read: fn(name, params) {
+    match value_of(name, params) {
+      Some(v) => sfbase::Topic::{ value: Some(v), error: Option::None, version: 1 }
       None => if fallback { (base.topic_read)(name, params) } else { sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 } }
     }
+  }, topic_keyed: fn(name, params, field, by) {
+    guard value_of(name, params) is Some(v) else { return if fallback { (base.topic_keyed)(name, params, field, by) } else { Option::None } }
+    let at = sfbase::exact_topic_key(name, params) + "\u{1}" + field
+    if collections::ordered_map_get_mapkey(lists, at) is Some(kept) { return Some(kept) }
+    let keys : Array[String] = []
+    let items : collections::OrderedMap[String, codec::Json] = collections::ordered_map_new()
+    for item in settings::items(Some(v), field) {
+      let k = codec::Json::Array(collections::arr_map(by, fn(f) { settings::field(Some(item), f).unwrap_or(codec::Json::Null) })).stringify()
+      keys.push(k)
+      items.set(k, item)
+    }
+    let list : signals::KeyedList[String, codec::Json] = signals::keyed_list()
+    list.reset(keys, items)
+    lists.set(at, list)
+    Some(list)
   }, call: fn(name, params, done) {
     let said = match
     collections::arr_iter(calls).find_first(fn(c) { settings::text(Some(c), "call") == name && settings::field(Some(c), "params") == Some(params) }) {
@@ -1067,9 +1087,9 @@ pub fn open_mode(mode : String) -> Unit {
   } else if mode == "place-remote-home" || mode == "place-remote-kept" || mode.starts_with("place-remote-pill") {
     // (Home, as the app starts, over 远程's stations: Maple online beside Willow)
     ()
-  } else if mode == "place-remote-tabs" || mode == "place-remote-waiting" || mode == "place-remote-ws-waiting" {
+  } else if mode == "place-remote-tabs" || mode == "place-remote-waiting" {
     sfbase::app.nav.replace(.Place("remote"))
-  } else if mode == "place-remote-ws" || mode == "place-remote-ws-blank" || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
+  } else if mode.starts_with("place-remote-ws") || mode == "place-remote-20" || mode == "place-remote-20-many" || mode == "place-remote-20-peek" || mode == "place-remote-20-folders" || mode == "place-remote-live" || mode == "place-remote-arc" || mode == "place-remote-folded" || mode == "place-remote-folders" || mode == "place-remote-organize" {
     sfbase::app.nav.replace(.Place("remote"))
   } else if mode == "place-stations-console-only" || mode == "place-stations-overview-console-only" {
     let _ = settings::fixture_page(mode)

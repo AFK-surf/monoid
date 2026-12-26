@@ -69,6 +69,11 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.stt-batch", name: w("Whisper 本地转写", "Whisper, local"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: "", why: "", grants: [("net.http", ["http://127.0.0.1:8080/v1/audio/transcriptions"], "Tier2Networked")], traps: 0, views: [] })
     collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.stt-stream", name: w("实时语音转写", "Live transcription"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("说话时实时把语音转成文字。", "Turns speech into text as it is spoken."), why: "", grants: [("net.ws", ["wss://stt.example.com/v1/listen"], "Tier2Networked"), ("secret.inject", ["api_key", w("语音识别 API 密钥", "Speech-to-text API key"), "stt.example.com"], "Tier2Networked"), ("secret.inject", ["project_key", w("项目密钥", "Project key"), "stt.example.com"], "Tier2Networked")], traps: 0, views: [] })
   }
+  // (settings-plugin-chats: one connected to three chats, `fixture_plugin_chats_topic`)
+  if mode == "settings-plugin-chats" {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.chat-relay", name: w("中继房间", "Relay Room"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("让一个对话加入中继房间，和房间里的其他人互发消息。", "Joins a chat to a relay room, to talk with the others there."), why: "", grants: [("chat", [], "Tier2Networked"), ("net.ws", ["wss://relay.example.com/v1/rooms"], "Tier2Networked")], traps: 0, views: [] })
+  }
   if mode.starts_with("settings-ws-plugins-many") {
     for i in 1..=65 {
       let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
@@ -296,6 +301,23 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
   o.push(("pageSize", fix_num(64)))
   o.push(("plugins", codec::Json::Array(rows)))
   Some(settings::obj(o))
+}
+
+///|
+/// The `pluginChats` topic: the chats the relay plugin is connected to on Willow, one running, one its faults stopped, and
+/// a colleague's just starting.
+fn fixture_plugin_chats_topic(mode : String, params : collections::OrderedMap[String, codec::Json]) -> Option[codec::Json] {
+  if settings::text(Some(codec::Json::Object(params)), "workspace") != "ws1" || fix_plugins_away(mode) {
+    return Option::None
+  }
+  let rows : Array[codec::Json] = []
+  if mode == "settings-plugin-chats" {
+    for x in [("s-c1", "running", "", true), ("s-c2", "stopped", "the plugin failed 3 times in a row in this chat: wasm trap: unreachable", true), ("s-c6", "starting", "", false)] {
+      let (session, state, why, mine) = x
+      rows.push(settings::obj([("station", settings::str("st1")), ("session", settings::str(session)), ("plugin", settings::str("monoid.example.chat-relay")), ("state", settings::str(state)), ("why", settings::str(why)), ("mine", fix_bool(mine))]))
+    }
+  }
+  Some(settings::obj([("items", codec::Json::Array(rows))]))
 }
 
 ///|

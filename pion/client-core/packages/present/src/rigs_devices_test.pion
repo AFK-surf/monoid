@@ -194,9 +194,9 @@ test "rigs: each rig's machine as it last said it to the station that heard it l
   let v = rigs_value(rdt_viewer(false), rdt_view(), said, lang="en", name="still.fail")
   let rigs = rdt_list(v, "rigs")
   let row = match base_codec::json_get(rigs[0], "host") { Some(h) => h; None => panic("a host: " + rdt_s(rigs[0])) }
-  // As the station's own row: a host reading of the same machine (`present_host`, `host_row`).
+  // As the station's own row: a host reading of the same machine (`ph_build_typed_host`, `host_row_of_typed`).
   let same = rdt_j("{\"os\":\"Linux 6.12\",\"arch\":\"x64\",\"cpus\":8,\"cpuModel\":\"Example CPU\",\"cpuBusy\":0.8,\"load\":0.5,\"memory\":{\"totalBytes\":" + gib + ",\"usedBytes\":16106127360},\"disk\":{\"totalBytes\":107374182400,\"freeBytes\":53687091200}}")
-  rdt_must(rdt_s(row) == rdt_s(host_row(present_host(same, "en", "still.fail"))), "as a host reading: " + rdt_s(row))
+  rdt_must(rdt_s(row) == rdt_s(host_row_of_typed(ph_build_typed_host(same, "en", "still.fail", false))), "as a host reading: " + rdt_s(row))
   rdt_must(rdt_f(row, "identity") == "\"Example CPU · 16 GB · Linux 6.12\"", "identity: " + rdt_s(row))
   let meters = rdt_list(row, "meters")
   rdt_must(rdt_f(meters[0], "percent") == "80" && rdt_f(meters[0], "level") == "\"amber\"" && rdt_f(meters[0], "total") == "\"Load 4.0\"", "cpu: " + rdt_s(meters[0]))

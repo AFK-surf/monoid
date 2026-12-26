@@ -59,8 +59,9 @@ How to go about it:
 4. `status {to}` says where each stands, as `plan` does (a summary; a module's items a page at a time).
 5. `station: <another station>` has that station do any of these with its own items (`all` and `module: "accounts"` `move`/`back` excepted: ask from a
    chat there). `wait: false` refuses a chat that is in a turn rather than waiting for it.
-6. `back {to: <the station it is on>, module, item}` moves it back here; an item something there still needs is
-   refused, naming it: move that back first, or ask with `all`.
+6. `back {to: <the station it is on>, module, item}` moves it back here; a chat that went light comes back light
+   (what it made there stays there: its agent, and who asked, are told where). An item something there still needs is refused, naming
+   it: move that back first, or ask with `all`.
 7. `stop` stops the move under way: nothing further of it starts; a chat whose files are still going stays here and
    goes on, one already gone completes there. What came of it is said as it ends.
 

@@ -29,6 +29,18 @@ planTest("the station and its Mac bundle follow the updater's release inputs", (
   }
 });
 
+planTest("the station's bundle is built on a Mac for its builders' test and what that takes, and for no other support module", (checkPlan) => {
+  for (const [file, expected] of [
+    ["station/test/station-bundle-builders.test.ts", "true"],
+    ["station/test/fixtures/node-store.sql", "true"],
+    ["station/test/support/read/every-builder.ts", "true"],
+    ["station/test/support/read/reader.ts", "true"],
+    ["station/test/support/store/fresh.ts", "true"],
+    ["station/test/support/mesh/endpoint.ts", "false"],
+    ["station/test/support/agents/runner.ts", "false"],
+  ] as const) checkPlan(file, {}, (flags) => assert.equal(flags.mac_build_macos, expected, file));
+});
+
 planTest("what signs the station's Mac programs publishes the station again", (checkPlan) => {
   checkPlan(".github/sign-station.sh", {}, (flags) => assert.equal(flags.station, "true"));
 });
@@ -144,7 +156,6 @@ planTest("station host inputs select the matching Mac shards and Linux session t
 planTest("the station host's Windows tests alone run them on Windows, releasing no station", (checkPlan) => {
   for (const f of [
     "station/test/runner-windows.test.ts",
-    "station/test/terminals.test.ts",
     "station/test/job-cli.test.ts",
     "station/test/windows-handoff.test.ts",
     "station/test/remote-windows-paths.test.ts",
@@ -188,6 +199,11 @@ planTest("the web beta includes changes to the static build, the packer and its 
   // (the console's Worker: its own, which the API's deploy does not carry)
   checkPlan("cloud/src/admin-web.ts", {}, (flags) => assert.equal(flags.parts, "admin"));
   checkPlan("cloud/src/admin-web.ts", {}, (flags) => assert.equal(flags.api, "false"));
+  // (the privacy policy goes out with the API: cloud/src/privacy.ts)
+  for (const f of ["web/public/privacy.html", "web/public/en/privacy.html", "shared/legal.ts"]) checkPlan(f, {}, (flags) => assert.equal(flags.api, "true", f));
+  checkPlan("web/public/terms.html", {}, (flags) => assert.equal(flags.api, "false"));
+  // (and the test channel's site makes its legal pages with it: website/build.mjs)
+  checkPlan("shared/legal.ts", {}, (flags) => assert.match(flags.parts!, /\bsite-beta\b/));
 });
 
 planTest("web_beta says whether the web app goes out: only then do the static jobs wait for app-web and the browser's iroh", (checkPlan) => {
@@ -383,7 +399,7 @@ planTest("new base shortcuts require exact endpoints, a Linux job and no selecte
   for (const GITHUB_EVENT_NAME of ["pull_request", "merge_group"]) {
     const env = { GITHUB_EVENT_NAME, range };
     for (const file of ["client/i18n/catalog/en/web-pages.json", "pion/launcher/scripts/test-launcher.sh",
-      "pion/client-core/test/chat-counts-scale.ts", "web/public/privacy.html"]) {
+      "pion/client-core/test/chat-counts-scale.ts", "web/public/terms.html"]) {
       const changed = file + "\ntest/pipeline-gates.test.ts";
       checkPlan(changed, env, (flags) => {
         assert.equal(flags.check_linux, "true", file);
@@ -395,7 +411,7 @@ planTest("new base shortcuts require exact endpoints, a Linux job and no selecte
     }
     for (const path of ["client/i18n/catalog/en/station.json", "client/i18n/catalog/en/cloud.json",
       "pion/launcher/launcher/src/main.pion", "unknown/file", ".github/workflows/pipeline.yml"]) {
-      checkPlan("web/public/privacy.html\n" + path, env, (flags) => assert.equal(flags.check_base, "true", path));
+      checkPlan("web/public/terms.html\n" + path, env, (flags) => assert.equal(flags.check_base, "true", path));
     }
   }
 });

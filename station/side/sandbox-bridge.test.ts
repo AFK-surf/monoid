@@ -1,4 +1,4 @@
-// The sandbox bridge's heartbeat (src/agents/sandbox-bridge.mjs) on real time, so beside the checks (`pnpm test:side`):
+// The sandbox bridge's heartbeat (assets/agents/sandbox-bridge.mjs) on real time, so beside the checks (`pnpm test:side`):
 // a connection that breaks without either end being told (the far side's input never ends) ends the program there
 // within its silence, and the side here says the connection was lost. test/sandbox.test.ts covers the rest.
 import assert from "node:assert/strict";
@@ -6,7 +6,12 @@ import { spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { after, test } from "node:test";
-import { BRIDGE, CONNECTION_LOST, LOST_EXIT } from "../src/agents/sandbox.ts";
+import { fileURLToPath } from "node:url";
+
+const BRIDGE = fileURLToPath(new URL("../assets/agents/sandbox-bridge.mjs", import.meta.url));
+/// What it says and exits with then, which the station reads (pion/station-main station_drivers).
+const CONNECTION_LOST = "sandbox: the connection to the sandbox was lost";
+const LOST_EXIT = 75;
 
 const dir = mkdtempSync("/tmp/sbx-side-");
 after(() => rmSync(dir, { recursive: true, force: true }));

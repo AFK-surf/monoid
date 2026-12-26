@@ -1,0 +1,124 @@
+import "base_codec"
+import "host_mesh"
+import "station_sys"
+
+let SCL_COPILOT_JSON : String = "[{\"id\":\"cop\",\"name\":\"Copilot\",\"runtime\":\"copilot\",\"access\":{\"kind\":\"subscription\"},\"home\":\"homes/cop\",\"env\":{}}]"
+
+fn scl_lease_json(token : String, expires_at : Int64) -> base_codec::Json {
+  base_codec::json_obj([
+    ("token", base_codec::json_str(token)),
+    ("expiresAt", base_codec::json_int64(expires_at)),
+    ("api", base_codec::json_str("https://api.individual.githubcopilot.com")),
+  ])
+}
+
+fn scl_pop_ask(node : ShareNode) -> (base_codec::Json, host_mesh::Reply) {
+  match node.sharing.plane.input.try_recv() {
+    Ok(Some(host_mesh::PlaneMessage::Ask(_, _, req_str, _, _, reply))) => {
+      let req = match base_codec::json_parse(req_str) { Ok(j) => j; Err(e) => panic("bad ask json: " + e) }
+      (req, reply)
+    }
+    _ => panic("expected share.copilotLease ask on plane")
+  }
+}
+
+fn scl_drain_answers(node : ShareNode) -> Unit {
+  while true {
+    match node.sharing.answers.try_recv() {
+      Ok(Some(ans)) => node.sharing.handle_heard(None, ans)
+      _ => break
+    }
+  }
+}
+
+fn scl_setup(tag : String) -> (ShareMesh, String, String, ShareNode, String, String) {
+  let mesh = ShareMesh::new()
+  let a_id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  let b_id = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  mesh.rosters.set("w", [a_id, b_id])
+  let a = mesh.add_station(a_id, "w", SCL_COPILOT_JSON, false, tag)
+  let b = mesh.add_station(b_id, "w", "[]", false, tag)
+  let r = a.sharing.share_profile(None, "cop", "{\"on\":true,\"allow\":null}", "lin@example.com")
+  debug_assert(r.status == 200, "share copilot: " + r.body)
+  mesh.settle([a_id, b_id])
+  let sid = jstr(jget(sa_prof(a.data, "cop"), "share"), "id")
+  let copy = match sd_copy(b, sid) { Some(c) => c; None => panic("borrowed copilot copy missing on B") }
+  (mesh, a_id, b_id, b, sid, jstr(copy, "id"))
+}
+
+test "copilot borrowed lease forwards stored rejected token after transient refresh failure" (w : World) {
+  station_sys::set_world(w)
+  let (mesh, _, _, b, sid, cop_id) = scl_setup("cprej")
+  let now = sh_now(None)
+  debug_assert(b.sharing.borrowed_copilot.accept(sid, scl_lease_json("cp-1", now + 600000L), now).is_ok(), "seed cp-1")
+
+  // First refresh after a 401 records rejected="cp-1" and fails transiently at the host.
+  let ch1 : Channel[Result[CopilotLease, String]] = Channel::new(1)
+  b.sharing.borrow_copilot_lease(None, cop_id, "cp-1", ch1)
+  let (req1, reply1) = scl_pop_ask(b)
+  debug_assert(jstr(req1, "method") == "share.copilotLease" && jstr(req1, "rejected") == "cp-1", "first refresh sends rejected cp-1")
+  reply1.tell_refused("temporary host error")
+  scl_drain_answers(b)
+  debug_assert(match ch1.try_recv() { Ok(Some(Err(e))) => e == "temporary host error"; _ => false }, "first refresh surfaces host error")
+
+  // Next caller asks without passing rejected; the borrower must still forward stored rejected="cp-1".
+  let ch2 : Channel[Result[CopilotLease, String]] = Channel::new(1)
+  b.sharing.borrow_copilot_lease(None, cop_id, "", ch2)
+  let (req2, reply2) = scl_pop_ask(b)
+  debug_assert(jstr(req2, "method") == "share.copilotLease", "second ask is share.copilotLease")
+  debug_assert(jstr(req2, "rejected") == "cp-1", "retry must still forward stored rejected token cp-1")
+  reply2.tell(Ok(host_mesh::PeerAnswer::of(scl_lease_json("cp-2", now + 600000L), None)))
+  scl_drain_answers(b)
+  match ch2.try_recv() {
+    Ok(Some(Ok(lease))) => debug_assert(lease.token == "cp-2", "second refresh accepts replacement cp-2")
+    Ok(Some(Err(e))) => panic("second refresh failed: " + e)
+    _ => panic("missing second refresh reply")
+  }
+  match b.sharing.borrowed_copilot.cached(sid, now, "") {
+    Some(lease) => debug_assert(lease.token == "cp-2", "cache holds replacement cp-2")
+    None => panic("replacement cp-2 missing from cache")
+  }
+  mesh.cleanup()
+}
+
+test "copilot borrowed lease discards stale in-flight reply after share.copilotInvalidate" (w : World) {
+  station_sys::set_world(w)
+  let (mesh, a_id, b_id, b, sid, cop_id) = scl_setup("cpinv")
+  let now = sh_now(None)
+
+  // Case 1: invalidation arrives while a lease request is in flight -> late reply is discarded and never cached.
+  let ch_in : Channel[Result[CopilotLease, String]] = Channel::new(1)
+  b.sharing.borrow_copilot_lease(None, cop_id, "", ch_in)
+  let (req_in, reply_in) = scl_pop_ask(b)
+  debug_assert(jstr(req_in, "method") == "share.copilotLease", "in-flight lease ask")
+  let inv1 = mesh.direct_ask(a_id, b_id, "w", "{\"method\":\"share.copilotInvalidate\",\"id\":\"" + sid + "\"}")
+  debug_assert(inv1.is_ok(), "share.copilotInvalidate acknowledged")
+  reply_in.tell(Ok(host_mesh::PeerAnswer::of(scl_lease_json("cp-stale-1", now + 600000L), None)))
+  scl_drain_answers(b)
+  debug_assert(ch_in.try_recv() is Ok(Some(Err(_))), "in-flight reply invalidated before arrival must error")
+  debug_assert(b.sharing.borrowed_copilot.cached(sid, now, "").is_none(), "stale pre-invalidation lease must not populate cache")
+
+  // Case 2: a fresh lease succeeds after invalidation -> late reply from before invalidation must not overwrite it.
+  let ch_old : Channel[Result[CopilotLease, String]] = Channel::new(1)
+  b.sharing.borrow_copilot_lease(None, cop_id, "", ch_old)
+  let (_, reply_old) = scl_pop_ask(b)
+  let inv2 = mesh.direct_ask(a_id, b_id, "w", "{\"method\":\"share.copilotInvalidate\",\"id\":\"" + sid + "\"}")
+  debug_assert(inv2.is_ok(), "second share.copilotInvalidate acknowledged")
+  let ch_new : Channel[Result[CopilotLease, String]] = Channel::new(1)
+  b.sharing.borrow_copilot_lease(None, cop_id, "", ch_new)
+  let (_, reply_new) = scl_pop_ask(b)
+  reply_new.tell(Ok(host_mesh::PeerAnswer::of(scl_lease_json("cp-fresh", now + 600000L), None)))
+  scl_drain_answers(b)
+  match ch_new.try_recv() {
+    Ok(Some(Ok(lease))) => debug_assert(lease.token == "cp-fresh", "post-invalidation lease accepted")
+    _ => panic("expected post-invalidation lease ok")
+  }
+  reply_old.tell(Ok(host_mesh::PeerAnswer::of(scl_lease_json("cp-stale-2", now + 600000L), None)))
+  scl_drain_answers(b)
+  debug_assert(ch_old.try_recv() is Ok(Some(Err(_))), "stale pre-invalidation reply must error")
+  match b.sharing.borrowed_copilot.cached(sid, now, "") {
+    Some(lease) => debug_assert(lease.token == "cp-fresh", "stale pre-invalidation reply must not overwrite fresh cached lease")
+    None => panic("fresh cached lease unexpectedly cleared")
+  }
+  mesh.cleanup()
+}

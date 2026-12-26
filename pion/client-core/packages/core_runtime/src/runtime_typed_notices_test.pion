@@ -37,6 +37,12 @@ fn rtn_link_rooms(channel : String) -> core_bus::TypedView {
   }]) })
 }
 
+fn rtn_plugin_chats(session : String) -> core_bus::TypedView {
+  core_bus::TypedView::PluginChats(core_bus::TypedPluginChatsView::{ items: core_bus::Rows::of([core_bus::TypedPluginChat::{
+    station: "s", session, plugin: "p.q", state: "running", why: "", mine: true, view: "{}", cut: false,
+  }]) })
+}
+
 fn rtn_vault_items(name : String) -> core_bus::TypedView {
   core_bus::TypedView::VaultItems(core_bus::TypedVaultItemsView::{ open: true, items: core_bus::Rows::of([core_bus::TypedVaultItem::{
     id: "i", name: Some(name), kind: "token", about: "", listed: true, mine: false, env: "", lasts: "", modes: core_bus::Rows::of([]), hosts: core_bus::Rows::of([]), kind_text: "",
@@ -138,6 +144,10 @@ test "runtime: monoid.link's rooms cross the bus as the struct they were made as
   rtn_whole_topic("linkRooms", rtn_link_rooms, named=",\"limit\":1")
 }
 
+test "runtime: the chats plugins are connected to cross the bus as the struct they were made as, said again only as they change" {
+  rtn_whole_topic("pluginChats", rtn_plugin_chats, named=",\"session\":\"a\"")
+}
+
 test "runtime: a vault's items and an item's uses cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("vaultItems", rtn_vault_items, named=",\"vault\":\"v\"")
   rtn_whole_topic("vaultUses", rtn_vault_uses, named=",\"vault\":\"v\",\"item\":\"i\"")
@@ -173,4 +183,13 @@ fn rtn_chat_gpus(title : String) -> core_bus::TypedView {
 
 test "runtime: chatGpus cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("chatGpus", rtn_chat_gpus, sub_fields="\"station\":\"" + IT_WS1 + "/s\",\"session\":\"s1\"", text_hits=2)
+}
+
+fn rtn_preview_load(path : String) -> core_bus::TypedView {
+  let row = core_bus::TypedPreviewResource::{ id: 1, method: "GET", path, since: 1795176343624L, status: Some(200), ended: None, error: None }
+  core_bus::TypedView::PreviewLoad(core_bus::TypedPreviewLoadView::{ percent: 50, total: 2, finished: 1, failed: 0, resources: core_bus::Rows::of([row]) })
+}
+
+test "runtime: previewLoad crosses the bus as the struct it was made as, said again only as it changes" {
+  rtn_whole_topic("previewLoad", rtn_preview_load, sub_fields="\"station\":\"" + IT_WS1 + "/s\",\"port\":3000", text_hits=1)
 }

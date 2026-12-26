@@ -263,6 +263,166 @@ test "recover --watch-cold-pid commits a cold trial whose receipt was written be
   }
 }
 
+test "recover --watch-cold-pid commits a live cold trial whose receipt is on disk" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "recover-cold-live-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    let target = join_path(root, "App.bundle")
+    let backup = join_path(root, "backup-450/prev.bundle")
+    debug_assert(updater_sys::mkdir_p(dir) && updater_sys::mkdir_p(target) && updater_sys::mkdir_p(backup), "create fixtures")
+    debug_assert(write_text(join_path(target, ".updater-build"), "451\n"), "write target build")
+    debug_assert(write_text(join_path(backup, ".updater-build"), "450\n"), "write backup build")
+
+    // Quit-time trial (`trial_pid == 0L`): commit-health wrote health.json while the cold process is still alive
+    // (e.g. commit-health's non-blocking try_lock saw Busy, or recover polled before commit-health saved state.json).
+    let live_pid = updater_sys::pid()
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "staged"), 2L).unwrap_or(base)
+    let swapping = begin_swap(staged, target, backup, 3L).unwrap_or(staged)
+    let trial = enter_trial(swapping, "nonce-cold-live-451", 4L).unwrap_or(swapping)
+    let receipt = updater::HealthReceipt::{ build: 451L, pid: live_pid, nonce: "nonce-cold-live-451", recorded_at: 5L }
+    debug_assert(save_state(dir, trial) && save_lkg(dir, 450L), "save live cold trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(receipt)), "save live receipt")
+
+    let rc = cmd_recover([
+      "--state-dir",
+      dir,
+      "--watch-cold-pid",
+      live_pid.to_string(),
+      "--health-timeout-ms",
+      "1000",
+      "--launch-cmd",
+      "/usr/bin/true",
+    ])
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing live cold-watch recover result")
+    }
+    let lkg = load_lkg(dir)
+    let target_build = dir_build_id(target)
+    let backup_left = updater_sys::exists(backup)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "live cold-watch recover succeeded")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 committed and out of bad_builds")
+    debug_assert(target_build == Some(451L) && !backup_left, "keep build 451 in place and clean backup")
+  }
+}
+
+test "finish_cold_watch commits a captured receipt when health.json is overwritten before lock acquisition" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "recover-cold-overwrite-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    let target = join_path(root, "App.bundle")
+    let backup = join_path(root, "backup-450/prev.bundle")
+    debug_assert(updater_sys::mkdir_p(dir) && updater_sys::mkdir_p(target) && updater_sys::mkdir_p(backup), "create fixtures")
+    debug_assert(write_text(join_path(target, ".updater-build"), "451\n"), "write target build")
+    debug_assert(write_text(join_path(backup, ".updater-build"), "450\n"), "write backup build")
+
+    let sleep_bin = if updater_sys::exists("/bin/sleep") { "/bin/sleep" } else { "/usr/bin/sleep" }
+    let live_pid = match updater_sys::spawn_detached(sleep_bin, [sleep_bin, "30"]) {
+      Ok(p) => p
+      Err(e) => panic("spawn live cold trial failed: " + e)
+    }
+
+    // Poll loop matched `captured`, then another commit-health overwrote health.json with a different nonce before lock acquisition.
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "staged"), 2L).unwrap_or(base)
+    let swapping = begin_swap(staged, target, backup, 3L).unwrap_or(staged)
+    let trial = enter_trial(swapping, "nonce-cold-overwrite-451", 4L).unwrap_or(swapping)
+    let captured = updater::HealthReceipt::{ build: 451L, pid: live_pid, nonce: "nonce-cold-overwrite-451", recorded_at: 5L }
+    let overwritten = updater::HealthReceipt::{ build: 451L, pid: live_pid, nonce: "steady", recorded_at: 6L }
+    debug_assert(save_state(dir, trial) && save_lkg(dir, 450L), "save cold trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(overwritten)), "overwrite health receipt")
+
+    let rc = finish_cold_watch(dir, live_pid, Some("/usr/bin/true"), Some(captured), 451L, "nonce-cold-overwrite-451")
+    let still_alive = updater_sys::pid_alive(live_pid)
+    if still_alive {
+      let _ = updater_sys::terminate_pid(live_pid, 1500L)
+    }
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing cold-watch overwrite result")
+    }
+    let lkg = load_lkg(dir)
+    let target_build = dir_build_id(target)
+    let backup_left = updater_sys::exists(backup)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "finish_cold_watch succeeded")
+    debug_assert(still_alive, "healthy cold trial process must not be terminated")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 committed and out of bad_builds")
+    debug_assert(target_build == Some(451L) && !backup_left, "keep build 451 in place and clean backup")
+  }
+}
+
+test "finish_cold_watch leaves a newer cold trial untouched when the trial batch switches before lock acquisition" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "recover-cold-switch-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    let target = join_path(root, "App.bundle")
+    let backup = join_path(root, "backup-451/prev.bundle")
+    debug_assert(updater_sys::mkdir_p(dir) && updater_sys::mkdir_p(target) && updater_sys::mkdir_p(backup), "create fixtures")
+    debug_assert(write_text(join_path(target, ".updater-build"), "452\n"), "write newer target build")
+    debug_assert(write_text(join_path(backup, ".updater-build"), "451\n"), "write newer backup build")
+
+    let sleep_bin = if updater_sys::exists("/bin/sleep") { "/bin/sleep" } else { "/usr/bin/sleep" }
+    let live_pid = match updater_sys::spawn_detached(sleep_bin, [sleep_bin, "30"]) {
+      Ok(p) => p
+      Err(e) => panic("spawn live cold trial failed: " + e)
+    }
+
+    // Case A: trial_build switched from 451 to a newer cold trial 452 before lock acquisition.
+    let base_a = initial_state(451L, now_unix=1L)
+    let staged_a = mark_staged(base_a, 452L, join_path(root, "staged-452"), 2L).unwrap_or(base_a)
+    let swapping_a = begin_swap(staged_a, target, backup, 3L).unwrap_or(staged_a)
+    let newer_a = enter_trial(swapping_a, "nonce-cold-452", 4L).unwrap_or(swapping_a)
+    let old_receipt = updater::HealthReceipt::{ build: 451L, pid: live_pid, nonce: "nonce-cold-451", recorded_at: 5L }
+    debug_assert(save_state(dir, newer_a) && save_lkg(dir, 451L), "save newer build trial")
+
+    let rc_a1 = finish_cold_watch(dir, live_pid, Some("/usr/bin/true"), Some(old_receipt), 451L, "nonce-cold-451")
+    let rc_a2 = finish_cold_watch(dir, live_pid, Some("/usr/bin/true"), None, 451L, "nonce-cold-451")
+    let still_alive_a = updater_sys::pid_alive(live_pid)
+    let after_a = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing newer build state")
+    }
+    let lkg_a = load_lkg(dir)
+    let target_build_a = dir_build_id(target)
+    let backup_left_a = updater_sys::exists(backup)
+
+    // Case B: same build 451, but trial_nonce switched to a newer cold trial batch before lock acquisition.
+    debug_assert(write_text(join_path(target, ".updater-build"), "451\n"), "write build 451 target")
+    debug_assert(write_text(join_path(backup, ".updater-build"), "450\n"), "write build 450 backup")
+    let base_b = initial_state(450L, now_unix=10L)
+    let staged_b = mark_staged(base_b, 451L, join_path(root, "staged-451"), 11L).unwrap_or(base_b)
+    let swapping_b = begin_swap(staged_b, target, backup, 12L).unwrap_or(staged_b)
+    let newer_b = enter_trial(swapping_b, "nonce-cold-451-next", 13L).unwrap_or(swapping_b)
+    debug_assert(save_state(dir, newer_b) && save_lkg(dir, 450L), "save newer nonce trial")
+
+    let rc_b = finish_cold_watch(dir, live_pid, Some("/usr/bin/true"), Some(old_receipt), 451L, "nonce-cold-451")
+    let still_alive_b = updater_sys::pid_alive(live_pid)
+    if still_alive_b {
+      let _ = updater_sys::terminate_pid(live_pid, 1500L)
+    }
+    let after_b = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing newer nonce state")
+    }
+    let lkg_b = load_lkg(dir)
+    let target_build_b = dir_build_id(target)
+    let backup_left_b = updater_sys::exists(backup)
+    let _ = updater_sys::rm_rf(root)
+
+    debug_assert(rc_a1 == 0 && rc_a2 == 0 && still_alive_a, "build switch exits cleanly without killing process")
+    debug_assert(after_a.phase == updater::UpdatePhase::Trial && after_a.trial_build == 452L && after_a.trial_nonce == "nonce-cold-452", state_to_json_string(after_a))
+    debug_assert(!is_bad_build(after_a, 452L) && lkg_a == Some(451L) && target_build_a == Some(452L) && backup_left_a, "preserve newer build trial and backup")
+    debug_assert(rc_b == 0 && still_alive_b, "nonce switch exits cleanly without killing process")
+    debug_assert(after_b.phase == updater::UpdatePhase::Trial && after_b.trial_build == 451L && after_b.trial_nonce == "nonce-cold-451-next", state_to_json_string(after_b))
+    debug_assert(!is_bad_build(after_b, 451L) && lkg_b == Some(450L) && target_build_b == Some(451L) && backup_left_b, "preserve newer nonce trial and backup")
+  }
+}
+
 test "station-plan defaults, installer inputs and invalid options" {
   debug_assert(version_line().contains("station-plan") && usage_line().contains("station-plan"), "advertise command")
   let opts = match station_plan_args(["--origin", "https://example.com/", "--platform", "linux-x64"], "env-key", "C:/Temp") {
