@@ -252,16 +252,24 @@ def wait_pid(temp: Path, stem: str, label: str) -> None:
 
     started = time.monotonic()
     pid, made = map(int, (temp / f"{stem}.pid").read_text(encoding="ascii").split())
+    # (said before the wait: a job cut in it shows what it waited for)
+    marker = "there" if (temp / f"{stem}.ok").is_file() else "not there yet"
+    print(f"Waiting for {label}: process {pid}, success marker {marker}", flush=True)
+    other = f"{label}: its process has exited, and process {pid} is another one now"
     try:
         handle = _winapi.OpenProcess(0x00101000, False, pid)  # SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION
     except OSError as exc:
         if exc.winerror not in (5, 87):  # Process already exited (5: its ID is a process of another user now).
             raise
+        if exc.winerror == 5:
+            print(other, flush=True)
     else:
         try:
             # Windows gives the ID of a process that exited to a new one: a wait for that one may never end.
             if created(handle) == made:
                 _winapi.WaitForSingleObject(handle, _winapi.INFINITE)
+            else:
+                print(other, flush=True)
         finally:
             _winapi.CloseHandle(handle)
     print((temp / f"{stem}.log").read_text(encoding="utf-8", errors="replace"))

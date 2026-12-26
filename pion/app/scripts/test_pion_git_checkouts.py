@@ -216,30 +216,47 @@ exec "$REAL_GIT" "$@"
         with patch.object(cache, "created", return_value=5):
             cache.note_pid(self.root, "invar", Mock(pid=47, _handle=9))
         (self.root / "invar.log").write_text("worker log")
+        flushed = ""
+
+        class Out(io.StringIO):
+            def flush(self) -> None:
+                nonlocal flushed
+                flushed = self.getvalue()
+
+        waited_with = []
+        api.WaitForSingleObject.side_effect = lambda *_: waited_with.append(flushed)
         with patch.dict(sys.modules, {"_winapi": api}), patch.object(cache, "created", return_value=5) as created, \
-                redirect_stdout(io.StringIO()):
+                redirect_stdout(Out()) as out:
             with self.assertRaises(SystemExit):
                 cache.join(self.root)
+            # A job cut in the wait has said what it waits for.
+            self.assertEqual(waited_with, ["Waiting for Invar checkout or SDK preparation: process 47, "
+                                           "success marker not there yet\n"])
+            self.assertNotIn("another one now", out.getvalue())
             api.WaitForSingleObject.assert_called_once_with(api.OpenProcess.return_value, api.INFINITE)
             api.CloseHandle.assert_called_once_with(api.OpenProcess.return_value)
 
-            def exited() -> None:
+            def exited(told: int) -> None:
+                out.seek(0)
+                out.truncate()
                 (self.root / "invar.ok").unlink(missing_ok=True)
                 with self.assertRaises(SystemExit):
                     cache.join(self.root)
                 (self.root / "invar.ok").touch()
                 cache.join(self.root)
                 api.WaitForSingleObject.assert_called_once()
+                self.assertEqual(out.getvalue().count("has exited, and process 47 is another one now\n"), told)
+                self.assertEqual(out.getvalue().count("success marker there\n"), 1)
 
             # The worker exited, and its ID is another process's now: that one is not waited for.
             created.return_value = 6
-            exited()
+            exited(2)
             self.assertEqual(api.CloseHandle.call_count, 3)
             created.return_value = 5
-            for code in (87, 5):
+            for code, told in ((87, 0), (5, 2)):
                 api.OpenProcess.side_effect = OSError()
                 api.OpenProcess.side_effect.winerror = code
-                exited()
+                exited(told)
             api.OpenProcess.side_effect.winerror = 6
             with self.assertRaises(OSError):
                 cache.join(self.root)
