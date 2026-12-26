@@ -89,6 +89,85 @@ test "launch-slot recovers the last trial's receipt after its watcher stopped" {
   }
 }
 
+test "recover commits a watched trial whose receipt was written before it and the watcher exited" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "recover-exited-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    let target = join_path(root, "App.bundle")
+    let backup = join_path(root, "backup-450/prev.bundle")
+    debug_assert(updater_sys::mkdir_p(dir) && updater_sys::mkdir_p(target) && updater_sys::mkdir_p(backup), "create fixtures")
+    debug_assert(write_text(join_path(target, ".updater-build"), "451\n"), "write target build")
+    debug_assert(write_text(join_path(backup, ".updater-build"), "450\n"), "write backup build")
+
+    // commit-health wrote health.json while apply-mac held the lock; both the trial app and watcher then exited.
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "staged"), 2L).unwrap_or(base)
+    let swapping = begin_swap(staged, target, backup, 3L).unwrap_or(staged)
+    let trial = set_trial_pid(enter_trial(swapping, "nonce-451", 4L).unwrap_or(swapping), 2147483647L)
+    let receipt = updater::HealthReceipt::{ build: 451L, pid: 2147483647L, nonce: "nonce-451", recorded_at: 5L }
+    debug_assert(save_state(dir, trial) && save_lkg(dir, 450L), "save interrupted trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(receipt)), "save receipt")
+
+    let rc = cmd_recover(["--state-dir", dir, "--skip-mac-bundle-check", "1"])
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing recover result")
+    }
+    let lkg = load_lkg(dir)
+    let target_build = dir_build_id(target)
+    let backup_left = updater_sys::exists(backup)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "recover succeeded")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 committed and out of bad_builds")
+    debug_assert(target_build == Some(451L) && !backup_left, "keep build 451 in place and clean backup")
+  }
+}
+
+test "recover --watch-cold-pid commits a cold trial whose receipt was written before it exited" {
+  if updater_sys::os_name() != "windows" {
+    let root = join_path(default_work_dir(), "recover-cold-exited-" + updater_sys::random_hex(6))
+    let dir = join_path(root, "state")
+    let target = join_path(root, "App.bundle")
+    let backup = join_path(root, "backup-450/prev.bundle")
+    debug_assert(updater_sys::mkdir_p(dir) && updater_sys::mkdir_p(target) && updater_sys::mkdir_p(backup), "create fixtures")
+    debug_assert(write_text(join_path(target, ".updater-build"), "451\n"), "write target build")
+    debug_assert(write_text(join_path(backup, ".updater-build"), "450\n"), "write backup build")
+
+    // Quit-time trial (`trial_pid == 0L`): watched process wrote health.json and exited before the poll saw it.
+    let base = initial_state(450L, now_unix=1L)
+    let staged = mark_staged(base, 451L, join_path(root, "staged"), 2L).unwrap_or(base)
+    let swapping = begin_swap(staged, target, backup, 3L).unwrap_or(staged)
+    let trial = enter_trial(swapping, "nonce-cold-451", 4L).unwrap_or(swapping)
+    let receipt = updater::HealthReceipt::{ build: 451L, pid: 2147483647L, nonce: "nonce-cold-451", recorded_at: 5L }
+    debug_assert(save_state(dir, trial) && save_lkg(dir, 450L), "save cold trial")
+    debug_assert(write_text(health_path(dir), health_to_json_string(receipt)), "save receipt")
+
+    let rc = cmd_recover([
+      "--state-dir",
+      dir,
+      "--watch-cold-pid",
+      "2147483647",
+      "--health-timeout-ms",
+      "0",
+      "--launch-cmd",
+      "/usr/bin/true",
+    ])
+    let after = match load_state_strict(dir) {
+      StateLoad::Loaded(s) => s
+      _ => panic("missing cold-watch recover result")
+    }
+    let lkg = load_lkg(dir)
+    let target_build = dir_build_id(target)
+    let backup_left = updater_sys::exists(backup)
+    let _ = updater_sys::rm_rf(root)
+    debug_assert(rc == 0, "cold-watch recover succeeded")
+    debug_assert(after.phase == updater::UpdatePhase::Committed && after.current_build == 451L, state_to_json_string(after))
+    debug_assert(!is_bad_build(after, 451L) && lkg == Some(451L), "keep 451 committed and out of bad_builds")
+    debug_assert(target_build == Some(451L) && !backup_left, "keep build 451 in place and clean backup")
+  }
+}
+
 test "station-plan defaults, installer inputs and invalid options" {
   debug_assert(version_line().contains("station-plan") && usage_line().contains("station-plan"), "advertise command")
   let opts = match station_plan_args(["--origin", "https://example.com/", "--platform", "linux-x64"], "env-key", "C:/Temp") {
