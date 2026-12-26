@@ -1353,6 +1353,16 @@ test "top older spinner spins only while view.older is reading, never while idle
 
 ///|
 test "Jump to latest supersedes a pending Find outside the chat window" {
+  latest_during_find(false)
+}
+
+///|
+test "Jump to latest supersedes a pending Find after closing the search bar" {
+  latest_during_find(true)
+}
+
+///|
+fn latest_during_find(close_first : Bool) -> Unit {
   let l = long_chat()
   let (_, w, h, platform) = long_screens[1]
   new_run()
@@ -1387,7 +1397,7 @@ test "Jump to latest supersedes a pending Find outside the chat window" {
   sfbase::open_chat(long_ref)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
     sfbase::window_tall.v = h
-  }, loc="src/sfapp/chat_window_wbtest_test.pion@stillfail")
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:1398@stillfail")
   long_run(t, l, long_opened_ms)
   t.move_to(800.0, 400.0)
   t.wheel(800.0, 400.0, -600.0)
@@ -1397,18 +1407,30 @@ test "Jump to latest supersedes a pending Find outside the chat window" {
   if pending.length() != 1 || latest.v != 0 || l.last.get() != long_count || long_drawn(t, long_count, h) {
     panic("expected a pending find above the latest page")
   }
+  if close_first {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+    long_run(t, l, ui::move_most_ms)
+    if sfpages::find_chat() != "" || latest.v != 0 { panic("closing Find should leave the page alone") }
+  }
   guard float_pill_button(t, sf::t("web-main.chat.toLatest")) is Some(b) else { panic("missing jump to latest") }
   let (x, y, bw, bh) = b.rect
   t.tap(x + bw / 2.0, y + bh / 2.0)
   long_run(t, l, ui::move_most_ms * 3.0)
   if !long_drawn(t, long_count, h) { panic("the press did not reach the end") }
   (pending[0])()
+  long_answered(l)
+  t.run_for(ui::frame_period_default)
+  if l.last.get() != long_count || !long_drawn(t, long_count, h) {
+    panic("the old result replaced the latest page before the next scroll")
+  }
   long_run(t, l, long_opened_ms)
   if !long_drawn(t, long_count, h) { panic("the old hit took the reader away from the end") }
   if latest.v != 1 { panic("expected one request to supersede the hit") }
   if sfbase::toast_words() == sf::t("web-main.chat.messageGone") { panic("the hit was cancelled, not missing") }
-  t.click(.Button, label=sf::t("web-main.find.close"))
-  long_run(t, l, ui::move_most_ms)
+  if !close_first {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+    long_run(t, l, ui::move_most_ms)
+  }
   find_typed(t, "第20条")
   long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
   if !long_drawn(t, 20, h) { panic("a new find did not reach the same hit") }

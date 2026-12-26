@@ -381,6 +381,13 @@ fn chat_jump_target(rs : ChatBodyNow, target : Double) -> (Option[Double], Optio
 // moved to 00_init_order.pion: find_goes
 
 ///|
+fn ChatJump::cancel_around(jump : ChatJump) -> Unit {
+  jump.around = -1.0
+  jump.around_in_flight = false
+  jump.around_gen += 1
+}
+
+///|
 /// Retire the target and its pending reply together, leaving a later Find free to ask for the same message.
 fn ChatJump::cancel_target(jump : ChatJump, chat : String) -> Unit {
   sfbase::go_tos.remove(chat)
@@ -392,9 +399,7 @@ fn ChatJump::cancel_target(jump : ChatJump, chat : String) -> Unit {
   sfbase::go_back_pieces.remove(chat)
   sfbase::go_to_around.remove(chat)
   find_goes.remove(chat)
-  jump.around = -1.0
-  jump.around_in_flight = false
-  jump.around_gen += 1
+  jump.cancel_around()
   jump.beyond = -1.0
   jump.beyond_asked = -1.0
   jump.ask_to = -1.0
@@ -946,13 +951,16 @@ fn chat_to_newest(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
   }
   let cv = signals::untracked(view)
   let chat = r.station + "\u{1}" + r.session
+  let pending = jump.around_in_flight
   if jump.around >= 0.0 && collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(jump.around) {
-    let pending = jump.around_in_flight
     jump.cancel_target(chat)
-    // Even at the end the core needs chat.latest to stop an earlier chat.around from replacing the page.
-    if pending && !cv.newer && cv.thread is Some(th) {
-      chat_request_latest(src, r, cv, th)
-    }
+  } else if pending {
+    // Closing Find removes its target. A different target may already be waiting.
+    jump.cancel_around()
+  }
+  // The old page can still replace this one in the core, even after Find closed.
+  if pending && !cv.newer && cv.thread is Some(th) {
+    chat_request_latest(src, r, cv, th)
   }
   // (where it could not be had, the list no longer waiting for it: chat_goes_to's `newer`)
   if !chat_latest_ask(src, r, jump, cv) {
