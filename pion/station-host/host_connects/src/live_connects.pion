@@ -31,7 +31,7 @@ pub struct ConnectInboundEvent {
 fn ws_read_once(handle : Int64, cancel_fd : Int, timeout_ms : Int) -> (Int, Bytes) {
   let op_ptr = ptr_alloc(4L)
   let len_ptr = ptr_alloc(4L)
-  ptr_write_i32(op_ptr, 0L, -2)
+  ptr_write_i32(op_ptr, 0L, -3)
   ptr_write_i32(len_ptr, 0L, 0)
   let raw = hc_ws_read_frame(handle, cancel_fd, timeout_ms, op_ptr, len_ptr)
   let op = ptr_read_i32(op_ptr, 0L)
