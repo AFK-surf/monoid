@@ -411,3 +411,49 @@ test "legacy-unlock: concurrent c:<stored> race during recovery forces Retry(tru
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   brd_rm_rf(rig.root)
 }
+
+test "legacy-unlock: concurrent c:<stored> deletion before unlocked verify triggers Retry and recovers from v1 legacy" (w : World) {
+  station_sys::set_world(w)
+  let rig = V1Upgrade::new()
+  let (_, _, _) = llu_seed_reused(rig, false)
+  let next = llu_next_batches(rig, rig.old.head.gen, 1)
+  let counts = LegacyHookCounts::new()
+  let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+  let mut deleted = false
+  let mut open_calls = 0
+  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(method, url, headers, body) {
+    llu_record(counts, rig.old.key, method, url, headers, body)
+    let resp = base_send(method, url, headers, body)
+    let clean = ca_unquote(url.split("?")[0])
+    if !deleted && method == "PUT" && clean.contains("/objects/log/") && resp.is_ok() {
+      debug_assert(catalog_write_locks_held() == 0, "log PUT runs unlocked")
+      deleted = true
+      let _ = live_ok(with_catalog_write_lock(rig.legacy.client.target, rig.legacy.ws, rig.legacy.origin, fn() { false }, fn() {
+        let wcat = live_ok(rig.open_writer())
+        live_ok(wcat.set("c:" + rig.hash, None))
+        live_ok(wcat.commit([]))
+        Ok(())
+      }, op="delete_batch"))
+    }
+    resp
+  })
+  let level = S3Level::{
+    client: client, key: rig.legacy.key, base: rig.legacy.base,
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+  let res = live_publish(
+    level, rig.root, next, fn() { open_calls += 1; llu_open_with(rig, client) },
+    fn(_) { Ok(rig.paths) }, fn(_) {}, true, fn(_) {}, None, "v1-concurrent-delete-reuse",
+    fn(r) { rig.receipt = Some(r) },
+  )
+  debug_assert(deleted, "concurrent delete_batch removed c:<stored> before unlocked verify")
+  let res_str = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res == Ok(0), "must retry and recover from v1 legacy instead of hard error, got " + res_str)
+  debug_assert(open_calls >= 3, "must refresh snapshot and retry publish, got open_calls=" + open_calls.to_string())
+  debug_assert(counts.head_puts == 1, "expected 1 head PUT, got " + counts.head_puts.to_string())
+  debug_assert(counts.locked_verify_ops == 0, "0 locked verify ops")
+  debug_assert(!rig.bucket.objects.contains(rig.old.key) && !rig.bucket.objects.contains(rig.file_key), "v1 retired")
+  rig.check_append(next, true)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}

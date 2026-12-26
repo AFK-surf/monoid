@@ -190,6 +190,7 @@ fn live_verify_legacy_reuse_unlocked(
       return Ok(LegacyReuseOutcome::Retry)
     }
     let seq_before = snap.mod_seq
+    let moved_since_plan = seq_before != plan.mod_seq || snap.has_changed()
     let entries : Map[String, LegacyReuseEntry] = Map::new()
     let small : Array[String] = []
     let mut restart = false
@@ -200,9 +201,11 @@ fn live_verify_legacy_reuse_unlocked(
         Ok(Some(v)) => v
         Ok(None) => {
           if snap.has_changed() || snap.mod_seq != seq_before { restart = true; break }
+          if moved_since_plan { return Ok(LegacyReuseOutcome::Retry) }
           return Err("Invalid S3 copy key")
         }
         Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => { restart = true; break }
+        Err(e) if live_is_stale_read_error(e) && moved_since_plan => return Ok(LegacyReuseOutcome::Retry)
         Err(e) => return Err(e)
       }
       let c_page = live_page_id(snap.cat, "c:" + stored)
@@ -211,9 +214,11 @@ fn live_verify_legacy_reuse_unlocked(
           Ok(Some(v)) => v
           Ok(None) => {
             if snap.has_changed() || snap.mod_seq != seq_before { restart = true; break }
+            if moved_since_plan { return Ok(LegacyReuseOutcome::Retry) }
             return Err("Invalid S3 bundle reference")
           }
           Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => { restart = true; break }
+          Err(e) if live_is_stale_read_error(e) && moved_since_plan => return Ok(LegacyReuseOutcome::Retry)
           Err(e) => return Err(e)
         }
         let b_page = live_page_id(snap.cat, "b:s:" + stored)
@@ -222,9 +227,11 @@ fn live_verify_legacy_reuse_unlocked(
           Ok(Some(v)) => v
           Ok(None) => {
             if snap.has_changed() || snap.mod_seq != seq_before { restart = true; break }
+            if moved_since_plan { return Ok(LegacyReuseOutcome::Retry) }
             return Err(catalog_bad)
           }
           Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => { restart = true; break }
+          Err(e) if live_is_stale_read_error(e) && moved_since_plan => return Ok(LegacyReuseOutcome::Retry)
           Err(e) => return Err(e)
         }
         let p_page = live_page_id(snap.cat, "p:" + obj_path)
@@ -239,9 +246,11 @@ fn live_verify_legacy_reuse_unlocked(
           Ok(Some(v)) => v
           Ok(None) => {
             if snap.has_changed() || snap.mod_seq != seq_before { restart = true; break }
+            if moved_since_plan { return Ok(LegacyReuseOutcome::Retry) }
             return Err(catalog_bad)
           }
           Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => { restart = true; break }
+          Err(e) if live_is_stale_read_error(e) && moved_since_plan => return Ok(LegacyReuseOutcome::Retry)
           Err(e) => return Err(e)
         }
         let p_page = live_page_id(snap.cat, "p:" + obj_path)
@@ -251,9 +260,10 @@ fn live_verify_legacy_reuse_unlocked(
             obj_path: obj_path, p_val: p_val, p_page: p_page,
           })
           Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-          Err(e) if live_is_stale_read_error(e) && (snap.has_changed() || snap.mod_seq != seq_before) => {
-            restart = true
-            break
+          Err(e) if live_is_stale_read_error(e) => {
+            if snap.has_changed() || snap.mod_seq != seq_before { restart = true; break }
+            if moved_since_plan { return Ok(LegacyReuseOutcome::Retry) }
+            return Err(e)
           }
           Err(e) => return Err(e)
         }
@@ -264,8 +274,10 @@ fn live_verify_legacy_reuse_unlocked(
       match snap.cat.verify_small(small, eviction=true, cancelled=stop) {
         Ok(()) => ()
         Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-        Err(e) if live_is_stale_read_error(e) && (snap.has_changed() || snap.mod_seq != seq_before) => {
-          restart = true
+        Err(e) if live_is_stale_read_error(e) => {
+          if snap.has_changed() || snap.mod_seq != seq_before { restart = true }
+          else if moved_since_plan { return Ok(LegacyReuseOutcome::Retry) }
+          else { return Err(e) }
         }
         Err(e) => return Err(e)
       }
