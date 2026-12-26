@@ -87,8 +87,13 @@ pub struct PluginTool {
   pub input_schema : String
 }
 
+// What every tool of plugin `plugin_id` is named with.
+fn tool_names_of(plugin_id : String) -> String {
+  "p_" + reg::sha256_text(plugin_id).slice(0, 8) + "_"
+}
+
 pub fn tool_name(plugin_id : String, tool : String) -> String {
-  "p_" + reg::sha256_text(plugin_id).slice(0, 8) + "_" + tool
+  tool_names_of(plugin_id) + tool
 }
 
 /// Whether `name` is spelled as a plugin's tool.

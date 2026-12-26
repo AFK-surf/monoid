@@ -88,6 +88,8 @@ pub struct ConnectDriver {
   mut started : Bool
   mut restart_at : Int64
   mut backoff : Int64
+  // (the last socket asked for did not open: said once, until one does)
+  mut unreached : Bool
   pub mut quarantined : Bool
   // (the frame an op runs on, and how many messages it posted: its messages' ids)
   mut frame : String
@@ -106,7 +108,7 @@ pub struct ConnectDriver {
 /// A driver for plugin `id` of workspace `ws` (`m` its effective manifest, `wasm` its module hashing to `sha`).
 pub fn ConnectDriver::new(tools : PluginTools, ws : String, id : String, m : proto::Manifest, sha : String, wasm : Bytes, wire : Wire, env : CallEnv, emit : (ConnectMessage) -> Unit, chat~ : Option[ChatSide] = None) -> ConnectDriver {
   let signals = chat.is_none() && signals_alone(m)
-  ConnectDriver::{ signals, chat, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conn_urls: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
+  ConnectDriver::{ signals, chat, tools, ws, id, m, sha, wasm, wire, env, emit, given: [], pinned: Map::new(), conn_urls: Map::new(), conns: [], timers: [], seq: 0L, started: false, restart_at: -1L, backoff: BACKOFF_FIRST_MS, unreached: false, quarantined: false, frame: "", emitted: 0, recent: Map::new(), all_recent: [], said: fn(_s) { () } }
 }
 
 fn ConnectDriver::now(self : ConnectDriver) -> Int64 {
@@ -241,6 +243,7 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
       }
       match opened {
         Ok(conn) => {
+          self.unreached = false
           self.pinned.set(conn, own)
           self.conn_urls.set(conn, conn_url)
           self.conns.push(conn)
@@ -252,7 +255,10 @@ fn ConnectDriver::perform(self : ConnectDriver, e : proto::Effect) -> proto::Asy
           if pe.code == "secret_unavailable" || pe.code == "secret_unset" {
             self.backoff = BACKOFF_MOST_MS
             (self.said)("the connect of " + self.id + " asks for a secret this station has none of (" + pe.message + "): tried again in " + (BACKOFF_MOST_MS / 1000L).to_string() + " s")
+          } else if !self.unreached {
+            (self.said)("the plugin " + self.id + " cannot reach " + conn_url.host + (if self.chat.is_some() { " from a chat" } else { "" }) + " (" + pe.code + ": " + pe.message + "): tried again until it can")
           }
+          self.unreached = true
           failed(id, pe.code, pe.message)
         }
       }

@@ -165,6 +165,23 @@ pub fn ChatHub::is_bound(self : ChatHub, ws : String, plugin : String, session :
   })
 }
 
+/// Whether `name` is a tool of a plugin bound to `session`.
+pub fn ChatHub::is_tool(self : ChatHub, session : String, name : String) -> Bool {
+  if !is_tool_name(name) {
+    return false
+  }
+  self.held.with_lock(fn(held) {
+    let mut any = false
+    for k in held.keys() {
+      match held.get(k) {
+        Some(x) if x.b.session == session && name.starts_with(tool_names_of(x.b.plugin)) => any = true
+        _ => ()
+      }
+    }
+    any
+  })
+}
+
 /// Every binding of workspace `ws`.
 pub fn ChatHub::standing(self : ChatHub, ws : String) -> Array[ChatStanding] {
   let out : Array[ChatStanding] = []
