@@ -30,10 +30,13 @@ from ci_plan_pion_ui import (
     checkouts,
     choose_baseline,
     group_evidence,
+    has_warm_win_cas_entry,
     job_of,
     plan_main,
     plan_paths,
+    probe_win_cold_cas,
     visible,
+    win_cas_key_base,
 )
 
 # A git hook runs this with its repository's GIT_DIR, GIT_INDEX_FILE and the like set: every git these tests run (and
@@ -942,7 +945,8 @@ class PlanPionUiTest(unittest.TestCase):
             "pion-ui-check", "pion-app-host-build", "pion-client-core-test", "pion-ui-gate",
         }
         non_linux = {
-            "pion-app-host-windows", "pion-app-host-windows-arm64",
+            "pion-app-host-windows", "pion-app-host-windows-cold-cas",
+            "pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas",
         }
         self.assertEqual(
             set(job_blocks.keys()),
@@ -2201,7 +2205,13 @@ class WorkflowTableTest(unittest.TestCase):
     def test_group_runs_are_the_workflows_jobs_matrices_and_gated_steps(self) -> None:
         want: dict[str, dict[str, tuple[str, ...]]] = {k: {} for k in ALL_KEYS}
         for name, block in self.blocks.items():
-            if name in ("pion-ui-gate", "pion-ui-cold-cas", "pion-client-core-cold-cas"):
+            if name in (
+                "pion-ui-gate",
+                "pion-ui-cold-cas",
+                "pion-client-core-cold-cas",
+                "pion-app-host-windows-cold-cas",
+                "pion-app-host-windows-arm64-cold-cas",
+            ):
                 continue
             gates = _plan_gates(re.search(r"^    if: (.+)$", block, re.M).group(1))
             if name == "plan":
@@ -2458,19 +2468,32 @@ class WorkflowTableTest(unittest.TestCase):
     def test_checkouts_are_each_jobs_sparse_entries(self) -> None:
         got = checkouts(self.text)
         self.assertEqual(set(got), set(self.blocks) - {"pion-ui-gate"})
-        for name, entries in got.items():
-            block = self.blocks[name]
-            sparse_pat = r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|"
-            self.assertEqual(len(re.findall(sparse_pat, block)), 1, name)
-            listed = re.split(sparse_pat, block, maxsplit=1)[1].split("\n")
-            body = []
-            for line in listed[1:]:
-                if line.strip() and not line.startswith("            "):
-                    break
-                if line.strip() and not line.strip().startswith("#"):
-                    body.append(line.strip().rstrip("/"))
-            self.assertEqual(entries, body, name)
-            self.assertTrue(entries, name)
+        sparse_pat = r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&([A-Za-z0-9_-]+)\s+)?\|"
+        alias_pat = r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*\*([A-Za-z0-9_-]+)\s*$"
+        anchors: dict[str, list[str]] = {}
+        for name, block in self.blocks.items():
+            if name == "pion-ui-gate":
+                continue
+            matches = list(re.finditer(sparse_pat, block))
+            if matches:
+                self.assertEqual(len(matches), 1, name)
+                listed = block[matches[0].end():].split("\n")
+                body = []
+                for line in listed[1:]:
+                    if line.strip() and not line.startswith("            "):
+                        break
+                    if line.strip() and not line.strip().startswith("#"):
+                        body.append(line.strip().rstrip("/"))
+                if matches[0].group(1):
+                    anchors[matches[0].group(1)] = body
+                self.assertEqual(got[name], body, name)
+                self.assertTrue(got[name], name)
+            else:
+                am = re.search(alias_pat, block, re.M)
+                self.assertIsNotNone(am, name)
+                self.assertIn(am.group(1), anchors, name)
+                self.assertEqual(got[name], anchors[am.group(1)], name)
+                self.assertTrue(got[name], name)
 
 
 class MainPlanTest(unittest.TestCase):
@@ -3046,6 +3069,12 @@ class WorkflowConditionsTest(unittest.TestCase):
             if name == "pion-client-core-cold-cas":
                 # (conditional merge_group cold-pin prewarm skips on warm pins and non-merge_group events)
                 self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.client_core_test == 'true' && needs.plan.outputs.cold_client_core_pin == 'true'", cond)
+                continue
+            if name == "pion-app-host-windows-cold-cas":
+                self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true' && needs.plan.outputs.cold_win_x64_pin == 'true'", cond)
+                continue
+            if name == "pion-app-host-windows-arm64-cold-cas":
+                self.assertIn("github.event_name == 'merge_group' && needs.plan.result == 'success' && needs.plan.outputs.host_win == 'true' && needs.plan.outputs.cold_win_arm64_pin == 'true'", cond)
                 continue
             self.assertIn(guard, cond, name)
             if name == "pion-ui-cold-cas":
@@ -6146,6 +6175,166 @@ class PlanLaneGatesTest(unittest.TestCase):
         self.assertNotIn("--drop-bin", cold)
         self.assertNotIn("uses: actions/cache/save@", cold)
         self.assertEqual(checkouts(self.workflow)["pion-client-core-cold-cas"], checkouts(self.workflow)["pion-client-core-test"])
+
+    def test_windows_cold_cas_prewarm_and_probe_classification(self) -> None:
+        blocks = _job_blocks(self.workflow)
+        plan = blocks["plan"]
+        self.assertIn("cold_win_x64_pin: ${{ steps.cold-win-pin.outputs.cold_win_x64_pin }}", plan)
+        self.assertIn("cold_win_arm64_pin: ${{ steps.cold-win-pin.outputs.cold_win_arm64_pin }}", plan)
+        emit_block = plan.split("emit_all()", 1)[1].split("validate_plan()", 1)[0]
+        self.assertNotIn("cold_win_x64_pin", emit_block)
+        self.assertNotIn("cold_win_arm64_pin", emit_block)
+        validate_block = plan.split("validate_plan()", 1)[1].split('if [ "${GITHUB_EVENT_NAME:-}" = "schedule" ]', 1)[0]
+        self.assertNotIn("cold_win_x64_pin", validate_block)
+        self.assertNotIn("cold_win_arm64_pin", validate_block)
+        self.assertNotIn("pion-ui-cas-host-win", plan)
+        self.assertIn("ci_plan_pion_ui.py --probe-win-cas --github-output \"$GITHUB_OUTPUT\"", plan)
+
+        pion_sha = "e" * 40
+        lock_hash = "a" * 64
+        x64_base = win_cas_key_base("x64", pion_sha, lock_hash)
+        arm64_base = win_cas_key_base("arm64", pion_sha, lock_hash)
+
+        # Direct entry classification adversarial cases.
+        self.assertTrue(has_warm_win_cas_entry(
+            [{"ref": "refs/heads/main", "key": f"{x64_base}0123456789abcdef"}],
+            x64_base,
+        ))
+        self.assertFalse(has_warm_win_cas_entry(
+            [{"ref": "refs/heads/main", "key": f"{x64_base}51966589781-1"}],
+            x64_base,
+        ))
+        self.assertFalse(has_warm_win_cas_entry(
+            [{"ref": "refs/pull/17714/merge", "key": f"{x64_base}0123456789abcdef"}],
+            x64_base,
+        ))
+        self.assertFalse(has_warm_win_cas_entry([], x64_base))
+        self.assertFalse(has_warm_win_cas_entry(
+            [{"ref": "refs/heads/main", "key": f"pion-ui-cas-host-win-x64-v2-{'b' * 40}-{lock_hash}-0123456789abcdef"}],
+            x64_base,
+        ))
+        self.assertFalse(has_warm_win_cas_entry(
+            [{"ref": "refs/heads/main", "key": x64_base.upper() + "0123456789abcdef"}],
+            x64_base,
+        ))
+        self.assertFalse(has_warm_win_cas_entry(
+            [{"ref": "refs/heads/main", "key": f"{x64_base}0123ABCDEF"}],
+            x64_base,
+        ))
+        self.assertFalse(has_warm_win_cas_entry(
+            [{"ref": "refs/heads/main", "key": x64_base}],
+            x64_base,
+        ))
+
+        # Non-merge_group or host_win != true performs zero API calls.
+        for event, host_win in (
+            ("pull_request", "true"),
+            ("push", "true"),
+            ("schedule", "true"),
+            ("merge_group", "false"),
+            ("merge_group", ""),
+        ):
+            calls: list[str] = []
+            res = probe_win_cold_cas(
+                "AFK-surf/monoid",
+                pion_sha,
+                lock_hash,
+                event_name=event,
+                host_win=host_win,
+                run_gh_api=lambda p, c=calls: (c.append(p), (0, "{}", ""))[1],
+                warn=lambda _m: None,
+                log=lambda _m: None,
+            )
+            self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": False}, (event, host_win))
+            self.assertEqual(calls, [], (event, host_win))
+
+        # Warm hit on x64 (page 2), cold miss on arm64 (partial + PR ref only).
+        def fake_api_mixed(path: str) -> tuple[int, str, str]:
+            if f"key={x64_base}&" in path:
+                if "&page=1" in path:
+                    page1 = [{"ref": "refs/heads/main", "key": f"{x64_base}111-1"} for _ in range(100)]
+                    return 0, json.dumps({"total_count": 101, "actions_caches": page1}), ""
+                self.assertIn("&page=2", path)
+                return 0, json.dumps({
+                    "total_count": 101,
+                    "actions_caches": [{"ref": "refs/heads/main", "key": f"{x64_base}deadbeef01234567"}],
+                }), ""
+            self.assertIn(f"key={arm64_base}&", path)
+            return 0, json.dumps({
+                "total_count": 2,
+                "actions_caches": [
+                    {"ref": "refs/heads/main", "key": f"{arm64_base}51966589781-1"},
+                    {"ref": "refs/pull/17714/merge", "key": f"{arm64_base}deadbeef01234567"},
+                ],
+            }), ""
+
+        res = probe_win_cold_cas(
+            "AFK-surf/monoid",
+            pion_sha,
+            lock_hash,
+            event_name="merge_group",
+            host_win="true",
+            run_gh_api=fake_api_mixed,
+            warn=lambda m: self.fail(f"unexpected warning: {m}"),
+            log=lambda _m: None,
+        )
+        self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": True})
+
+        # API error / invalid JSON fails open to False with a warning.
+        for bad_resp in (
+            (1, "", "HTTP 502"),
+            (0, "not-json", ""),
+            (0, json.dumps({"total_count": 0}), ""),
+        ):
+            warnings: list[str] = []
+            res = probe_win_cold_cas(
+                "AFK-surf/monoid",
+                pion_sha,
+                lock_hash,
+                event_name="merge_group",
+                host_win="true",
+                run_gh_api=lambda _p, r=bad_resp: r,
+                warn=warnings.append,
+                log=lambda _m: None,
+            )
+            self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": False}, bad_resp)
+            self.assertEqual(len(warnings), 2, bad_resp)
+
+        # Invalid pion_sha / lock_hash fails open with zero API calls.
+        bad_calls: list[str] = []
+        bad_warnings: list[str] = []
+        res = probe_win_cold_cas(
+            "AFK-surf/monoid",
+            "not-a-sha",
+            lock_hash,
+            event_name="merge_group",
+            host_win="true",
+            run_gh_api=lambda p: (bad_calls.append(p), (0, "{}", ""))[1],
+            warn=bad_warnings.append,
+            log=lambda _m: None,
+        )
+        self.assertEqual(res, {"cold_win_x64_pin": False, "cold_win_arm64_pin": False})
+        self.assertEqual(bad_calls, [])
+        self.assertEqual(len(bad_warnings), 1)
+
+        # Workflow structure parity and sparse-checkout identity.
+        for job, cold_job, arch, cap in (
+            ("pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400"),
+            ("pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "320"),
+        ):
+            cold = blocks[cold_job]
+            self.assertIn(f'PION_CACHE_MAX_MB: "{cap}"', cold)
+            self.assertIn("DEADLINE=135", cold)
+            self.assertIn(f'build-stillfail.sh windows "$RUNNER_TEMP/libstillfail_win_{arch}.a"', cold)
+            self.assertNotIn("check-native-host.sh", cold)
+            self.assertNotIn("fetch-webview2", cold)
+            self.assertNotIn("win_native_tests", cold)
+            self.assertNotIn("uses: actions/cache/save@", cold)
+            self.assertNotIn("zstd", cold)
+            self.assertIn("retention-days: 1", cold)
+            self.assertIn("compression-level: 1", cold)
+            self.assertIn("if-no-files-found: error", cold)
+            self.assertEqual(checkouts(self.workflow)[cold_job], checkouts(self.workflow)[job])
 
 
 _SHARD_RESULT = "TEST_CI_PLAN_PION_UI_SHARD"
