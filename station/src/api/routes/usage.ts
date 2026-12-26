@@ -351,7 +351,7 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
       const run = (request: Request) => read(request, "usage", args);
       // A client from before asks it as a stream (when a range was prepared a batch at a time): its one answer, told
       // as the event it waits for.
-      if ((r.headers["accept"] ?? "").includes("text/event-stream")) return followedUsage(r, run);
+      if (wantsSse(r.headers)) return followedUsage(r, run);
 
       const extra = `${r.lang}\0${String(from)}\0${String(to)}\0${String(clamped)}\0${history ? "1" : "0"}\0${historyFrom !== null ? String(historyFrom) : ""}\0${historyTo !== null ? String(historyTo) : ""}\0${remoteRuns ? "1" : "0"}\0${remoteFrom !== null ? String(remoteFrom) : ""}\0${isReading ? "1" : "0"}${daily === undefined ? "" : `\0${daily}\0${parts ?? ""}`}`;
       const cacheKey = `${viewerScopeOf(r.viewer)}\0${extra}`;
@@ -510,9 +510,28 @@ export const usageRoutes = ({ read, host, store, data, names }: Tools, reading: 
 ];
 };
 
+const SSE_HEADERS = { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" };
+
+function wantsSse(headers: Record<string, string>): boolean {
+  for (const [k, v] of Object.entries(headers)) {
+    if (k.toLowerCase() === "accept" && v.includes("text/event-stream")) return true;
+  }
+  return false;
+}
+
+function doneSse(): Answer {
+  const body: AsyncIterableIterator<Buffer> = {
+    [Symbol.asyncIterator]: () => body,
+    next: async () => ({ done: true, value: undefined }),
+    return: async () => ({ done: true, value: undefined }),
+  };
+  return { status: 200, headers: { ...SSE_HEADERS }, body };
+}
+
 /// The usage as an event stream, for a client from before that asks it so: the answer as a `usage` event (an `error`
 /// one where it failed), then the end; its heartbeats while it is read.
 function followedUsage(r: Request, run: (request: Request) => Promise<Answer>): Answer {
+  if (r.signal?.aborted) return doneSse();
   const controller = new AbortController();
   const queue: Buffer[] = [];
   let wake: (() => void) | null = null;
@@ -532,9 +551,14 @@ function followedUsage(r: Request, run: (request: Request) => Promise<Answer>): 
     }
     notify();
   };
-  const stopHeartbeat = wall.every(15_000, () => {
+  let heartbeatStop: (() => void) | null = wall.every(15_000, () => { // timer: a heartbeat (SSE keepalive while usage is read)
     if (!closed && !finished && queue.length === 0) { queue.push(Buffer.from(": ping\n\n")); notify(); }
   });
+  const stopHeartbeat = () => {
+    const stop = heartbeatStop;
+    heartbeatStop = null;
+    stop?.();
+  };
   const end = () => {
     if (closed) return;
     closed = true;
@@ -544,25 +568,28 @@ function followedUsage(r: Request, run: (request: Request) => Promise<Answer>): 
     queue.length = 0;
     notify();
   };
-  if (r.signal?.aborted) end();
-  else r.signal?.addEventListener("abort", end, { once: true });
-  void run({ ...r, signal: controller.signal }).then(tell, (cause) => tell(error(500, (cause as Error).message))).finally(() => {
-    finished = true;
-    stopHeartbeat();
-    r.signal?.removeEventListener("abort", end);
-    notify();
-  });
+  r.signal?.addEventListener("abort", end, { once: true });
+  void Promise.resolve()
+    .then(() => run({ ...r, signal: controller.signal }))
+    .then(tell, (cause) => tell(error(500, cause instanceof Error ? cause.message : String(cause))))
+    .catch(() => {})
+    .finally(() => {
+      finished = true;
+      stopHeartbeat();
+      r.signal?.removeEventListener("abort", end);
+      notify();
+    });
   const body: AsyncIterableIterator<Buffer> = {
     [Symbol.asyncIterator]: () => body,
     next: async () => {
       while (!closed && !finished && queue.length === 0) await new Promise<void>((resolve) => { wake = resolve; });
-      if (queue.length > 0) return { done: false, value: queue.shift()! };
+      if (!closed && queue.length > 0) return { done: false, value: queue.shift()! };
       end();
       return { done: true, value: undefined };
     },
     return: async () => { end(); return { done: true, value: undefined }; },
   };
-  return { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" }, body };
+  return { status: 200, headers: { ...SSE_HEADERS }, body };
 }
 
 /// What still.fail uses of this machine now as `r`'s asker sees it (GET /resources): by whose and process, and the
@@ -602,41 +629,57 @@ async function shownTo(r: Request, read: Tools["read"], watch: ResourceWatch | n
 /// after each look while the stream is open; the station looks for as long. A client from before asks GET /resources
 /// again and again, and is answered as before.
 function followed(r: Request, read: Tools["read"], watch: ResourceWatch | null): Answer {
+  if (r.signal?.aborted) return doneSse();
+  const controller = new AbortController();
   const queue: string[] = [];
   let wake: (() => void) | null = null;
   let closed = false;
   // One telling at a time, the latest look's: a look while one is being read is told once that is.
   let telling = false;
   let again = false;
+  const notify = () => { const ready = wake; wake = null; ready?.(); };
   const tell = async () => {
+    if (closed) return;
     if (telling) return void (again = true);
     telling = true;
     try {
       do {
         again = false;
-        const a = await shownTo(r, read, watch).catch(() => null);
-        if (closed || a === null || a.status !== 200) continue;
-        queue.push(`event: resources\ndata: ${(a.body as Buffer).toString("utf8")}\n\n`);
-        wake?.();
+        const a = await Promise.resolve()
+          .then(() => shownTo({ ...r, signal: controller.signal }, read, watch))
+          .catch(() => null);
+        if (closed || a === null || a.status !== 200 || !Buffer.isBuffer(a.body)) continue;
+        queue.push(`event: resources\ndata: ${a.body.toString("utf8")}\n\n`);
+        notify();
       } while (again && !closed);
     } finally {
       telling = false;
     }
   };
-  // Where processes are not read: what there is, once.
-  const stop = watch ? watch.follow(() => void tell()) : (void tell(), () => {});
+  let stop: () => void = () => {};
   const end = () => {
     if (closed) return;
     closed = true;
+    r.signal?.removeEventListener("abort", end);
+    controller.abort();
     stop();
-    wake?.();
+    queue.length = 0;
+    notify();
   };
+  r.signal?.addEventListener("abort", end, { once: true });
+  // Where processes are not read: what there is, once.
+  try {
+    stop = watch ? watch.follow(() => void tell()) : (void tell(), () => {});
+  } catch (e) {
+    end();
+    throw e;
+  }
   const body: AsyncIterableIterator<Buffer> = {
     [Symbol.asyncIterator]: () => body,
     next: async () => {
-      while (!closed && queue.length === 0) await new Promise<void>((resolve) => (wake = resolve));
+      while (!closed && queue.length === 0) await new Promise<void>((resolve) => { wake = resolve; });
       wake = null;
-      if (queue.length === 0) return { done: true, value: undefined };
+      if (closed || queue.length === 0) return { done: true, value: undefined };
       return { done: false, value: Buffer.from(queue.shift()!) };
     },
     return: async () => {
@@ -644,7 +687,7 @@ function followed(r: Request, read: Tools["read"], watch: ResourceWatch | null):
       return { done: true, value: undefined };
     },
   };
-  return { status: 200, headers: { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" }, body };
+  return { status: 200, headers: { ...SSE_HEADERS }, body };
 }
 
 /// GET /resources, the resources part's (resources/module.ts): what still.fail uses of this machine now (`shownTo`);
@@ -656,7 +699,7 @@ export const resourceRoutes = ({ read }: Tools, watch: ResourceWatch | null): Ro
     method: "GET",
     pattern: /^\/resources$/,
     handle: async (r: Request): Promise<Answer> => {
-      if ((r.headers["accept"] ?? "").includes("text/event-stream")) return followed(r, read, watch);
+      if (wantsSse(r.headers)) return followed(r, read, watch);
       await watch?.want();
       return shownTo(r, read, watch);
     },
