@@ -1,0 +1,87 @@
+// The deduplication worker as the sessions program asks it (native-rust.test.ts "deduplication …"): each ask is
+// answered by its own id, off the program's thread, and no more rounds wait than its two slots. It takes the answers off
+// the host's own queue, which no test of `sessions_*` may do (pion-static-guards.test.ts), so it is here.
+
+import "base_codec"
+import "host_shim"
+import "sessions_core"
+import "sessions_remote"
+
+extern "C" fn sth_dd_platform() -> Int
+
+/// This test's own id `n`, apart from those of the calls other tests here leave behind.
+fn dw_id(n : Int64) -> Int64 {
+  990000000000L + n
+}
+
+/// The next answer to an ask of this test, whichever round it is of.
+fn dw_answer() -> (Int64, base_codec::Json) {
+  while true {
+    match host_shim::wait(60000L) {
+      Some(ShellDone(d)) => if d.id > dw_id(0L) && d.id < dw_id(9L) {
+        match base_codec::json_parse(d.json) {
+          Ok(j) => return (d.id - dw_id(0L), j)
+          Err(e) => panic(e)
+        }
+      }
+      Some(_) => ()
+      None => panic("no answer")
+    }
+  }
+  panic("no answer")
+}
+
+fn dw_of(id : Int64) -> base_codec::Json {
+  let (got, j) = dw_answer()
+  debug_assert(got == id, "answer " + got.to_string() + " in place of " + id.to_string())
+  j
+}
+
+fn dw_is(j : base_codec::Json, phase : String, reason : String) -> Unit {
+  debug_assert(sessions_core::text_of(j, "phase") == phase && sessions_core::text_of(j, "reason") == reason, base_codec::json_stringify(j))
+  debug_assert(match j { base_codec::Json::Obj(f) => f.length() == 17; _ => false }, "a whole report: " + base_codec::json_stringify(j))
+}
+
+/// A round over no roots is done where files here can share blocks, and refused, with why, where they cannot.
+fn dw_empty(j : base_codec::Json) -> Unit {
+  match sth_dd_platform() {
+    0 => dw_is(j, "done", "")
+    1 => dw_is(j, "unsupported", "apfs-inplace-unsupported")
+    _ => dw_is(j, "unsupported", "unsupported-platform")
+  }
+}
+
+test "dedup worker: a queued round is cancelled before it looks, a third is refused, and each answer has its id" (w : World) {
+  let worker = sessions_remote::DedupWorker::new()
+  let mem = sessions_core::MemHostTransport::new()
+  let tr = worker.transport(mem.transport())
+  let ask = fn(id : Int64, op : String, json : String) -> Unit { (tr.shell_call)(dw_id(id), op, json, None) }
+  let cancelled = fn(id : Int64) -> String { base_codec::json_stringify(dw_of(id)) }
+
+  // Nothing runs yet: two rounds wait, and the third is told so at once.
+  ask(1L, "fs.dedup", "{\"roots\":[],\"sessionKey\":\"a\"}")
+  ask(2L, "fs.dedup", "{\"roots\":[],\"sessionKey\":\"b\"}")
+  ask(3L, "fs.dedup", "{\"roots\":[],\"sessionKey\":\"c\"}")
+  dw_is(dw_of(3L), "error", "dedup worker busy")
+  ask(4L, "fs.dedup_cancel", "{\"sessionKey\":\"a\"}")
+  debug_assert(cancelled(4L) == "{\"cancelled\":true}", "the round of its key")
+  ask(5L, "fs.dedup_cancel", "{\"sessionKey\":\"c\"}")
+  debug_assert(cancelled(5L) == "{\"cancelled\":false}", "one refused is not left to cancel")
+  // What is not the worker's goes to the shell.
+  ask(6L, "fs.stat", "{}")
+  debug_assert(mem.shell_calls.length() == 1 && mem.shell_calls[0].op == "fs.stat", "passed on")
+
+  scope(w, fn(s : Scope) -> Unit {
+    worker.start(s)
+    let first = dw_of(1L)
+    dw_is(first, "cancelled", "")
+    debug_assert(sessions_core::field_of(first, "done") is base_codec::Json::Bool(false), "no round of its own")
+    dw_empty(dw_of(2L))
+    // Its key asked again, and both slots, are free.
+    ask(7L, "fs.dedup", "{\"roots\":[],\"sessionKey\":\"a\"}")
+    dw_empty(dw_of(7L))
+    ask(8L, "fs.dedup_cancel", "{\"all\":true}")
+    debug_assert(cancelled(8L) == "{\"cancelled\":0}", "none left")
+    worker.stop()
+  })
+}
