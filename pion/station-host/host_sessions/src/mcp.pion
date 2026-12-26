@@ -657,6 +657,12 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
         None => return None
       }
       "chat_read" | "chat_archive" | "chat_configure" if remote_chat_reference(field(coerced,"chat"),field(remoting.cloud_state(),"station")).is_some() || (["chat_read","chat_configure"].contains(call_name) && moved_read(db,session,workspace,remoting.cloud_state(),field(coerced,"chat"))) => {
+        let coerced = if isolated && call_name == "chat_archive" {
+          match led_archive_args(db,session,field(coerced,"chat")) {
+            Ok(args) => args
+            Err(e) => return Some(reply(200, RpcResult::{ jsonrpc: "2.0", id: id, result: text_result(e.message,true) }.to_json()))
+          }
+        } else { coerced }
         let call = StationTool::{name:call_name,stop:req_stop,data:owner.data,assets:owner.assets,session:session,workspace:workspace,plane:plane,upkeep:upkeep,xshare:remoting.xshare,id:base_codec::json_stringify(id),args:base_codec::json_stringify(coerced),done:done,box:Some(owner.box)}
         if waits.submit(Tool(call)) { return None }
         text_result("the station is busy; ask again shortly",true)
@@ -735,7 +741,7 @@ fn mcp_dispatch_tool_call(w : World, workers : Scope, stop : host_runtime::Cance
           }
         }
         let result = match call_name {
-          "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"))
+          "chat_archive" => archive_chat_tool(w,db,jobs,owner,remoting.cloud_state(),session,field(coerced,"chat"),isolated)
           "chat_leave" => leave_chat(w,db,session,coerced,on_rows=owner_rows_sink(owner))
           // (and the chats other workspaces share with this one: xshare.pion)
           "chat_list" => match chat_query(db,session,call_name,coerced,home_ws=field(remoting.cloud_state(),"workspace")) {
