@@ -25,13 +25,21 @@ pub enum ToastLayer {
 pub let toast_full_tab_lent : view::Lent[Bool] = view::Lent::new()
 
 ///|
+/// What a card is a piece of where a person writes in it: its composer (a node all its pieces name, its box and what stands
+/// over it), and whether that one's page is in front (reactive).
+pub struct ToastWriting {
+  of : view::NodeId
+  shows : () -> Bool
+}
+
+///|
 struct ToastCard {
   tree : Int
   // Which chat owns this card; None for non-chat cards always considered in the same window tree.
   chat : Option[(String, String)]
   layer : ToastLayer
-  // Whether its page is the one in front (reactive), for one that is not a chat page's card.
-  shows : Option[() -> Bool]
+  // The composer it is a piece of, if it is one's.
+  writes : Option[ToastWriting]
   // Its visible part in the window (x, y, width, height); None while hidden, scrolled out, parked, or not yet laid out.
   at : signals::Signal[Option[(Double, Double, Double, Double)]]
   // Its last step, if up or down while visible: when (its tree's clock) and how far up.
@@ -62,10 +70,9 @@ fn toast_keeps_off_reset() -> Unit {
 ///|
 /// Card `v` is one its window's toast keeps off, as long as it is visible in the window.
 /// Pass `chat=Some((station, session))` for cards inside a chat page so obscured pages on the nav stack do not lift toasts;
-/// `shows` for what is not a chat's by its page alone (a composer: a side chat's, a new chat's), false while its page is
-/// not in front. `layer`: where in its window it is made.
-pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option::None, shows~ : Option[() -> Bool] = Option::None, layer~ : ToastLayer = .InPage) -> Unit {
-  let card = ToastCard::{ tree: v.tree_id(), chat, layer, shows, at: signals::signal(Option::None, same=fn(a, b) { a == b }), moved: toast_unmoved() }
+/// `writes` for a piece of a composer. `layer`: where in its window it is made.
+pub fn toast_keeps_off(v : view::View, chat~ : Option[(String, String)] = Option::None, writes~ : Option[ToastWriting] = Option::None, layer~ : ToastLayer = .InPage) -> Unit {
+  let card = ToastCard::{ tree: v.tree_id(), chat, layer, writes, at: signals::signal(Option::None, same=fn(a, b) { a == b }), moved: toast_unmoved() }
   toast_cards.push(card)
   toast_cards_told.set(toast_cards_told.untracked() + 1)
   v.owns_while(fn() {
@@ -136,14 +143,16 @@ pub fn toast_over_cards(tree : Int, line : Double, tall : Double, top_min : Doub
 
 ///|
 /// The foot of a toast clear of every card of tree `tree` it would lie on from `line` up (toast_over_cards), or of its
-/// composers alone (`writing`). What is written in keeps `gap` from it even where the two only come near.
+/// composers alone (`writing`). What is written in keeps `gap` from it even where the two only come near, and is one from
+/// its topmost piece to its foot: no toast goes in between its box and what stands over that, which come apart as the box
+/// gets lower at once and the rest follows.
 fn toast_clear_of(tree : Int, line : Double, tall : Double, band : (Double, Double), gap : Double, top_page : Page, covered : (ToastLayer) -> Bool, writing : Bool) -> (Double, (Double, Double)) {
   let mut at = line
   let mut moved = toast_unmoved()
   for _ in toast_cards {
     let from = at
     for c in toast_cards {
-      if c.tree != tree || (writing && c.shows is Option::None) { continue }
+      if c.tree != tree || (writing && c.writes is Option::None) { continue }
       match c.chat {
         Some((st, sess)) =>
         if covered(c.layer) {
@@ -156,10 +165,17 @@ fn toast_clear_of(tree : Int, line : Double, tall : Double, band : (Double, Doub
         }
         None => ()
       }
-      if c.shows is Some(shows) && (covered(c.layer) || !shows()) { continue }
+      if c.writes is Some(own) && (covered(c.layer) || !(own.shows)()) { continue }
       guard c.at.get() is Some((x, top, w, h)) else { continue }
-      let foot = top + h
-      let near = if c.shows is Some(_) { gap } else { 0.0 }
+      let mut foot = top + h
+      let mut near = 0.0
+      if c.writes is Some(own) {
+        near = gap
+        for d in toast_cards {
+          guard d.tree == tree && d.writes is Some(other) && other.of == own.of && d.at.get() is Some((dx, dy, dw, dh)) else { continue }
+          if dx < band.1 && dx + dw > band.0 { foot = dmath::max(foot, dy + dh) }
+        }
+      }
       guard x < band.1 && x + w > band.0 && foot > 0.0 && top < line + near && top < at + near && foot + gap > at - tall else { continue }
       at = top - gap
       moved = c.moved

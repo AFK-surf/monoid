@@ -825,6 +825,67 @@ test "a toast goes with the card it stands over as that moves, and glides over o
     t.draw()
     if (said() - over - down).abs() > 0.5 { panic("the card is \{down} lower, the toast \{said() - over}") }
   }
+  // (its time out: it goes down and out from there, though the card goes up under it then)
+  let mut last = said()
+  let mut leaving = false
+  for _ in 0..<3000 {
+    if leaving { top.set(top.untracked() - 12.0) }
+    t.frame()
+    let now = match collections::arr_iter(t.words()).find_first(fn(w) { w.0 == "已复制" }) {
+      Some(w) => w.2
+      Option::None => break
+    }
+    if now < last - 0.01 { panic("the toast went up as it went out: \{last} to \{now}") }
+    if now > last + 0.01 { leaving = true }
+    last = now
+  }
+  if !leaving { panic("setup: the toast never went out") }
+  t.dispose()
+}
+
+///|
+test "a toast over a composer's capsules stays over them as the box under them gets lower at once, and goes down with them" {
+  let capsules = signals::signal(380.0)
+  let box = signals::signal(414.0)
+  let t = ui::Tester::new(fn(_c) { }, w=390.0, h=600.0, platform=2, loc="src/sfapp/toast_said_wbtest.pion:1@stillfail")
+  ui::set_view_app(fn(root) {
+    let of = root.id()
+    root.box(fn(line) {
+      line.over(.Is(true)).padding(.By(fn() { (0.0, capsules.get(), 0.0, 0.0) })) |> ignore
+      sfbase::toast_keeps_off(line.box(fn(b) { b.width(.Is(Some(390.0))).height(.Is(Some(34.0))) |> ignore }), writes=Some(sfbase::ToastWriting::{ of, shows: fn() { true } }))
+    }) |> ignore
+    root.box(fn(line) {
+      line.over(.Is(true)).padding(.By(fn() { (0.0, box.get(), 0.0, 0.0) })) |> ignore
+      sfbase::toast_keeps_off(line.box(fn(b) { b.width(.Is(Some(390.0))).height(.By(fn() { Some(584.0 - box.get()) })) |> ignore }), writes=Some(sfbase::ToastWriting::{ of, shows: fn() { true } }))
+    }) |> ignore
+    let tall = signals::signal(0.0)
+    let place = fn() {
+      let (at, moved) = sfbase::toast_over_cards(root.tree_id(), 500.0, tall.get(), 0.0, (0.0, 390.0))
+      (600.0 - at, moved)
+    }
+    sfbase::toasts_node(root, fn() { place().0 }, tall~, moved=fn() { place().1 }) |> ignore
+  }, theme=sf::ui_theme_now)
+  t.draw()
+  sfbase::toast_later("已复制")
+  t.frame()
+  t.run_for(ui::move_most_ms)
+  let check = fn(at : String) {
+    let r = collections::opt_unwrap(t.query(.Status, label="已复制")).rect
+    let want = capsules.untracked() - ui::Space::px(.S2)
+    if (r.1 + r.3 - want).abs() > 0.5 { panic("\{at}: the toast's foot at \{r.1 + r.3}, not \{want}") }
+  }
+  check("the box high")
+  // (sent: the box one line at once, what stands over it still where it was, then on its way down)
+  box.set(520.0)
+  t.draw()
+  check("the box low")
+  t.run_for(ui::move_most_ms)
+  check("the box low, a while after")
+  for _ in 0..<10 {
+    capsules.set(capsules.untracked() + 10.6)
+    t.draw()
+    check("the capsules going down")
+  }
   t.dispose()
 }
 

@@ -657,7 +657,7 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
     })
     // (its window's toast over its box and what stands over that, never on them: while its page is the one in front)
     let keeps_toast_off = fn(b : view::View) {
-      toast_keeps_off_writing(b, fn() { shows() && (match sfbase::toast_top_page() { .Chat(_) | .NewChat | .Home => true, _ => false }) })
+      toast_keeps_off_writing(b, foot, fn() { shows() && (match sfbase::toast_top_page() { .Chat(_) | .NewChat | .Home => true, _ => false }) })
     }
     let foot_was = signals::ref_new(signals::untracked(fn() { stand.at(fn() { composer_foot_at(rest_wide()) }) }))
     foot.reacts(fn() { stand.at(fn() { composer_foot_at(rest_wide()) }) }, fn(now) {
@@ -1055,19 +1055,19 @@ fn composer_alone_node(v : view::View, src : sfbase::Source, station : String, d
       pane: fn() { Option::None },
     }
     composer_box_node(foot, src, r, fn() { station }, w, tips, fn() { Option::None }, fn() { [] }, fn() { false }, stand, motion::NodeWay::new(0.0), fn(_) { }, fn() { room.width() }, spec=spec, before_take_in=before_take_in, keeps_toast_off=fn(b) {
-      toast_keeps_off_writing(b, fn() { (match sfbase::toast_top_page() { .Home | .Place(_) => true, _ => false }) })
+      toast_keeps_off_writing(b, foot, fn() { (match sfbase::toast_top_page() { .Home | .Place(_) => true, _ => false }) })
     })
   }, loc="src/sfpages/composer_node.pion@stillfail")
   |> ignore
 }
 
 ///|
-/// Box `b` of a composer, or what stands over it, is one its window's toast keeps off while `front`: its page the one in
-/// front (one in a sheet: whatever page is under that).
-fn toast_keeps_off_writing(b : view::View, front : () -> Bool) -> Unit {
+/// Box `b` of the composer in `foot`, or what stands over it, is one its window's toast keeps off while `front`: its page
+/// the one in front (one in a sheet: whatever page is under that).
+fn toast_keeps_off_writing(b : view::View, foot : view::View, front : () -> Bool) -> Unit {
   let in_sheet = side_in_sheet(b)
   let layer : sfbase::ToastLayer = if in_sheet { .InSheet } else if b.lent(sfbase::toast_full_tab_lent) is Some(_) { .InFullTab } else { .InPage }
-  sfbase::toast_keeps_off(b, shows=Some(fn() { in_sheet || front() }), layer=layer)
+  sfbase::toast_keeps_off(b, writes=Some(sfbase::ToastWriting::{ of: foot.id(), shows: fn() { in_sheet || front() } }), layer=layer)
 }
 
 ///|
