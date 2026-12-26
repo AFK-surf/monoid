@@ -359,102 +359,238 @@ test("an address starts ten sign-ins a minute; a local cloud told LOGIN_LIMIT_TI
   }
 });
 
-test("an OIDC discovery outage keeps the sign-in chooser usable, lets the same attempt fall back to email, and lets device login retry", async () => {
+test("an OIDC discovery outage keeps the sign-in chooser usable, avoids duplicate fetches, reloads CSP cleanly on recovery, and completes callback/token exchange", async (t) => {
+  const AUTH_ORIGIN = "https://auth.sso.example.test";
   let oidcStatus: number | "wrong-issuer" = 503;
-  const withMail = await harness({ oidc: true, mail: true, oidcDiscovery: () => oidcStatus });
-  try {
-    // 1. Opening the chooser page during an OIDC discovery outage must render 200 (not 500).
-    const verifier = randomSecret();
-    const state = randomSecret();
-    const query = new URLSearchParams({ state, redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(verifier), code_challenge_method: "S256" });
-    const start = await withMail.fetch("/v1/auth/google/start?" + query, {
-      redirect: "manual",
-      headers: { "cf-connecting-ip": "10.10.0.1", "accept-language": "en" },
-    });
-    assert.equal(start.status, 200);
-    const html = await start.text();
-    const action = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(html)![1]!;
-    const cookie = start.headers.get("set-cookie")!.split(";")[0]!;
-    const csrf = cookie.split("=")[1]!;
-    const post = (fields: Record<string, string>) =>
-      withMail.fetch(action, {
-        method: "POST",
-        redirect: "manual",
-        headers: { "content-type": "application/x-www-form-urlencoded", origin: withMail.origin, cookie, "cf-connecting-ip": "10.10.0.1", "accept-language": "en" },
-        body: new URLSearchParams({ csrf, ...fields }).toString(),
-      });
+  let discoveryFetches = 0;
+  const withMail = await harness({
+    oidc: true,
+    mail: true,
+    oidcAuthorizeOrigin: AUTH_ORIGIN,
+    oidcDiscovery: () => {
+      discoveryFetches++;
+      return oidcStatus;
+    },
+  });
+  t.after(() => withMail.close());
 
-    // 2. Clicking OIDC during the outage shows a retryable error on the chooser without bricking the attempt.
-    const failedOidc = await post({ via: "google" });
-    assert.equal(failedOidc.status, 200);
-    const failedHtml = await failedOidc.text();
-    assert.match(failedHtml, /Example SSO is unavailable/);
-    assert.match(failedHtml, /type="email"/);
-
-    // 3. The same login attempt can immediately continue and complete via email code.
-    const sent = await post({ via: "email", email: "fallback@example.test" });
-    assert.equal(sent.status, 200);
-    const done = await post({ via: "code", code: codeFor(withMail, "fallback@example.test") });
-    assert.equal(done.status, 302);
-    const back = new URL(done.headers.get("location")!);
-    const exchanged = await withMail.fetch("/v1/auth/token", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ code: back.searchParams.get("code"), code_verifier: verifier, redirect_uri: "http://127.0.0.1:32145/oauth/callback" }),
-    });
-    assert.equal(exchanged.status, 200);
-    assert.equal(((await exchanged.json()) as Tokens).email, "fallback@example.test");
-  } finally {
-    await withMail.close();
-  }
-
-  // 4. OIDC-only direct start returns 503 (not 500), and device login stays retryable once OIDC recovers.
-  const oidcOnly = await harness({ oidc: true, oidcDiscovery: () => oidcStatus });
-  try {
-    const query = new URLSearchParams({ state: randomSecret(), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(randomSecret()), code_challenge_method: "S256" });
-    const direct = await oidcOnly.fetch("/v1/auth/google/start?" + query, {
-      redirect: "manual",
-      headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
-    });
-    assert.equal(direct.status, 503);
-    assert.equal(((await direct.json()) as { error: string }).error, "oidc_login_unavailable");
-
-    const id = randomSecret();
-    const verifier = randomSecret();
-    const started = await oidcOnly.fetch("/v1/auth/device", {
-      method: "POST",
-      headers: { "content-type": "application/json", "cf-connecting-ip": "10.10.0.2" },
-      body: JSON.stringify({ id, code_challenge: await digest(verifier), name: "sso-box" }),
-    });
-    assert.equal(started.status, 200);
-    const { verification_uri } = (await started.json()) as { verification_uri: string };
-    const path = new URL(verification_uri).pathname;
-    const page = await oidcOnly.fetch(path, { headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" } });
-    assert.equal(page.status, 200);
-    await page.text();
-    const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
-    const csrf = cookie.split("=")[1]!;
-
-    const failedPost = await oidcOnly.fetch(path, {
+  // 1. Opening the chooser page during an OIDC discovery outage renders 200 with a same-origin reload link
+  //    (no form POST button that would trigger a CSP-blocked cross-origin 302 if discovery recovers).
+  const verifier1 = randomSecret();
+  const query1 = new URLSearchParams({ state: randomSecret(), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(verifier1), code_challenge_method: "S256" });
+  const start1 = await withMail.fetch("/v1/auth/google/start?" + query1, {
+    redirect: "manual",
+    headers: { "cf-connecting-ip": "10.10.0.1", "accept-language": "en" },
+  });
+  assert.equal(start1.status, 200);
+  assert.equal(discoveryFetches, 1);
+  assert.doesNotMatch(start1.headers.get("content-security-policy")!, /auth\.sso\.example\.test/);
+  const html1 = await start1.text();
+  const action1 = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(html1)![1]!;
+  assert.match(html1, /Example SSO is unavailable/);
+  assert.doesNotMatch(html1, /value="google"/);
+  assert.match(html1, new RegExp(`href="${action1.replace(/\//g, "\\/")}"`));
+  assert.match(html1, /type="email"/);
+  const cookie1 = start1.headers.get("set-cookie")!.split(";")[0]!;
+  const csrf1 = cookie1.split("=")[1]!;
+  const post1 = (fields: Record<string, string>) =>
+    withMail.fetch(action1, {
       method: "POST",
       redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
-      body: new URLSearchParams({ csrf }).toString(),
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: withMail.origin, cookie: cookie1, "cf-connecting-ip": "10.10.0.1", "accept-language": "en" },
+      body: new URLSearchParams({ csrf: csrf1, ...fields }).toString(),
     });
-    assert.equal(failedPost.status, 503);
-    assert.equal(((await failedPost.json()) as { error: string }).error, "oidc_login_unavailable");
 
-    // Once OIDC recovers, retrying the same device authorization page redirects to OIDC.
-    oidcStatus = 200;
-    const retried = await oidcOnly.fetch(path, {
-      method: "POST",
-      redirect: "manual",
-      headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
-      body: new URLSearchParams({ csrf }).toString(),
-    });
-    assert.equal(retried.status, 302);
-    assert.equal(new URL(retried.headers.get("location")!).origin, "https://sso.example.test");
-  } finally {
-    await oidcOnly.close();
-  }
+  // 2. A raw POST for OIDC during the outage makes exactly ONE discovery fetch (reusing the failure for re-render)
+  //    and leaves the attempt usable for fallback email login.
+  const fetchesBeforePost = discoveryFetches;
+  const failedOidc = await post1({ via: "google" });
+  assert.equal(failedOidc.status, 200);
+  assert.equal(discoveryFetches - fetchesBeforePost, 1, "failed POST must not re-fetch discovery during chooser render");
+  const failedHtml = await failedOidc.text();
+  assert.match(failedHtml, /Example SSO is unavailable/);
+  assert.doesNotMatch(failedHtml, /value="google"/);
+  assert.match(failedHtml, /type="email"/);
+
+  // 3. The same login attempt can immediately continue and complete via email code.
+  const sent = await post1({ via: "email", email: "fallback@example.test" });
+  assert.equal(sent.status, 200);
+  const done = await post1({ via: "code", code: codeFor(withMail, "fallback@example.test") });
+  assert.equal(done.status, 302);
+  const back = new URL(done.headers.get("location")!);
+  const exchanged = await withMail.fetch("/v1/auth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: back.searchParams.get("code"), code_verifier: verifier1, redirect_uri: "http://127.0.0.1:32145/oauth/callback" }),
+  });
+  assert.equal(exchanged.status, 200);
+  assert.equal(((await exchanged.json()) as Tokens).email, "fallback@example.test");
+
+  // 4. Start a second chooser during outage, let discovery recover, follow the same-origin reload link,
+  //    verify form-action CSP includes the distinct authorize origin, and complete full callback + token exchange.
+  const verifier2 = randomSecret();
+  const query2 = new URLSearchParams({ state: randomSecret(), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(verifier2), code_challenge_method: "S256" });
+  const start2 = await withMail.fetch("/v1/auth/google/start?" + query2, {
+    redirect: "manual",
+    headers: { "cf-connecting-ip": "10.10.0.3", "accept-language": "en" },
+  });
+  assert.equal(start2.status, 200);
+  const html2 = await start2.text();
+  const action2 = /action="(\/v1\/auth\/login\/[A-Za-z0-9_-]+)"/.exec(html2)![1]!;
+  const cookie2 = start2.headers.get("set-cookie")!.split(";")[0]!;
+  const csrf2 = cookie2.split("=")[1]!;
+  assert.doesNotMatch(start2.headers.get("content-security-policy")!, /auth\.sso\.example\.test/);
+
+  oidcStatus = 200;
+  // Stale POST from the degraded page must NOT burn the attempt into `started` with a CSP-blocked 302.
+  const stalePost = await withMail.fetch(action2, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: withMail.origin, cookie: cookie2, "cf-connecting-ip": "10.10.0.3", "accept-language": "en" },
+    body: new URLSearchParams({ csrf: csrf2, via: "google" }).toString(),
+  });
+  assert.equal(stalePost.status, 200);
+  assert.match(stalePost.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/auth\.sso\.example\.test/);
+  assert.match(await stalePost.text(), /value="google"/);
+
+  // Same-origin GET reload also refreshes the chooser with the distinct authorize origin in form-action.
+  const reloaded = await withMail.fetch(action2, {
+    headers: { cookie: cookie2, "cf-connecting-ip": "10.10.0.3", "accept-language": "en" },
+  });
+  assert.equal(reloaded.status, 200);
+  assert.match(reloaded.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/auth\.sso\.example\.test/);
+  assert.match(await reloaded.text(), /value="google"/);
+
+  // Now submitting OIDC redirects to the distinct authorize origin, and full callback + token exchange succeed.
+  const goOidc = await withMail.fetch(action2, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: withMail.origin, cookie: cookie2, "cf-connecting-ip": "10.10.0.3", "accept-language": "en" },
+    body: new URLSearchParams({ csrf: csrf2, via: "google" }).toString(),
+  });
+  assert.equal(goOidc.status, 302);
+  const authUrl = new URL(goOidc.headers.get("location")!);
+  assert.equal(authUrl.origin, AUTH_ORIGIN);
+  const oidcCode = randomSecret();
+  withMail.codes.set(oidcCode, {
+    sub: "chooser-user",
+    nonce: authUrl.searchParams.get("nonce")!,
+    challenge: authUrl.searchParams.get("code_challenge")!,
+  });
+  const cb = await withMail.fetch("/v1/auth/google/callback?" + new URLSearchParams({ state: authUrl.searchParams.get("state")!, code: oidcCode }), {
+    redirect: "manual",
+    headers: { cookie: goOidc.headers.get("set-cookie")!.split(";")[0]! },
+  });
+  assert.equal(cb.status, 302);
+  const cbBack = new URL(cb.headers.get("location")!);
+  const oidcTokens = await withMail.fetch("/v1/auth/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ code: cbBack.searchParams.get("code"), code_verifier: verifier2, redirect_uri: "http://127.0.0.1:32145/oauth/callback" }),
+  });
+  assert.equal(oidcTokens.status, 200);
+  assert.equal(((await oidcTokens.json()) as Tokens).email, "chooseruser@sso.example.test");
+
+  // 5. OIDC-only direct start returns 503, and device login renders a same-origin reload link on outage,
+  //    does not burn state on stale POST, and completes full callback + device token exchange after reload.
+  oidcStatus = 503;
+  let deviceDiscoveryFetches = 0;
+  const oidcOnly = await harness({
+    oidc: true,
+    oidcAuthorizeOrigin: AUTH_ORIGIN,
+    oidcDiscovery: () => {
+      deviceDiscoveryFetches++;
+      return oidcStatus;
+    },
+  });
+  t.after(() => oidcOnly.close());
+
+  const query3 = new URLSearchParams({ state: randomSecret(), redirect_uri: "http://127.0.0.1:32145/oauth/callback", code_challenge: await digest(randomSecret()), code_challenge_method: "S256" });
+  const direct = await oidcOnly.fetch("/v1/auth/google/start?" + query3, {
+    redirect: "manual",
+    headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+  });
+  assert.equal(direct.status, 503);
+  assert.equal(((await direct.json()) as { error: string }).error, "oidc_login_unavailable");
+
+  const id = randomSecret();
+  const devVerifier = randomSecret();
+  const started = await oidcOnly.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": "10.10.0.2" },
+    body: JSON.stringify({ id, code_challenge: await digest(devVerifier), name: "sso-box" }),
+  });
+  assert.equal(started.status, 200);
+  const { verification_uri } = (await started.json()) as { verification_uri: string };
+  const path = new URL(verification_uri).pathname;
+  const degradedDevice = await oidcOnly.fetch(path, { headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" } });
+  assert.equal(degradedDevice.status, 200);
+  assert.doesNotMatch(degradedDevice.headers.get("content-security-policy")!, /auth\.sso\.example\.test/);
+  const degradedHtml = await degradedDevice.text();
+  assert.match(degradedHtml, /Example SSO is unavailable/);
+  assert.doesNotMatch(degradedHtml, /<form\b/);
+  assert.match(degradedHtml, new RegExp(`href="${path.replace(/\//g, "\\/")}(?:\\?[^"]*)?"`));
+  const cookie = degradedDevice.headers.get("set-cookie")!.split(";")[0]!;
+  const csrf = cookie.split("=")[1]!;
+
+  // Failed POST during outage triggers only ONE discovery fetch and keeps the device attempt waiting.
+  const devFetchesBeforePost = deviceDiscoveryFetches;
+  const failedPost = await oidcOnly.fetch(path, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+    body: new URLSearchParams({ csrf }).toString(),
+  });
+  assert.equal(failedPost.status, 503);
+  assert.equal(deviceDiscoveryFetches - devFetchesBeforePost, 1, "failed device POST must not re-fetch discovery");
+  assert.match(await failedPost.text(), /Example SSO is unavailable/);
+
+  // Discovery recovers: stale POST from degraded page refreshes page instead of burning `started` with a blocked 302.
+  oidcStatus = 200;
+  const staleDevicePost = await oidcOnly.fetch(path, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+    body: new URLSearchParams({ csrf }).toString(),
+  });
+  assert.equal(staleDevicePost.status, 200);
+  assert.match(staleDevicePost.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/auth\.sso\.example\.test/);
+  assert.match(await staleDevicePost.text(), /<form\b/);
+
+  // Following the same-origin reload link gets a fresh page with form-action including AUTH_ORIGIN and active form.
+  const freshDevice = await oidcOnly.fetch(path, { headers: { "cf-connecting-ip": "10.10.0.2", "accept-language": "en" } });
+  assert.equal(freshDevice.status, 200);
+  assert.match(freshDevice.headers.get("content-security-policy")!, /form-action [^;]*https:\/\/auth\.sso\.example\.test/);
+  assert.match(await freshDevice.text(), /<form\b/);
+  const freshCookie = freshDevice.headers.get("set-cookie")!.split(";")[0]!;
+  const freshCsrf = freshCookie.split("=")[1]!;
+
+  const retried = await oidcOnly.fetch(path, {
+    method: "POST",
+    redirect: "manual",
+    headers: { "content-type": "application/x-www-form-urlencoded", origin: oidcOnly.origin, cookie: freshCookie, "cf-connecting-ip": "10.10.0.2", "accept-language": "en" },
+    body: new URLSearchParams({ csrf: freshCsrf }).toString(),
+  });
+  assert.equal(retried.status, 302);
+  const devAuthUrl = new URL(retried.headers.get("location")!);
+  assert.equal(devAuthUrl.origin, AUTH_ORIGIN);
+  const devCode = randomSecret();
+  oidcOnly.codes.set(devCode, {
+    sub: "device-user",
+    nonce: devAuthUrl.searchParams.get("nonce")!,
+    challenge: devAuthUrl.searchParams.get("code_challenge")!,
+  });
+  const devCb = await oidcOnly.fetch("/v1/auth/google/callback?" + new URLSearchParams({ state: devAuthUrl.searchParams.get("state")!, code: devCode }), {
+    redirect: "manual",
+    headers: { cookie: retried.headers.get("set-cookie")!.split(";")[0]! },
+  });
+  assert.equal(devCb.status, 302);
+  assert.equal(new URL(devCb.headers.get("location")!).pathname, "/v1/auth/device/complete");
+  const polled = await oidcOnly.fetch("/v1/auth/device/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, code_verifier: devVerifier }),
+  });
+  assert.equal(polled.status, 200);
+  assert.equal(((await polled.json()) as Tokens).email, "deviceuser@sso.example.test");
 });
