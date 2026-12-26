@@ -73,6 +73,19 @@ function same(a: string, b: string): boolean {
   return diff === 0;
 }
 
+/** The origin each request reached this Worker on, before a guest's forwarded origin took its place (`served`). */
+const reached = new WeakMap<Request, string>();
+
+/** Notes that `request` reached this Worker on `origin` (index.ts, before `served`). */
+export function reachedAt(request: Request, origin: string): void {
+  reached.set(request, origin);
+}
+
+/** The Worker zone origin `request` arrived on, falling back to `request.url` when unrecorded. */
+export function reachedOrigin(request: Request): string {
+  return reached.get(request) ?? new URL(request.url).origin;
+}
+
 /**
  * The request as it was made: one forwarded by a guest's Worker (its secret right, its origin a guest's) on the
  * origin it came to, from the address it came from; any other as it is, the forwarding headers dropped.

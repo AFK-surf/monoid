@@ -5,14 +5,38 @@
 // own (api.json, the provider its canonical id names): another provider's are what that one charges. Where models.dev
 // is known to be wrong, CORRECTIONS says what is right. Made at most once an hour in each of Cloudflare's locations
 // (the Cache API), and answered 304 to a station that has it already (its ETag).
-import { etagMatches, reply } from "./auth";
+import { etagMatches, normalizeEtag, reply } from "./auth";
 import type { Env } from "./env";
+import { reachedOrigin } from "./guests";
 
 const CANONICAL = "https://models.dev/models.json";
 const PROVIDERS = "https://models.dev/api.json";
-/// Where the made catalog is kept in a location's cache: no address anyone asks.
-const KEPT = "https://models.cache.still.fail/v1/models";
 const KEPT_SECONDS = 3600;
+
+function popCache(): Cache | undefined {
+  try {
+    return (globalThis as unknown as { caches?: { default?: Cache } }).caches?.default;
+  } catch {
+    return undefined;
+  }
+}
+
+function originOf(raw: string | undefined): string | null {
+  if (!raw) return null;
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Where this place (the PoP) keeps the catalog: under the Worker's own zone origin so Cloudflare's `caches.default`
+ * keeps it for both `checkModels` and `serveModels`.
+ */
+export function popModelsKey(origin: string): string {
+  return `${origin}/__internal/models-cache`;
+}
 
 /// A model's API prices, in dollars per million tokens.
 export type Cost = { input: number; output: number; cacheRead?: number; cacheWrite?: number };
@@ -205,19 +229,42 @@ async function made(): Promise<Response> {
  */
 export async function checkModels(env: Env): Promise<void> {
   const answer = await made();
-  const etag = answer.headers.get("etag");
-  await (caches as unknown as { default: Cache }).default.put(KEPT, answer);
+  const etag = normalizeEtag(answer.headers.get("etag"));
+  const cache = popCache();
+  const origin = originOf(env.PUBLIC_ORIGIN);
+  if (cache && origin) {
+    try {
+      await cache.put(popModelsKey(origin), answer);
+    } catch (error) {
+      console.error("models pop cache put failed:", error);
+      await answer.body?.cancel().catch(() => {});
+    }
+  } else {
+    await answer.body?.cancel().catch(() => {});
+  }
   if (etag !== null) await env.DIRECTORY.getByName("primary").modelsMade(etag);
 }
 
 export async function serveModels(request: Request): Promise<Response> {
-  const cache = (caches as unknown as { default: Cache }).default;
-  let answer = await cache.match(KEPT);
+  const cache = popCache();
+  const key = popModelsKey(reachedOrigin(request));
+  let answer: Response | undefined;
+  if (cache) {
+    try {
+      answer = await cache.match(key);
+    } catch (error) {
+      console.error("models pop cache match failed:", error);
+    }
+  }
   // Asked for by the catalog stations were told it changed to: one this place keeps from before is made afresh.
   const wanted = new URL(request.url).searchParams.get("v");
-  if (answer && wanted !== null && answer.headers.get("etag") !== wanted) {
-    await answer.body?.cancel().catch(() => {});
-    answer = undefined;
+  if (answer && wanted !== null) {
+    const kept = normalizeEtag(answer.headers.get("etag"));
+    const want = normalizeEtag(wanted);
+    if (kept === null || want === null || kept !== want) {
+      await answer.body?.cancel().catch(() => {});
+      answer = undefined;
+    }
   }
   if (!answer) {
     try {
@@ -225,9 +272,17 @@ export async function serveModels(request: Request): Promise<Response> {
     } catch (error) {
       return reply({ error: "models_unavailable", message: (error as Error).message }, 502);
     }
-    await cache.put(KEPT, answer.clone());
+    if (cache) {
+      const copy = answer.clone();
+      try {
+        await cache.put(key, copy);
+      } catch (error) {
+        console.error("models pop cache put failed:", error);
+        await copy.body?.cancel().catch(() => {});
+      }
+    }
   }
-  const etag = answer.headers.get("etag");
+  const etag = normalizeEtag(answer.headers.get("etag"));
   // Stations ask again on their own (every few hours, an app starting): no cache of theirs keeps it.
   const headers = { etag: etag ?? "", "cache-control": "no-cache" };
   if (etag !== null && etagMatches(request.headers.get("if-none-match"), etag)) {
