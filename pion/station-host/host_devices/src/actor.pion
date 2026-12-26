@@ -726,6 +726,7 @@ fn run_devices_actor(
                 Some(cmd) => {
                   next_id = next_id + 1L
                   handle_command(w, s, cfg, store, mailbox, token, phones, retired_phones, tcp_asked, product, doors, grant_server_pids, grant_servers, phone_displays, sends, rigs, rig_tunnels, rig_mod, rig_reqs, event_subs, next_id, cmd, now_ms_override=Some(now_ms_fn()))
+                  live.tell(phones.length(), retired_phones.length(), doors.length(), sends.length(), rig_tunnels.length(), event_subs.length() - 1)
                 }
               }
             }
