@@ -506,6 +506,14 @@ describe("what a profile runs Pi on", () => {
     assert.deepEqual(env, { PATH: "/bin", PI_CODING_AGENT_DIR: piHome("/h"), PI_TELEMETRY: "0", PI_SKIP_VERSION_CHECK: "1" });
   });
 
+  test("a custom Responses endpoint gets no Chat Completions compat", () => {
+    const custom = profile({ kind: "api-provider", provider: "custom", key: "k", endpoint: "https://gateway.example/v1", protocol: "responses" });
+    const provider = piSetup(piRoute(custom), "gpt-5", options({ effort: "high" }), "/f.jsonl", null).setup.provider;
+    assert.equal(provider.api, "openai-responses");
+    assert.equal(provider.compat, undefined);
+    assert.equal(provider.models[0].compat, undefined);
+  });
+
   test("the model it registers takes its window, output and images from the model catalog", () => {
     learn({ "pi-test-model": { context: 400_000, output: 64_000, input: ["text", "image"] } });
     let setup;
