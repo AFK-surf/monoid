@@ -25,24 +25,24 @@ test("the cold-cache threshold is editable by managers, validated, and saved ind
       body: Buffer.from(JSON.stringify(body)),
       viewer: { sub: "a", email: "a@x", name: "A", role, workspace: "w", device: "d" },
     });
-    assert.deepEqual(contextView(config.raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.deepEqual(contextView(config.raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     assert.equal((await route.handle(request("member", { afreshAbove: 2 }), [])).status, 403);
     for (const bad of [-1, "2", null]) assert.equal((await route.handle(request("admin", { afreshAbove: bad }), [])).status, 400);
     assert.equal((await route.handle(request("admin", {}), [])).status, 400);
     assert.equal((await route.handle(request("admin", { afreshWhenCold: true }), [])).status, 200);
     assert.equal((await route.handle(request("admin", { afreshAbove: 2.5 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: true, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     assert.equal((await route.handle(request("admin", { afreshWhenCold: false }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 2.5, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     assert.equal((await route.handle(request("admin", { afreshAbove: 0 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 0, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 0, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     assert.equal((await route.handle(request("admin", { afreshAbove: 1 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     // (an Antigravity CLI chat's hour: off by default, a manager's switch of its own)
     assert.equal((await route.handle(request("member", { agyColdAfterHour: true }), [])).status, 403);
     assert.equal((await route.handle(request("admin", { agyColdAfterHour: "yes" }), [])).status, 400);
     assert.equal((await route.handle(request("admin", { agyColdAfterHour: true }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: true, resumeAfterCrash: false, afreshAfterCompactions: 0 });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: true, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     assert.equal((await route.handle(request("admin", { agyColdAfterHour: false }), [])).status, 200);
     assert.equal(new ConfigFile(dir).raw().agyColdAfterHour, undefined, "off is the default: not written");
     // (a turn a crash cut off taken up by itself, once: off by default, a manager's switch of its own)
@@ -55,7 +55,11 @@ test("the cold-cache threshold is editable by managers, validated, and saved ind
     assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 0 });
     assert.equal(hubConfig(new ConfigFile(dir).raw(), dir).resumeAfterCrash, true, "the hub reads it");
     assert.equal((await route.handle(request("admin", { resumeAfterCrash: false }), [])).status, 200);
-    assert.equal(new ConfigFile(dir).raw().resumeAfterCrash, undefined, "off is the default: not written");
+    assert.equal(new ConfigFile(dir).raw().resumeAfterCrash, false, "on is the default: off is written");
+    assert.equal(contextView(new ConfigFile(dir).raw()).resumeAfterCrash, false);
+    assert.equal(hubConfig(new ConfigFile(dir).raw(), dir).resumeAfterCrash, false, "off once read again");
+    assert.equal((await route.handle(request("admin", { resumeAfterCrash: true }), [])).status, 200);
+    assert.equal(new ConfigFile(dir).raw().resumeAfterCrash, undefined, "on is not written");
     // (automatic afresh after repeated compactions: 8 by default, 0 off, nonnegative int32)
     assert.equal((await route.handle(request("member", { afreshAfterCompactions: 5 }), [])).status, 403);
     for (const bad of [-1, 1.5, "5", null, 2147483648]) {
@@ -63,7 +67,7 @@ test("the cold-cache threshold is editable by managers, validated, and saved ind
       assert.deepEqual([res.status, String(res.body)], [400, JSON.stringify({ error: "afreshAfterCompactions is a nonnegative integer" })]);
     }
     assert.equal((await route.handle(request("admin", { afreshAfterCompactions: 5 }), [])).status, 200);
-    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: false, afreshAfterCompactions: 5 });
+    assert.deepEqual(contextView(new ConfigFile(dir).raw()), { afreshWhenCold: false, afreshAbove: 1, agyColdAfterHour: false, resumeAfterCrash: true, afreshAfterCompactions: 5 });
     assert.equal(hubConfig(new ConfigFile(dir).raw(), dir).afreshAfterCompactions, 5, "the hub reads afreshAfterCompactions");
     assert.equal(new ConfigFile(dir).raw().afreshAfterCompactions, 5, "a positive count turns it on: written");
     assert.equal((await route.handle(request("admin", { afreshAfterCompactions: 8 }), [])).status, 200);

@@ -21,7 +21,7 @@ export const contextView = (raw: unknown): { afreshWhenCold: boolean; afreshAbov
   const settings = raw as { afreshWhenCold?: unknown; afreshAbove?: unknown; agyColdAfterHour?: unknown; resumeAfterCrash?: unknown; afreshAfterCompactions?: unknown } | null;
   return {
     afreshWhenCold: settings?.afreshWhenCold === true, afreshAbove: afreshThreshold(settings?.afreshAbove), agyColdAfterHour: settings?.agyColdAfterHour === true,
-    resumeAfterCrash: settings?.resumeAfterCrash === true, afreshAfterCompactions: afreshAfterCompactions(settings?.afreshAfterCompactions),
+    resumeAfterCrash: settings?.resumeAfterCrash !== false, afreshAfterCompactions: afreshAfterCompactions(settings?.afreshAfterCompactions),
   };
 };
 
@@ -61,8 +61,9 @@ export const routes = ({ config, changed }: ContextDeps): Route[] => [
           else delete raw.agyColdAfterHour;
         }
         if (resume !== undefined) {
-          if (resume) raw.resumeAfterCrash = true;
-          else delete raw.resumeAfterCrash;
+          // (on is the default: off alone is written)
+          if (resume) delete raw.resumeAfterCrash;
+          else raw.resumeAfterCrash = false;
         }
         if (afterCompactions !== undefined) {
           // the default (0: off) is not written; a positive count is, as turning it on

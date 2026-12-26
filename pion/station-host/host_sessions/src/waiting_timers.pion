@@ -405,6 +405,8 @@ fn abandon_waiting(owner : TurnOwner, key : String) -> Unit {
 // resurrects on crash recovery or `Pion -> Node` handover. `held`: a message is held for that wait, so its turn stays a
 // failed one: the station does no more by itself, and its notice offers 重试, which gives the message.
 fn stop_wait_in_db(db : sql_db::Db, key : String, held~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  // (nor does a turn a crash cut off go on in the next process: crash_resumes.pion)
+  crash_wait_over(db, key)?
   Ok(db.run_outflow_session("UPDATE turns SET outcome=?2, declared=NULL, wait_seconds=NULL, detail='other: stopped while waiting' WHERE " + WAITS_SQL, [base_codec::json_str(key), base_codec::json_str(if held { "failed" } else { "aborted" })], key)? > 0)
 }
 

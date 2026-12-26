@@ -517,9 +517,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       seed_handed_tools_unheard(owner,handed)
       // (an afresh owed on the station before, owed here: done before anything starts in it)
       for k in handed.afresh_pending.keys() { owner.afresh_pending.set(k, true) }
+      if let Err(e) = crash_waits_left(db) { io_eprintln(w, "handover: turns that waited to go on not read: " + e.message) }
       seed_cut_off_kept(db,owner,owner.wall_ms(w))
-      // (a restart no update made: what it cut off taken up by itself where the station is set to, once: hub.ts `recover`)
-      let crash_resume = !auto_resume_cut_off && prop(config_now(w,data),"resumeAfterCrash") is Bool(true)
+      // (a restart no update made: what it cut off taken up by itself unless the station is set not to, once: hub.ts `recover`)
+      let crash_resume = !auto_resume_cut_off && resumes_after_crash(config_now(w,data))
       cmft_mcp_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp)))
       cmft_mcp_call_pool.start(w,s,None,spawner=Some((sessions_spawner,slot_cmft_mcp_call)))
       starting.to(SUB_START_TURNS)
@@ -1097,6 +1098,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         settle_background(w,s,db,owner)
         watch.at_phase(PHASE_TIMERS_WARM)
         let held_due = written_held_tick(db,owner,fn(job : HeldEndJob) -> Bool { waits.submit(Job::HeldEnd(job)) },fn(e : String) -> Unit { io_eprintln(w,e) })
+        // (a deadline: the longest one that is being opened keeps the next waiting, crash_resumes.pion)
+        let crash_due = crash_resumes_tick(owner,fn(key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w,s,engine,db,owner,key,turn,tid) })
         let idle_due = trim_warm(w,owner)
         let warm = if held_due >= 0L && (idle_due < 0L || held_due < idle_due) { held_due } else { idle_due }
         watch.at_phase(PHASE_TIMERS_REMOTE)
@@ -1106,6 +1109,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_phase(PHASE_TIMERS_JOBS)
         let mut wait_ms = schedule.delay(jobs,now_tick,if login_due>=0L && (base_due<0L || login_due<base_due) { login_due } else { base_due },on_adopted_ended=Some(fn() -> Unit { remoting.resume_jobs_queue() }))
         flush_pending_move_stops(jobs, pending_move_stops)
+        if crash_due >= 0L && (wait_ms < 0L || crash_due < wait_ms) { wait_ms = crash_due }
         match jobs.next_ending_group_ms(now_tick) {
           Some(end_ms) if end_ms >= 0L && (wait_ms < 0L || end_ms < wait_ms) => wait_ms = end_ms
           _ => ()

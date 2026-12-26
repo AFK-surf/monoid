@@ -196,8 +196,9 @@ async function cutOff(declare?: (r: Rig, key: string) => Promise<unknown>) {
   return { r, m, key, cut };
 }
 
-test("after a non-update restart, the turn it cut off is ended as aborted and awaits manual resume", async () => {
+test("set to leave turns a crash cut off to a person, one is ended as aborted and awaits manual resume", async () => {
   const { r, key, cut } = await cutOff();
+  r.edit((raw) => void (raw.resumeAfterCrash = false));
   const claude = new FakeDriver("claude");
   r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false });
   await r.hub.takeUp();
@@ -222,9 +223,8 @@ test("after a non-update restart, the turn it cut off is ended as aborted and aw
   await r.close();
 });
 
-test("set to take up turns a crash cut off, a non-update restart takes the turn up again at once, once", async () => {
+test("with nothing set, a non-update restart takes the turn up again at once, once", async () => {
   const { r, key, cut } = await cutOff();
-  r.edit((raw) => void (raw.resumeAfterCrash = true));
   const claude = new FakeDriver("claude");
   r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false });
   await r.hub.takeUp();
@@ -253,9 +253,9 @@ test("set to take up turns a crash cut off, a non-update restart takes the turn 
   await r.close();
 });
 
-/// Restarted after a crash with the station set to take such turns up: what the driver started.
+/// Restarted after a crash with nothing set (such turns are taken up): what the driver started.
 async function crashRestart(r: Rig) {
-  r.edit((raw) => void (raw.resumeAfterCrash = true));
+  r.edit((raw) => void delete raw.resumeAfterCrash);
   const claude = new FakeDriver("claude");
   r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false });
   await r.hub.takeUp();
@@ -326,7 +326,7 @@ test("set to take up turns a crash cut off, a new message after a person let one
   await r.close();
 });
 
-test("off by default and as the setting is turned off: a non-update restart leaves the turn for a person", async () => {
+test("as the setting is turned off, a non-update restart leaves the turn for a person", async () => {
   const { r } = await cutOff();
   r.edit((raw) => void (raw.resumeAfterCrash = false));
   const claude = new FakeDriver("claude");
@@ -341,6 +341,7 @@ test("off by default and as the setting is turned off: a non-update restart leav
 
 test("after a non-update restart, an interrupted chat is listed under the title its agent gave it", async () => {
   const { r, key } = await cutOff();
+  r.edit((raw) => void (raw.resumeAfterCrash = false));
   const thread = r.store.latestThread(key)!.thread.id;
   r.store.setAutoTitle(thread, "字体设置细化方案设计", false);
   r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [new FakeDriver("claude"), new FakeDriver("codex")], internal: false });
@@ -354,6 +355,7 @@ test("after a non-update restart, an interrupted chat is listed under the title 
 
 test("after a non-update restart, single-chat retryFailed resumes with RESUME_AFTER_RESTART and clears interrupted list", async () => {
   const { r, key } = await cutOff();
+  r.edit((raw) => void (raw.resumeAfterCrash = false));
   const claude = new FakeDriver("claude");
   r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false });
   await r.hub.takeUp();
@@ -372,6 +374,7 @@ test("after a non-update restart, single-chat retryFailed resumes with RESUME_AF
 
 test("after a non-update restart, dismissInterrupted clears the interrupted list without starting agents", async () => {
   const { r } = await cutOff();
+  r.edit((raw) => void (raw.resumeAfterCrash = false));
   const claude = new FakeDriver("claude");
   r.hub = r.newHub({ chats: (id) => (id === "cl" ? r.chat : undefined), drivers: [claude, new FakeDriver("codex")], internal: false });
   await r.hub.takeUp();

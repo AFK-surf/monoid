@@ -246,9 +246,10 @@ test("missing handover.json during launcher handover resumes cut-off turns inste
     await first.close();
   }
 
-  // Case 2: unexpected crash/reboot (handedOver=false, no handover.json) still stops cut-off turns for manual resume.
+  // Case 2: unexpected crash/reboot (handedOver=false, no handover.json), set to leave cut-off turns to a person.
   {
     const first = new Rig();
+    first.edit((raw) => void (raw.resumeAfterCrash = false));
     const m = message({ text: "<@UBOT> active before crash" });
     await first.accept(m);
     await settle();
@@ -310,6 +311,7 @@ test("the store's cut-off statements are one text with the Pion station's", () =
 
 test("fifty chats a restart cut off: the overview says the first 20, GET /interrupted all 50 in the same order, each taken up or let be alone", async () => {
   const first = new Rig();
+  first.edit((raw) => void (raw.resumeAfterCrash = false));
   for (let i = 0; i < 50; i++) await first.accept(message({ text: `<@UBOT> chat ${i}` }));
   await settle();
   await first.hub.shutdown();
