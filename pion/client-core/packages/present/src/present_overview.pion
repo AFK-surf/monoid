@@ -304,10 +304,8 @@ pub fn archiving_shown(view : base_codec::Json, lang : String) -> core_bus::Type
   }
 }
 
-/// `archiving_shown` as a station's page, still told as JSON, says it: what the station said of it (its shape is still
-/// to be checked) with the words over it.
-pub fn present_archiving(view : base_codec::Json, lang : String) -> base_codec::Json {
-  let t = archiving_shown(view, lang)
+/// `t` as a station's page, still told as JSON, says it over `view` (its shape is still to be checked).
+fn archiving_json_of(view : base_codec::Json, t : core_bus::TypedArchivingView) -> base_codec::Json {
   let raw = match base_codec::json_parse(core_bus::view_text(core_bus::TypedView::StationPart(core_bus::TypedStationPart::Archiving(t))).1) {
     base_codec::JsonParseResult::Ok(base_codec::Json::Obj(fs)) => fs
     _ => []
@@ -401,13 +399,17 @@ pub fn software_shown(u : base_codec::Json, lang : String) -> core_bus::TypedSof
   }
 }
 
-/// `software_shown` as the views still told as JSON say it: `u` with its words.
-pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json {
-  let t = software_shown(u, lang)
+/// `t` over `u` as the views still told as JSON say it.
+fn software_json_of(u : base_codec::Json, t : core_bus::TypedSoftwareVersion) -> base_codec::Json {
   let text = base_codec::json_str
   cj_with_all(u, [
     ("shownText", text(t.shown_text)), ("tipText", text(t.tip_text)), ("updatingText", text(t.updating_text)), ("failedText", text(t.failed_text)),
   ])
+}
+
+/// `software_shown` as the views still told as JSON say it: `u` with its words.
+pub fn present_software(u : base_codec::Json, lang : String) -> base_codec::Json {
+  software_json_of(u, software_shown(u, lang))
 }
 
 struct LoginOfferMeta {

@@ -606,17 +606,6 @@ fn tp_opt_f64(v : Option[base_codec::Json], key : String) -> Option[Double] {
   tc_finite_num(bfield(v, key))
 }
 
-fn tp_f64s(v : Option[base_codec::Json], key : String) -> ImmArray[Double] {
-  let out : Array[Double] = []
-  for x in bitems(v, key) {
-    match tc_finite_num(Some(x)) {
-      Some(d) => out.push(d)
-      None => ()
-    }
-  }
-  out.take_imm()
-}
-
 fn tp_i64s_of(j : base_codec::Json) -> ImmArray[Int64] {
   match j {
     base_codec::Json::Arr(rows) => {
