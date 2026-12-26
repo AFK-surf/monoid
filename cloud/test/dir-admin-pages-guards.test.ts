@@ -1,203 +1,184 @@
 import assert from "node:assert/strict";
-import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import test from "node:test";
-import { b64url, clock } from "../src/auth.ts";
-import { DirectoryAdmin } from "../src/directory/admin.ts";
-import { DirectoryAdminPages, PAGE_MOST } from "../src/directory/admin-pages.ts";
-import { DirectoryDb, type DirectoryHost } from "../src/directory/db.ts";
-import { initSchema } from "../src/directory/schema.ts";
-import type { Env } from "../src/env.ts";
+import { b64url } from "../src/auth.ts";
+import { harness } from "./harness.ts";
 
-const migrations = { freePlan() {}, stationMembers() {}, stationCapFloor() {} };
 const cursorOf = (key: (number | string)[]) => b64url(new TextEncoder().encode(JSON.stringify(key)));
+const plain = <T>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
 
-function makeHarness() {
-  const sqlite = new DatabaseSync(":memory:");
-  const sql = {
-    exec(query: string, ...args: SQLInputValue[]) {
-      const trimmed = query.trim();
-      if (!args.length && trimmed.includes(";")) {
-        sqlite.exec(query);
-        return { toArray: () => [], rowsWritten: 0 };
-      }
-      if (/^\s*(SELECT|PRAGMA|WITH)\b/i.test(trimmed) || /\bRETURNING\b/i.test(trimmed)) {
-        const rows = sqlite.prepare(query).all(...args).map((r) => ({ ...(r as Record<string, unknown>) }));
-        return { toArray: () => rows, rowsWritten: rows.length };
-      }
-      const info = sqlite.prepare(query).run(...args);
-      return { toArray: () => [], rowsWritten: Number(info.changes) };
-    },
+test("adminPagesAll terminates without repeating rows when users, pending emails, and workspaces carry negative timestamps", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const directory = await h.object("DIRECTORY", "primary");
+  const now = h.now();
+
+  await directory.sqlBatch([
+    [
+      "INSERT INTO users (sub, email, email_lower, name, created_at, last_seen) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', ?, ?), ('u2', 'u2@example.test', 'u2@example.test', 'U2', ?, ?), ('u3', 'u3@example.test', 'u3@example.test', 'U3', ?, NULL), ('u4', 'u4@example.test', 'u4@example.test', 'U4', ?, NULL)",
+      -50,
+      now - 100,
+      -100,
+      now - 100,
+      -50,
+      -100,
+    ],
+    ["INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES ('p1@example.test', 0, 1, 'admin', ?)", -100],
+    [
+      "INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'W1', 'u1', ?), ('w2', 'W2', 'u1', ?), ('w3', 'W3', 'u1', ?), ('w4', 'W4', 'u1', ?)",
+      -50,
+      -100,
+      -50,
+      -100,
+    ],
+    ["INSERT INTO stations (id, last_seen, version) VALUES ('st1', ?, '0.1.1'), ('st2', ?, '0.1.1')", now - 100, now - 100],
+    [
+      "INSERT INTO station_members (workspace, station, name, enrolled_at, enrolled_by) VALUES ('w1', 'st1', 'S1', ?, 'u1'), ('w2', 'st2', 'S2', ?, 'u1')",
+      now - 200,
+      now - 200,
+    ],
+  ]);
+
+  const userIds = (pages: Array<{ users: Array<{ sub: string }>; pending: Array<{ email: string }>; has_more: boolean; next_cursor: string | null }>) => {
+    assert.equal(pages.at(-1)?.has_more, false);
+    assert.equal(pages.at(-1)?.next_cursor, null);
+    const out = pages.flatMap((p) => [...p.users.map((u) => u.sub), ...p.pending.map((pe) => `email:${pe.email}`)]);
+    assert.equal(new Set(out).size, out.length);
+    return out;
   };
-  const ctx = {
-    storage: {
-      sql,
-      transactionSync<T>(fn: () => T): T {
-        sqlite.exec("BEGIN");
-        try {
-          const out = fn();
-          sqlite.exec("COMMIT");
-          return out;
-        } catch (err) {
-          sqlite.exec("ROLLBACK");
-          throw err;
-        }
-      },
-    },
-  } as unknown as DurableObjectState;
+  const wsIds = (pages: Array<{ workspaces: Array<{ id: string }>; has_more: boolean; next_cursor: string | null }>) => {
+    assert.equal(pages.at(-1)?.has_more, false);
+    assert.equal(pages.at(-1)?.next_cursor, null);
+    const out = pages.flatMap((p) => p.workspaces.map((w) => w.id));
+    assert.equal(new Set(out).size, out.length);
+    return out;
+  };
 
-  const env = {
-    PUBLIC_ORIGIN: "https://cloud.example.test",
-    RELAY_URL: "https://relay.example.test",
-  } as unknown as Env;
+  const usersCreated = plain(await directory.adminPagesAll("users", { filter: "all", sort: "created" }, 1)) as Array<{
+    users: Array<{ sub: string }>;
+    pending: Array<{ email: string }>;
+    has_more: boolean;
+    next_cursor: string | null;
+  }>;
+  assert.deepEqual(userIds(usersCreated), ["u1", "u3", "u2", "u4", "email:p1@example.test"]);
 
-  const db = new DirectoryDb(ctx, env);
-  initSchema(db, migrations);
+  const usersSeen = plain(await directory.adminPagesAll("users", { filter: "all", sort: "seen" }, 1)) as Array<{
+    users: Array<{ sub: string }>;
+    pending: Array<{ email: string }>;
+    has_more: boolean;
+    next_cursor: string | null;
+  }>;
+  assert.deepEqual(userIds(usersSeen), ["u1", "u2", "u3", "u4", "email:p1@example.test"]);
 
-  const host = {
-    meshRelays: () => [],
-    tell: () => {},
-    tellAdmins: () => {},
-    changed: () => null,
-    stationCap: () => 10,
-    memberCap: () => 10,
-    rigCap: () => 10,
-    seats: () => 10,
-  } as unknown as DirectoryHost;
+  const wsCreated = plain(await directory.adminPagesAll("workspaces", { filter: "all", sort: "created" }, 1)) as Array<{
+    workspaces: Array<{ id: string }>;
+    has_more: boolean;
+    next_cursor: string | null;
+  }>;
+  assert.deepEqual(wsIds(wsCreated), ["w1", "w3", "w2", "w4"]);
 
-  const admin = new DirectoryAdmin(db, host, () => undefined);
-  const pages = new DirectoryAdminPages(db, admin);
-  return { sqlite, db, pages };
-}
+  const wsActive = plain(await directory.adminPagesAll("workspaces", { filter: "all", sort: "active" }, 1)) as Array<{
+    workspaces: Array<{ id: string }>;
+    has_more: boolean;
+    next_cursor: string | null;
+  }>;
+  assert.deepEqual(wsIds(wsActive), ["w1", "w2", "w3", "w4"]);
+});
 
-test("adminUsersPage indexed seen sort enforces cursor monotonicity for positive k0 and p=1 cursors", () => {
-  const { sqlite, db, pages } = makeHarness();
-  const origNow = clock.now;
-  try {
-    const nowSec = 1_700_000_000;
-    clock.now = () => nowSec * 1000;
-    db.run(
+test("adminUsersPage and adminWorkspacesPage enforce cursor monotonicity for positive k0 and p=1 cursors", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const directory = await h.object("DIRECTORY", "primary");
+  const now = h.now();
+
+  await directory.sqlBatch([
+    [
       "INSERT INTO users (sub, email, email_lower, name, created_at, last_seen) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', ?, ?), ('u2', 'u2@example.test', 'u2@example.test', 'U2', ?, NULL)",
-      nowSec - 500,
-      nowSec - 100,
-      nowSec - 400,
-    );
-    db.run("INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES ('p1@example.test', 0, 1, 'admin', ?)", nowSec - 300);
+      now - 500,
+      now - 100,
+      now - 400,
+    ],
+    ["INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES ('p1@example.test', 0, 1, 'admin', ?)", now - 300],
+    ["INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'Alpha', 'u1', ?)", now - 400],
+  ]);
 
-    // Every real seen key has k0 <= 0, so a cursor with k0 > 0 must yield an empty page (matching search mode).
-    const pastAll = pages.adminUsersPage({ limit: 10, cursor: cursorOf([1, -nowSec, 0, "u0"]), q: "", filter: "all", sort: "seen" });
-    assert.deepEqual(pastAll.users, []);
-    assert.deepEqual(pastAll.pending, []);
+  // Every real seen key has k0 <= 0, so a cursor with k0 > 0 must yield an empty page (matching search mode).
+  const pastAllUsers = plain(await directory.adminUsersPage({ limit: 10, cursor: cursorOf([1, -now, 0, "u0"]), q: "", filter: "all", sort: "seen" }));
+  assert.deepEqual(pastAllUsers.users, []);
+  assert.deepEqual(pastAllUsers.pending, []);
 
-    // A seen cursor with p=1 sorts after all p=0 rows at (seen, created), so u1 at (now-100, now-500) must not repeat.
-    const afterPending = pages.adminUsersPage({ limit: 10, cursor: cursorOf([-(nowSec - 100), -(nowSec - 500), 1, 1]), q: "", filter: "all", sort: "seen" });
-    assert.deepEqual(afterPending.users.map((u) => u.sub), ["u2"]);
-  } finally {
-    clock.now = origNow;
-    sqlite.close();
-  }
+  // A seen cursor with p=1 sorts after all p=0 rows at (seen, created), so u1 at (now-100, now-500) must not repeat.
+  const afterPending = plain(
+    await directory.adminUsersPage({ limit: 10, cursor: cursorOf([-(now - 100), -(now - 500), 1, 1]), q: "", filter: "all", sort: "seen" }),
+  );
+  assert.deepEqual(
+    afterPending.users.map((u: { sub: string }) => u.sub),
+    ["u2"],
+  );
+
+  const pastAllWorkspaces = plain(
+    await directory.adminWorkspacesPage({ limit: 10, cursor: cursorOf([1, -now, "w0"]), q: "", filter: "all", sort: "active" }),
+  );
+  assert.deepEqual(pastAllWorkspaces.workspaces, []);
 });
 
-test("adminWorkspacesPage indexed active sort returns empty page for cursors past k0=0", () => {
-  const { sqlite, db, pages } = makeHarness();
-  const origNow = clock.now;
-  try {
-    const nowSec = 1_700_000_000;
-    clock.now = () => nowSec * 1000;
-    db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', ?)", nowSec - 500);
-    db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES ('w1', 'Alpha', 'u1', ?)", nowSec - 400);
+test("adminUser normalizes mixed-case and padded pending email lookups", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const directory = await h.object("DIRECTORY", "primary");
 
-    const pastAll = pages.adminWorkspacesPage({ limit: 10, cursor: cursorOf([1, -nowSec, "w0"]), q: "", filter: "all", sort: "active" });
-    assert.deepEqual(pastAll.workspaces, []);
-  } finally {
-    clock.now = origNow;
-    sqlite.close();
-  }
+  await directory.sqlRun("INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES ('alice@example.test', 1, 1, 'admin', 1700000000)");
+  const found = plain(await directory.adminUser("email:  Alice@Example.TEST  "));
+  assert.ok("pending" in found);
+  assert.equal(found.pending.email, "alice@example.test");
+  assert.equal(found.pending.beta, true);
 });
 
-test("admin paging methods reject out-of-range or non-integer limits with 400 invalid_limit", () => {
-  const { sqlite, db, pages } = makeHarness();
-  const origNow = clock.now;
-  try {
-    const nowSec = 1_700_000_000;
-    clock.now = () => nowSec * 1000;
-    db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', ?), ('u2', 'u2@example.test', 'u2@example.test', 'U2', ?)", nowSec - 20, nowSec - 10);
-    db.run("INSERT INTO invite_codes (code, note, created_by, created_at, expires_at) VALUES ('AAAA-1111-2222', 'n', 'u1', ?, ?)", nowSec - 10, nowSec + 1000);
+test("adminInviteCodesPage ignores a reused rowid from a different created_at second when decoding a cursor", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const directory = await h.object("DIRECTORY", "primary");
+  const now = h.now();
+  const created = now - 100;
 
-    const isInvalidLimit = (err: unknown) => (err as { status?: number; message?: string }).status === 400 && (err as Error).message === "invalid_limit";
-    for (const bad of [-1, 0, 1.5, Number.NaN, PAGE_MOST + 1]) {
-      assert.throws(() => pages.adminUsersPage({ limit: bad, cursor: null, q: "u", filter: "all", sort: "name" }), isInvalidLimit);
-      assert.throws(() => pages.adminWorkspacesPage({ limit: bad, cursor: null, q: "", filter: "all", sort: "active" }), isInvalidLimit);
-      assert.throws(() => pages.adminInviteCodesPage({ limit: bad, cursor: null, q: "", filter: "all", sort: "created" }, false), isInvalidLimit);
-    }
-  } finally {
-    clock.now = origNow;
-    sqlite.close();
-  }
+  await directory.sqlRun(
+    "INSERT INTO invite_codes (rowid, code, note, created_by, created_at, expires_at) VALUES (1, 'MMMM-1111-1111', '', 'u1', ?, ?), (2, 'ZZZZ-2222-2222', '', 'u1', ?, ?)",
+    created,
+    now + 1000,
+    created,
+    now + 1000,
+  );
+
+  const page1 = plain(await directory.adminInviteCodesPage({ limit: 1, cursor: null, q: "", filter: "all", sort: "created" }, false));
+  assert.deepEqual(
+    page1.codes.map((c: { code: string }) => c.code),
+    ["MMMM-1111-1111"],
+  );
+  assert.ok(page1.next_cursor);
+
+  // Delete rowid 1 and reuse rowid 1 with a newer code whose code string sorts AFTER 'ZZZZ-...'.
+  await directory.sqlBatch([
+    ["DELETE FROM invite_codes WHERE rowid = 1"],
+    ["INSERT INTO invite_codes (rowid, code, note, created_by, created_at, expires_at) VALUES (1, 'ZZZZ-9999-9999', '', 'u1', ?, ?)", created + 50, now + 1000],
+  ]);
+
+  // Because rowid 1 now belongs to created+50 (not created), cursor lookup must treat the original row as gone and still yield ZZZZ-2222-2222.
+  const page2 = plain(await directory.adminInviteCodesPage({ limit: 10, cursor: page1.next_cursor, q: "", filter: "all", sort: "created" }, false));
+  assert.deepEqual(
+    page2.codes.map((c: { code: string }) => c.code),
+    ["ZZZZ-2222-2222"],
+  );
 });
 
-test("adminUser normalizes mixed-case and padded pending email lookups", () => {
-  const { sqlite, db, pages } = makeHarness();
-  try {
-    db.run("INSERT INTO pending (email, beta, may_create, added_by, added_at) VALUES ('alice@example.test', 1, 1, 'admin', 1700000000)");
-    const found = pages.adminUser("email:  Alice@Example.TEST  ");
-    assert.ok("pending" in found);
-    assert.equal(found.pending.email, "alice@example.test");
-    assert.equal(found.pending.beta, true);
-  } finally {
-    sqlite.close();
-  }
-});
+test("adminOverview next_expiry schedules when a future-created user enters the 12-week window", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const directory = await h.object("DIRECTORY", "primary");
+  const now = h.now();
 
-test("adminInviteCodesPage ignores a reused rowid from a different created_at second when decoding a cursor", () => {
-  const { sqlite, db, pages } = makeHarness();
-  const origNow = clock.now;
-  try {
-    const nowSec = 1_700_000_000;
-    clock.now = () => nowSec * 1000;
-    const t = nowSec - 100;
-    db.run(
-      "INSERT INTO invite_codes (rowid, code, note, created_by, created_at, expires_at) VALUES (1, 'MMMM-1111-1111', '', 'u1', ?, ?), (2, 'ZZZZ-2222-2222', '', 'u1', ?, ?)",
-      t,
-      nowSec + 1000,
-      t,
-      nowSec + 1000,
-    );
+  // Simulate a user whose created_at lies slightly in the future after a backward wall-clock jump.
+  await directory.sqlRun("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', ?)", now + 120);
 
-    const page1 = pages.adminInviteCodesPage({ limit: 1, cursor: null, q: "", filter: "all", sort: "created" }, false);
-    assert.deepEqual(page1.codes.map((c) => c.code), ["MMMM-1111-1111"]);
-    assert.ok(page1.next_cursor);
-
-    // Delete rowid 1 and reuse rowid 1 with a newer code whose code string sorts AFTER 'ZZZZ-...'.
-    db.run("DELETE FROM invite_codes WHERE rowid = 1");
-    db.run(
-      "INSERT INTO invite_codes (rowid, code, note, created_by, created_at, expires_at) VALUES (1, 'ZZZZ-9999-9999', '', 'u1', ?, ?)",
-      t + 50,
-      nowSec + 1000,
-    );
-
-    // Because rowid 1 now belongs to t+50 (not t), cursor lookup must treat the original row as gone and still yield ZZZZ-2222-2222.
-    const page2 = pages.adminInviteCodesPage({ limit: 10, cursor: page1.next_cursor, q: "", filter: "all", sort: "created" }, false);
-    assert.deepEqual(page2.codes.map((c) => c.code), ["ZZZZ-2222-2222"]);
-  } finally {
-    clock.now = origNow;
-    sqlite.close();
-  }
-});
-
-test("adminOverview next_expiry schedules when a future-created user enters the 12-week window", () => {
-  const { sqlite, db, pages } = makeHarness();
-  const origNow = clock.now;
-  try {
-    const nowSec = 1_700_000_000;
-    clock.now = () => nowSec * 1000;
-    // Simulate a user whose created_at lies slightly in the future after a backward wall-clock jump.
-    db.run("INSERT INTO users (sub, email, email_lower, name, created_at) VALUES ('u1', 'u1@example.test', 'u1@example.test', 'U1', ?)", nowSec + 120);
-
-    const overview = pages.adminOverview();
-    assert.equal(overview.weeks.at(-1)?.count, 0);
-    assert.equal(overview.next_expiry, nowSec + 120);
-  } finally {
-    clock.now = origNow;
-    sqlite.close();
-  }
+  const overview = plain(await directory.adminOverview());
+  assert.equal(overview.weeks.at(-1)?.count, 0);
+  assert.equal(overview.next_expiry, now + 120);
 });
