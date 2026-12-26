@@ -187,7 +187,15 @@ MOUNTS: list[dict[str, Any]] = [
 
 _ANSWERING = re.compile(r"->\s*(?:Option\[)*\s*(?:host_http::Reply|\(Int,\s*String\)|Route|SettingsRouted|Unit)(?!\w)")
 _MEMBER_SIG = re.compile(r"\bMemberAsk\b|\bViewer\b")
-_MEMBER_RUN = re.compile(r"^Member\w+::\w+$")
+_MEMBER_NAME = re.compile(r"^Member\w+::\w+$|(?:^|_|::)members?(?:_|$)")
+
+
+def _member_dispatcher(fn: PionFn) -> bool:
+    """Whether a function may tell a member's routes apart: given the ask or its viewer, or named a member's (the ask in
+    its `self`) and answering. The walker and `member_words` both read these, so none is read by one alone."""
+    return bool(_MEMBER_SIG.search(fn.sig) or _MEMBER_NAME.search(fn.name) and _ANSWERING.search(fn.sig))
+
+
 # Note: `Some(None)` in `Option[Option[Reply]]` dispatchers means async-accepted (answered later), never a refusal.
 _REFUSAL = re.compile(
     r"^\s*(?:return\s+)?(?:None|(?:Some\(\s*)*(?:said|said_json|no|json_error|refuse|lock_said|screen_admin_error|coded|generic)\(\s*4\d\d"
@@ -239,6 +247,9 @@ def _scope_of(fn: PionFn, predicates: dict[str, tuple[list[str], str]], prefix: 
             end = nl if nl >= 0 else len(body)
         if re.search(r"==|!=|&&|\|\|", rhs):
             sc.bool_vars[var] = rhs
+    # (a member's read given what a POST body says it holds: with none given it is the GET)
+    if re.search(r"\bchanged~?\s*:\s*Option\[String\]", fn.sig):
+        sc.method_atoms["changed.is_none()"] = "GET"
     return sc
 
 
@@ -619,14 +630,26 @@ def _loose(needle: str) -> re.Pattern[str]:
     return re.compile(r"\s*".join(re.escape(t) for t in toks))
 
 
+def member_files(repo: Path) -> list[tuple[str, str]]:
+    """The sources that may answer a member: the host's own packages and the reader's routes (the station's libraries
+    know no member's ask). `scripts/check.sh` runs the routes' check for these: its self-test holds the two alike."""
+    roots = [rel(repo, p / "src") for p in sorted((repo / "pion/station-host").glob("host_*"))]
+    return [(rel(repo, p), read_text(p)) for p in pion_prod_files(repo, (*roots, "pion/station/packages/reader_serve"))]
+
+
+def has_code(text: str, needle: str) -> bool:
+    """Whether `text` (its comments blanked) has `needle`, whatever the formatter does to its spacing and lines."""
+    return bool(_loose(needle).search(text))
+
+
 def member_routes(repo: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     for m in MOUNTS:
         for ev_file, needles in (m["evidence"], *m.get("chain", [])):
             ev = blank_comments(read_text(repo / ev_file), ts=False) if (repo / ev_file).is_file() else ""
             for needle in needles:
-                if not _loose(needle).search(ev):
+                if not has_code(ev, needle):
                     raise SystemExit(f"read_lane_routes: mount {m['fn']} is not where {ev_file} hands it (missing {needle!r})")
-    return member_routes_of([(rel(repo, p), read_text(p)) for p in pion_prod_files(repo)], MOUNTS)
+    return member_routes_of(member_files(repo), MOUNTS)
 
 
 def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -687,10 +710,8 @@ def member_routes_of(files: list[tuple[str, str]], mounts: list[dict[str, Any]])
         preds = _predicates(fns)
         for fn in fns:
             mount = mounted.get((f, fn.name))
-            if mount is None:
-                is_member = (_MEMBER_SIG.search(fn.sig) or "member" in fn.short.lower() or _MEMBER_RUN.match(fn.name)) and _ANSWERING.search(fn.sig)
-                if not is_member:
-                    continue
+            if mount is None and not (_member_dispatcher(fn) and _ANSWERING.search(fn.sig)):
+                continue
             scope = _scope_of(fn, preds, mount["prefix"] if mount else "")
             methods = mount["methods"] if mount else None
             action_segment = None
@@ -725,16 +746,15 @@ _SAID_PAIR = re.compile(r'\(\s*"([A-Z]+)"\s*,\s*"(/[^"]*)"\s*\)\s*(?==>|if\b|\||
 _SAID_PATH = re.compile(r'\b(?:path|api|route|rest)\s*==\s*"(/[^"]*)"')
 
 
-def member_words(repo: Path) -> list[dict[str, Any]]:
+def member_words(files: list[tuple[str, str]]) -> list[dict[str, Any]]:
     """Every path written out where a function given a member's ask (or a mounted one) tells paths apart, whatever its
     shape: `method` as well where the two stand as a pair, else None. What the walker reads no route from is here still."""
     mounted = {(m["file"], m["fn"]): m for m in MOUNTS}
     out: list[dict[str, Any]] = []
-    for p in pion_prod_files(repo):
-        file = rel(repo, p)
-        for fn in pion_functions(file, read_text(p)):
+    for file, raw in files:
+        for fn in pion_functions(file, raw):
             mount = mounted.get((file, fn.name))
-            if mount is None and not _MEMBER_SIG.search(fn.sig):
+            if mount is None and not _member_dispatcher(fn):
                 continue
             strip, prefix = (mount["strip"], mount["prefix"]) if mount else ("", "")
             said = [(m.start(), m.group(1), m.group(2)) for m in _SAID_PAIR.finditer(fn.body)]

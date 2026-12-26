@@ -1100,7 +1100,7 @@ if part ts; then
   if touches '^pion/station-host/(host_[a-z_]+/src/|tests/e2e/((member_routes_check|pion_routes|pion_cond|route_scan_common)\.py|member-routes-(by-node|pion-only)\.json)$)|^pion/station/packages/reader_serve/'; then
     step --inline "station-host: every member route is listed with what each role may do" python3 pion/station-host/tests/e2e/member_routes_check.py
   fi
-  if touches '^pion/station-host/tests/e2e/member_routes_check\.py$'; then
+  if touches '^pion/station-host/tests/e2e/(member_routes_check|pion_routes|pion_cond|route_scan_common)\.py$|^scripts/check\.sh$'; then
     step --inline "station-host: the member routes check's own test" python3 pion/station-host/tests/e2e/member_routes_check.py --self-test
   fi
   if touches '^scripts/pion-station-hygiene\.mjs$|^station/test/pion-station-hygiene\.test\.ts$'; then

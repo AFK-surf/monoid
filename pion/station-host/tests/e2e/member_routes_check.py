@@ -12,10 +12,11 @@ the sources no longer have. Exits 1 naming them.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from pathlib import Path
 
-from pion_routes import member_routes, member_words
+from pion_routes import has_code, member_files, member_routes, member_words
 from route_scan_common import blank_comments, read_text
 
 HERE = Path(__file__).resolve().parent
@@ -73,14 +74,11 @@ def problems(node: dict, pion: dict, routes: list[dict], unresolved: list[dict],
         route = named_screen(r["canonical"])
         if not r["is_501"] and (route not in listed if r["named"] else route.split(" ")[1] not in paths):
             new.setdefault(route, f"{r['file']}:{r['line']}")
-    on_path = set()
     for w in [*({"method": None, **u} for u in unresolved), *words]:
         method, path = w["method"], named_screen(" " + w["path"]).strip()
         if path in ON_THE_WAY:
             continue
-        if method is None:
-            on_path.add(path)
-        else:
+        if method is not None:
             found.add(f"{method} {path}")
         if path not in paths if method is None else f"{method} {path}" not in listed:
             new.setdefault(f"{method or 'a method of'} {path}", f"{w['file']}:{w['line']}")
@@ -90,8 +88,7 @@ def problems(node: dict, pion: dict, routes: list[dict], unresolved: list[dict],
             continue
         out.append(f"{route}: a member route no list has ({at}). Put it in {PION.name} with what it answers each role")
     for route in sorted(listed - found):
-        if route.split(" ")[1] not in on_path:
-            out.append(f"{route}: listed, and the Pion station does not have it")
+        out.append(f"{route}: listed, and the Pion station does not have it")
     return out
 
 
@@ -116,6 +113,7 @@ def self_test() -> int:
         ("a pair the walker does not read", pion, all_routes, [], [said("GET", "/q")], "GET /q: a member route"),
         ("a path the walker does not read", pion, all_routes, [], [said(None, "/q")], "a method of /q"),
         ("a listed route that went", pion, all_routes[:-1], [], [], "PUT /p: listed, and"),
+        ("one method gone of a path still told apart", {**pion, "status": {"GET /p": asked, "PUT /p": asked}}, [*all_routes[:-1], route("GET /p")], [{"path": "/p", "file": "f", "line": 1}], [said(None, "/p")], "PUT /p: listed, and"),
         ("a listed route the walker does not read", pion, all_routes[:-1], [], [said("PUT", "/p")], None),
         ("a write open to a viewer with no why", {**pion, "status": {"PUT /p": {"viewer": 200, "member": 200}}}, all_routes, [], [], "PUT /p: `viewer_may`"),
         ("routes not asked for no reason", {**pion, "status": {}, "not_asked": {" ": ["PUT /p"]}}, all_routes, [], [], f"{PION.name}: routes with no reason"),
@@ -127,13 +125,40 @@ def self_test() -> int:
         if (got != [] if want is None else len(got) != 1 or not got[0].startswith(want)):
             print(f"{name}: {got}", file=sys.stderr)
             wrong = 1
+    # Every function that may tell a member's routes apart is read, one given no ask by name too, and no other.
+    tells = ' {\n  match (method, path) {\n    ("POST", "/unlisted") => Some(said(200,""))\n    _ => None\n  }\n}\n'
+    for sig, want in (
+        ("fn Plane::member_ask(self : Plane, frame : Frame) -> Unit", True),
+        ("fn Plane::hub_member_open(self : Plane, id : Int64) -> Unit", True),
+        ("fn PasswordsService::member_http_with(self : PasswordsService, method : String) -> Option[host_http::Reply]", True),
+        ("fn MemberMove::hand_on(self : MemberMove) -> Option[host_http::Reply]", True),
+        ("fn MemberCopies::run(self : MemberCopies, w : World) -> Unit", True),
+        ("fn some_route(ask : host_mesh::MemberAsk) -> Bool", True),
+        ("fn HubInbox::remember(self : HubInbox, id : String) -> Unit", False),
+    ):
+        got = [f"{w['method']} {w['path']}" for w in member_words([("f.pion", sig + tells)])]
+        if got != (["POST /unlisted"] if want else []):
+            print(f"{sig}: {got}", file=sys.stderr)
+            wrong = 1
+    if not has_code('if ask.method == "GET" &&\n    of_ask &&\n    bits[4] == "manifest" {', BY_HAND["GET /plugins/asks/:p/manifest"][1]):
+        print("a condition the formatter folded is not found", file=sys.stderr)
+        wrong = 1
+    # A change to any source the check reads runs it.
+    runs = re.findall(r"if touches '([^']+)'; then\n\s*step [^\n]*member_routes_check\.py\n", read_text(REPO / "scripts/check.sh"))
+    for file, _ in member_files(REPO) if len(runs) == 1 else []:
+        if not re.search(runs[0], file):
+            print(f"{file}: read, and scripts/check.sh runs no check for it", file=sys.stderr)
+            wrong = 1
+    if len(runs) != 1:
+        print("scripts/check.sh: not one trigger of this check", file=sys.stderr)
+        wrong = 1
     return wrong
 
 
 def main() -> int:
     routes, unresolved = member_routes(REPO)
-    by_hand = {r for r, (file, words) in BY_HAND.items() if words in blank_comments(read_text(REPO / file), ts=False)}
-    wrong = problems(json.loads(NODE.read_text()), json.loads(PION.read_text()), routes, unresolved, member_words(REPO), by_hand)
+    by_hand = {r for r, (file, words) in BY_HAND.items() if has_code(blank_comments(read_text(REPO / file), ts=False), words)}
+    wrong = problems(json.loads(NODE.read_text()), json.loads(PION.read_text()), routes, unresolved, member_words(member_files(REPO)), by_hand)
     for line in wrong:
         print(line, file=sys.stderr)
     return 1 if wrong else 0

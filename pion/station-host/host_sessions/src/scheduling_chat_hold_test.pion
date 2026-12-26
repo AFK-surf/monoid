@@ -24,10 +24,10 @@ fn ch_input(main : String, accounts : String = "[]", full : String = "station-of
   sched_j("{\"stations\":[" + ch_row("station-office", office) + "," + ch_row("station-main", main, sessions=sessions) + "," + ch_row("station-standby", "{\"labels\":{\"role\":\"standby\"},\"accountSummary\":[" + ch_bucket(0) + "]}") + "],\"accounts\":" + accounts + ",\"fullAccountStations\":[\"" + full + "\"],\"allowLegacyFallback\":true}")
 }
 
-// One placement asked by a member of `ws` (`key` "": none), run as the wait pool runs it: its status, station and action.
-fn ch_place(book : SchedShadow, kept : SchedPolicy, input : base_codec::Json, key : String, now : Int64 = CH_NOW, ws : String = "w1") -> (Int, String, String) {
+// One placement asked by a member of `ws` (or one of `role`, `key` "": none), run as the wait pool runs it: its status, station and action.
+fn ch_place(book : SchedShadow, kept : SchedPolicy, input : base_codec::Json, key : String, now : Int64 = CH_NOW, ws : String = "w1", role : String = "member") -> (Int, String, String) {
   let inbox = host_mesh::PlaneInbox::new()
-  let ask = host_mesh::MemberAsk::new(viewer_of(ws, true, "member"), "POST", "/scheduling/place", "{}", "{}", 1L, inbox)
+  let ask = host_mesh::MemberAsk::new(viewer_of(ws, true, role), "POST", "/scheduling/place", "{}", "{}", 1L, inbox)
   let request = "{\"kind\":\"chat_placement\",\"runtime\":\"claude\"" + (if key == "" { "" } else { ",\"key\":\"" + key + "\"" }) + "}"
   let job = SchedPlaceJob::{ ask: ask, plugins: None, ws: ws, kept: kept, input: base_codec::json_stringify(input), request: request, now_ms: now, shadow: book, here: "station-office" }
   job.run_with(sched_j(request), None)
@@ -228,4 +228,24 @@ test "chat holds: note_recent keeps bounded 64-entry deduplicated LRU and hold u
   sched_must(holds.recent.length() == CHAT_RECENT_MOST, "hold keeps cap at 64")
   sched_must(holds.recent[0] == "st-7", "hold evicts oldest st-6, now st-7")
   sched_must(holds.recent[CHAT_RECENT_MOST - 1] == "st-99", "hold records placed station at tail")
+}
+
+test "chat holds: a read-only member is told where a chat would go, and neither holds it nor is kept in shadow" (w : World) {
+  station_sys::set_world(w)
+  let input = ch_input(ch_main(7))
+  let shadow = CH_POLICY.replace("\"mode\":\"enforce\"", "\"mode\":\"shadow\"")
+  for c in [("enforce", CH_POLICY), ("shadow", shadow)] {
+    let kept = sched_kept(c.1)
+    let book = SchedShadow::new()
+    let judged = fn() -> Int { book.books.with_lock(fn(books) { match books.get("w1") { Some(b) => b.evaluated; None => 0 } }) }
+    for _ in 0..<2 {
+      sched_must(ch_place(book, kept, input, "", role="viewer") == (200, "station-main", "admit_now"), c.0 + ": the viewer's answer, the last session still free")
+    }
+    sched_must(ch_held(book).length() == 0 && judged() == 0, c.0 + ": nothing held or kept of it")
+    // (a member's own asking is: held in force, kept in shadow)
+    sched_must(ch_to(book, kept, input) == "station-main", c.0 + ": the member's chat")
+    sched_must(ch_held(book).length() == (if c.0 == "enforce" { 1 } else { 0 }) && judged() == (if c.0 == "shadow" { 1 } else { 0 }), c.0 + ": the member's kept")
+    // (and what a member holds is told the viewer)
+    if c.0 == "enforce" { sched_must(ch_place(book, kept, input, "", role="viewer").1 == "station-standby" && ch_held(book).length() == 1, "read, not added to") }
+  }
 }
