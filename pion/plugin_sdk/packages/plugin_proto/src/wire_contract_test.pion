@@ -164,6 +164,9 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::KvGet(6L, "k"), "kv_get", "id,kind,key", "id,kind,key"),
     (Effect::KvPut(7L, "k", "v"), "kv_put", "id,kind,key,value", "id,kind,key,value"),
     (Effect::KvDel(8L, "k"), "kv_del", "id,kind,key", "id,kind,key"),
+    (Effect::ChatKvGet(17L, "k"), "chat_kv_get", "id,kind,key", "id,kind,key"),
+    (Effect::ChatKvPut(18L, "k", "v"), "chat_kv_put", "id,kind,key,value", "id,kind,key,value"),
+    (Effect::ChatKvDel(19L, "k"), "chat_kv_del", "id,kind,key", "id,kind,key"),
     (Effect::EmitConnectMessage(9L, "u", "t", "x"), "connect_message", "id,kind,externalUid,thread,text", "id,kind,externalUid,thread,text"),
     (Effect::EmitSchedSignal(10L, "st", "k", "v", 60L), "sched_signal", "id,kind,target,key,value,ttlMs", "id,kind,target,key,value,ttlMs"),
     (Effect::UiSetTree(obj([("type", js("col"))])), "ui_tree", "kind,tree", "kind"),
@@ -179,7 +182,7 @@ test "wire contract: every effect's kind, the keys hosts write and those it cann
     (Effect::WsSend(14L, 9L, "AAEC", true, ""), "ws_send", "id,kind,conn,payload,binary", "id,kind,conn,payload"),
     (Effect::WsSend(15L, 9L, "{\"token\":\"{{MONOID_SECRET}}\"}", false, "tok"), "ws_send", "id,kind,conn,payload,secretRef", "id,kind,conn,payload"),
   ]
-  ck(frozen.length() == 21, "every variant of Effect, and all optional keys")
+  ck(frozen.length() == 24, "every variant of Effect, and all optional keys")
   for f in frozen {
     let (e, kind, written, required) = f
     let j = effect_json(e)
@@ -234,7 +237,7 @@ test "wire contract: what a host tells a surface it runs under" {
     Err(xs) => panic(xs[0].path + " " + xs[0].message)
   }
   let said = fn(op : Int, alpha : Bool) -> String { json_text(obj(handshake_fields(m, op, api_supports_of(op_point(m, op)), alpha))) }
-  ck(said(OP_TOOL_CALL, false) == "{\"hostApi\":\"v1.0\",\"capabilities\":[\"net.http\",\"secret.inject\",\"kv\"]}", "a tool: " + said(OP_TOOL_CALL, false))
+  ck(said(OP_TOOL_CALL, false) == "{\"hostApi\":\"v1.1\",\"capabilities\":[\"net.http\",\"secret.inject\",\"kv\",\"kv.chat\"]}", "a tool: " + said(OP_TOOL_CALL, false))
   ck(said(OP_HOOK_EVENT, false) == "{\"hostApi\":\"v1.0\",\"capabilities\":[\"net.http\",\"kv\",\"workspace.read:chats.meta\"]}", "a hook is given no secret: " + said(OP_HOOK_EVENT, false))
   ck(said(OP_CONNECT_START, true) == "{\"hostApi\":\"v1alpha1\",\"capabilities\":[\"net.http\",\"secret.inject\",\"timer\",\"kv\",\"connect.message\"]}", "a connect: " + said(OP_CONNECT_START, true))
   ck(said(OP_CONNECT_START, false) == "{\"capabilities\":[\"net.http\",\"secret.inject\",\"timer\",\"kv\",\"connect.message\"]}", "no version both speak, none said")

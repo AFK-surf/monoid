@@ -755,3 +755,78 @@ SH
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("L4ES calls reject JSON redirects, accept empty JSON 204/401 replies, and reject corrupt image manifests cleanly", async (t) => {
+  const l4es = fakeL4es();
+  const hubKey = makeHubIdentityKey();
+  let deleteHeaders: Record<string, string> | undefined;
+  let deleteStatus: number | undefined;
+  let wakeRedirect = false;
+  const h = await harness({
+    l4es: {
+      respond: (request) => {
+        const url = new URL(request.url);
+        if (wakeRedirect && url.pathname === "/v1/wake") {
+          return {
+            status: 302,
+            headers: { "content-type": "application/json", location: "https://other.example/v1/wake" },
+            body: JSON.stringify({ status: "retry", code: "starting" }),
+          };
+        }
+        if (request.method === "DELETE" && deleteStatus !== undefined && url.pathname.startsWith("/api/workspaces/21/")) {
+          return { status: deleteStatus, headers: deleteHeaders };
+        }
+        return l4es.respond(request);
+      },
+    },
+    hubIdentity: () => ({ status: 200, body: hubIdentityPayload([hubKey]) }),
+  });
+  t.after(() => h.close());
+  const { owner, admin, ws, root } = await setUp(h);
+  assert.equal((await admin("POST", "/v1/admin/hub", { mode: "allowlist", url: "wss://hub.example.test/" })).status, 200);
+  l4es.state.code = "the-code";
+  await authorize(h, owner, root, l4es, (state) => ({ code: "the-code", state }));
+
+  // Corrupt, null, non-object, or oversized image manifests answer 503 instead of crashing with HTTP 500.
+  const bucket = (await h.mf.getR2Bucket("RELEASES", "api")) as unknown as { put(key: string, value: string): Promise<unknown> };
+  for (const badManifest of ["{broken", "null", "[]", JSON.stringify({ pad: "x".repeat(20_000) })]) {
+    await bucket.put("l4es/monoid-station.json", badManifest);
+    const res = await owner("POST", root + "/serverless-stations", {});
+    assert.equal(res.status, 503, badManifest.slice(0, 32));
+    assert.deepEqual(await res.json(), { error: "station_image_unavailable" });
+  }
+
+  // Create and enroll a macOS serverless station to exercise wake redirects and JSON 204/401 deletes.
+  const madeRes = await owner("POST", root + "/serverless-stations", { system: "macos" });
+  assert.equal(madeRes.status, 200);
+  const { managed } = (await madeRes.json()) as { managed: { id: string } };
+  const enrollToken = (JSON.parse(l4es.calls.at(-1)!.body) as { secrets: { STILLFAIL_ENROLL_TOKEN: string } }).secrets.STILLFAIL_ENROLL_TOKEN;
+  const station = await enrollStation(h, enrollToken);
+  assert.equal(station.status, 200);
+
+  // A 3xx redirect carrying application/json must never be forwarded by /v1/hub/wake.
+  wakeRedirect = true;
+  const wakeBody = JSON.stringify({ workspace: ws, station: station.id, target: "1:1", attempt: 1, maxAttempts: 3 });
+  const wakeJwt = signHubServiceJwt(hubKey, { aud: h.origin, htm: "POST", htu: "/v1/hub/wake", body: wakeBody, now: h.now() });
+  const wakeRes = await h.fetch("/v1/hub/wake", {
+    method: "POST",
+    headers: { authorization: `Bearer ${wakeJwt}`, "content-type": "application/json" },
+    body: wakeBody,
+  });
+  assert.equal(wakeRes.status, 502);
+  assert.deepEqual(await wakeRes.json(), { status: "retry", code: "upstream_error", retry_after_ms: 10_000 });
+  wakeRedirect = false;
+
+  // An empty 401 with content-type: application/json must map to 409 l4es_unreachable, not 502 l4es_unavailable.
+  deleteStatus = 401;
+  deleteHeaders = { "content-type": "application/json" };
+  const unauthRes = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
+  assert.equal(unauthRes.status, 409);
+  assert.deepEqual(await unauthRes.json(), { error: "l4es_unreachable" });
+
+  // A 204 No Content carrying content-type: application/json must succeed instead of failing JSON.parse("").
+  deleteStatus = 204;
+  deleteHeaders = { "content-type": "application/json" };
+  const okRes = await owner("DELETE", `${root}/serverless-stations/${managed.id}`);
+  assert.equal(okRes.status, 200);
+});

@@ -32,6 +32,7 @@ pub enum MaintJob {
   SlackIdentity
   SlackBot
   SharedReword
+  SharedMarks
   ChatOpened
   OpenedLayout
   LetterLayout
@@ -307,6 +308,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_shared_reword_pending(db, self.lang) {
     self.maint_add(maint_task("shared.reword", MaintJob::SharedReword))
+  }
+  if store::maint_shared_marks_pending(db) {
+    self.maint_add(maint_task("shared.marks", MaintJob::SharedMarks))
   }
   self.jobs_kept.pruning = false
   self.jobs_prune()
@@ -966,6 +970,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     MaintJob::SessionDetailMeta => store::maint_session_detail_meta(db, b, n)
     MaintJob::SessionJobCols => store::maint_session_job_cols(db, b, n)
     MaintJob::SharedReword => self.shared_reword_step(b, n)
+    MaintJob::SharedMarks => self.shared_marks_step(b, n)
     MaintJob::LogRecount => {
       let s = store::maint_log_recount(db, b)
       // (counted anew as it ends, as `#recount`'s `ended`)

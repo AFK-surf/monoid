@@ -83,14 +83,29 @@ function Uninstall([bool] $purge) {
   if ((Split-Path -Leaf $full) -eq '.monoid') { $product = 'monoid'; $productName = 'monoid' }
   $apart = $full -ne (Join-Path $env:USERPROFILE ".$product")
   $kept = $null
-  try { $kept = Get-Content -Raw (Join-Path $full 'windows.json') | ConvertFrom-Json } catch {}
+  try { $kept = Get-Content -Raw -Encoding UTF8 (Join-Path $full 'windows.json') | ConvertFrom-Json } catch {}
   $task = if ($kept.task) { $kept.task } else { "$productName station" }
   $bin = if ($kept.bin) { $kept.bin } else { Join-Path $env:USERPROFILE '.local\bin' }
   $app = Join-Path $full 'app'
-  foreach ($name in @($task, "$task update", "$task elevation", "$task rescue")) {
+  # (and by the product's own name, where install.ps1 gave them another's and did not get to let go of one)
+  $before = "$productName station"
+  $olds = @(if ($before -ne $task) { $before, "$before rescue" })
+  $tasks = @(foreach ($name in @($task, "$task update", "$task elevation", "$task rescue") + $olds) {
     $t = Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
-    if (-not $t) { continue }
-    if ($apart -and -not (@($t.Actions) | Where-Object { ([string]$_.Execute + ' ' + [string]$_.Arguments).Contains($full) })) { continue }
+    if ($t -and -not (($apart -or $name -in $olds) -and -not (@($t.Actions) | Where-Object { ([string]$_.Execute + ' ' + [string]$_.Arguments).Contains($full) }))) { $t }
+  })
+  # A station installed as administrator is not this one's to take away without those rights: nothing is touched then, or
+  # its task would stay with nothing to start, or the station run on with its files half gone. (Asked of Windows by
+  # registering each task as it is, whatever its level: a task made as administrator is the administrators'.)
+  if (-not ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    foreach ($t in $tasks) {
+      try { Register-ScheduledTask -TaskName $t.TaskName -Xml (Export-ScheduledTask -TaskName $t.TaskName -ErrorAction Stop) -Force -ErrorAction Stop | Out-Null } catch {
+        [Console]::Error.WriteLine("stillfail uninstall: nothing was changed. This station was installed as administrator: open PowerShell as administrator, then run $product uninstall"); exit 5
+      }
+    }
+  }
+  foreach ($t in $tasks) {
+    $name = $t.TaskName
     Stop-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue
     try { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction Stop } catch { [Console]::Error.WriteLine("stillfail uninstall: task $name not removed: $($_.Exception.Message)") }
   }

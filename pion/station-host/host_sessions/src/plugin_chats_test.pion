@@ -1,0 +1,39 @@
+import "host_plugins"
+import "plugin_registry" as reg
+import "station_sys"
+
+fn pc_store(dir : String, chat : String) -> String { dir + "/plugin-chats/" + reg::sha256_text(chat) }
+
+fn pc_keep(dir : String, chat : String) -> Unit {
+  dh_check(station_sys::mkdir_p(pc_store(dir, chat)), "a store's directory")
+  dh_check(station_sys::write_file_atomic(pc_store(dir, chat) + "/x", "sealed".to_bytes()), "a store")
+}
+
+fn pc_kept(dir : String, chats : Array[String]) -> String {
+  let out : Array[String] = []
+  for chat in chats { if station_sys::stat_raw(pc_store(dir, chat) + "/x").is_some() { out.push(chat) } }
+  out.join(",")
+}
+
+test "what plugins keep for a chat goes as it is moved or deleted, stays while it is archived, and is swept at the next start" (w : World) {
+  let st = lk_station(w, "plugin-chats")
+  let plugins = Some(host_plugins::PluginTools::new(st.dir, host_plugins::SyncBox::new()))
+  let chats = ["here", "archived", "handed", "told", "deleted"]
+  for chat in chats { pc_keep(st.dir, chat) }
+  for chat in ["here", "archived", "handed", "told"] {
+    st.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at) VALUES('" + chat + "','ember','s','codex','p','/w','" + chat + "',1,1)")
+  }
+  st.exec("UPDATE sessions SET archived_at=1 WHERE key='archived'; UPDATE sessions SET ws='handed:x' WHERE key='handed'; INSERT INTO handed_over(session,station,at) VALUES('told','peer',1)")
+  st.exec("ALTER TABLE handed_over RENAME TO unread")
+  plugin_chats_sweep(st.db, plugins)
+  dh_check(pc_kept(st.dir, chats) == "here,archived,handed,told,deleted", "a list that cannot be read takes none away")
+  st.exec("ALTER TABLE unread RENAME TO handed_over")
+  plugin_chats_sweep(st.db, plugins)
+  dh_check(pc_kept(st.dir, chats) == "here,archived", "swept: " + pc_kept(st.dir, chats))
+  pc_keep(st.dir, "handed")
+  for chat in chats { plugin_chat_gone_if_moved(st.db, plugins, chat) }
+  dh_check(pc_kept(st.dir, chats) == "here,archived", "moved: " + pc_kept(st.dir, chats))
+  plugin_chat_gone(plugins, "here")
+  dh_check(pc_kept(st.dir, chats) == "archived", "deleted: " + pc_kept(st.dir, chats))
+  st.over(w)
+}

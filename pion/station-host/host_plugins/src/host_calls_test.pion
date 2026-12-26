@@ -1,0 +1,182 @@
+// The host's own cryptography as a plugin calls it: the real `tool_crypto_demo` module (`testdata/`) judging pages of
+// signatures and taking random bytes, and hand-made modules asking for what is refused, past its bounds or its fuel.
+
+import "crypto"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+import "wasm_vm"
+
+fn crypto_manifest() -> String {
+  first_file(["../plugin_sdk/examples/tool_crypto_demo/manifest.json", "plugin_sdk/examples/tool_crypto_demo/manifest.json"]).to_string()
+}
+
+fn crypto_wasm() -> Bytes {
+  first_file(["host_plugins/testdata/tool_crypto_demo.wasm", "testdata/tool_crypto_demo.wasm"])
+}
+
+fn signed_page(n : Int, spoil : (Int) -> Bool) -> String {
+  let sk = seed(7)
+  let pk = match crypto::ed25519_public_key(sk) { Ok(k) => k; Err(_) => panic("key") }
+  let sb = StringBuilder::new()
+  sb.write_string("{\"publicKey\":\"" + proto::b64_encode(pk.to_string()) + "\",\"items\":[")
+  for i in 0..<n {
+    let said = "message " + i.to_string() + " " + rep("The order export is ready to check. ", 5)
+    let sig = match crypto::ed25519_sign(sk, said.to_bytes()) { Ok(s) => s; Err(_) => panic("sign") }
+    if i > 0 {
+      sb.write_string(",")
+    }
+    sb.write_string("{\"message\":\"" + (if spoil(i) { "x" } else { "" }) + said + "\",\"signature\":\"" + proto::b64_encode(sig.to_string()) + "\"}")
+  }
+  sb.write_string("]}")
+  sb.to_string()
+}
+
+fn crypto_call(t : PluginTools, tool : String, args : String) -> ToolAnswer {
+  call(t, locked(), tool_name("monoid.example.tool-crypto", tool), args, vault(Map::new()), FakeNet::new().net(), 1L)
+}
+
+test "host calls: the committed module is the build its manifest names" (w : World) {
+  station_sys::set_world(w)
+  ck(crypto_manifest().contains("\"sha256\": \"" + crypto::sha256_hex(crypto_wasm()) + "\""), "testdata/tool_crypto_demo.wasm is stale: copy the example's build")
+}
+
+test "host calls: a plugin checks pages of signatures and takes random bytes" (w : World) {
+  station_sys::set_world(w)
+  let data = temp_data("host-calls")
+  install_tools(data, crypto_manifest(), crypto_wasm(), fn(_k) { true })
+  let t = PluginTools::new(data, SyncBox::new())
+  let some = crypto_call(t, "crypto_verify", signed_page(20, fn(i) { i == 3 || i == 19 }))
+  ck(some.text == "{\"good\":18,\"bad\":[3,19]}", "each judged by itself: " + some.text)
+  // (four pages of 250: a thousand, each call on the fuel of one)
+  for _ in 0..<4 {
+    let page = crypto_call(t, "crypto_verify", signed_page(250, fn(_i) { false }))
+    ck(page.text == "{\"good\":250,\"bad\":[]}", "a page: " + page.text)
+  }
+  // (past what one tank pays for it ends as any loop does, never running on in the host)
+  let over = crypto_call(t, "crypto_verify", signed_page(600, fn(_i) { false }))
+  ck(over.is_error && over.text.contains("fuel"), "out of fuel: " + over.text)
+  let a = crypto_call(t, "crypto_random", "{\"bytes\":32}")
+  let b = crypto_call(t, "crypto_random", "{\"bytes\":32}")
+  ck(!a.is_error && a.text.length() == b.text.length() && a.text != b.text, "random bytes, others each time: " + a.text)
+  ck(crypto_call(t, "crypto_random", "{\"bytes\":1024}").is_error == false, "as many as one call gives")
+  ck(crypto_call(t, "crypto_random", "{\"bytes\":1025}").text.contains("no_random"), "no more")
+  remove_tree(data)
+}
+
+// Module of the import `name` alone, re-exported so its host call can be made with any argument; one page of memory
+// holding `mem` from 0.
+fn call_module(name : String, params : Int, mem : Bytes) -> Bytes {
+  let out : Array[Int] = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
+  let ty : Array[Int] = [1, 0x60, params]
+  for _ in 0..<params {
+    ty.push(0x7F)
+  }
+  ty.push(1)
+  ty.push(0x7F)
+  section(out, 1, ty)
+  let im : Array[Int] = [1]
+  put_name(im, "monoid")
+  put_name(im, name)
+  im.push(0)
+  im.push(0)
+  section(out, 2, im)
+  section(out, 3, [1, 0])
+  section(out, 5, [1, 0, 1])
+  let ex : Array[Int] = [2]
+  put_name(ex, "memory")
+  ex.push(2)
+  ex.push(0)
+  put_name(ex, "go")
+  ex.push(0)
+  ex.push(1)
+  section(out, 7, ex)
+  let body : Array[Int] = [0]
+  for i in 0..<params {
+    body.push(0x20)
+    body.push(i)
+  }
+  body.push(0x10)
+  body.push(0)
+  body.push(0x0B)
+  let code : Array[Int] = [1]
+  leb(code, body.length())
+  for x in body {
+    code.push(x)
+  }
+  section(out, 10, code)
+  let d : Array[Int] = [1, 0, 0x41, 0, 0x0B]
+  leb(d, mem.length())
+  for i in 0..<mem.length() {
+    d.push(mem[i].to_int())
+  }
+  section(out, 11, d)
+  let b = Bytes::new(out.length())
+  for i, x in out {
+    b[i] = x as Byte
+  }
+  b
+}
+
+fn joined(parts : Array[Bytes]) -> Bytes {
+  let mut n = 0
+  for p in parts {
+    n = n + p.length()
+  }
+  let b = Bytes::new(n)
+  let mut at = 0
+  for p in parts {
+    p.blit_to(b, 0, at, p.length())
+    at = at + p.length()
+  }
+  b
+}
+
+fn asked_of(name : String, mem : Bytes, cls : proto::OpClass, args : Array[Int64], fuel : Int64) -> (Result[Array[Int64], wasm_vm::WasmTrap], wasm_vm::WasmInstance) {
+  let m = match proto::parse_manifest(crypto_manifest()) { Ok(m) => m; Err(_) => panic("manifest") }
+  let cfg = wasm_vm::WasmConfig::sandbox_4mib()
+  let module = match wasm_vm::compile(call_module(name, args.length(), mem), cfg) { Ok(x) => x; Err(e) => panic("compile: " + e) }
+  let inst = match wasm_vm::instantiate(module, linker(m, cls, 5L), cfg) { Ok(i) => i; Err(e) => panic("start: " + e) }
+  inst.set_fuel(fuel)
+  (inst.call("go", args), inst)
+}
+
+fn say_status(name : String, mem : Bytes, cls : proto::OpClass, args : Array[Int64]) -> Int64 {
+  match asked_of(name, mem, cls, args, 10000000L).0 {
+    Ok(r) => r[0] & 0xffffffffL
+    Err(t) => panic(name + ": " + t.to_string())
+  }
+}
+
+test "host calls: a verdict only on what was read, a hash as crypto makes it" (w : World) {
+  station_sys::set_world(w)
+  let sk = seed(3)
+  let pk = match crypto::ed25519_public_key(sk) { Ok(k) => k; Err(_) => panic("key") }
+  let said = "hello".to_bytes()
+  let sig = match crypto::ed25519_sign(sk, said) { Ok(s) => s; Err(_) => panic("sign") }
+  let mem = joined([pk, sig, said])
+  let verify = "crypto_ed25519_verify"
+  let tool = proto::OpClass::Tool
+  ck(say_status(verify, mem, tool, [0L, 96L, 5L, 32L]) == proto::HOST_CALL_OK, "the key's signature")
+  ck(say_status(verify, mem, tool, [0L, 96L, 4L, 32L]) == proto::HOST_CALL_BAD_SIGNATURE, "of another message")
+  ck(say_status(verify, mem, tool, [1L, 96L, 5L, 32L]) == proto::HOST_CALL_BAD_SIGNATURE, "of another key")
+  ck(say_status(verify, mem, tool, [0L, 96L, 65537L, 32L]) == proto::HOST_CALL_REFUSED, "more than one call reads")
+  ck(say_status(verify, mem, tool, [0L, 65535L, 5L, 32L]) == proto::HOST_CALL_REFUSED, "a message past the memory")
+  ck(say_status(verify, mem, tool, [0L, 96L, 5L, 65500L]) == proto::HOST_CALL_REFUSED, "a signature past the memory")
+  ck(say_status(verify, mem, proto::OpClass::Sched, [0L, 96L, 5L, 32L]) == proto::HOST_CALL_OK, "pure: a schedule hook's too")
+  let (r, i) = asked_of("crypto_sha256", mem, tool, [96L, 5L, 200L], 100000L)
+  ck(r is Ok(_) && i.read_mem(200L, 32) == Ok(crypto::sha256(said)), "sha-256")
+  let (r2, i2) = asked_of("crypto_hmac_sha256", mem, tool, [0L, 32L, 96L, 5L, 200L], 100000L)
+  ck(r2 is Ok(_) && i2.read_mem(200L, 32) == Ok(crypto::hmac_sha256(pk, said)), "hmac")
+  ck(say_status("random_bytes", mem, tool, [65530L, 32L]) == proto::HOST_CALL_REFUSED, "random bytes past the memory")
+  ck(say_status("random_bytes", mem, proto::OpClass::Sched, [0L, 32L]) == proto::HOST_CALL_REFUSED, "none while scheduling")
+}
+
+test "host calls: one is paid for before it is made" (w : World) {
+  station_sys::set_world(w)
+  let cost = proto::host_call_fuel("random_bytes", 32L)
+  let (r, i) = asked_of("random_bytes", Bytes::new(64), proto::OpClass::Tool, [0L, 32L], cost)
+  ck(r is Err(_) && i.fuel_remaining() == 0L && i.read_mem(0L, 32) == Ok(Bytes::new(32)), "short of its fuel: nothing written")
+  let (r2, i2) = asked_of("random_bytes", Bytes::new(64), proto::OpClass::Tool, [0L, 32L], cost + 100L)
+  ck(r2 is Ok(_) && i2.fuel_remaining() <= 100L && i2.read_mem(0L, 32) != Ok(Bytes::new(32)), "paid: made")
+}

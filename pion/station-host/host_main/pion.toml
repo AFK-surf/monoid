@@ -59,7 +59,10 @@ c_sources = ["native/lifecycle.c", "native/identity.c", "native/admin_http.c", "
 libs = ["ws2_32", "bcrypt", "advapi32", "kernel32"]
 
 [link.test.linux]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/preview_ipv6_test.c"]
 
 [link.test.macos]
-c_sources = ["../tmpdir_guard_test.c"]
+c_sources = ["../tmpdir_guard_test.c", "native/preview_ipv6_test.c"]
+
+[link.test.windows]
+c_sources = ["native/preview_ipv6_test.c"]

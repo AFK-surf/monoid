@@ -125,9 +125,12 @@ async function measured(name, realSize) {
         const chatSubId = 4101;
         const winSetup = await rp.wire({ id: 4001, call: "chats.window", params: { scope: "ws", mine: false, rows: 40 } });
         assert.ok(!winSetup?.err, `${name} ${run}: setup chats.window failed: ${JSON.stringify(winSetup)}`);
-        assert.equal(firstFrameFault(await rp.wire({ id: chatsSubId, subscribe: chatsAsked.subscribe, keyed: true }), chatsSubId, "chats"), null, `${name} ${run}: setup chats sub`);
+        const initChatsFrame = await rp.wire({ id: chatsSubId, subscribe: chatsAsked.subscribe, keyed: true });
+        assert.equal(firstFrameFault(initChatsFrame, chatsSubId, "chats"), null, `${name} ${run}: setup chats sub`);
         assert.equal(firstFrameFault(await rp.wire({ id: chatSubId, subscribe: chatAsked.subscribe, keyed: true }), chatSubId, "chat"), null, `${name} ${run}: setup chat sub`);
         await rp.drained();
+        const listedIdsOf = (f) => (f?.value?.days ?? []).flatMap((d) => (d.items ?? []).map((it) => `${it.station}/${it.id}`));
+        let lastListedTarget = listedIdsOf(initChatsFrame).includes(`${station}/${session}`);
         const userCalls = [
           { name: "client.focus", id: 4201, params: { visible: true, focused: true, workspace: "ws", station, thread }, before: { id: 4199, call: "client.focus", params: { visible: false, focused: false } } },
           { name: "chats.window", id: 4202, params: { scope: "ws", mine: false, rows: 60 }, expectRefresh: chatsSubId },
@@ -160,6 +163,42 @@ async function measured(name, realSize) {
           assert.ok(ok || (uc.expectRefresh && frames.some((f) => f.id === uc.expectRefresh)), `${name} ${run} call:${uc.name}: neither ok reply nor refresh frame (reply=${JSON.stringify(reply)} frames=${JSON.stringify(frames.map((f) => f.id))})`);
           if (uc.expectRefresh) {
             assert.ok(frames.some((f) => f.id === uc.expectRefresh), `${name} ${run} call:${uc.name}: expected refresh frame for sub ${uc.expectRefresh} (got ${frames.map((f) => f.id).join(",") || "none"})`);
+          }
+          if (uc.name === "chat.pin") {
+            const chatFrames = refreshed.filter((f) => f.id === chatSubId);
+            const chatsFrames = refreshed.filter((f) => f.id === chatsSubId);
+            assert.ok(chatFrames.length >= 2, `${name} ${run} call:chat.pin: expected optimistic + rollback chat frames (got ${chatFrames.length})`);
+            assert.equal(chatFrames[0].value?.pinned, true, `${name} ${run} call:chat.pin: optimistic first chat frame must set pinned=true`);
+            assert.equal(chatFrames[chatFrames.length - 1].value?.pinned, false, `${name} ${run} call:chat.pin: rollback terminal chat frame must restore pinned=false`);
+            assert.ok(chatsFrames.length >= 2, `${name} ${run} call:chat.pin: expected optimistic + rollback chats frames (got ${chatsFrames.length})`);
+            assert.ok(Array.isArray(chatsFrames[0]?.value?.days), `${name} ${run} call:chat.pin: optimistic chats frame must carry full days array`);
+            assert.ok(Array.isArray(chatsFrames[chatsFrames.length - 1]?.value?.days), `${name} ${run} call:chat.pin: rollback chats frame must carry full days array`);
+            const pinnedIds = (f) => f.value.days.filter((d) => d.daysAgo === -1).flatMap((d) => (d.items ?? []).map((it) => `${it.station}/${it.id}`));
+            assert.ok(pinnedIds(chatsFrames[0]).includes(`${station}/${session}`), `${name} ${run} call:chat.pin: optimistic chats frame must place target in pinned group`);
+            assert.ok(!pinnedIds(chatsFrames[chatsFrames.length - 1]).includes(`${station}/${session}`), `${name} ${run} call:chat.pin: rollback chats frame must remove target from pinned group`);
+          } else if (uc.name === "chat.send") {
+            assert.equal(reply?.ok?.queued, true, `${name} ${run} call:chat.send: reply must report queued=true`);
+            assert.equal(reply?.ok?.id, uc.params.idem, `${name} ${run} call:chat.send: reply id must match idem`);
+            const chatFrame = refreshed.find((f) => f.id === chatSubId);
+            const outboxPut = (chatFrame?.delta ?? []).find((op) => Array.isArray(op.path) && op.path[0] === "outbox" && op.put?.id === uc.params.idem);
+            assert.equal(outboxPut?.put?.text, uc.params.text, `${name} ${run} call:chat.send: optimistic chat frame must carry local outbox message`);
+          } else if (uc.name === "chats.window") {
+            const wChats = refreshed.findLast((f) => f.id === chatsSubId && f.value?.days);
+            if (wChats) lastListedTarget = listedIdsOf(wChats).includes(`${station}/${session}`);
+          } else if (uc.name === "chat.archive") {
+            const chatFrames = refreshed.filter((f) => f.id === chatSubId);
+            const chatsFrames = refreshed.filter((f) => f.id === chatsSubId);
+            assert.ok(chatFrames.length >= 2, `${name} ${run} call:chat.archive: expected optimistic + rollback chat frames (got ${chatFrames.length})`);
+            assert.equal(chatFrames[0].value?.archived, true, `${name} ${run} call:chat.archive: optimistic first chat frame must set archived=true`);
+            assert.equal(chatFrames[chatFrames.length - 1].value?.archived, false, `${name} ${run} call:chat.archive: rollback terminal chat frame must restore archived=false`);
+            assert.ok(chatsFrames.length >= 2, `${name} ${run} call:chat.archive: expected optimistic + rollback chats frames (got ${chatsFrames.length})`);
+            assert.ok(Array.isArray(chatsFrames[0]?.value?.days), `${name} ${run} call:chat.archive: optimistic chats frame must carry full days array`);
+            assert.ok(Array.isArray(chatsFrames[chatsFrames.length - 1]?.value?.days), `${name} ${run} call:chat.archive: rollback chats frame must carry full days array`);
+            if (!DAILY || (name !== "chats" && name !== "stations")) {
+              assert.equal(lastListedTarget, true, `${name} ${run} call:chat.archive: target must be listed before archive so removal/rollback assertions are non-vacuous`);
+            }
+            assert.ok(!listedIdsOf(chatsFrames[0]).includes(`${station}/${session}`), `${name} ${run} call:chat.archive: optimistic chats frame must remove archived target`);
+            assert.equal(listedIdsOf(chatsFrames[chatsFrames.length - 1]).includes(`${station}/${session}`), lastListedTarget, `${name} ${run} call:chat.archive: rollback chats frame must restore prior target visibility`);
           }
           // These six user actions operate on a fixed window, so pin out to 1 to force judge()'s strict constant branch.
           runs[`call:${uc.name}`] = { sql: sumsOf(t), buckets, out: 1 };

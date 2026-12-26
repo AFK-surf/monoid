@@ -240,9 +240,9 @@ fn ps_notes(run_dir : String, data : String, on : Bool) -> String {
   "}\r\n" +
   "function Keep([bool]$admin) {\r\n" +
   "  $kept = [ordered]@{}\r\n" +
-  "  try { (Get-Content -Raw -LiteralPath $windowsJson | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $kept[$_.Name] = $_.Value } } catch {}\r\n" +
+  "  try { (Get-Content -Raw -Encoding UTF8 -LiteralPath $windowsJson | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $kept[$_.Name] = $_.Value } } catch {}\r\n" +
   "  if ($admin) { $kept.admin = $true } else { $kept.Remove('admin') }\r\n" +
-  "  if ($kept.Count -gt 0) { WriteAtom $windowsJson ($kept | ConvertTo-Json) }\r\n" +
+  "  if ($kept.Count -gt 0) { WriteAtom $windowsJson ([regex]::Replace(($kept | ConvertTo-Json), '[^\\x00-\\x7f]', { param($c) '\\u{0:x4}' -f [int][char]$c.Value })) }\r\n" +
   "  else { Remove-Item -LiteralPath $windowsJson -ErrorAction SilentlyContinue }\r\n" +
   "}\r\n" +
   "function Level([string]$task, [string]$level) {\r\n" +

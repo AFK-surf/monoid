@@ -38,7 +38,7 @@ const STATION_LOCAL = [
   "archive_pin_replaced", "archive_pin_rows", "bindings", "board_drafts", "card_post_changed", "card_post_meta",
   "card_post_scopes", "card_posts", "cc_index_meta", "cc_order_dispatch", "cc_order_turn", "cc_session_dirty",
   "cc_session_rows", "cc_sessions", "cloud_archive_objects", "cloud_archives", "cloud_catalog_upkeep",
-  "cloud_compactions", "cloud_delete_queue", "cloud_evict_cooldown", "cloud_fence_pins", "comma_router_connects",
+  "cloud_compactions", "cloud_delete_queue", "cloud_evict_cooldown", "cloud_evict_drain", "cloud_fence_pins", "comma_router_connects",
   "comma_router_once", "comma_router_once_targets", "connect_threads", "copy_deletions", "device_builds", "device_builds_since",
   "folder_migrations", "host_15m", "identities", "inbox_state", "job_ends", "job_ends_meta", "job_ends_replaced",
   "job_name_first", "job_name_first_meta", "job_notices", "job_runs", "job_workload_by_id", "job_workload_ended",

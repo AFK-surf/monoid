@@ -260,8 +260,11 @@ test "relay_load picks fastest connected home for probeRelay and throttles relay
   if !p.relay_sample_done(host_shim::ShellDone::{ id: fast_probe, json: "{\"ok\":true}", bytes: None, error: "" }, 60020L) {
     panic("must handle fast probe")
   }
-  if p.net.relay_sample.ping_relay != r_fast || p.net.relay_sample.round_trip != 20L {
-    panic("fast probe must update ping_relay and round_trip to 20ms")
+  if p.net.relay_sample.ping_relay != "https://relay-fast.example" || p.net.relay_sample.round_trip != 25L {
+    panic("fast probe must not overwrite HTTP ping RTT, got " + p.net.relay_sample.ping_relay + " " + p.net.relay_sample.round_trip.to_string())
+  }
+  if p.net.relay_sample.probe_rtt_relay != r_fast || p.net.relay_sample.probe_rtt_ms != 20L {
+    panic("fast probe must record probe_rtt_relay and probe_rtt_ms as 20ms, got " + p.net.relay_sample.probe_rtt_relay + " " + p.net.relay_sample.probe_rtt_ms.to_string())
   }
 
   // 5. Healthy connected relays within RELAY_PING_MS: relay_watch_tick emits 0 HTTP fetches.
@@ -514,5 +517,91 @@ test "relay_load normalizes trailing slash when updating next_probe and deduplic
   ) { panic("must handle status 304") }
   if p.net.relay_sample.probe != 0L {
     panic("relayStatus must stay throttled after failed probe differing only by trailing slash")
+  }
+}
+
+test "relay_load keeps HTTP ping RTT separate from iroh.probeRelay elapsed time and resets both on home switch" {
+  let r_a = "https://relay-a.example/"
+  let r_b = "https://relay-b.example/"
+  let cloud_json = "{\"station\":\"st-rtt\",\"workspace\":\"w1\",\"origin\":\"https://cloud.example\",\"relay_urls\":[\"" + r_a + "\",\"" + r_b + "\"],\"peers\":[],\"revocations\":[],\"joined\":[]}"
+  let p = wr_plane(cloud_json)
+  p.net.endpoint = 15L
+  p.net.relay_sample.endpoint = 15L
+  p.inbox.listening.store(1)
+
+  // 1. Without any HTTP ping yet, iroh.probeRelay records probe_rtt_* only and leaves published ping null.
+  p.net.relay_sample.status = 401L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 401L,
+      json: "[{\"url\":\"" + r_a + "\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    1000L,
+  ) { panic("must handle status 401") }
+  let initial_probe = p.net.relay_sample.probe
+  if initial_probe == 0L { panic("must issue initial probeRelay") }
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{ id: initial_probe, json: "{\"ok\":true}", bytes: None, error: "" },
+    1500L,
+  ) { panic("must handle initial probe") }
+  if p.net.relay_sample.probe_rtt_relay != r_a || p.net.relay_sample.probe_rtt_ms != 500L {
+    panic("expected probe_rtt 500ms for r_a, got " + p.net.relay_sample.probe_rtt_relay + " " + p.net.relay_sample.probe_rtt_ms.to_string())
+  }
+  if base_codec::json_stringify(p.inbox.host_relay_load()) != "{\"home\":\"https://relay-a.example/\",\"ping\":null}" {
+    panic("probeRelay without HTTP ping must keep ping:null, got " + base_codec::json_stringify(p.inbox.host_relay_load()))
+  }
+
+  // 2. Receive a normal 42ms HTTP ping for r_a via relay_watch_check.
+  let rank_a = fn(_urls : Array[String]) -> Array[station_mesh::RelayRankSample] {
+    [
+      station_mesh::RelayRankSample::{ relay: r_a, rtt_ms: Some(42L) },
+      station_mesh::RelayRankSample::{ relay: r_b, rtt_ms: Some(120L) },
+    ]
+  }
+  let seq_none = fn(_u : String) -> (Bool, Option[Int64]) { (false, None) }
+  p.relay_watch_check(2000L, WR_SECS, rank_a, seq_none)
+  if base_codec::json_stringify(p.inbox.host_relay_load()) != "{\"home\":\"https://relay-a.example/\",\"ping\":{\"relay\":\"https://relay-a.example\",\"ms\":42}}" {
+    panic("HTTP ping must publish 42ms, got " + base_codec::json_stringify(p.inbox.host_relay_load()))
+  }
+
+  // 3. Complete a 9657ms iroh.probeRelay for r_a: published ping.ms must remain 42.
+  p.net.relay_sample.probe = 402L
+  p.net.relay_sample.probe_url = r_a
+  p.net.relay_sample.probe_at = 3000L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{ id: 402L, json: "{\"ok\":true}", bytes: None, error: "" },
+    12657L,
+  ) { panic("must handle 9657ms probeRelay") }
+  if p.net.relay_sample.probe_rtt_relay != r_a || p.net.relay_sample.probe_rtt_ms != 9657L {
+    panic("probe_rtt_ms must record 9657ms, got " + p.net.relay_sample.probe_rtt_ms.to_string())
+  }
+  if base_codec::json_stringify(p.inbox.host_relay_load()) != "{\"home\":\"https://relay-a.example/\",\"ping\":{\"relay\":\"https://relay-a.example\",\"ms\":42}}" {
+    panic("9657ms probeRelay must not overwrite 42ms HTTP ping RTT, got " + base_codec::json_stringify(p.inbox.host_relay_load()))
+  }
+
+  // 4. Switching home relay to r_b resets both HTTP ping RTT and probe_rtt_*.
+  p.net.relay_sample.status = 403L
+  if !p.relay_sample_done(
+    host_shim::ShellDone::{
+      id: 403L,
+      json: "[{\"url\":\"" + r_a + "\",\"connected\":false,\"conflict\":false},{\"url\":\"" + r_b + "\",\"connected\":true,\"conflict\":false}]",
+      bytes: None,
+      error: "",
+    },
+    13000L,
+  ) { panic("must handle status 403") }
+  if p.net.relay_sample.home != r_b {
+    panic("home must switch to r_b, got " + p.net.relay_sample.home)
+  }
+  if p.net.relay_sample.ping_relay != "" || p.net.relay_sample.round_trip != 0L {
+    panic("home switch must reset HTTP ping RTT")
+  }
+  if p.net.relay_sample.probe_rtt_relay != "" || p.net.relay_sample.probe_rtt_ms != 0L {
+    panic("home switch must reset probe_rtt_*")
+  }
+  if base_codec::json_stringify(p.inbox.host_relay_load()) != "{\"home\":\"https://relay-b.example/\",\"ping\":null}" {
+    panic("host_relay_load after home switch must publish ping:null, got " + base_codec::json_stringify(p.inbox.host_relay_load()))
   }
 }

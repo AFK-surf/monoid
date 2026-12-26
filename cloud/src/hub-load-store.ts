@@ -159,8 +159,12 @@ export function nextHubRefresh(sql: SqlStorage, now: number): number {
     const first = sql.exec<{ at: number }>("SELECT at FROM hub_pods WHERE at >= ? ORDER BY at LIMIT 1", now - age).toArray()[0];
     if (first) next = Math.min(next, first.at + age + 1);
   }
+  const oldestPod = sql.exec<{ at: number }>("SELECT at FROM hub_pods ORDER BY at LIMIT 1").toArray()[0];
+  if (oldestPod) next = Math.min(next, (Math.floor((oldestPod.at + KEEP) / 3600) + 1) * 3600);
   const oldest = sql.exec<{ slot: number }>("SELECT slot FROM hub_slots ORDER BY slot LIMIT 1").toArray()[0];
   if (oldest) next = Math.min(next, (Math.floor((oldest.slot + HUB_SLOT + KEEP) / 3600) + 1) * 3600);
+  const oldestDaily = sql.exec<{ day: number }>("SELECT day FROM hub_daily ORDER BY day LIMIT 1").toArray()[0];
+  if (oldestDaily) next = Math.min(next, oldestDaily.day + KEEP + HUB_DAY);
   const day = hubMidnight(now);
   const { has_data } = sql.exec<{ has_data: number }>(`
     SELECT EXISTS(SELECT 1 FROM hub_daily WHERE day = ?) OR EXISTS(SELECT 1 FROM hub_slots WHERE slot >= ?) AS has_data

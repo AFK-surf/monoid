@@ -234,6 +234,8 @@ test "live_publish recovers when concurrent Catalog::sweep deletes an unreferenc
   let mut swept = false
   let mut first_sweep_kept = false
   let mut second_sweep_deleted = false
+  let mut log_path = ""
+  let mut log_deleted_by_sweep = false
   let mut cas_path = ""
   let cas_puts : Map[String, Int] = Map::new()
   let bundle_puts : Map[String, Int] = Map::new()
@@ -246,8 +248,8 @@ test "live_publish recovers when concurrent Catalog::sweep deletes an unreferenc
     if method == "PUT" {
       if named.contains("/objects/cas/") {
         cas_puts.set(named, cas_puts.get(named).unwrap_or(0) + 1)
-        // Right after the first CAS PUT completes (before bundle and log PUTs happen in Phase 1B),
-        // run two Catalog::sweep passes: T0 only marks `z:<cas_path>`, T0+24h+1ms retires and deletes it.
+        // Right after the first CAS PUT completes (after log PUT and before bundle PUT in Phase 1B),
+        // run two Catalog::sweep passes: T0 only marks `z:<path>`, T0+24h+1ms retires and deletes unreferenced objects.
         if !swept {
           swept = true
           cas_path = named
@@ -265,6 +267,7 @@ test "live_publish recovers when concurrent Catalog::sweep deletes an unreferenc
             let _ = c2.sweep(t1)?
             c2.commit([], t1)?
             second_sweep_deleted = !objs.contains(cas_path)
+            log_deleted_by_sweep = log_path != "" && !objs.contains(log_path)
             Ok(())
           }, try_only=true, op="sweep_during_upload")
           match r { Ok(_) => (); Err(e) => debug_assert(false, "concurrent sweeps failed: " + e) }
@@ -272,6 +275,7 @@ test "live_publish recovers when concurrent Catalog::sweep deletes an unreferenc
       } else if named.contains("/objects/bundle/") {
         bundle_puts.set(named, bundle_puts.get(named).unwrap_or(0) + 1)
       } else if named.contains("/objects/log/") {
+        if log_path == "" { log_path = named }
         log_puts.set(named, log_puts.get(named).unwrap_or(0) + 1)
       }
     }
@@ -290,11 +294,12 @@ test "live_publish recovers when concurrent Catalog::sweep deletes an unreferenc
   debug_assert(live_ok(got) == 0, "live_publish detects sweep deletion, retries, and commits")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   lpu_verify_all(plain_level.client, next)
-  // The deleted CAS object had to be uploaded again (new random path, so 2 distinct CAS keys).
+  // The deleted CAS object and pre-sweep log object had to be uploaded again (new random paths).
   debug_assert(cas_puts.length() == 2, "deleted CAS object re-uploaded once, got " + cas_puts.length().to_string())
-  // The surviving bundle and log uploaded after sweep were reused on retry (not re-uploaded).
+  debug_assert(log_deleted_by_sweep, "pre-sweep log object deleted by second sweep")
+  debug_assert(log_puts.length() == 2, "deleted pre-sweep log object re-uploaded once, got " + log_puts.length().to_string())
+  // The surviving bundle uploaded after sweep was reused on retry (not re-uploaded).
   debug_assert(bundle_puts.length() == 1, "surviving bundle reused on retry, got " + bundle_puts.length().to_string())
-  debug_assert(log_puts.length() == 1, "surviving log object reused on retry, got " + log_puts.length().to_string())
   brd_rm_rf(rig.root)
 }
 

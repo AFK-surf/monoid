@@ -58,11 +58,24 @@ export type RelayHealthSnapshot = {
 /** A quarantine state transition to apply to `relays`. */
 export type QuarantineChange = { url: string; quarantined_at: number | null };
 
-/** Whether a single Globalping probe reached the relay at TCP level (preserves prior TCP-ping quarantine semantics even
- * when a scheduled TLS + `/ping` probe fails at TLS regionally). Relays with partial/regional packet loss still return true. */
+/** Whether a single Globalping probe reached the relay (2xx/3xx `/ping`, legacy TCP ping with RTT and <100% loss, or
+ * a completed TCP handshake even when TLS failed regionally). Relays with partial/regional packet loss still return true. */
 export const isProbeReachable = (line: ProbeLine): boolean =>
-  (line.status === "finished" && line.rtt_avg !== undefined && (line.loss === undefined || line.loss < 100)) ||
+  (line.status === "finished" &&
+    ((line.status_code !== undefined && line.status_code >= 200 && line.status_code < 400) ||
+      (line.rtt_avg !== undefined && (line.loss === undefined || line.loss < 100)))) ||
   line.tcp_ms !== undefined;
+
+/** Whether a scheduled probe conclusively failed for the relay's own sake (not an offline/in-progress/internal/resolver
+ * probe fault, and not one that reached the relay at TCP or HTTP level). */
+export const isProbeFailed = (line: ProbeLine): boolean => {
+  if (isProbeReachable(line)) return false;
+  if (line.status === "failed") return line.failure_source !== "internal" && line.failure_source !== "resolver";
+  if (line.status === "finished") {
+    return (line.status_code !== undefined && (line.status_code < 200 || line.status_code >= 400)) || line.loss === 100;
+  }
+  return false;
+};
 
 /** Whether a probe's `GET /ping` got an answer that says the relay serves. A TCP or TLS timeout is no answer. */
 export const isHttpProbeReachable = (line: HttpProbeLine): boolean =>
@@ -121,10 +134,14 @@ export function evaluateRelayQuarantine(
     const sampled = health.lastSampled[r.url] ?? null;
     const sampleFresh = sampled !== null && now - sampled < QUARANTINE_SILENT_SEC;
     const probe = health.probes[r.url];
-    const probeFresh = probe !== undefined && now - probe.at <= QUARANTINE_PROBE_MAX_AGE_SEC && probe.lines.length > 0;
-    const probeAnyReachable = probeFresh && probe.lines.some(isProbeReachable);
-    const probeAllDead = probeFresh && !probeAnyReachable;
     // (one from before the relay's last sample is not what it is now: it reported since)
+    const probeFresh =
+      probe !== undefined &&
+      now - probe.at <= QUARANTINE_PROBE_MAX_AGE_SEC &&
+      probe.lines.length > 0 &&
+      (sampled === null || probe.at >= sampled);
+    const probeAnyReachable = probeFresh && probe.lines.some(isProbeReachable);
+    const probeAllDead = probeFresh && !probeAnyReachable && probe.lines.every(isProbeFailed);
     const httpProbe = health.httpProbes?.[r.url];
     const httpProbeFresh =
       httpProbe !== undefined && now - httpProbe.at <= QUARANTINE_PROBE_MAX_AGE_SEC && httpProbe.lines.length > 0 && (sampled === null || httpProbe.at >= sampled);

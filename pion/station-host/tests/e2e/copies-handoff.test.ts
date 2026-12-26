@@ -139,7 +139,7 @@ test("a lost station's copy brought to a station with no chat of its own and tak
     assert.equal(begun.status, 202, begun.body.toString());
     assert.deepEqual(json(begun.body), { restoring: true });
     const ready = await given("the copy brought, ready to take back", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
-    assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen: head.gen, name: "alpha", from: b.id });
+    assert.deepEqual(ready, { origin: a.id, workspace: "w1", gen: head.gen, name: "alpha", from: b.id, here: b.id });
     for (const batch of head.batches) assert.ok(existsSync(join(b.data, "restore", "copy", head.gen, "log", batch)), batch);
     await beta.stop();
     again = await start(1);
@@ -207,7 +207,7 @@ test("a lost station's copy brought from an S3 target, opened as its worker seal
     const ready = await given("the copy brought from S3", () => readJson(join(b.data, "restore", "ready.json")), both, 60_000);
     assert.equal(Object.hasOwn(ready, "liveFilter"), false, "no local filter for an empty deletion log");
     assert.deepEqual(ready, {
-      origin: a.id, workspace: "w1", gen: published.gen, name: "alpha", from: "s3:r2",
+      origin: a.id, workspace: "w1", gen: published.gen, name: "alpha", from: "s3:r2", here: b.id,
       liveSource: {
         origin: a.id, owner: b.id, workspace: "w1", target: "r2", scope: targetScope(target),
         gen: published.gen, key: published.key, digest: published.digest,

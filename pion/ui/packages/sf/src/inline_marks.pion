@@ -506,9 +506,9 @@ pub fn mention_lead_runs(out : Array[text::Run], link : String, accent : Int64, 
 }
 
 ///|
-/// Station glyph `name` (registered via `register_station_glyphs`) as an inline vector drawing for a station mention,
+/// Station glyph `name` (Invar's drawing, or the app's own registered via `register_station_glyphs`) as an inline vector drawing for a station mention,
 /// `icon_em` across its 24×24 viewport (default 1.05 em so line-art device glyphs balance body text and filled maker
-/// marks) and `gap_em` of room after it. None where no such glyph is registered.
+/// marks) and `gap_em` of room after it. None where there is no such glyph.
 pub fn station_glyph_drawing(name : String, icon_em? : Double, gap_em? : Double) -> Option[text::InlineDrawing] {
   let icon_em = icon_em.unwrap_or(1.05)
   let gap_em = gap_em.unwrap_or(0.24)
@@ -516,6 +516,14 @@ pub fn station_glyph_drawing(name : String, icon_em? : Double, gap_em? : Double)
   match collections::ordered_map_get_mapkey(mention_drawings, key) {
     Some(d) => return Some(d)
     Option::None => ()
+  }
+  if glyph_invar_of(name) is Some(of) {
+    let numbers = shapes_numbers(invar_shapes(of, false, 24.0, 0x000000FFL, part=-1))
+    let made = inline_drawing_of_numbers(numbers, icon_em, gap_em)
+    if made is Some(d) {
+      mention_drawings.set(key, d)
+    }
+    return made
   }
   let (lines, dots) = match glyph_paths(name) {
     Some(p) => p
@@ -553,6 +561,18 @@ pub fn icon_inline_drawing(name : String, icon_em? : Double, gap_em? : Double) -
     Some(d) => d
     Option::None => return Option::None
   }
+  match inline_drawing_of_numbers(data, icon_em, gap_em) {
+    Some(d) => {
+      mention_drawings.set(key, d)
+      Some(d)
+    }
+    Option::None => Option::None
+  }
+}
+
+///|
+/// An icon as icon_data writes it, made an inline drawing `icon_em` across with `gap_em` of room after it.
+fn inline_drawing_of_numbers(data : Array[Double], icon_em : Double, gap_em : Double) -> Option[text::InlineDrawing] {
   let k = icon_em / 24.0
   let groups : Array[Array[(Array[Double], Bool)]] = []
   let fills : Array[Array[(Array[Double], Bool)]] = []
@@ -576,13 +596,7 @@ pub fn icon_inline_drawing(name : String, icon_em? : Double, gap_em? : Double) -
   for f in fills {
     groups.push(normalize_nonzero_winding(f))
   }
-  match finalize_inline_drawing(groups, gap_em) {
-    Some(d) => {
-      mention_drawings.set(key, d)
-      Some(d)
-    }
-    Option::None => Option::None
-  }
+  finalize_inline_drawing(groups, gap_em)
 }
 
 ///|

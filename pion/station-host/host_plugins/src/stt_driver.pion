@@ -293,7 +293,7 @@ fn SttDriver::op(self : SttDriver, op : Int, fields : Array[(String, proto::Json
   }
   // (the op beginning the session is told no sockets: it holds none yet, and its wire names none)
   let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
-  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Stt, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx) }
+  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Stt, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx), chat: None }
   let r = run.go(self.wasm, proto::obj(req))
   match self.tools.kept(self.ws, self.id, self.sha, r) {
     Ran::Trapped(why) => {

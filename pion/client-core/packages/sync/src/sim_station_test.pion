@@ -7324,7 +7324,10 @@ fn sim_filter_stmt(stmt : String) -> Bool {
   stmt == store::sql_chat_manual_row() || stmt == store::sql_chat_manual_rows() ||
   stmt == store::sql_chat_group_summary(false) || stmt == store::sql_chat_group_summary(true) ||
   stmt == store::sql_chat_group_summary_tag(false) || stmt == store::sql_chat_group_summary_tag(true) ||
-  stmt == store::sql_chat_overlaid()
+  stmt == store::sql_chat_overlaid() ||
+  stmt == store::sql_chat_overlaid_scoped(true, false) ||
+  stmt == store::sql_chat_overlaid_scoped(false, true) ||
+  stmt == store::sql_chat_overlaid_scoped(true, true)
 }
 
 fn sim_json_strs(raw : String) -> Array[String] {
@@ -7559,7 +7562,10 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
   let batch = stmt.starts_with("SELECT * FROM (SELECT count(*)")
   let counts = batch || stmt.starts_with("SELECT count(*)")
   let groups = stmt.contains("GROUP BY c.station, c.project") || stmt.contains("GROUP BY t.station, proj") || stmt.contains("GROUP BY grp, proj")
-  let overlaid = stmt == store::sql_chat_overlaid()
+  let overlaid_scoped_t = stmt == store::sql_chat_overlaid_scoped(true, false) || stmt == store::sql_chat_overlaid_scoped(true, true)
+  let overlaid_scoped_s = stmt == store::sql_chat_overlaid_scoped(false, true) || stmt == store::sql_chat_overlaid_scoped(true, true)
+  let overlaid_scoped = overlaid_scoped_t || overlaid_scoped_s
+  let overlaid = stmt == store::sql_chat_overlaid() || overlaid_scoped
   let tagged = stmt.contains("FROM chat_tag AS t")
   let unread_only = if groups {
     stmt == store::sql_chat_group_summary(true) || stmt == store::sql_chat_group_summary_tag(true)
@@ -7586,8 +7592,20 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     (None, p_int(p, 4), p_str(p, 5), p_int(p, 8))
   }
   let tag = if tagged && !one_station { Some(p_str(p, 0)) } else { tag }
-  let ths = if overlaid { sim_json_strs(p_str(p, 0)) } else { [] }
-  let sesss = if overlaid { sim_json_strs(p_str(p, 1)) } else { [] }
+  let ths = if overlaid_scoped {
+    if overlaid_scoped_t { sim_json_strs(p_str(p, 3)) } else { [] }
+  } else if overlaid {
+    sim_json_strs(p_str(p, 0))
+  } else {
+    []
+  }
+  let sesss = if overlaid_scoped {
+    if overlaid_scoped_s { sim_json_strs(p_str(p, if overlaid_scoped_t { 4 } else { 3 })) } else { [] }
+  } else if overlaid {
+    sim_json_strs(p_str(p, 1))
+  } else {
+    []
+  }
   let counts_by_station : Map[String, (Int, Int)] = Map::new()
   let station_runs : Map[String, Int] = Map::new()
   let sums : Map[String, (Int, Int, Int, Int64, Int)] = Map::new()
@@ -7602,6 +7620,8 @@ fn SimAccountDb::filter_rows(self : SimAccountDb, stmt : String, p : Array[base_
     }
     let in_scope = if one_station {
       sim_json_strs(p_str(p, 0)).contains(c.station)
+    } else if overlaid_scoped {
+      true
     } else if overlaid {
       sim_json_strs(p_str(p, 2)).contains(c.station)
     } else {

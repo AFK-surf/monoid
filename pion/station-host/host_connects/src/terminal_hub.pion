@@ -98,7 +98,7 @@ fn count_live_terminals(terms : Map[String, ManagedTerminal]) -> Int {
   let mut live_count = 0
   for k in terms.keys() {
     match terms.get(k) {
-      Some(t) if !t.ended => { live_count += 1 }
+      Some(t) if !t.ended && !t.detached => { live_count += 1 }
       _ => ()
     }
   }
@@ -178,6 +178,7 @@ fn run_terminals_hub_pump(
       terms.set(ar.id, t)
       spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, ar.id, ar.sock_fd, ar.runner_pid, tx_box)
     }
+    open.store(count_live_terminals(terms))
     let _ = hub_ready.send(())
 
     while true {
@@ -300,6 +301,7 @@ fn run_terminals_hub_pump(
                     let init_state = state_frame_for(t, view_id)
                     let ws_key = own_str(workspace)
                     terms.set(id, t)
+                    open.store(count_live_terminals(terms))
                     notify_terminals_changed(terms, events_sink, ws_key)
                     let _ = reply.send(Ok((view_id, init_state, pending_in)))
                     spawn_runner_io(w, s, hub_cmds, r_stop, abort_flag, pending_in, id, sock_fd, runner_pid, tx_box)
@@ -558,6 +560,7 @@ fn run_terminals_hub_pump(
               Some(t) => {
                 let ws_key = t.workspace
                 t.detached = true
+                open.store(count_live_terminals(terms))
                 tell_over(t, false)
                 if t.views.length() == 0 {
                   let _ = terms.remove(term_id)
@@ -576,6 +579,7 @@ fn run_terminals_hub_pump(
                 t.ended_exit = said
                 t.ended_code = exit_code
                 t.ended_signal = exit_signal
+                open.store(count_live_terminals(terms))
                 // The views still on it are told how it ended and stay until they go (terminals.ts `#add`):
                 // it leaves the list once none is left.
                 tell_over(t, true, close=false)

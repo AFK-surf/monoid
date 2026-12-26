@@ -40,10 +40,25 @@ fn LocalOutbox::changing_tx[T](self : LocalOutbox, f : (ChangingWrites) -> sql::
   let before = db.table_generation("changing")
   let writes = ChangingWrites::{ burst: if single { sql::Burst::in_step(db) } else { sql::Burst::new(db) }, rows: [] }
   let result = if single { f(writes) } else { writes.burst.in_tx(fn(_) { f(writes) }) }
-  match (result, self.on_changing_db_changed) {
-    (sql::SqlResult::Ok(_), Some(cb)) if writes.rows.length() > 0 => {
+  match result {
+    sql::SqlResult::Ok(_) if writes.rows.length() > 0 => {
       let after = db.table_generation("changing")
-      if after == before + writes.rows.length().to_int64() { cb(db.id, writes.rows, before, after) }
+      if after == before + writes.rows.length().to_int64() {
+        let seen : Map[String, Bool] = Map::new()
+        let touched : Array[String] = []
+        for row in writes.rows {
+          let (st, _, _) = row
+          if !seen.contains(st) {
+            seen.set(st, true)
+            touched.push(st)
+          }
+        }
+        store::changing_cache_advance(db, touched, before, after)
+        match self.on_changing_db_changed {
+          Some(cb) => cb(db.id, writes.rows, before, after)
+          None => ()
+        }
+      }
     }
     _ => ()
   }

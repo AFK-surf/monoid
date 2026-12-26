@@ -1,0 +1,204 @@
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn ri_open(path : String, make : Bool) -> sql_db::Db {
+  match (if make { sql_db::Db::create(path) } else { sql_db::Db::attach(path, wait_ms=5000) }) { Ok(d) => d; Err(e) => panic(e.message) }
+}
+
+// The accounts the runs of the copy in `gen_dir` are kept with once taken back by a station whose restore said `here`.
+// `held` puts in what was here before.
+fn ri_taken_back(base : String, gen_dir : String, here : Option[String], n : Int, held : (sql_db::Db) -> Unit = fn(_) { () }, merge : Bool = false) -> String {
+  let dst = base + "/dst" + n.to_string()
+  let gen = nodepath::basename("/", gen_dir)
+  let copy = dst + "/restore/copy/" + gen
+  debug_assert(station_sys::mkdir_p(copy + "/log") && station_sys::mkdir_p(dst + "/restore/copy/files"), "dirs")
+  let db = ri_open(dst + "/stillfail.db", true)
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  held(db)
+  db.close()
+  let put = fn(name : String) -> Unit {
+    match station_sys::read_file_strict(gen_dir + name) { Ok(b) => debug_assert(station_sys::write_file_atomic(copy + name, b), name); Err(_) => panic("read " + name) }
+  }
+  put("/head.json")
+  for name in station_sys::read_dir(gen_dir + "/log").unwrap_or([]) { put("/log/" + name) }
+  let ready = [("origin", base_codec::json_str(D6_ORIGIN)), ("workspace", base_codec::json_str(D6_HOME)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str("src")), ("from", base_codec::json_str("peer"))]
+  if merge { ready.push(("merge", base_codec::json_bool(true))) }
+  match here { Some(h) => ready.push(("here", base_codec::json_str(h))); None => () }
+  debug_assert(station_sys::write_file_atomic(dst + "/restore/ready.json", base_codec::json_stringify(base_codec::json_obj(ready)).to_bytes()), "ready")
+  let took = with_files(dst, fn(_ : builders_replica::Files) -> Result[Unit, String] {
+    match builders_replica::take_back(builders_core::ShellClient::new(), "/", dst, dst + "/stillfail.db", 1700000001000.0)? {
+      Some(out) => { debug_assert(jget(jv(out), "error") is Null, base_codec::json_stringify(jv(out))); Ok(()) }
+      None => Err("nothing taken back")
+    }
+  })
+  match took { Ok(_) => (); Err(e) => panic(e) }
+  let db = ri_open(dst + "/stillfail.db", false)
+  let said : Array[String] = []
+  for r in db.all("SELECT session_key, runtime, profile FROM runtime_sessions ORDER BY session_key", []).unwrap_or([]) {
+    let text = fn(name : String) -> String { match r.get(name) { Some(Str(v)) => v; _ => "none" } }
+    said.push(text("session_key").slice(5, text("session_key").length()) + ":" + text("runtime") + "=" + text("profile"))
+  }
+  db.close()
+  said.join(",")
+}
+
+test "a copy of another station's is taken back with no account for the runs only that station can go on with" (w : World) {
+  host_shim::set_world(w)
+  let base = d6_tmpdir("run-came-in")
+  let src = base + "/src"
+  debug_assert(station_sys::mkdir_p(src), "src")
+  let db = ri_open(src + "/stillfail.db", true)
+  debug_assert(station_store::init_schema(db, 1).is_ok(), "schema")
+  // (`old`: its run's row is from before runtimes were kept with it; `unsaid`: no row of its run at all; `to-…`: of a chat
+  // that changed runtime since and was not talked to on the new one. Each says a directory of its own)
+  for name in ["claude", "claude-old", "claude-to-kiro", "claude-to-kiro-unsaid", "claude-unsaid", "kiro", "kiro-moved", "kiro-old", "kiro-to-claude-unsaid", "kiro-unsaid"] {
+    let (key, id) = (base_codec::json_str("chat:" + name), base_codec::json_str("run-" + name))
+    let runtime = if name.starts_with("kiro") { base_codec::json_str("kiro") } else { base_codec::json_str("claude") }
+    debug_assert(db.run("INSERT INTO sessions (key, connect, scope, runtime, profile, workspace, token, created_at, last_active_at, ws, runtime_session_id, cwd) VALUES (?1, 'chat', 'thread', ?2, 'p', ?3, ?1, 1, 1, NULL, ?4, '/project')", [key, runtime, base_codec::json_str(src + "/sessions/chat/" + name + "/workspace"), id]).is_ok(), "session")
+    if name.contains("-to-") {
+      debug_assert(db.run("UPDATE sessions SET runtime = ?2 WHERE key = ?1", [key, base_codec::json_str(if name.starts_with("kiro") { "claude" } else { "kiro" })]).is_ok(), "changed")
+    }
+    if !name.ends_with("unsaid") {
+      debug_assert(db.run("INSERT INTO runtime_sessions (session_key, id, profile, at, runtime) VALUES (?1, ?2, 'p', 1, ?3)", [key, id, if name.ends_with("old") { base_codec::json_null() } else { runtime }]).is_ok(), "run")
+    }
+  }
+  db.close()
+  let gen_dir = d6_export_all(src)
+  let other = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  let got = [ri_taken_back(base, gen_dir, Some(other), 1), ri_taken_back(base, gen_dir, Some(D6_ORIGIN), 2), ri_taken_back(base, gen_dir, None, 3)]
+  // (chats that are here, in the very run the copy names, no record of it here: each on the account it has here, but one
+  // that changed runtime since, whose account is another runtime's: on none, as the copy's is another station's)
+  let here = ri_taken_back(base, gen_dir, Some(other), 4, held=fn(db) {
+    // (`claude-to-kiro`, `kiro-moved`, `kiro-old`: on the other runtime now; `claude-old` was there and came back)
+    for c in [("claude", "claude", ""), ("claude-old", "claude", "claude"), ("claude-to-kiro", "kiro", "claude"), ("kiro", "kiro", ""), ("kiro-moved", "claude", "kiro"), ("kiro-old", "claude", "kiro")] {
+      let (name, runtime, first) = c
+      let before = if first == "" { base_codec::json_null() } else { base_codec::json_str(first) }
+      debug_assert(db.run("INSERT INTO sessions (key, connect, scope, runtime, original_runtime, profile, workspace, token, created_at, last_active_at, ws, runtime_session_id) VALUES (?1, 'chat', 'thread', ?2, ?3, 'p-here', '/w', ?1, 1, 1, NULL, ?4)", [base_codec::json_str("chat:" + name), base_codec::json_str(runtime), before, base_codec::json_str("run-" + name)]).is_ok(), "here")
+    }
+  }, merge=true)
+  d6_cleanup(base)
+  let its_own = "claude:claude=p,claude-old:none=p,claude-to-kiro:claude=p,kiro:kiro=p,kiro-moved:kiro=p,kiro-old:none=p"
+  let theirs = ",kiro-moved:kiro=none,kiro-old:kiro=none,kiro-to-claude-unsaid:kiro=none,kiro-unsaid:kiro=none"
+  debug_assert(got[0] == "claude:claude=p,claude-old:claude=p,claude-to-kiro:claude=p,kiro:kiro=none" + theirs, "another station's copy: " + got[0])
+  debug_assert(got[1] == its_own, "its own copy: " + got[1])
+  debug_assert(got[2] == its_own, "a copy staged before `here` was said: " + got[2])
+  debug_assert(here == "claude:claude=p-here,claude-old:none=p-here,claude-to-kiro:claude=none,kiro:kiro=p-here,kiro-moved:kiro=none,kiro-old:kiro=none,kiro-to-claude-unsaid:kiro=none,kiro-unsaid:kiro=none", "some of them here already: " + here)
+}
+
+fn rc_row(runtime : String, profile : String) -> Map[String, base_codec::Json] {
+  let r : Map[String, base_codec::Json] = Map::new()
+  r.set("session_key", base_codec::json_str("chat:a"))
+  r.set("id", base_codec::json_str("run-" + runtime))
+  r.set("profile", base_codec::json_str(profile))
+  r.set("at", base_codec::json_int(1))
+  r.set("runtime", base_codec::json_str(runtime))
+  r
+}
+
+fn rc_profile(db : sql_db::Db, runtime : String) -> String {
+  match db.first("SELECT profile FROM runtime_sessions WHERE session_key='chat:a' AND id=?1", [base_codec::json_str("run-" + runtime)]) {
+    Ok(Some(r)) => match r.get("profile") { Some(Str(p)) => p; _ => "none" }
+    _ => panic(runtime + " not kept")
+  }
+}
+
+test "a run handed over is kept with no account where only the station that opened it can go on with it" {
+  let own = ["kiro", "devin", "cursor", "copilot", "vibe", "fx"]
+  for runtime in ["kiro", "devin", "cursor", "copilot", "vibe", "fx", "claude", "codex", "agy", "grok", "hermes", "pi", "dsh", "mar", "acp"] {
+    for opened_here in [false, true] {
+      let db = match station_store::Store::open(":memory:") { Ok(s) => s.db; Err(e) => panic(e.message) }
+      if opened_here { debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:a',?1,'p-here',1,?2)", [base_codec::json_str("run-" + runtime), base_codec::json_str(runtime)]).is_ok(), "opened here") }
+      let st = station_store::HandoverImportState::new("st-b", "/b", "/a", "coming:w1", here_station=Some("st-a"))
+      let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { let _ = station_store::import_rows_in_tx(t, st, "runtime_sessions", [rc_row(runtime, "p-here")])?; Ok(()) })
+      debug_assert(done.is_ok(), runtime + " taken in")
+      let want = if !opened_here && own.contains(runtime) { "none" } else { "p-here" }
+      debug_assert(rc_profile(db, runtime) == want, runtime + (if opened_here { " opened here" } else { " from there" }) + ": " + rc_profile(db, runtime))
+      // (gone back, and handed over once more: what the first time left here is still no word that it was opened here)
+      let again = station_store::HandoverImportState::new("st-b", "/b", "/a", "coming:w2", here_station=Some("st-a"))
+      let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { let _ = station_store::import_rows_in_tx(t, again, "runtime_sessions", [rc_row(runtime, "p-here")])?; Ok(()) })
+      debug_assert(done.is_ok(), runtime + " taken in again")
+      debug_assert(rc_profile(db, runtime) == want, runtime + (if opened_here { " opened here" } else { " from there" }) + ", a second time: " + rc_profile(db, runtime))
+      db.close()
+    }
+  }
+}
+
+fn rc_text(key : String, value : String, row : Map[String, base_codec::Json]) -> Map[String, base_codec::Json] {
+  row.set(key, if value == "" { base_codec::json_null() } else { base_codec::json_str(value) })
+  row
+}
+
+// A chat of `runtime` (on `now` since, not talked to on it) handed over in run "run-<runtime>", with the row of its run
+// said on `said`, or with none, and what its last page left kept as hand-over "h1".
+fn rc_handed(db : sql_db::Db, runtime : String, said : Option[String], ws : String, now : String = "") -> station_store::HandoverImportState {
+  let chat : Map[String, base_codec::Json] = Map::new()
+  for kv in [("key", "chat:a"), ("connect", "chat"), ("scope", "chat:a"), ("runtime", if now == "" { runtime } else { now }), ("original_runtime", if now == "" { "" } else { runtime }), ("cwd", "/project"), ("profile", "p-there"), ("workspace", "/b/w"), ("token", "t"), ("runtime_session_id", "run-" + runtime)] { let _ = rc_text(kv.0, kv.1, chat) }
+  for n in ["created_at", "last_active_at"] { chat.set(n, base_codec::json_int(7)) }
+  let mut st = station_store::HandoverImportState::new("st-b", "/b", "/a", ws, here_station=Some("st-a"))
+  let done = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    st = station_store::import_rows_in_tx(t, st, "sessions", [chat])?.1
+    match said { Some(rt) => st = station_store::import_rows_in_tx(t, st, "runtime_sessions", [rc_text("runtime", rt, rc_row(runtime, "p-there"))])?.1; None => () }
+    let _ = station_store::save_handover_in(t, "h1", base_codec::json_stringify(base_codec::json_obj([("state", import_state_json(st)), ("page", base_codec::json_str("9"))])))?
+    Ok(())
+  })
+  debug_assert(done.is_ok() && keep_runs_unrecorded(db, "h1").is_ok(), runtime + " handed over")
+  let note = match station_store::load_handover_in(db, "h1") { Ok(Some(raw)) => match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }; _ => panic("kept") }
+  debug_assert(jstr(note, "page") == "9", "the rest of what is kept stays")
+  import_state_of(jget(note, "state"))
+}
+
+test "a chat handed over with an old record of its run, or none, is in a run opened there" {
+  for runtime in ["kiro", "devin", "cursor", "copilot", "vibe", "fx", "claude", "codex", "hermes", "mar"] {
+    let own = station_store::keeps_own_store(runtime)
+    for said in [Some(runtime), Some(""), None] {
+      let what = runtime + (match said { Some("") => ", its row says no runtime"; Some(_) => ""; None => ", no row" })
+      let db = match station_store::Store::open(":memory:") { Ok(s) => s.db; Err(e) => panic(e.message) }
+      let st = rc_handed(db, runtime, said, "coming:w1")
+      let kept = db.all("SELECT runtime, profile, at FROM runtime_sessions", []).unwrap_or([])
+      if said is None && !own { debug_assert(kept.length() == 0, what + ": none made up") } else {
+        debug_assert(kept.length() == 1 && (sql_db::row_val(kept[0], "runtime") is Str(rt) && rt == runtime), what + ": one row, on its runtime")
+        debug_assert(rc_profile(db, runtime) == (if own { "none" } else { "p-there" }), what + ": " + rc_profile(db, runtime))
+        debug_assert(sql_db::row_val(kept[0], "at") is Num(n, _) && n.to_int() == (if said is None { 7 } else { 1 }), what + ": as old as its record says")
+      }
+      debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, st) }).is_ok(), "undone")
+      debug_assert(db.all("SELECT 1 FROM runtime_sessions", []).unwrap_or([]).length() == 0, what + ": nothing left of one undone")
+      db.close()
+    }
+  }
+}
+
+test "a chat that changed runtime and was not talked to since is in the run of the one before" {
+  // (its run, the row that came of it, what is kept here)
+  for c in [("claude", "kiro", Some("claude"), "claude p-there"), ("claude", "kiro", Some(""), "claude p-there"), ("claude", "kiro", None, ""), ("kiro", "claude", Some("kiro"), "kiro none"), ("kiro", "claude", Some(""), "kiro none"), ("kiro", "claude", None, "kiro none"), ("kiro", "devin", None, "kiro none")] {
+    let (runtime, now, said, want) = c
+    let db = match station_store::Store::open(":memory:") { Ok(s) => s.db; Err(e) => panic(e.message) }
+    let st = rc_handed(db, runtime, said, "coming:w1", now~)
+    let kept = db.all("SELECT runtime, COALESCE(profile,'none') AS profile FROM runtime_sessions", []).unwrap_or([])
+    let got = if kept.length() == 1 { jstr(row_json(kept[0]), "runtime") + " " + jstr(row_json(kept[0]), "profile") } else if kept.length() == 0 { "" } else { "two rows" }
+    debug_assert(got == want, runtime + " to " + now + ", " + said.unwrap_or("no row") + ": " + got)
+    debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, st) }).is_ok(), "undone")
+    debug_assert(db.all("SELECT 1 FROM runtime_sessions", []).unwrap_or([]).length() == 0, runtime + " to " + now + ": nothing left of one undone")
+    db.close()
+  }
+}
+
+test "a chat that comes back in the run it left in, no record of it here, was opened here" {
+  for said in [Some("kiro"), Some(""), None] {
+    let db = match station_store::Store::open(":memory:") { Ok(s) => s.db; Err(e) => panic(e.message) }
+    for run in ["run-kiro", "run-before"] {
+      debug_assert(db.run("DELETE FROM runtime_sessions", []).is_ok() && db.run("INSERT OR REPLACE INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws,runtime_session_id) VALUES('chat:a','chat','chat:a','kiro','p-here','/w','t',1,1,'handed:w1',?1)", [base_codec::json_str(run)]).is_ok(), "left")
+      let st = rc_handed(db, "kiro", said, "coming:" + run)
+      let got = rc_profile(db, "kiro")
+      debug_assert(got == (if run == "run-kiro" { "p-here" } else { "none" }), "left in " + run + ": " + got)
+      debug_assert(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, st) }).is_ok(), "undone")
+      debug_assert(db.all("SELECT 1 FROM runtime_sessions", []).unwrap_or([]).length() == 0, "left in " + run + ": nothing left of one undone, its chat here as before")
+    }
+    db.close()
+  }
+}

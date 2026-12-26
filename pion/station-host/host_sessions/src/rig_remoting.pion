@@ -504,19 +504,23 @@ struct RigRemoting[Q] {
 
 fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_mesh::PeerRequest) -> Unit {
   let remote = self.remote
-  let hosts = match remote.hosts { Some(h) => h; None => { req.answer(Err("rig stopping")); return } }
+  let fail = fn(msg : String) -> Unit {
+    req.discard_spool()
+    req.answer(Err(msg))
+  }
+  let hosts = match remote.hosts { Some(h) => h; None => { fail("rig stopping"); return } }
   let request = match base_codec::json_parse(req.request) {
     Ok(v) => v
-    Err(_) => { req.answer(Err("invalid request")); return }
+    Err(_) => { fail("invalid request"); return }
   }
   match check_rig_peer_gate(remote.data, remote.devices, req.workspace, req.peer, request, allow_rig=req.allow_rig) {
-    Err(e) => { req.answer(Err(e)); return }
+    Err(e) => { fail(e); return }
     Ok(true) => ()
-    Ok(false) => { req.answer(Err("rig not active in workspace")); return }
+    Ok(false) => { fail("rig not active in workspace"); return }
   }
   if req.method() == "rig.software" || req.method() == "rig.network" {
     if !self.software_reqs.send(req) {
-      req.answer(Err("rig stopping"))
+      fail("rig stopping")
     }
     return
   }
@@ -532,13 +536,13 @@ fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_m
     return
   }
   if field(request,"sandbox") != "" {
-    req.answer(Err("sandboxes are not supported on this rig"))
+    fail("sandboxes are not supported on this rig")
     return
   }
   let mut spooled_path : Option[String] = None
   match req.spool {
     Some(sp) => {
-      if sp.error != "" { req.answer(Err(sp.error)); return }
+      if sp.error != "" { fail(sp.error); return }
       spooled_path = Some(sp.path)
     }
     None => ()
@@ -559,6 +563,7 @@ fn[Q] RigRemoting::serve_rig_only(self : RigRemoting[Q], w : World, req : host_m
     request,
     req.bytes(),
     fn(r : Result[station_sessions_host::HandleResult, station_sessions_host::RpcError]) -> Unit {
+      if r.is_err() { req.discard_spool() }
       if r.is_ok() { record_rig_prepare_command(devs, req.workspace, req.peer, request) }
       req.answer(match r { Ok(h) => Ok(host_mesh::PeerAnswer::of(h.response, h.out_bytes)); Err(e) => Err(e.message) })
     },

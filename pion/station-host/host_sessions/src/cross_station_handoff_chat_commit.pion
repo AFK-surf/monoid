@@ -384,6 +384,7 @@ fn handle_native_chat_handoff_prepared(
     }
   }
   link_left(owner, outcome.key, "moved", now_ms)
+  plugin_chat_gone(plugin_tools_of(owner), outcome.key)
   if outcome.turn != "" {
     engine.end_or_owe(outcome.key, outcome.turn, "aborted", base_codec::json_str("other: handed_off"), now_ms)
   }

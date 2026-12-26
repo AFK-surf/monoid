@@ -269,6 +269,13 @@ pub fn restore_filter_imported_data(
   Ok(stripped_missing)
 }
 
+// What a run's transcripts are named by: its id, a generic ACP runtime's the one this station gave it, none where the id
+// is not of that form (`run_named` reads the same for a deleted chat).
+fn restore_run_name(rt : String, id : String) -> String {
+  if rt != "acp" { return id }
+  match locate::parse_acp_session_id(id) { Some(acp) => acp.local; None => "" }
+}
+
 fn add_restore_tr_entry(
   files : Files,
   data_dir : String,
@@ -281,6 +288,13 @@ fn add_restore_tr_entry(
   occupied : Map[String, Bool] = Map::new(),
 ) -> Unit {
   if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) {
+    return
+  }
+  // (one file a run, `Finder::transcript_in`: no directory, no other name)
+  if rt == "acp" {
+    let kept = files.join([data_dir, "transcripts", "acp", rid + ".jsonl"])
+    allowed_tr.push(kept)
+    allowed_tr.push(kept + ".zst")
     return
   }
   if rt == "mar" { allowed_tr.push("mar-id:" + rid); return }
@@ -364,18 +378,24 @@ pub fn collect_restore_tr_allowlist(
     }
     for ei in 0..<ex_rows.length() {
       let eid = field_text(ex_rows[ei], "id")
-      if eid != "" {
-        existing_rids.set(field_text(ex_rows[ei], "rt") + "\0" + eid, true)
-        existing_rids.set("\0" + eid, true)
+      let ert = field_text(ex_rows[ei], "rt")
+      // (lowered as it is, a generic ACP id is no longer one `parse_acp_session_id` reads)
+      let acp = eid.split(":")
+      for name in [eid, if acp.length() == 5 && acp[0] == "acp1" { acp[1] } else { "" }] {
+        if name == "" { continue }
+        existing_rids.set(ert + "\0" + name, true)
+        existing_rids.set("\0" + name, true)
       }
     }
   }
   let allowed_tr : Array[String] = []
-  let add_entry = fn(skey : String, sws : String, rt : String, rid : String, prof : String) -> Unit {
+  let add_entry = fn(skey : String, sws : String, rt : String, id : String, prof : String) -> Unit {
+    let rid = restore_run_name(rt, id)
     if rt == "" || rid == "" || !valid_single_filename(rt) || !valid_single_filename(rid) { return }
     if merging && imported_only {
-      let lrid = str_to_ascii_lower(rid)
-      if map_has(existing_rids, str_to_ascii_lower(rt) + "\0" + lrid) || map_has(existing_rids, "\0" + lrid) { return }
+      for name in [str_to_ascii_lower(id), str_to_ascii_lower(rid)] {
+        if map_has(existing_rids, str_to_ascii_lower(rt) + "\0" + name) || map_has(existing_rids, "\0" + name) { return }
+      }
     }
     add_restore_tr_entry(files, data_dir, allowed_tr, skey, sws, rt, rid, prof, occupied=occupied)
   }

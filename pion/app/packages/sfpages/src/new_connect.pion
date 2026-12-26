@@ -492,9 +492,9 @@ fn nc_platform_node(k : view::View, core : settings::Core, f : NcFlow, view : ()
     if offers("weixin") {
       out.push(("weixin", sf::t("web-pages.connect.weixin.name"), sf::t("web-pages.connect.weixin.note")))
     }
-    // (offered only by a station with the Telegram connect, and only while 实验性功能's Telegram is on: the one gate; a
+    // (offered only by a station with the Telegram connect, and only while Telegram is on in its workspace: the one gate; a
     // Telegram connect made before is listed and kept whatever it says)
-    if offers("telegram") && settings::experimental_on(core, "telegram") {
+    if offers("telegram") && telegram_on(core, settings::workspace_of(f.station)) {
       out.push(("telegram", sf::t("web-pages.connect.telegram.name"), sf::t("web-pages.connect.telegram.note")))
     }
     out
@@ -1078,7 +1078,7 @@ fn nc_foot_node(p : view::View, core : settings::Core, f : NcFlow, view : () -> 
         next(words("web-pages.connect.next"), never, never, fn() {
           let v = view()
           let to = v.platform.unwrap_or("")
-          let on = to != "slack" && nc_offers(v, to) && (to != "telegram" || settings::experimental_on(core, "telegram"))
+          let on = to != "slack" && nc_offers(v, to) && (to != "telegram" || telegram_on(core, settings::workspace_of(f.station)))
           nc_go(core, f, if on { to + "Bind" } else { "team" }, close)
         })
       }

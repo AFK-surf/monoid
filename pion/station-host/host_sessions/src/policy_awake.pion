@@ -533,7 +533,7 @@ fn AwakeHolder::sync_with_clocks(
   held
 }
 
-fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : station_jobs::JobManager, owner : TurnOwner) -> Unit {
+fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : station_jobs::JobManager, owner : TurnOwner, db~ : Option[sql_db::Db] = None) -> Unit {
   let wall_ms = clock_now_ms(w)
   let mono_ms = clock_monotonic_us() / 1000L
   let _ = self.sync_with_clocks(
@@ -543,7 +543,7 @@ fn AwakeHolder::sync(self : AwakeHolder, w : World, data : String, jobs : statio
     fn(now : Int64) -> Bool {
       awake_check_needs_hold(jobs, owner, now, fn(msg : String) -> Unit {
         io_eprintln(w, "awake check failed: " + msg)
-      })
+      }, db~)
     },
     fn() -> Int {
       // (Windows holds it by a power request of the process's own, runner_socket.c: no program to find)

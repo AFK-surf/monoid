@@ -31,6 +31,7 @@ struct Catalog {
   page_parents : Map[String,Int]
   loaded : Map[String,Map[String,String]]
   mut loaded_limit : Int
+  mut opened_limit : Int
   dirty : Map[String,Bool]
   previous : Array[String]
   retired : Map[String,Bool]
@@ -42,6 +43,8 @@ struct Catalog {
   mut seq : Int
   mut committed_hash : String
   mut closed : Bool
+  snapshot : Bool
+  snap_base : Map[String,Map[String,String]]
   mut attachment_budget : Int
   pending : Map[String,station_replica::BundleItem]
   opened : Map[String,CatalogPack]
@@ -126,6 +129,7 @@ fn Catalog::load(self : Catalog, magic : String, id : String) -> Result[Map[Stri
 }
 
 fn Catalog::write_page(self : Catalog, magic : String, data : Bytes) -> Result[String,String] {
+  if self.snapshot { return Err(catalog_bad) }
   let wire = if magic == "P1" { data } else { catalog_pack_page(data)? }
   let body = station_replica::sfb1_seal(self.key,self.ctx("catalog/"+magic),wire,ca_nonce()?)?
   let hash = crypto::sha256_hex(body)
@@ -216,8 +220,8 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
   let cat = Catalog::{
     client:client, sink:eff_sink, ws:ws, origin:origin, key:key_bytes, base:fence.base, fence:fence, state:state, access:access, read:read, round_leaves:round_leaves, stage_pending:stage_pending, sync_pending:batch_sync,
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
-    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
-    allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, attachment_budget:8388608,
+    committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
+    allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), attachment_budget:8388608,
     pending:Map::new(), opened:Map::new(),
     frame:"", plain:Bytes::new(0),
     last_stats:CatalogCommitStats::new(),
@@ -374,22 +378,6 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
   Ok(page)
 }
 
-/// Deep-copies unmodified, still-current leaf pages from `prev` so a reopened writer avoids redundant `/idx/` GETs.
-fn Catalog::seed_unchanged_leaves(self : Catalog, prev : Catalog) -> Unit {
-  for p in prev.loaded.keys() {
-    if prev.dirty.contains(p) || self.loaded.contains(p) { continue }
-    match (prev.pages.get(p), self.pages.get(p)) {
-      (Some(old_id), Some(cur_id)) if old_id == cur_id => {
-        let src = prev.loaded[p]
-        let copy : Map[String, String] = Map::new()
-        for k in src.keys() { copy.set(k, src[k]) }
-        self.loaded.set(p, copy)
-      }
-      _ => ()
-    }
-  }
-}
-
 fn Catalog::get(self : Catalog, k : String) -> Result[Option[String],String] {
   if catalog_root_key(k) { return Ok(self.root_rows.get(k)) }
   let page = self.page(self.bucket(k))?
@@ -397,7 +385,7 @@ fn Catalog::get(self : Catalog, k : String) -> Result[Option[String],String] {
 }
 
 fn Catalog::set(self : Catalog, k : String, v : Option[String]) -> Result[Unit,String] {
-  if self.closed || self.access is None { return Err(catalog_bad) }
+  if self.closed || (self.access is None && !self.snapshot) { return Err(catalog_bad) }
   let root = catalog_root_key(k)
   if root { self.check_root_row(k,v)? } else { self.check_legacy_row(k,v)? }
   let p = if root { "" } else { self.bucket(k) }
@@ -408,9 +396,18 @@ fn Catalog::set(self : Catalog, k : String, v : Option[String]) -> Result[Unit,S
   match v {
     Some(value) => {
       match page.get(k) { Some(old) if old == value => return Ok(()); _ => () }
+      if self.snapshot && !root && !self.dirty.contains(p) && !self.snap_base.contains(p) {
+        self.snap_base.set(p, catalog_copy_row_map(page))
+      }
       page.set(k,value)
     }
-    None => { if !had_old { return Ok(()) }; let _ = page.remove(k) }
+    None => {
+      if !had_old { return Ok(()) }
+      if self.snapshot && !root && !self.dirty.contains(p) && !self.snap_base.contains(p) {
+        self.snap_base.set(p, catalog_copy_row_map(page))
+      }
+      let _ = page.remove(k)
+    }
   }
   if any_write_mutates || (archive_key && had_old) { self.archive_mutated = true }
   if root { self.root_dirty = true } else { self.dirty.set(p,true) }
@@ -557,7 +554,7 @@ fn Catalog::split_page(self : Catalog, prefix : String, rows : Map[String,String
 fn Catalog::sweep(self : Catalog, now : Int64,
   cached_heads : Option[Map[String,LiveHead]] = None,
   prelisted : Option[SweepPrelist] = None) -> Result[Map[String,Bool],String] {
-  catalog_note_sweep(self.client.target, self.ws, self.origin)
+  if !self.snapshot { catalog_note_sweep(self.client.target, self.ws, self.origin) }
   let held : Map[String,Bool] = Map::new()
   for p in self.pages.keys() { held.set(self.path(self.pages.get(p).unwrap_or("")),true) }
   match self.state { Some(s) => match s.root { Some(id) => held.set(self.path(id),true); None => () }; None => () }
@@ -649,6 +646,7 @@ fn Catalog::changed(self : Catalog) -> Bool {
 }
 
 fn Catalog::delete_retired(self : Catalog, state : station_replica::FenceState, keys : Array[String]) -> Result[Unit,String] {
+  if self.snapshot { return Err(catalog_bad) }
   if keys.length() == 0 { return Ok(()) }
   match self.sink.kind {
     station_replica::ReplicaSinkKind::CloudBroker => {
@@ -665,6 +663,7 @@ fn Catalog::delete_retired(self : Catalog, state : station_replica::FenceState, 
 }
 
 fn Catalog::discard_unpublished(self : Catalog) -> Result[Unit,String] {
+  if self.snapshot { return Err(catalog_bad) }
   let keys = self.unpublished
   self.unpublished = None
   match keys {
@@ -720,6 +719,9 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
             }
             None => false
           }
+          if rows.length() > 0 {
+            if adopted { self.last_stats.pw_hit += 1 } else { self.last_stats.pw_miss += 1 }
+          }
           if !adopted { self.split_page(p,rows)? }
         }
         None => return Err(catalog_bad)
@@ -770,6 +772,7 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
 fn Catalog::release_caches(self : Catalog) -> Unit {
   self.opened.clear()
   self.loaded.clear()
+  self.snap_base.clear()
   self.pending.clear()
   self.plain = Bytes::new(0)
   self.frame = ""

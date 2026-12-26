@@ -88,6 +88,15 @@ fn setting_tester(route : settings::Route, w : Double, platform? : Int, mode? : 
 }
 
 ///|
+/// A manager of the made-up workspace turned feature `id` on or off for everyone in it, read as the app reads its
+/// workspaces (the settings' rig alone reads none).
+fn rig_everyone(s : sfbase::Source, id : String, on : Bool) -> Unit {
+  let said = settings::obj([(id, if on { codec::Json::True } else { codec::Json::False })])
+  (s.call)("workspaceSettings.set", settings::obj([("workspace", settings::str("ws1")), ("features", said)]), fn(_) { () })
+  sfbase::workspaces_of(s.topic("workspaces", collections::ordered_map_new()).get().snapshot().value) |> ignore
+}
+
+///|
 /// The page of `route` made once in node `p` (关于, 更新日志, 记忆, 一台 station 的记忆, 归档, 一台 station 的归档, 自动决策:
 /// as the frames make them; another, its old view), `width`
 /// wide, in the frame a page under another is given.

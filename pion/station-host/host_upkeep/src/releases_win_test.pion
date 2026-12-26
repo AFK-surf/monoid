@@ -52,7 +52,8 @@ test "Windows rollback checks the installed build and passes the verified zip to
   let config = data + "/config.json"
   let original = "{\"autoUpdate\":true}"
   back_write(config, original)
-  back_write(data + "/windows.json", "{\"task\":\"Lin's station\",\"admin\":true}")
+  // (as install.ps1 wrote it under Windows PowerShell: UTF-8 with its mark)
+  back_write(data + "/windows.json", ps_bom() + "{\"task\":\"Lin's station\",\"admin\":true}\r\n")
   back_write(mesh + "/stillfail-station-w.exe", "launcher")
   let archive = data + "/stillfail.zip"
   let token = host_runtime::CancelToken::new()
@@ -78,7 +79,10 @@ test "Windows rollback checks the installed build and passes the verified zip to
   debug_assert(calls[1].contains("-RunLevel Highest") && calls[1].contains("Start-ScheduledTask -TaskName 'Lin''s station update'"), "configured task")
   debug_assert(back_read(marker).contains("\"bootId\":\"boot-1\"") && back_read(marker).contains("\"from\":\"0.1.8\""), "started")
   debug_assert(back_read(config).contains("\"autoUpdate\":false") && back_read(config).contains("\"autoUpdateAfter\":\"0.1.8\""), "hold")
-  debug_assert(back_read(run + "/stillfail-run-w.exe") == "launcher" && back_read(run + "/install.ps1") == "installer", "copies")
+  debug_assert(back_read(run + "/stillfail-run-w.new.exe") == "launcher" && back_read(run + "/install.ps1") == "installer", "copies")
+  // Begun as the update before it says its end, its own task has still to end: waited for, then its program replaced.
+  let (waits, moves, begins) = (calls[1].index_of("Wait-Process -Timeout 30"), calls[1].index_of("stillfail-run-w.new.exe' -Destination $hidden -Force"), calls[1].index_of("Register-ScheduledTask"))
+  debug_assert(waits >= 0 && moves > waits && begins > moves && calls[1].contains("-MultipleInstances Queue"), "after the one before")
   let ps = back_read(run + "/update.ps1")
   let named = match base_codec::json_parse(back_read(marker)) { Ok(j) => match base_codec::json_get(j, "run") { Some(Str(r)) => r; _ => panic("run") }; Err(e) => panic(e) }
   debug_assert(ps.contains("$env:STILLFAIL_UPDATE_RUN = '" + named + "'\r\n") && ps.contains("$began.Contains('\"run\":\"" + named + "\"')") && ps.contains("(Join-Path $run 'update.exit." + named + "')"), "its own exit")

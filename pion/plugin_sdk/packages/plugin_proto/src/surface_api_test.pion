@@ -46,7 +46,7 @@ fn compat_text(c : ApiCompat) -> String {
 
 test "surface api: the eleven points and what this build speaks, frozen" {
   let golden = [
-    ("sched", "v2.0..v2.1", "v1.0"), ("tools", "v1.0", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1, v1alpha2", "v1alpha1"),
+    ("sched", "v2.0..v2.1", "v1.0"), ("tools", "v1.0..v1.1", "v1.0"), ("hooks", "v1.0", "v1.0"), ("views.sidebar_applet", "v1alpha1, v1alpha2", "v1alpha1"),
     ("views.main_page", "v1alpha1, v1alpha2", "v1alpha1"),
     ("views.message_card", "", "v1alpha1"), ("views.settings_panel", "", "v1alpha1"), ("connect", "v1alpha1", "v1alpha1"),
     ("provider.credentials", "v1alpha1", "v1alpha1"), ("provider.signal", "v1alpha1", "v1alpha1"),
@@ -92,7 +92,7 @@ test "surface api: Ga within a major runs every minor up to the host's, never ab
   let host = [SurfaceApiSupport::{ major: 1L, max_minor: 3L, stage: ApiStage::Ga, pre: 0L }]
   ck(compat_text(check_surface_api(m, "tools", host, false)) == "ok v1.2", "v1.2 on v1.0..v1.3")
   ck(compat_text(check_surface_api(m, "hooks", host, false)) == "ok v1.0", "v1.0 on v1.0..v1.3")
-  ck(compat_text(check_point_api(m, "tools", false)) == "host_too_old tools v1.2 [v1.0]", "v1.2 on v1.0")
+  ck(compat_text(check_point_api(m, "tools", false)) == "host_too_old tools v1.2 [v1.0..v1.1]", "v1.2 on v1.1")
   let v2 = [SurfaceApiSupport::{ major: 2L, max_minor: 0L, stage: ApiStage::Ga, pre: 0L }]
   ck(compat_text(check_surface_api(m, "tools", v2, false)) == "plugin_too_old tools v1.2 [v2.0]", "v1.2 on v2.0")
   // (a host speaking two majors runs both: an adapter's window)

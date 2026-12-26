@@ -1,4 +1,5 @@
 import "utf16"
+import "sf"
 
 // A picture picked as a station's mark too large to put up as it is (station_mark.mbt picture_mark_small).
 
@@ -37,4 +38,16 @@ test "上次检查's time as Android's short date and time (a Tester's zone UTC'
   if !(short_date_time(951782400000.0) == "2000/2/29 00:00") { panic("assert_eq failed at station_mark_wbtest.mbt:35") }
   if !(short_date_time(4102444799000.0) == "2099/12/31 23:59") { panic("assert_eq failed at station_mark_wbtest.mbt:36") }
   if !(short_date_time(0.0) == "1970/1/1 00:00") { panic("assert_eq failed at station_mark_wbtest.mbt:37") }
+}
+
+///|
+test "every glyph the picker offers is Invar's drawing, but for the few that are the app's own" {
+  let mut own = ""
+  for g in glyph_list {
+    if sf::station_glyph_drawing(g.0) is None {
+      own = own + " " + g.0
+    }
+  }
+  // sfbase registers these (station_glyph_lines), and its test holds the same names.
+  if own != " macos windows linux dice-5 chess-rook moon-new" { panic("not drawn:" + own) }
 }

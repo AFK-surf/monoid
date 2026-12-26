@@ -244,6 +244,7 @@ export const STORAGE_MANIFEST: readonly StorageEntry[] = [
   { name: "share", class: "authoritative", what: "the memory's versions shared between stations" },
   { name: "xshare", class: "authoritative", what: "chats shared with other workspaces" },
   { name: "link", class: "session-bound", what: "the monoid.link rooms its chats were opened for: each room's keys and how far its agent read (the Pion station's alone, host_link/saved.pion)", reclaim: "host_link/saved.pion forget_saved, as its session is deleted" },
+  { name: "plugin-chats", class: "session-bound", what: "what plugins keep for one chat, sealed (the Pion station's alone, host_plugins/chat_kv.pion)", reclaim: "host_sessions/plugin_chats.pion, as its session is deleted or handed over, and at the next start" },
   { name: "mesh", class: "authoritative", what: "the station's key and what the cloud said" },
   { name: "garden", class: "bounded-ephemeral", what: "per-workspace Monoid Garden gitconfig include files (garden/index.ts) and chat sync cursor/outbox database (chat-sync.db, garden/chat-sync.ts)", maxBytes: 64 * MiB, reclaim: "GardenSync reconciles gitconfig files on cloud state changes; GardenChatSync maintains chat-sync.db" },
   { name: "rescue", class: "authoritative", what: "offline rescue plane identity, trust snapshot, peer cache, and audit log (rescue/)" },

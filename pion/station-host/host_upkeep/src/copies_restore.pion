@@ -284,7 +284,7 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   let deleted = self.deleted_anywhere(data, ws, origin, from, here, fn(peer : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
     ask_place(plane, self.stop, ws, peer, r, b)
   })?
-  match stage_restore_copy(data, ws, origin, gen, from, head, all_files, held_files, get,check=check,deleted=deleted,
+  match stage_restore_copy(data, ws, origin, gen, from, head, all_files, held_files, get,here~,check=check,deleted=deleted,
     catalog=match source { Some((view,_)) => Some(view.cat); None => None },live_source=live_source,
     on_plan=fn() -> Unit { self.overview_state.notify_change() },
     on_progress=fn() -> Unit { self.overview_state.notify_change_throttled() }) {
@@ -312,7 +312,7 @@ fn CopiesHandle::bring(self : CopiesHandle, w : World, data : String, plane : ho
   Ok(())
 }
 
-fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], (String, String)], check : () -> Result[Unit,String] = fn() { Ok(()) }, catalog : Option[Catalog] = None, live_source : Option[base_codec::Json] = None, deleted~ : Array[DeletedChat] = [], on_plan~ : () -> Unit = fn() { () }, on_progress~ : () -> Unit = fn() { () }) -> Result[Unit, (String, String)] {
+fn stage_restore_copy(data : String, ws : String, origin : String, gen : String, from : String, head : station_replica::Head, all_files : Bool, held_files : Map[String, Bool], get : (String, String) -> Result[Option[Bytes], (String, String)], here~ : String = "", check : () -> Result[Unit,String] = fn() { Ok(()) }, catalog : Option[Catalog] = None, live_source : Option[base_codec::Json] = None, deleted~ : Array[DeletedChat] = [], on_plan~ : () -> Unit = fn() { () }, on_progress~ : () -> Unit = fn() { () }) -> Result[Unit, (String, String)] {
   let gone = fn(why : String) -> (String, String) { ("gone", why) }
   let failed = fn(why : String) -> (String, String) { ("error", why) }
   let dir = copy_dir(data)
@@ -374,7 +374,7 @@ fn stage_restore_copy(data : String, ws : String, origin : String, gen : String,
   match write_part(dir + "/" + gen + "/head.json", station_replica::head_to_bytes(head)) { Ok(_) => (); Err(e) => return Err(failed(e)) }
   // (still no chat of its own as it is about to be put in)
   if has_chats(data) { return Err(("notEmpty", "this station has chats of its own: a copy is taken back only into a new one")) }
-  let fields = [("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str(head.name)), ("from", base_codec::json_str(from))]
+  let fields = [("origin", base_codec::json_str(origin)), ("workspace", base_codec::json_str(ws)), ("gen", base_codec::json_str(gen)), ("name", base_codec::json_str(head.name)), ("from", base_codec::json_str(from)), ("here", base_codec::json_str(here))]
   match catalog {
     Some(cat) => match stage_live_filter(cat,dir+"/"+gen) {
       Ok(Some(f)) => fields.push(("liveFilter",f))

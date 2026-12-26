@@ -208,11 +208,16 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       }
       return true
     }
+    self.recheck_meter_path(q, now)
     q.metered_write(q.w_writing)
     match q.stage {
-      WriteBody => match q.source {
-        Some(_) => self.send_piece(q, now)
-        None => { q.body = None; q.deadline = now + ANSWER_MS; self.exchange_write(q, Finish, mesh_door::direct_istream_finish(q.stream)) }
+      WriteBody => {
+        if (q.source.is_some() || q.body.is_some()) && self.meter_quota_stop(q, now) { return true }
+        match (q.source, q.body) {
+          (Some(_), _) => self.send_piece(q, now)
+          (None, Some(_)) => self.send_body_piece(q, now)
+          (None, None) => { q.body = None; q.deadline = now + ANSWER_MS; self.exchange_write(q, Finish, mesh_door::direct_istream_finish(q.stream)) }
+        }
       }
       Finish => {
         q.write_done = true
@@ -243,6 +248,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     if q.pooled {
       match d.bytes { Some(b) if b.length() > 0 => self.pool_note_heard(q.connection, now); _ => () }
     }
+    self.recheck_meter_path(q, now)
     match q.came(d.bytes, now) { Err(e) => { self.remove_active(q); self.end_exchange(q, Err(e), now); return true }; Ok(_) => () }
     let complete = q.frame.head.is_some() && (q.frame.eof || !q.frame.wants_body())
     if !complete {
@@ -257,6 +263,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         else { self.end_unreached(q, "the other station answered nothing", now, stopped=true) }
         return true
       }
+      if self.meter_quota_stop(q, now) { return true }
       self.exchange_read(q)
       return true
     }
@@ -298,6 +305,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
       let said = decoded(d.json)
       let allowed = match q.meter { Some(m) => m.admit(station_mesh::path_tier(said)); None => false }
       if allowed {
+        q.path_checked_at = now
         self.write_head(q, now, secs)
       } else if !q.close_ask() && now < q.path_until {
         // (held among the exchanges under an id of its own, never issued: a cancel, a deadline or a stop finds it)
@@ -337,6 +345,9 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.end_unreached(q, why, now, stopped=was_connected, dial_failed=(q.stage is Connect && d.error != ""))
     return true
   }
+  if q.stage is Write || q.stage is WriteBody || (q.stage is Read && (q.answer.is_some() || q.listed.is_some())) {
+    self.recheck_meter_path(q, now)
+  }
   q.metered_write(q.c_writing)
   match q.stage {
     Connect => {
@@ -359,21 +370,32 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
         self.ask_path(q, now, secs)
         return true
       }
+      q.path_checked_at = now
       self.meter_path(q)
       self.write_head(q, now, secs)
     }
     Path => ()
     Write => {
       q.sent_at = now
+      let has_more = match (q.source, q.body) {
+        (Some(_), _) => true
+        (None, Some(b)) => b.length() > 0
+        _ => false
+      }
+      if has_more && self.meter_quota_stop(q, now) { return true }
       match (q.source,q.body) {
         (Some(_),_) => self.start_body_duplex(q,now)
         (None,Some(b)) if b.length()>0 => self.start_body_duplex(q,now)
         _ => self.exchange(q,Finish,mesh_door::direct_istream_finish(q.stream))
       }
     }
-    WriteBody => match q.source {
-      Some(_) => self.send_piece(q,now)
-      None => { q.body=None; q.deadline=now+ANSWER_MS; self.exchange(q,Finish,mesh_door::direct_istream_finish(q.stream)) }
+    WriteBody => {
+      if (q.source.is_some() || q.body.is_some()) && self.meter_quota_stop(q, now) { return true }
+      match (q.source, q.body) {
+        (Some(_), _) => self.send_piece(q,now)
+        (None, Some(_)) => self.send_body_piece(q,now)
+        (None, None) => { q.body=None; q.deadline=now+ANSWER_MS; self.exchange(q,Finish,mesh_door::direct_istream_finish(q.stream)) }
+      }
     }
     Finish => { q.sent_at = now; self.exchange(q,Read,mesh_door::direct_istream_read(q.stream)) }
     AcceptStream => { q.stream=handle; q.deadline=now+ANSWER_MS; self.exchange(q,Read,mesh_door::direct_istream_read(handle)) }
@@ -398,6 +420,9 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
           return true
         }
         Ok(_) => ()
+      }
+      if !inbound && !q.frame.eof && !(q.frame.head.is_some() && !q.frame.wants_body()) && self.meter_quota_stop(q, now) {
+        return true
       }
       if q.frame.eof && q.frame.head.is_none() && q.frame.head_parts.length() > 0 && is_v1_peer_alpn(self.conn_value(q.connection, "alpn")) {
         let text = station_common::bytes_concat_all(q.frame.head_parts).to_string()

@@ -342,6 +342,10 @@ fn hang_summary_metric_params(s : ui::HangSummary, peak_ms : Double, decode_ms :
     Some(p) => hang_summary_present_params(attrs, p)
     _ => ()
   }
+  match s.present_digest() {
+    Some(d) => hang_summary_present_digest_params(attrs, d)
+    Option::None => ()
+  }
   match s.worst_frame() {
     Some(wf) if wf.total_ms >= 0.0 && wf.total_ms <= hang_outlier_ms => {
       attrs.set("worst_frame_ms", codec::Json::Number(bar_round2(wf.total_ms), Option::None))
@@ -535,6 +539,28 @@ fn hang_summary_present_params(attrs : collections::OrderedMap[String, codec::Js
   c("fallback_link", g.fallback_frames)
   c("windows", g.windows)
   c("screens", g.screens)
+}
+
+///|
+/// What the drawing side did with the window's frames by class, and the frames late by the old rule (any frame not
+/// drawn) beside those late by the classes (one lost to a harm, never a mere replacement), so the two can be compared.
+/// `pd_measured` and `pd_estimated` are not counts but the classes the host tells (bits: 1 replaced, 2 busy, 4 resource
+/// failed, 8 device lost, 16 late): of a class named there, a count left out is 0; of any other, not known.
+fn hang_summary_present_digest_params(attrs : collections::OrderedMap[String, codec::Json], d : ui::PresentDigest) -> Unit {
+  let n = fn(k : String, v : Int) {
+    if v > 0 {
+      attrs.set(k, codec::Json::Number(v.to_double(), Option::None))
+    }
+  }
+  n("pd_measured", d.measured)
+  n("pd_estimated", d.estimated)
+  n("pd_replaced", d.replaced)
+  n("pd_busy", d.busy)
+  n("pd_res_failed", d.resource_failed)
+  n("pd_dev_lost", d.device_lost)
+  n("pd_late_legacy", d.late_by_legacy_rule)
+  n("pd_late_classes", d.late_by_classes)
+  n("pd_legacy_drop", d.legacy_dropped)
 }
 
 ///|

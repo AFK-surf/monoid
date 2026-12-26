@@ -1,0 +1,216 @@
+// A plugin's store for one chat on this station (`ChatKvGet`, `ChatKvPut`, `ChatKvDel`):
+// `<data>/plugin-chats/<sha256(session)>/<sha256(workspace, plugin id)>`, one JSON object of strings (as `kv.pion`'s),
+// whole and sealed: AES-256-GCM under a key made of this station's own (`mesh/secret.key`) for this use alone, a fresh
+// salt and nonce each time it is written, bound to the chat, its workspace and the plugin, so one chat's or plugin's
+// file put in another's place opens nothing. What it holds is never on disk as it is, not in a temporary file either.
+// (It keeps a plugin's keys out of whatever prints or copies the file; it is no fence against a program of the same
+// user that reads the station's key too.)
+//
+// The chat is the calling session's, which the host knows and the plugin never names. A store goes with its chat: as it
+// is deleted or handed to another station (`chat_gone`), or at the next start where that was missed (`sweep_chats`). It
+// is this station's alone: no backup, no move and no other station has it.
+
+import "crypto"
+import "plugin_proto" as proto
+import "plugin_registry" as reg
+import "station_sys"
+
+let CHAT_SEAL_INFO : String = "monoid-plugin-chat/1"
+let CHAT_SEAL_SALT : Int = 16
+let CHAT_SEAL_NONCE : Int = 12
+let CHAT_SEAL_TAG : Int = 16
+// (a store of `MAX_CHAT_KV` whose every byte is escaped, sealed)
+let CHAT_FILE_MOST : Int64 = 6800000L
+
+/// The chat a call is made in, as it stood when the call was asked: one whose chat went meanwhile writes nothing.
+pub struct ChatSeat {
+  session : String
+  at : Int
+}
+
+/// The chats that went while this process ran, each with when (a count, not a clock).
+struct ChatsGone {
+  mut at : Int
+  gone : Map[String, Int]
+}
+
+fn ChatsGone::new() -> Mutex[ChatsGone] {
+  Mutex::new(ChatsGone::{ at: 0, gone: Map::new() })
+}
+
+fn chats_dir(data : String) -> String {
+  data + "/plugin-chats"
+}
+
+fn chat_dir(data : String, session : String) -> String {
+  chats_dir(data) + "/" + reg::sha256_text(session)
+}
+
+fn chat_owner(ws : String, id : String, session : String) -> String {
+  reg::sha256_text(ws) + reg::sha256_text(id) + reg::sha256_text(session)
+}
+
+fn chat_file(data : String, ws : String, id : String, session : String) -> String {
+  chat_dir(data, session) + "/" + reg::sha256_text(reg::sha256_text(ws) + reg::sha256_text(id))
+}
+
+// What this station's keys are made of (None: it cannot be read now, so nothing is sealed or opened).
+fn chat_seed(data : String) -> Option[Bytes] {
+  match station_sys::read_file_under_nofollow_capped(data, "mesh/secret.key", 32L) {
+    Ok(seed) if seed.length() == 32 => Some(seed)
+    _ => None
+  }
+}
+
+fn chat_seal(seed : Bytes, owner : String, text : Bytes) -> Option[Bytes] {
+  let (salt, nonce) = match (station_sys::random_bytes(CHAT_SEAL_SALT), station_sys::random_bytes(CHAT_SEAL_NONCE)) {
+    (Ok(s), Ok(n)) if s.length() == CHAT_SEAL_SALT && n.length() == CHAT_SEAL_NONCE => (s, n)
+    _ => return None
+  }
+  let key = match crypto::hkdf_sha256(salt, seed, CHAT_SEAL_INFO.to_bytes(), 32) {
+    Ok(k) => k
+    Err(_) => return None
+  }
+  match crypto::aes256_gcm_seal(key, nonce, owner.to_bytes(), text) {
+    Ok(hidden) => {
+      let out = Bytes::new(CHAT_SEAL_SALT + CHAT_SEAL_NONCE + hidden.length())
+      salt.blit_to(out, 0, 0, CHAT_SEAL_SALT)
+      nonce.blit_to(out, 0, CHAT_SEAL_SALT, CHAT_SEAL_NONCE)
+      hidden.blit_to(out, 0, CHAT_SEAL_SALT + CHAT_SEAL_NONCE, hidden.length())
+      Some(out)
+    }
+    Err(_) => None
+  }
+}
+
+fn chat_unseal(seed : Bytes, owner : String, sealed : Bytes) -> Option[Bytes] {
+  let head = CHAT_SEAL_SALT + CHAT_SEAL_NONCE
+  if sealed.length() < head + CHAT_SEAL_TAG {
+    return None
+  }
+  let key = match crypto::hkdf_sha256(sealed.slice(0, CHAT_SEAL_SALT), seed, CHAT_SEAL_INFO.to_bytes(), 32) {
+    Ok(k) => k
+    Err(_) => return None
+  }
+  match crypto::aes256_gcm_open(key, sealed.slice(CHAT_SEAL_SALT, head), owner.to_bytes(), sealed.slice(head, sealed.length())) {
+    Ok(text) => Some(text)
+    Err(_) => None
+  }
+}
+
+/// The seat of a call session `session` makes now; taken where the call is asked, on the thread that also says a chat is gone.
+pub fn PluginTools::chat_seat(self : PluginTools, session : String) -> ChatSeat {
+  ChatSeat::{ session, at: self.chats.with_lock(fn(c) { c.at }) }
+}
+
+fn PluginTools::is_seated(self : PluginTools, seat : ChatSeat) -> Bool {
+  self.chats.with_lock(fn(c) {
+    match c.gone.get(seat.session) {
+      Some(at) => at <= seat.at
+      None => true
+    }
+  })
+}
+
+/// Chat `session` is deleted or handed to another station: every plugin's store of it goes, and a call it asked before
+/// keeps nothing more. Never waits for a call under way (one writing now takes its own file away: `chat_kv_effect`).
+pub fn PluginTools::chat_gone(self : PluginTools, session : String) -> Unit {
+  self.chats.with_lock(fn(c) {
+    c.at = c.at + 1
+    c.gone.set(session, c.at)
+  })
+  remove_chat(chat_dir(self.data, session))
+}
+
+fn remove_chat(dir : String) -> Unit {
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    let _ = station_sys::unlink(dir + "/" + name)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+/// The stores of chats this station no longer has go, as it starts. `has`: whether it has the chat whose session's
+/// SHA-256 is given.
+pub fn PluginTools::sweep_chats(self : PluginTools, has : (String) -> Bool) -> Unit {
+  let dir = chats_dir(self.data)
+  for name in station_sys::read_dir(dir).unwrap_or([]) {
+    if !has(name) {
+      remove_chat(dir + "/" + name)
+    }
+  }
+}
+
+/// Whether any chat has a store here: with none, a start asks nothing about its chats.
+pub fn PluginTools::keeps_chats(self : PluginTools) -> Bool {
+  station_sys::read_dir(chats_dir(self.data)).unwrap_or([]).length() > 0
+}
+
+/// A chat store's effect of plugin `m` (already passed `check_effect`), asked in `seat`, answered as its result.
+fn PluginTools::chat_kv_effect(self : PluginTools, ws : String, m : proto::Manifest, seat : Option[ChatSeat], e : proto::Effect) -> proto::AsyncResult {
+  let id = proto::effect_id(e)
+  match seat {
+    Some(s) if s.session != "" => self.chat_kv.with_lock(fn(_) { self.chat_kv_apply(ws, m, s, e) })
+    _ => proto::AsyncResult::Failed(id, "no_chat", "no chat calls: only a chat's call has a chat's store")
+  }
+}
+
+fn PluginTools::chat_kv_apply(self : PluginTools, ws : String, m : proto::Manifest, seat : ChatSeat, e : proto::Effect) -> proto::AsyncResult {
+  let id = proto::effect_id(e)
+  let gone = proto::AsyncResult::Failed(id, "no_chat", "the chat is gone")
+  if !self.is_seated(seat) {
+    return gone
+  }
+  let unavailable = fn(why : String) { proto::AsyncResult::Failed(id, "kv_unavailable", why) }
+  let seed = match chat_seed(self.data) {
+    Some(s) => s
+    None => return unavailable("this station's own key cannot be read, so the chat's store is neither opened nor written")
+  }
+  let owner = chat_owner(ws, m.id, seat.session)
+  let path = chat_file(self.data, ws, m.id, seat.session)
+  // (one that does not open is said and stays as it is, never taken for none and written over)
+  let kv = match station_sys::read_file_strict_capped(path, CHAT_FILE_MOST) {
+    Err(station_sys::StrictReadErr::NotFound) => Map::new()
+    Err(_) => return unavailable("the chat's store cannot be read")
+    Ok(sealed) =>
+    match chat_unseal(seed, owner, sealed) {
+      Some(text) =>
+      match kv_parse(text) {
+        Ok(kv) => kv
+        Err(why) => return unavailable(why)
+      }
+      None => return unavailable("the chat's store does not open")
+    }
+  }
+  match e {
+    proto::Effect::ChatKvGet(_, k) => return proto::AsyncResult::KvValue(id, kv.get(k))
+    proto::Effect::ChatKvPut(_, k, v) =>
+    match proto::check_chat_kv_op(m, kv_bytes(kv, k), k, v.length()) {
+      Err(pe) => return proto::AsyncResult::Failed(id, pe.code, pe.message)
+      Ok(_) => kv.set(k, v)
+    }
+    proto::Effect::ChatKvDel(_, k) =>
+    if !kv.contains(k) {
+      return proto::AsyncResult::Ack(id)
+    } else {
+      let _ = kv.remove(k)
+    }
+    _ => return proto::AsyncResult::Failed(id, "effect_forbidden", "not a chat store's effect")
+  }
+  let text = match kv_text(kv) {
+    Ok(t) => t.to_bytes()
+    Err((code, why)) => return proto::AsyncResult::Failed(id, code, why)
+  }
+  // (never written as it is where it cannot be sealed: the write fails)
+  let sealed = match chat_seal(seed, owner, text) {
+    Some(b) if b.length().to_int64() <= CHAT_FILE_MOST => b
+    Some(_) => return proto::AsyncResult::Failed(id, "kv_quota", "the store would be larger than this station reads back")
+    None => return unavailable("the chat's store could not be sealed")
+  }
+  let dir = chat_dir(self.data, seat.session)
+  let wrote = station_sys::mkdir_p(dir) && station_sys::write_file_atomic(path, sealed, mode=384)
+  if !self.is_seated(seat) {
+    remove_chat(dir)
+    return gone
+  }
+  if wrote { proto::AsyncResult::Ack(id) } else { unavailable("the chat's store cannot be written") }
+}

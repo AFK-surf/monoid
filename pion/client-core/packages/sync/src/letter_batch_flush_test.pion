@@ -1,0 +1,417 @@
+// Cross-`(station, thread)` `flush_letter_pending_in_burst` tests + `LETTER_CHUNKS` 32 tier +
+// `EXPLAIN QUERY PLAN` index verification (rowid and WITHOUT ROWID) + env-gated 3-round AB/BA
+// real-SQLite 4 KiB WAL benchmark (`LETTER_BATCH_BENCH=1`).
+
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn lbf_count_sub(s : String, needle : String) -> Int {
+  let mut n = 0
+  let mut from = 0
+  while from + needle.length() <= s.length() {
+    let tail = s.slice(from, s.length())
+    let i = tail.index_of(needle)
+    if i < 0 { break }
+    n += 1
+    from = from + i + needle.length()
+  }
+  n
+}
+
+fn lbf_count(sh : sqlite_shell::SqliteShell, from : Int, needle : String) -> Int {
+  let mut n = 0
+  for i in from..<sh.ran.length() {
+    if sh.ran[i].contains(needle) { n += 1 }
+  }
+  n
+}
+
+fn lbf_pad(n : Int) -> String {
+  let base = "{\"n\":" + n.to_string() + ",\"from\":\"peer\",\"at\":1735170000,\"text\":\""
+  let sb = StringBuilder::new()
+  sb.write_string(base)
+  for i in 0..<160 {
+    let ch = (97 + ((n + i) % 26))
+    sb.write_byte(ch.to_byte())
+  }
+  sb.write_string("\"}")
+  sb.to_string()
+}
+
+fn lbf_replace_once(s : String, from : String, to : String) -> String {
+  let i = s.index_of(from)
+  if i < 0 { return s }
+  s.slice(0, i) + to + s.slice(i + from.length(), s.length())
+}
+
+fn lbf_explain_ok(db : sql::Sql, q : String, params : Array[sql::SqlParam], table : String, label : String) -> String {
+  let sb = StringBuilder::new()
+  let mut saw_search = false
+  let mut saw_bad_scan = false
+  let scan_needle = "SCAN " + table
+  wpk_ok(db.query_each("EXPLAIN QUERY PLAN " + q, params, fn(r : sql::SqlRow) -> Bool {
+    let d = r.col_text(3)
+    if sb.to_string() != "" { sb.write_string(" | ") }
+    sb.write_string(d)
+    if d.contains("SEARCH " + table) && (d.contains("USING INDEX") || d.contains("USING PRIMARY KEY")) && d.contains("(station=? AND thread=? AND n=?)") {
+      saw_search = true
+    }
+    if d.contains(scan_needle) {
+      saw_bad_scan = true
+    }
+    true
+  }), label + " EXPLAIN")
+  let detail = sb.to_string()
+  wpk_must(saw_search && !saw_bad_scan, label + " unexpected plan for " + table + ": " + detail)
+  detail
+}
+
+test "letter_batch: cross-thread flush, 32-row chunk, skip-unchanged, duplicate last-write-wins, NUL station, EXPLAIN" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = or_core(rt, sh, "lbf-core")
+  let db = core.db
+  let nul_st = "ws/a\u{0}sub"
+
+  // Verify the 32-row chunk tier is registered and 40 rows on one thread take 32+8 = 2 INSERTs.
+  let c32 = store::sql_log_put_chunk("letter", 32)
+  wpk_must(c32.starts_with("INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES "), "chunk 32 SQL")
+  let s40 = sh.ran.length()
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let batch : Array[(Int, String)] = []
+    for n in 1..=40 { batch.push((n, "{\"t\":900,\"n\":" + n.to_string() + "}")) }
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/c", 900, batch), "stage 40")
+    sql::SqlResult::Ok(())
+  }), "tx 40")
+  wpk_ok(db.flush_soon(), "flush 40")
+  wpk_must(lbf_count(sh, s40, "INSERT OR REPLACE INTO letter") == 2, "40 rows must use 32+8 = 2 INSERTs")
+
+  // Seed some existing rows across multiple stations/threads, including one NUL station row.
+  wpk_ok(store::log_put(db, "letter", "ws/a", 1, [(1, "{\"v\":\"keep-a1-1\"}")]), "seed a1-1")
+  wpk_ok(store::log_put(db, "letter", "ws/b", 2, [(1, "{\"v\":\"old-b2-1\"}")]), "seed b2-1")
+  wpk_ok(store::log_put(db, "letter", nul_st, 3, [(1, "{\"v\":\"keep-nul\"}")]), "seed nul")
+
+  // Stage exactly 64 unique (station, thread, n) keys across 20 threads:
+  // 12 single-row threads (12) + 4x4 (16) + 3x8 (24) + 1x12 (12) = 64 keys.
+  // Also include 2 unchanged rows (ws/a:1:1 and nul_st:3:1) and duplicate staging (last write wins).
+  let s_mix = sh.ran.length()
+  let exp : Map[String, String] = Map::new()
+  let replay_items : Array[(String, Int, Int, String)] = []
+  exp.set("1\u{0}1\u{0}ws/a", "{\"v\":\"keep-a1-1\"}")
+  replay_items.push(("ws/a", 1, 1, "{\"v\":\"keep-a1-1\"}"))
+  exp.set("2\u{0}1\u{0}ws/b", "{\"v\":\"new-b2-1\"}")
+  replay_items.push(("ws/b", 2, 1, "{\"v\":\"new-b2-1\"}"))
+  exp.set("3\u{0}1\u{0}" + nul_st, "{\"v\":\"keep-nul\"}")
+  replay_items.push((nul_st, 3, 1, "{\"v\":\"keep-nul\"}"))
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    // Unchanged single-row threads.
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", 1, [(1, "{\"v\":\"keep-a1-1\"}")]), "unchanged a1")
+    let _ = wpk_ok(store::log_put_letters_soon(b, nul_st, 3, [(1, "{\"v\":\"keep-nul\"}")]), "unchanged nul")
+    // Duplicate overwrite before flush (last-write-wins).
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/b", 2, [(1, "{\"v\":\"mid-b2-1\"}")]), "dup mid")
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/b", 2, [(1, "{\"v\":\"new-b2-1\"}")]), "dup final")
+    // 9 more single-row threads (total 12 single-row threads).
+    for k in 0..<9 {
+      let st = if (k % 2) == 0 { "ws/a" } else { "ws/b" }
+      let th = 10 + k
+      let raw = "{\"s\":" + k.to_string() + "}"
+      let _ = wpk_ok(store::log_put_letters_soon(b, st, th, [(1, raw)]), "single")
+      exp.set(th.to_string() + "\u{0}1\u{0}" + st, raw)
+      replay_items.push((st, th, 1, raw))
+    }
+    // 4 threads x 4 rows = 16.
+    for k in 0..<4 {
+      let th = 30 + k
+      let arr : Array[(Int, String)] = []
+      for n in 1..=4 {
+        let raw = "{\"g\":4,\"t\":" + th.to_string() + ",\"n\":" + n.to_string() + "}"
+        arr.push((n, raw))
+        exp.set(th.to_string() + "\u{0}" + n.to_string() + "\u{0}ws/a", raw)
+        replay_items.push(("ws/a", th, n, raw))
+      }
+      let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", th, arr), "g4")
+    }
+    // 3 threads x 8 rows = 24.
+    for k in 0..<3 {
+      let th = 40 + k
+      let arr : Array[(Int, String)] = []
+      for n in 1..=8 {
+        let raw = "{\"g\":8,\"t\":" + th.to_string() + ",\"n\":" + n.to_string() + "}"
+        arr.push((n, raw))
+        exp.set(th.to_string() + "\u{0}" + n.to_string() + "\u{0}ws/b", raw)
+        replay_items.push(("ws/b", th, n, raw))
+      }
+      let _ = wpk_ok(store::log_put_letters_soon(b, "ws/b", th, arr), "g8")
+    }
+    // 1 thread x 12 rows = 12 (with duplicate n=5 in same batch).
+    let arr12 : Array[(Int, String)] = []
+    for n in 1..=12 {
+      if n == 5 { arr12.push((5, "{\"g\":12,\"n\":5,\"v\":\"stale\"}")) }
+      let raw = "{\"g\":12,\"n\":" + n.to_string() + "}"
+      arr12.push((n, raw))
+      exp.set("50\u{0}" + n.to_string() + "\u{0}" + nul_st, raw)
+      replay_items.push((nul_st, 50, n, raw))
+    }
+    let _ = wpk_ok(store::log_put_letters_soon(b, nul_st, 50, arr12), "g12")
+    sql::SqlResult::Ok(())
+  }), "mix tx")
+  wpk_ok(db.flush_soon(), "mix flush")
+
+  let held_sel_needle = "SELECT station, thread, n, json FROM letter WHERE (station, thread, n) IN (VALUES "
+  let sel_n = lbf_count(sh, s_mix, held_sel_needle)
+  let ins_n = lbf_count(sh, s_mix, "INSERT OR REPLACE INTO letter")
+  // 64 rows -> 1 batched SELECT. 62 changed rows (64 - 2 unchanged) -> 32+16+8+4+2 = 5 chunked INSERTs (vs 12+8+8=28+ old).
+  wpk_must(sel_n == 1, "expected 1 batched SELECT for 64 keys, got " + sel_n.to_string())
+  wpk_must(ins_n == 5, "expected 5 chunked INSERTs for 62 changed rows (32+16+8+4+2), got " + ins_n.to_string())
+
+  // Capture the exact production SELECT SQL emitted above for EXPLAIN QUERY PLAN.
+  let mut prod_sel = ""
+  for i in s_mix..<sh.ran.length() {
+    if sh.ran[i].starts_with(held_sel_needle) { prod_sel = sh.ran[i]; break }
+  }
+  wpk_must(prod_sel != "", "captured production SELECT")
+
+  // Identical replay across all 20 threads (incl. NUL station) must emit 1 SELECT and 0 INSERTs.
+  let s_rep = sh.ran.length()
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for it in replay_items {
+      let _ = wpk_ok(store::log_put_letters_soon(b, it.0, it.1, [(it.2, it.3)]), "replay")
+    }
+    sql::SqlResult::Ok(())
+  }), "replay tx")
+  wpk_ok(db.flush_soon(), "replay flush")
+  wpk_must(lbf_count(sh, s_rep, held_sel_needle) == 1, "replay must emit 1 SELECT")
+  wpk_must(lbf_count(sh, s_rep, "INSERT OR REPLACE INTO letter") == 0, "replay must emit 0 INSERTs")
+
+  // Verify every row value (including duplicate last-write-wins and NUL station).
+  let got_rows = mt_rows(db, "SELECT station, thread, n, json FROM letter WHERE NOT (station = 'ws/c' AND thread = 900)")
+  wpk_must(got_rows.length() == exp.length(), "row count mismatch got=" + got_rows.length().to_string() + " exp=" + exp.length().to_string())
+  for r in got_rows {
+    let k = sql::col_int(r, 1).to_string() + "\u{0}" + sql::col_int(r, 2).to_string() + "\u{0}" + sql::col_text(r, 0)
+    let got_v = sql::col_text(r, 3)
+    wpk_must(exp.get(k) == Some(got_v), "value mismatch for key")
+  }
+
+  // Verify tail-chunk rounding/padding: 1+30 (31 rows across 2 threads) -> 1 SELECT (32-row VALUES),
+  // and 1+62 (63 rows across 2 threads) -> 1 SELECT (64-row VALUES), with exact read-back parity.
+  wpk_ok(store::log_put(db, "letter", "ws/p31", 1, [(1, "{\"v\":\"keep-31\"}")]), "seed p31")
+  let s_31 = sh.ran.length()
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/p31", 1, [(1, "{\"v\":\"keep-31\"}")]), "p31 th1")
+    let arr30 : Array[(Int, String)] = []
+    for n in 1..=30 { arr30.push((n, "{\"p\":31,\"n\":" + n.to_string() + "}")) }
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/p31", 2, arr30), "p31 th2")
+    sql::SqlResult::Ok(())
+  }), "tx 1+30")
+  wpk_ok(db.flush_soon(), "flush 1+30")
+  wpk_must(lbf_count(sh, s_31, held_sel_needle) == 1, "1+30 must emit 1 SELECT")
+  wpk_must(lbf_count(sh, s_31, "INSERT OR REPLACE INTO letter") == 4, "30 changed rows must use 16+8+4+2 = 4 INSERTs")
+  let mut sel31 = ""
+  for i in s_31..<sh.ran.length() {
+    if sh.ran[i].starts_with(held_sel_needle) { sel31 = sh.ran[i]; break }
+  }
+  wpk_must(lbf_count_sub(sel31, "(?, ?, ?)") == 32, "1+30 must pad SELECT to 32-row VALUES")
+  let rows_31 = mt_rows(db, "SELECT thread, n, json FROM letter WHERE station = 'ws/p31' ORDER BY thread, n")
+  wpk_must(rows_31.length() == 31 && sql::col_text(rows_31[0], 2) == "{\"v\":\"keep-31\"}", "1+30 row parity")
+
+  wpk_ok(store::log_put(db, "letter", "ws/p63", 1, [(1, "{\"v\":\"keep-63\"}")]), "seed p63")
+  let s_63 = sh.ran.length()
+  wpk_ok(core.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/p63", 1, [(1, "{\"v\":\"keep-63\"}")]), "p63 th1")
+    let arr62 : Array[(Int, String)] = []
+    for n in 1..=62 { arr62.push((n, "{\"p\":63,\"n\":" + n.to_string() + "}")) }
+    let _ = wpk_ok(store::log_put_letters_soon(b, "ws/p63", 2, arr62), "p63 th2")
+    sql::SqlResult::Ok(())
+  }), "tx 1+62")
+  wpk_ok(db.flush_soon(), "flush 1+62")
+  wpk_must(lbf_count(sh, s_63, held_sel_needle) == 1, "1+62 must emit 1 SELECT")
+  let mut sel63 = ""
+  for i in s_63..<sh.ran.length() {
+    if sh.ran[i].starts_with(held_sel_needle) { sel63 = sh.ran[i]; break }
+  }
+  wpk_must(lbf_count_sub(sel63, "(?, ?, ?)") == 64, "1+62 must pad SELECT to 64-row VALUES")
+  let rows_63 = mt_rows(db, "SELECT thread, n, json FROM letter WHERE station = 'ws/p63' ORDER BY thread, n")
+  wpk_must(rows_63.length() == 63 && sql::col_text(rows_63[0], 2) == "{\"v\":\"keep-63\"}", "1+62 row parity")
+
+  // Verify EXPLAIN QUERY PLAN on the exact production SELECT for both rowid `letter` and WITHOUT ROWID `letter_wr`.
+  mt_exec(db, "CREATE TABLE letter_wr (station TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (station, thread, n)) WITHOUT ROWID")
+  for i in 0..<200 {
+    mt_exec(db, "INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES ('ws/p', " + (1 + (i / 10)).to_string() + ", " + (1 + (i % 10)).to_string() + ", '{}')")
+    mt_exec(db, "INSERT OR REPLACE INTO letter_wr (station, thread, n, json) VALUES ('ws/p', " + (1 + (i / 10)).to_string() + ", " + (1 + (i % 10)).to_string() + ", '{}')")
+  }
+  let params64 : Array[sql::SqlParam] = []
+  for k in 0..<64 {
+    params64.push(sql::SqlParam::Text("ws/p"))
+    params64.push(sql::SqlParam::Int(1 + (k / 10)))
+    params64.push(sql::SqlParam::Int(1 + (k % 10)))
+  }
+  let _ = lbf_explain_ok(db, prod_sel, params64, "letter", "prod 64-row")
+  let wr_sel = lbf_replace_once(prod_sel, "FROM letter WHERE", "FROM letter_wr WHERE")
+  let _ = lbf_explain_ok(db, wr_sel, params64, "letter_wr", "prod 64-row wr")
+  let one_sel = "SELECT station, thread, n, json FROM letter WHERE (station, thread, n) IN (VALUES (?, ?, ?))"
+  let params1 = [sql::SqlParam::Text("ws/p"), sql::SqlParam::Int(1), sql::SqlParam::Int(1)]
+  let _ = lbf_explain_ok(db, one_sel, params1, "letter", "1-row")
+  let _ = lbf_explain_ok(db, lbf_replace_once(one_sel, "FROM letter WHERE", "FROM letter_wr WHERE"), params1, "letter_wr", "1-row wr")
+  sh.dispose()
+}
+
+// Faithful pre-patch per-group flush logic (control arm for same-binary AB/BA benchmark).
+fn lbf_old_put_chunk_sql(size : Int) -> String {
+  let values = ["INSERT OR REPLACE INTO letter (station, thread, n, json) VALUES (?, ?, ?, ?)"]
+  for _ in 1..<size { values.push("(?, ?, ?, ?)") }
+  values.join(", ")
+}
+
+fn lbf_old_flush(b : sql::Burst, staged : Array[(String, Int, Array[(Int, String)])]) -> sql::SqlResult[Unit] {
+  if b.begin() is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+  let ordered : Array[(String, Int, Array[(Int, String)])] = []
+  for g in staged { ordered.push(g) }
+  for i in 1..<ordered.length() {
+    let cur = ordered[i]
+    let mut j = i - 1
+    while j >= 0 && (ordered[j].0 > cur.0 || (ordered[j].0 == cur.0 && ordered[j].1 > cur.1)) {
+      ordered[j + 1] = ordered[j]
+      j -= 1
+    }
+    ordered[j + 1] = cur
+  }
+  for g in ordered {
+    let (st, th, items) = g
+    if items.length() == 1 {
+      let (n, raw) = items[0]
+      if b.run_typed(store::sql_log_put("letter"), params=[sql::SqlParam::Text(st), sql::SqlParam::Int(th), sql::SqlParam::Int(n), sql::SqlParam::Text(raw)]) is sql::SqlResult::Err(e) {
+        return sql::SqlResult::Err(e)
+      }
+    } else {
+      let ns : Array[Int] = []
+      for it in items { ns.push(it.0) }
+      let held = match store::log_held(b, "letter", st, th, ns) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(h) => h
+      }
+      let to_write : Array[(String, Int, Int, String)] = []
+      for it in items {
+        if held.get(it.0) != Some(it.1) { to_write.push((st, th, it.0, it.1)) }
+      }
+      let mut at = 0
+      for size in [64, 16, 8, 4, 2, 1] {
+        while to_write.length() - at >= size {
+          let params : Array[sql::SqlParam] = []
+          for i in at..<(at + size) {
+            let (rst, rth, rn, rraw) = to_write[i]
+            params.push(sql::SqlParam::Text(rst))
+            params.push(sql::SqlParam::Int(rth))
+            params.push(sql::SqlParam::Int(rn))
+            params.push(sql::SqlParam::Text(rraw))
+          }
+          if b.run_typed(lbf_old_put_chunk_sql(size), params=params) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+          at += size
+        }
+        if at == to_write.length() { break }
+      }
+    }
+  }
+  sql::SqlResult::Ok(())
+}
+
+fn lbf_bench_arm(scenario : Int, new_arm : Bool, round : Int) -> (Int64, Int64, Int64, Int64, Int64, Int, String) {
+  let tag = "lbf-s" + scenario.to_string() + (if new_arm { "n-" } else { "o-" }) + round.to_string()
+  let (_, sh, c, ins_sql, sel_sql, _, _, path) = w193_open_wal(tag)
+  let db = c.db
+  // Seed pre-existing rows so ~25% of staged rows hit skip-unchanged.
+  wpk_ok(c.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    if scenario == 0 {
+      for t in 0..<40 {
+        let st = if (t % 2) == 0 { "ws/a" } else { "ws/b" }
+        let _ = wpk_ok(store::log_put_letters_soon(b, st, 100 + t, [(1, lbf_pad(1000 + t * 10 + 1))]), "seed")
+      }
+    } else {
+      let arr : Array[(Int, String)] = []
+      for n in 1..=10 { arr.push((n, lbf_pad(5000 + n))) }
+      let _ = wpk_ok(store::log_put_letters_soon(b, "ws/a", 777, arr), "seed s2")
+    }
+    sql::SqlResult::Ok(())
+  }), "seed tx")
+  wpk_ok(db.flush_soon(), "seed flush")
+  wpk_must(sql::col_int(mt_rows(db, "PRAGMA wal_checkpoint(TRUNCATE)")[0], 0) == 0, "truncate seed")
+  ins_sql[0] = 0L
+  sel_sql[0] = 0L
+
+  let t0 = clock_monotonic_us()
+  for burst in 0..<10 {
+    let groups : Array[(String, Int, Array[(Int, String)])] = []
+    if scenario == 0 {
+      // 1905z-like fragmented mix: 40 threads per flush, 16x1 + 10x2 + 8x3 + 6x5 = 90 rows/flush.
+      // Row n=1 on every thread matches seed on burst 0 (and prior burst afterwards) to model replays.
+      for t in 0..<40 {
+        let st = if (t % 2) == 0 { "ws/a" } else { "ws/b" }
+        let th = 100 + t
+        let cnt = if t < 16 { 1 } else if t < 26 { 2 } else if t < 34 { 3 } else { 5 }
+        let items : Array[(Int, String)] = []
+        for j in 0..<cnt {
+          let n = if j == 0 { 1 } else { 1 + burst * 10 + j }
+          let raw = if j == 0 { lbf_pad(1000 + t * 10 + 1) } else { lbf_pad(20000 + burst * 1000 + t * 10 + j) }
+          items.push((n, raw))
+        }
+        groups.push((st, th, items))
+      }
+    } else {
+      // Single-thread 40-row burst isolating the new 32-row chunk tier (vs 16+16+8).
+      let items : Array[(Int, String)] = []
+      for j in 0..<40 {
+        let n = 100 + burst * 40 + j
+        items.push((n, lbf_pad(30000 + n)))
+      }
+      groups.push(("ws/a", 777, items))
+    }
+    if new_arm {
+      wpk_ok(c.cache_in_soon_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        for g in groups {
+          let _ = wpk_ok(store::log_put_letters_soon(b, g.0, g.1, g.2), "stage")
+        }
+        sql::SqlResult::Ok(())
+      }), "new tx")
+      wpk_ok(db.flush_soon(), "new flush")
+    } else {
+      wpk_ok(sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+        lbf_old_flush(b, groups)
+      }), "old flush")
+    }
+  }
+  let tot_us = clock_monotonic_us() - t0
+  let wal_b = psd_bytes(path + "-wal")
+  let (busy, frames, done) = wci_ckpt_now(db)
+  wpk_must(busy == 0L && frames > 0L && done == frames, "ckpt")
+  let (rn, h) = w193_all_letters_digest(db)
+  db.close()
+  sh.dispose()
+  w193_cleanup(path)
+  (tot_us, ins_sql[0], sel_sql[0], wal_b, frames, rn, h)
+}
+
+test "letter_batch AB/BA 3-round real SQLite WAL benchmark" {
+  let enabled = cw_getenv(str_data_ptr("LETTER_BATCH_BENCH\u{0}"))
+  if ptr_is_null(enabled) || cstr_to_str(enabled) != "1" { return }
+  cw_say("LETTER_BATCH_BENCH_NOTE same-binary old per-group [64,16,8,4,2,1] vs new cross-thread [64,32,16,8,4,2,1]")
+  for scenario in [0, 1] {
+    let label = if scenario == 0 { "LBF_S1[10x_40th_1-5_mixed_replay]" } else { "LBF_S2[10x_1th_40rows_chunk32]" }
+    let mut ref_n = -1
+    let mut ref_h = ""
+    for r in 0..<3 {
+      let order = if r % 2 == 0 { [false, true] } else { [true, false] }
+      for is_new in order {
+        let (tot, ins_n, sel_n, wal_b, frames, rn, h) = lbf_bench_arm(scenario, is_new, r)
+        if ref_n < 0 { ref_n = rn; ref_h = h }
+        wpk_must(rn == ref_n && h == ref_h, label + " FNV mismatch")
+        let arm = if is_new { "NEW" } else { "OLD" }
+        let tot_sql = ins_n + sel_n
+        cw_say(label + " r=" + r.to_string() + " " + arm + " tot_us=" + tot.to_string() + " ins_sql=" + ins_n.to_string() + " sel_sql=" + sel_n.to_string() + " tot_sql=" + tot_sql.to_string() + " wal_b=" + wal_b.to_string() + " frames=" + frames.to_string() + " rows=" + rn.to_string() + " fnv=" + h)
+      }
+    }
+  }
+}
