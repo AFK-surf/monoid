@@ -38,11 +38,11 @@ fn srt_start_held(owner : TurnOwner, key : String, runtime : String, due_mono_ms
 
 // All else a chat waits by: its timer, its place in its account's queue and with that account's lender, and its agent's wait
 // beside what it asks a person.
-fn srt_waits(owner : TurnOwner, key : String) -> Unit {
+fn srt_waits(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
   owner.failover.turn_ends.kept_waits.set(key, "t-1")
   owner.borrow.slot_asking.set(key, ("prof-a", host_runtime::WaitChan::new(1)))
-  keep_auto(owner, key, "prof-a", ResumeWake(1L, "next", false, None, ""))
+  keep_auto(db, owner, key, "prof-a", ResumeWake(1L, "next", false, None, ""))
 }
 
 // How many of those four are left.
@@ -433,7 +433,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   let k_conn = "s-ho-conn"
   let _ = chr_seed_live(db, owner, k_conn, "om_ho_conn")
   srt_populate_all(owner, k_conn, "agy", mono)
-  srt_waits(owner, k_conn)
+  srt_waits(db, owner, k_conn)
   owner.failed_input.set(k_conn, "newest-sig")
   owner.inbox_changed = false
   handoff_connect_retire_in_actor(db, owner, k_conn, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
@@ -467,7 +467,7 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
     "seed handed_over",
   )
   srt_populate_all(owner, k_chat, "claude", mono)
-  srt_waits(owner, k_chat)
+  srt_waits(db, owner, k_chat)
   owner.failed_input.set(k_chat, "newest-sig")
   owner.inbox_changed = false
   handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat, 1_700_000_000_000L)

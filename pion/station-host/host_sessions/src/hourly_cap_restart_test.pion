@@ -300,7 +300,7 @@ test "hourly cap pause: whoever looks for the turn before passes over it, as ove
     before("'aborted','other: cut off by restart'")
     owner.failover.words_out.set("chat", "before")
     sched_must(cut_off_unread(db, owner, "chat") && !left_unread(db, wt_test_owner(owner.data), "chat"), "so were those of one cut off, as its stop said: " + detail)
-    sched_must(is_waiting_in_db(db, "chat") is Ok(true) && stop_wait_in_db(db, "chat") && is_waiting_in_db(db, "chat") is Ok(false), "it waits till stopped: " + detail)
+    sched_must(is_waiting_in_db(db, "chat") is Ok(true) && stop_wait_in_db(db, "chat") is Ok(true) && is_waiting_in_db(db, "chat") is Ok(false), "it waits till stopped: " + detail)
     cap_close(store, owner)
   }
 }
