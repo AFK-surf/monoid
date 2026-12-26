@@ -295,9 +295,9 @@ fn chat_said_slices_raw(j : codec::Json) -> Int {
 /// page before, the chat empty, what went elsewhere before its messages; what is newer, then what is on its way: the outbox, then what
 /// was sent from here the core has not taken over yet (`still`, its row before it followed where it goes close under
 /// it), each by the key it was sent as where a row of the core's took it over (`kept`'s sent_as), then where it stands
-/// and its agents at work, then the agents what is on its way set at work (`answered`: answered_at's).
-fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool, trailing? : Option[sfbase::Message]) -> (ChatBodyParts, ChatBodyParts) {
-  let trailing = match trailing { Some(x) => x, None => Option::None }
+/// and its agents at work (but those whose rows its messages end with, `stood`: sfbase's standing_last), then the agents
+/// what is on its way set at work (`answered`: answered_at's).
+fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool, stood : Array[String]) -> (ChatBodyParts, ChatBodyParts) {
   let over : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   let under : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   // (the list's first row has no room over it: the first over the messages, or under them where nothing is over them)
@@ -366,10 +366,7 @@ fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still
       Option::None => ()
     }
     for a in chat_working_kept(v, turns) {
-      match trailing {
-        Some(m) if sfbase::standing_said(m, a) => continue
-        _ => put_tail(sfbase::Entry::Working(a))
-      }
+      if !stood.contains(a.key) { put_tail(sfbase::Entry::Working(a)) }
     }
     if !v.archived {
       match v.cache_cold {
@@ -661,17 +658,11 @@ fn chat_body_keyed(kept : ChatBodyKept, kept_told : signals::Computed[Int], head
     let v = head()
     let (still, _) = taken.get()
     let msg_keys = msgs.keys()
-    // (the last message, which may say already how an agent stands (standing_said): read only while one waits or is
-    // queued, so no word written into it makes the ends again)
-    let stands = !v.newer && v.outbox.is_empty() && still.is_empty() && !msg_keys.is_empty() && collections::arr_iter(v.agents).any(fn(a) { sfbase::at_work(a) && (a.wait is Some(_) || a.status == "queued") })
-    let trailing = if stands {
-      msgs.get(msg_keys[msg_keys.length() - 1])
-    } else {
-      Option::None
-    }
-    chat_body_ends(kept, v, msg_keys.is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) {
-      sfbase::switch_carried(sw, msg_keys.length(), fn(i) { match msgs.said(msg_keys[i]) { Some(s) => s.notice_stands_of, Option::None => "" } })
-    }, trailing=trailing)
+    let stands = fn(i : Int) { match msgs.said(msg_keys[i]) { Some(s) => s.notice_stands_of, Option::None => "" } }
+    // (read only while an agent waits or is queued, so no word written into the last message makes the ends again)
+    let waits = !v.newer && v.outbox.is_empty() && still.is_empty() && collections::arr_iter(v.agents).any(fn(a) { sfbase::at_work(a) && (a.wait is Some(_) || a.status == "queued") })
+    let stood = if waits { sfbase::standing_last(msg_keys.length(), stands) } else { [] }
+    chat_body_ends(kept, v, msg_keys.is_empty(), still, chat_body_answered(v, msgs, still, card), turns, fn(sw) { sfbase::switch_carried(sw, msg_keys.length(), stands) }, stood)
   }, same=fn(a, b) {
     if a.0.keys != b.0.keys || a.1.keys != b.1.keys {
       return false

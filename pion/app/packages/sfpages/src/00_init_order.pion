@@ -5256,6 +5256,11 @@ fn standing_words() -> ui::Style {
   style_kept("standing_words", fn() { ui::style(w=sf::grow, pt=.S0_5) })
 }
 
+/// Whose row it is, over what happened: its name's line, its press no wider than the name.
+fn standing_name() -> ui::Style {
+  css_kept("row w=Full pb=S0_5")
+}
+
 fn standing_head() -> ui::Style {
   css_kept("row w=Full gap=S4 align=AStart")
 }

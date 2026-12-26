@@ -77,13 +77,14 @@ enum StandingRing {
 }
 
 ///|
-/// What a row says and offers: its mark (`face`, `ring`), what happened (`title`), how it goes on in a word or two after
-/// it (`goes`, `clock`), a sentence of what to do or expect (`note`), the one button (`main`) and what else may be done
-/// (`others`).
+/// What a row says and offers: its mark (`face`, `ring`), whose it is where its mark may not tell (`who`: an agent's
+/// session and its name), what happened (`title`), how it goes on in a word or two after it (`goes`, `clock`), a sentence
+/// of what to do or expect (`note`), the one button (`main`) and what else may be done (`others`).
 
 #derive(Eq)
 struct Standing {
   face : StandingFace
+  who : Option[(String, String)]
   ring : StandingRing
   title : String
   goes : String
@@ -293,6 +294,12 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     standing_face_node(row, here, s)
     row.box(fn(col) {
       sf::style_node(col, fn() { standing_words() }, loc=loc)
+      // (whose it is, over what happened: as the messages of that agent are headed, its history a press away)
+      col.show(fn() { s().who is Some(_) }, fn(k) {
+        let who = fn() { s().who.unwrap_or(("", "")) }
+        sf::style_node(k, fn() { standing_name() }, loc=loc)
+        message_name_node(k, src, here, fn() { who().1 }, fn() { message_agent_of(here, who().0) }, fn() { "" })
+      }, loc=loc)
       col.box(fn(head) {
         sf::style_node(head, fn() { standing_head() }, loc=loc)
         head.wraps(.Is(Some(4.0)), loc=loc).lines_up_baseline(.Is(true), loc=loc) |> ignore

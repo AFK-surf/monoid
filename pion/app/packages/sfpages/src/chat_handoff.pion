@@ -273,6 +273,7 @@ fn chat_away_standing(cv : sfbase::ChatView, elsewhere : Bool) -> Standing {
   if cv.thread is Option::None { notes.push(sf::t(if network { "web-main.chat.away.networkUnread" } else { "web-main.chat.away.unread" })) }
   Standing::{
     face: .Mark(if network { "signal" } else { "unplug" }),
+    who: Option::None,
     ring: .Waits,
     title: if why == "" { then } else { why },
     goes: if why == "" || held is Some(_) { "" } else { then },

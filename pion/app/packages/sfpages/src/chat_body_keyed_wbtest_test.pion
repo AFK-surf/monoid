@@ -279,6 +279,36 @@ test "a chat's rows by key are its rows made whole" {
 }
 
 ///|
+test "a station's notices by key are their rows made whole in either look: agents that stand one after another apart, as their messages are" {
+  sfbase::reset()
+  reset()
+  let fact = fn(seq : Int) { keyed_notice_msg(seq, "已停止当前任务") }
+  let runs : Array[(String, Array[codec::Json])] = [
+    ("two that stand", [scale_message(1, "继续"), keyed_stands(2, "s-c1", "retry"), keyed_stands(3, "s-c2", "retry")]),
+    ("one after a fact", [scale_message(1, "继续"), fact(2), keyed_stands(3, "s-c1", "retry")]),
+    ("one before facts", [scale_message(1, "继续"), keyed_stands(2, "s-c1", "retry"), fact(3), fact(4)]),
+    ("facts folded, then one", [scale_message(1, "继续"), fact(2), fact(3), fact(4), fact(5), keyed_stands(6, "s-c1", "retry")]),
+  ]
+  for comma in [false, true] {
+    sf::set_comma_look(comma)
+    for run in runs {
+      let (name, messages) = run
+      let chat = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array(messages))]))
+      let at = name + ", Comma's look " + comma.to_string()
+      let faults = keyed_faults(chat, at)
+      if faults.length() > 0 { panic(faults.join("; ")) }
+      let whole = sfbase::chat_view_made(chat)
+      let rows = chat_body_rows(ChatBodyKept::{ sent: collections::ordered_map_new(), sent_as: collections::ordered_map_new(), here: collections::ordered_map_new() }, whole, sfbase::entries_of(whole), [])
+      for i, k in rows.keys {
+        let gap = collections::opt_map_or(collections::ordered_map_get_mapkey(rows.rows, k), ChatBodyGap::NoGap, fn(r) { r.gap })
+        if i > 0 && gap != .Apart { panic(at + ": " + k + " close under the row before it") }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+}
+
+///|
 test "a jump prefers the first exact row to a folded notice and reads updated bounds without reading bodies" {
   sfbase::reset()
   reset()
@@ -1494,7 +1524,7 @@ fn keyed_rows(agents : Array[codec::Json], messages : Array[codec::Json], more~ 
 }
 
 ///|
-test "an agent whose standing the chat's last notice says has no working row beside it; it is back once something follows, and another's stays" {
+test "an agent whose row the chat ends with has no working row under it, however many end it so; it is back once something follows, and another's stays" {
   sfbase::reset()
   reset()
   let agent = fn(key : String, status : String, waits : Bool) {
@@ -1502,16 +1532,24 @@ test "an agent whose standing the chat's last notice says has no working row bes
     if waits { of.push(("wait", settings::obj([("since", nt_num(1000.0)), ("seconds", codec::Json::Null), ("text", settings::str("等待：Willow 重连"))]))) }
     settings::obj(of)
   }
-  let person = keyed_said(3, [("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("收到"))])
-  let working = fn(agents : Array[codec::Json], messages : Array[codec::Json]) {
-    collections::arr_filter(keyed_rows(agents, messages), fn(k) { k.starts_with("act:") }).join(" ")
-  }
-  for one in [("host", agent("s-c1", "running", true)), ("retry", agent("s-c1", "running", true)), ("slot", agent("s-c1", "queued", false))] {
-    let (state, a) = one
-    let stands = keyed_stands(2, "s-c1", state)
-    if working([a], [stands]) != "" { panic(state + ": its working row beside the row that says how it stands") }
-    if working([a], [stands, person]) != "act:s-c1" { panic(state + ": no working row once something follows") }
-    if working([a, agent("s-c2", "running", false)], [stands]) != "act:s-c2" { panic(state + ": another's working row") }
+  let person = fn(seq : Int) { keyed_said(seq, [("authorKind", settings::str("person")), ("mine", codec::Json::True), ("text", settings::str("收到"))]) }
+  for typed in [false, true] {
+    let working = fn(agents : Array[codec::Json], messages : Array[codec::Json]) {
+      collections::arr_filter(keyed_rows(agents, messages, typed=typed), fn(k) { k.starts_with("act:") }).join(" ")
+    }
+    for one in [("host", "running", true), ("retry", "running", true), ("slot", "queued", false)] {
+      let (state, status, waits) = one
+      let a = agent("s-c1", status, waits)
+      let stands = keyed_stands(2, "s-c1", state)
+      if working([a], [stands]) != "" { panic(state + ": its working row beside the row that says how it stands") }
+      if working([a], [stands, person(3)]) != "act:s-c1" { panic(state + ": no working row once something follows") }
+      if working([a, agent("s-c2", "running", false)], [stands]) != "act:s-c2" { panic(state + ": another's working row") }
+      let both = [a, agent("s-c2", status, waits)]
+      let next = keyed_stands(4, "s-c2", state)
+      if working(both, [stands, next]) != "" { panic(state + ": a working row under the rows of both") }
+      if working(both, [stands, person(3), next]) != "act:s-c1" { panic(state + ": the one something followed, " + working(both, [stands, person(3), next])) }
+      if working(both, [stands, next, person(5)]) != "act:s-c1 act:s-c2" { panic(state + ": both once something follows") }
+    }
   }
 }
 

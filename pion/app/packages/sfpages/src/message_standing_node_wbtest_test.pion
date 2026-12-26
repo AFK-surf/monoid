@@ -140,7 +140,7 @@ test "a row wears the mark of the runtime it is about, else its agent's, else it
   let codex = sfbase::Agent::{ ..agent, key: "s-c2", runtime: "codex", maker: "openai", about: Some(20.0) }
   let two = sfbase::ChatView::{ ..nt_view(), agents: [agent, codex] }
   let face = fn(m : Option[sfbase::Message], key : String, v : sfbase::ChatView) {
-    match standing_face(m, key, v) {
+    match standing_face(m, standing_agent(m, key, v)) {
       .Agent(maker, runtime) => maker + "/" + runtime
       .Mark(icon) => icon
     }
@@ -157,6 +157,60 @@ test "a row wears the mark of the runtime it is about, else its agent's, else it
   ] {
     if one.0 != one.1 { panic("wears " + one.0 + ", not " + one.1) }
   }
+}
+
+///|
+/// The fixture's chat with an agent of codex's for each of `names`, the first its `s-c1`, the next `s-c2`.
+fn st_several(names : Array[String]) -> sfbase::ChatView {
+  let agent = nt_view().agents[0]
+  let agents : Array[sfbase::Agent] = []
+  for i, who in names {
+    agents.push(sfbase::Agent::{ ..agent, key: "s-c\{i + 1}", runtime: "codex", maker: "openai", who, about: Some(9.0 + i.to_double()) })
+  }
+  sfbase::ChatView::{ ..nt_view(), agents }
+}
+
+///|
+test "in a chat of several agents a row is headed by its agent's name, pressed for that agent's history; in a chat of one it says none" {
+  let (high, low, words) = ("GPT-6.3 Astra · high", "GPT-6.3 Astra · medium", "模型满载了")
+  let two = st_several([high, low])
+  let who = fn(m : Option[sfbase::Message], key : String, v : sfbase::ChatView) {
+    match standing_who(standing_agent(m, key, v), v) {
+      Some((of, name)) => of + " " + name
+      Option::None => ""
+    }
+  }
+  for one in [
+    (who(Some(nt_msg(state="retry")), "s-c1", two), "s-c1 " + high),
+    (who(Some(nt_msg(state="retry")), "s-c2", two), "s-c2 " + low),
+    // (one that says no agent: whose turn it is of, else nobody's)
+    (who(Some(nt_msg(seq=10, last=10)), "", two), "s-c2 " + low),
+    (who(Some(nt_msg(seq=30, last=30)), "", two), ""),
+    (who(Some(nt_msg(state="retry")), "s-c1", st_several([high])), ""),
+    (who(Some(nt_msg(state="retry")), "s-c2", st_several([high, ""])), ""),
+  ] {
+    if one.0 != one.1 { panic("said to be of " + one.0 + ", not " + one.1) }
+  }
+  let shell = sfbase::shell.v
+  let opened : Array[String] = []
+  sfbase::shell.v = sfbase::Shell::{ ..shell, detail: fn(_, _, tab) { opened.push(tab) } }
+  let m = nt_msg(words=words, failed=true, state="retry", at=42000.0, retry=true, again=true)
+  for w in [760.0, 390.0] {
+    let several = signals::signal(false)
+    let t = nt_new(w, nt_src(now=fn() { 12000.0 }), fn() { m }, view=fn() { if several.get() { two } else { st_several([high]) } }, platform=if w < 700.0 { 2 } else { 0 })
+    if nt_says(t, high) { panic("at \{w} the only agent's row says its name: " + nt_drawn(t)) }
+    several.set(true)
+    t.run_for(ui::move_most_ms)
+    match (t.rect_of(high), t.rect_of(words)) {
+      (Some((x, y, _, h)), Some((at, under, _, _))) => if (x - at).abs() > 0.5 || under < y + h - 0.5 { panic("at \{w} its name at \{x}, \{y} does not head what happened at \{at}, \{under}") }
+      _ => panic("at \{w} not headed by its name: " + nt_drawn(t))
+    }
+    if nt_says(t, low) { panic("at \{w} another's name: " + nt_drawn(t)) }
+    opened.clear()
+    nt_press(t, high)
+    if opened != ["s-c1"] { panic("at \{w} its name opens " + opened.join(", ")) }
+  }
+  sfbase::shell.v = shell
 }
 
 ///|
@@ -518,6 +572,14 @@ test "every row is drawn with nothing wrong, folded and open, at rest and at wor
   cases.push(("stopping", waits, Some(nt_doing("session.cancelRetry")), false))
   cases.push(("its last words", nt_msg(words="没有回复到对话里，只在后台写了这段：", said="四项都查完了：签名、渠道包、更新日志、回滚预案，等你确认上线时间。", state="stopped", cont=true, note="让它继续，它会把回复发出来"), Option::None, false))
   nt_sweep(cases)
+  // (headed by its agent's name, one longer than its line cut short)
+  for name in ["GPT-6.3 Astra · high", "Antigravity CLI · Gemini 4 Hydrogen Preview · 超高 · Fast"] {
+    nt_sweep([
+      ("named, one that goes on", waits, Option::None, false),
+      ("named, open", folds(stopped), Option::None, true),
+      ("named, being installed", nt_msg(state="stopped", install=st_install("installing", "正在安装 Codex", "", percent=40)), Option::None, false),
+    ], view=st_several([name, "GPT-6.3 Astra · medium"]))
+  }
 }
 
 ///|

@@ -202,10 +202,9 @@ fn chat_body_rows(kept : ChatBodyKept, v : sfbase::ChatView, all : Array[sfbase:
       sfbase::Entry::Out(o) => o.joined
       _ => false
     }
-    let notice_joined = sf::comma_look_now() && i > 0 && is_notice_entry(e) && is_notice_entry(list[i - 1])
     let gap = if (i == 0 && top_first) || (i > 0 && list[i - 1] is sfbase::Entry::Top) {
       NoGap
-    } else if joined || notice_joined {
+    } else if joined {
       Joined
     } else {
       Apart
@@ -368,8 +367,7 @@ fn chat_body_rows_tail(kept : ChatBodyKept, w : ChatBodyMade, v : sfbase::ChatVi
       sfbase::Entry::Said(m) => m.joined
       _ => false
     }
-    let notice_joined = sf::comma_look_now() && i > 0 && is_notice_entry(e) && is_notice_entry(all[i - 1])
-    let gap = if joined || notice_joined { Joined } else { Apart }
+    let gap = if joined { Joined } else { Apart }
     let k = chat_body_key(kept, e)
     rows.set(k, ChatBodyRow::new(e, gap))
     keys.push(k)
@@ -772,14 +770,6 @@ enum ChatBodyKind {
   KArchived
   KAway
   KFeedback
-}
-
-///|
-fn is_notice_entry(e : sfbase::Entry) -> Bool {
-  match e {
-    sfbase::Entry::Said(m) => !m.mine && m.system
-    _ => false
-  }
 }
 
 ///|
