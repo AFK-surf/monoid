@@ -66,6 +66,14 @@ fn inbound_message_xml(m : InboundMessage) -> String {
   m.time_attr + " from=\"" + esc(m.from) + "\"" + bot + client + " ts=\"" + m.ts + "\"" + before + ">\n" + m.body + "\n</message>"
 }
 
+// Said before a person's message when its sending client differs from the previous message's client in the same thread.
+fn inbound_client_switch_xml(address : String, prev_client : String, next_client : String, station : String) -> String {
+  let esc = station_drivers::escape_attr
+  let reach = if station != "" { " Reachable station: " + station + "." } else { "" }
+  "<client-switch thread=\"" + esc(address) + "\" from=\"" + esc(prev_client) + "\" to=\"" + esc(next_client) +
+  "\">The sender switched from " + prev_client + " to " + next_client + "." + reach + "</client-switch>"
+}
+
 // Said before the first message of a thread new to the session when something was said there before it.
 fn inbound_thread_hint(address : String) -> String {
   "(Thread " + address + " had messages before you were brought in; read them with chat_history to=\"" + address + "\" if they matter.)"
