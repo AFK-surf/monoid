@@ -326,6 +326,21 @@ fn emit_runtime_chat_view(
   !was_native
 }
 
+/// Emit a `TypedChatView` for `sub` and record `chat:emit` in `sess.telemetry.steps`.
+/// Only call from paths that do not already wrap emission in a `chat:emit` span (not `subscribe.pion`).
+fn emit_runtime_chat_view_timed(
+  sess : RuntimeSession,
+  sub : RuntimeSub,
+  now_view : core_bus::TypedChatView,
+  changed : Bool = false,
+  asked : Option[(Option[String], Option[Int64])] = None,
+) -> Bool {
+  let emit_step_from = unsafe { pion_core_mono_us() }
+  let tracked_ok = emit_runtime_chat_view(sess, sub, now_view, changed=changed, asked=asked)
+  sess.telemetry.steps.note_part("chat", "emit", emit_step_from, unsafe { pion_core_mono_us() })
+  tracked_ok
+}
+
 /// Runtime subscription `sub`'s event `ev` said (`emit_sub`). One made as a struct records `sub.last_view`.
 fn emit_runtime(sess : RuntimeSession, sub : RuntimeSub, ev : protocol::CoreEvent) -> Unit {
   if ev is protocol::CoreEvent::View(_, view) { sub.last_view = Some(view) } else if ev is protocol::CoreEvent::Value(_, _, _) { sub.last_view = None }

@@ -1243,7 +1243,44 @@ pub fn cache_misses() -> Int64 {
   n
 }
 
-/// `sql.turn`: the 3 fingerprints of the most steps among the statements that ended in the last `ms`, every
+/// Whether `(fp, text, calls, steps, us)` entry `a` ranks ahead of `b`:
+/// duration descending, then steps descending, then fingerprint ascending.
+fn turn_top_better(
+  a : (String, String, Int64, Int64, Int64),
+  b : (String, String, Int64, Int64, Int64),
+) -> Bool {
+  a.4 > b.4 || (a.4 == b.4 && a.3 > b.3) || (a.4 == b.4 && a.3 == b.3 && a.0 < b.0)
+}
+
+/// Select up to the top 3 `(fp, text, calls, steps, us)` entries in a single O(N) pass
+/// with zero intermediate sorting allocation.
+fn pick_turn_top3(
+  list : Array[(String, String, Int64, Int64, Int64)],
+) -> Array[(String, String, Int64, Int64, Int64)] {
+  let mut i0 = -1
+  let mut i1 = -1
+  let mut i2 = -1
+  for i in 0..<list.length() {
+    let cur = list[i]
+    if i0 < 0 || turn_top_better(cur, list[i0]) {
+      i2 = i1
+      i1 = i0
+      i0 = i
+    } else if i1 < 0 || turn_top_better(cur, list[i1]) {
+      i2 = i1
+      i1 = i
+    } else if i2 < 0 || turn_top_better(cur, list[i2]) {
+      i2 = i
+    }
+  }
+  let out : Array[(String, String, Int64, Int64, Int64)] = []
+  if i0 >= 0 { out.push(list[i0]) }
+  if i1 >= 0 { out.push(list[i1]) }
+  if i2 >= 0 { out.push(list[i2]) }
+  out
+}
+
+/// `sql.turn`: the 3 fingerprints of the longest duration (then most steps, then `fp`) among the statements that ended in the last `ms`, every
 /// connection's merged (a core's turn reads several), each with its calls, steps and µs summed.
 fn turn_top(ms : Int64) -> base_codec::Json {
   // (fp, text, calls, steps, µs)
@@ -1277,7 +1314,8 @@ fn turn_top(ms : Int64) -> base_codec::Json {
     }
     c.peak_commit_ended = 0L
     c.last_commit_ended = 0L
-    let parsed = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1000)) {
+    // Request STQ_RECENT (1024) so the C side's `by_steps` sort cannot evict a low-step slow query before sorting by `us`.
+    let parsed = match base_codec::json_parse(c.db.meter_turn_json(ms * 1000L, most=1024)) {
       base_codec::JsonParseResult::Ok(j) => j
       base_codec::JsonParseResult::Err(_) => base_codec::json_null()
     }
@@ -1297,18 +1335,8 @@ fn turn_top(ms : Int64) -> base_codec::Json {
       }
     }
   }
-  for i in 1..<list.length() {
-    let cur = list[i]
-    let mut j = i
-    while j > 0 && (list[j - 1].3 < cur.3 || (list[j - 1].3 == cur.3 && list[j - 1].0 > cur.0)) {
-      list[j] = list[j - 1]
-      j -= 1
-    }
-    list[j] = cur
-  }
   let top : Array[base_codec::Json] = []
-  for i in 0..<(if list.length() < 3 { list.length() } else { 3 }) {
-    let r = list[i]
+  for r in pick_turn_top3(list) {
     top.push(base_codec::json_obj([("fp", base_codec::json_str(r.0)), ("text", base_codec::json_str(r.1)), ("calls", base_codec::json_int64(r.2)), ("steps", base_codec::json_int64(r.3)), ("us", base_codec::json_int64(r.4))]))
   }
   let fields = [("top", base_codec::json_arr(top)), ("lost", base_codec::json_bool(lost))]
