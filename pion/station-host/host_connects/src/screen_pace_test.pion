@@ -519,3 +519,64 @@ test "parity(screen-pace): trendline OWD regressions (synthetic RTT-gradient tra
   }
   debug_assert(pb.trend_threshold >= PACE_TRENDLINE_MIN_THRESHOLD && pb.trend_threshold <= PACE_TRENDLINE_MAX_THRESHOLD, "threshold bounded after backward clock")
 }
+
+extern "C" fn hc_test_capture_clock_us() -> Int64
+
+test "screen_clock_us matches host capture clock domain and feeds ScreenLatency" {
+  let t0 = screen_clock_us()
+  let cap = hc_test_capture_clock_us()
+  let t1 = screen_clock_us()
+  let ms = screen_clock_ms()
+  let t2 = screen_clock_us()
+  debug_assert(t0 > 0L && cap > 0L && t0 <= cap && cap <= t1, "screen_clock_us must bracket hc_test_capture_clock_us")
+  debug_assert(ms >= t0.to_double() / 1000.0 && ms <= t2.to_double() / 1000.0, "screen_clock_ms must share screen_clock_us domain")
+
+  let jpeg = Bytes::new(4)
+  jpeg[0] = (0xFF).to_byte()
+  jpeg[1] = (0xD8).to_byte()
+  jpeg[2] = (0xFF).to_byte()
+  jpeg[3] = (0xD9).to_byte()
+  let video = jpeg_screen_video_at(16, 16, jpeg, cap)
+  let pace = ScreenPacer::new(1500000.0, 0)
+  pace.note_video(video)
+  let now = screen_clock_ms()
+  let sent = match pace.ack(cap, 0.0, now) {
+    Some(f) => f
+    None => panic("capture-clock frame not acknowledged by ScreenPacer")
+  }
+  let latency = ScreenLatency::new()
+  let pkt = latency.ack(sent, pace.rtt().unwrap_or(0.0), now)
+  debug_assert(pkt.contains("\"latency\":{\"frame\":") && pkt.contains("\"before\":"), "expected latency packet, got: " + pkt)
+}
+
+test "local frame stampers share screen_clock_us domain" {
+  let jpeg = Bytes::new(4)
+  jpeg[0] = (0xFF).to_byte()
+  jpeg[1] = (0xD8).to_byte()
+  jpeg[2] = (0xFF).to_byte()
+  jpeg[3] = (0xD9).to_byte()
+
+  let verify = fn(label : String, make : () -> ScreenVideo) -> Unit {
+    let before = screen_clock_us()
+    let video = make()
+    let after = screen_clock_us()
+    let raw = video.payload.to_bytes()
+    debug_assert(raw.length() > 9, label + " payload has header")
+    let stamp = (screen_u32(raw, 1) << 32) | screen_u32(raw, 5)
+    debug_assert(stamp >= before && stamp <= after, label + " stamp outside screen_clock_us bracket")
+    let pace = ScreenPacer::new(1500000.0, 0)
+    pace.note_video(video)
+    let now = screen_clock_ms()
+    let sent = match pace.ack(stamp, 0.0, now) {
+      Some(f) => f
+      None => panic(label + " frame not acknowledged by ScreenPacer")
+    }
+    let latency = ScreenLatency::new()
+    let pkt = latency.ack(sent, pace.rtt().unwrap_or(0.0), now)
+    debug_assert(pkt.contains("\"latency\":{\"frame\":") && pkt.contains("\"before\":"), label + " must emit latency packet, got: " + pkt)
+  }
+
+  verify("jpeg_screen_video", fn() { jpeg_screen_video(16, 16, jpeg) })
+  let sc = ChromeScreencast::new(16, 16)
+  verify("ChromeScreencast", fn() { sc.record_screenshot(16, 16, jpeg) })
+}

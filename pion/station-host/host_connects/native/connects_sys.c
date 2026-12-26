@@ -684,6 +684,13 @@ int64_t hc_wall_ms(void) {
   return hc_wall_of(t);
 }
 
+int64_t hc_screen_clock_us(void) {
+  LARGE_INTEGER freq, qpc;
+  if (!QueryPerformanceFrequency(&freq) || freq.QuadPart <= 0 || !QueryPerformanceCounter(&qpc) || qpc.QuadPart < 0) return 0;
+  return (qpc.QuadPart / freq.QuadPart) * 1000000LL +
+         ((qpc.QuadPart % freq.QuadPart) * 1000000LL) / freq.QuadPart;
+}
+
 void hc_sleep_ms(int ms) { if (ms > 0) Sleep((DWORD)ms); }
 
 char *hc_exe_dir(int32_t *out_len) {
@@ -1290,6 +1297,16 @@ int64_t hc_wall_ms(void) {
   struct timeval tv;
   if (gettimeofday(&tv, NULL) != 0) return 0;
   return (int64_t)tv.tv_sec * 1000LL + (int64_t)(tv.tv_usec / 1000);
+}
+
+int64_t hc_screen_clock_us(void) {
+  struct timespec ts;
+#ifdef __APPLE__
+  if (clock_gettime(CLOCK_UPTIME_RAW, &ts) != 0) return 0;
+#else
+  if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+#endif
+  return (int64_t)ts.tv_sec * 1000000LL + (int64_t)(ts.tv_nsec / 1000L);
 }
 
 void hc_sleep_ms(int ms) {
