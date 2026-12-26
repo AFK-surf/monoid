@@ -722,7 +722,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
           at = Some(match at { Some(a) => if a < when { a } else { when }; None => when })
           continue
         }
-        // room.trim ends with wal_checkpoint(TRUNCATE), pausing the WAL worker and syncing on the core thread.
+        // room.trim commits incremental_vacuum pages (WAL draining runs on the WAL worker and quiet PASSIVE checkpoint).
         // jobs.prune can scan the entire job table (NOT INDEXED). opened.layout and letter.layout change two tables'
         // names in one step, each reading the whole schema. All wait for foreground quiet.
         (job, Some(q)) if (job is MaintJob::Trim || job is MaintJob::Prune || job is MaintJob::OpenedLayout || job is MaintJob::LetterLayout) && !q.hidden && now - q.since < store::MAINT_IDLE_MS => {
