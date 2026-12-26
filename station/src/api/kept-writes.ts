@@ -76,7 +76,7 @@ export class KeptWrites {
   /// Write `k` begun at `at`, with what came of it not known.
   left(k: KeptWriteKey, at: number): void {
     const now = this.#now();
-    for (const [slot, was] of this.#begun) if (now - was >= KEPT_SEND_MS) this.#begun.delete(slot);
+    for (const [slot, was] of this.#begun) if (now < was || now - was >= KEPT_SEND_MS) this.#begun.delete(slot);
     this.#begun.set(slotOf(k), at);
   }
 
@@ -85,13 +85,22 @@ export class KeptWrites {
   }
 
   async #answered(k: KeptWriteKey, lang: Lang, write: (kept: KeptWrite) => Promise<Answer>): Promise<Answer> {
-    const at = this.#begun.get(slotOf(k));
-    if (at !== undefined && this.#now() - at < KEPT_SEND_MS) {
-      const [method, path] = k.path.split(" ") as [string, string];
-      const kind = keptWriteKind(method, path)!;
-      // A removal is looked at first (routes/drive.ts); its row stays as it is, whatever is said.
-      const said = kind === "driveRemove" ? await write(this.#receipt(k, true)) : UNKNOWN[kind] !== null ? outcomeUnknown(lang, UNKNOWN[kind]) : null;
-      if (said !== null) return said.status < 300 ? said : { ...said, noCache: true };
+    const slot = slotOf(k);
+    const at = this.#begun.get(slot);
+    const now = this.#now();
+    if (at !== undefined) {
+      if (now < at || now - at >= KEPT_SEND_MS) {
+        this.#begun.delete(slot);
+      } else {
+        const gap = k.path.indexOf(" ");
+        const kind = gap < 0 ? null : keptWriteKind(k.path.slice(0, gap), k.path.slice(gap + 1));
+        if (kind !== null) {
+          const unknownKey = UNKNOWN[kind];
+          // A removal is looked at first (routes/drive.ts); its row stays as it is, whatever is said.
+          const said = kind === "driveRemove" ? await write(this.#receipt(k, true)) : unknownKey !== null ? outcomeUnknown(lang, unknownKey) : null;
+          if (said !== null) return said.status < 300 ? said : { ...said, noCache: true };
+        }
+      }
     }
     let answer: Answer;
     try {
@@ -104,6 +113,7 @@ export class KeptWrites {
   }
 
   #receipt(k: KeptWriteKey, begunBefore: boolean): KeptWrite {
+    const slot = slotOf(k);
     const or503 = (write: () => void) => {
       try {
         write();
@@ -115,8 +125,14 @@ export class KeptWrites {
     return {
       begunBefore,
       begin: () => or503(() => this.#store().beginKeptWrite(k, this.#now())),
-      put: (status, body) => or503(() => this.#store().putKeptWrite(k, this.#now(), status, body)),
-      drop: () => this.#safely(() => this.#store().dropKeptWrite(k)),
+      put: (status, body) => or503(() => {
+        this.#store().putKeptWrite(k, this.#now(), status, body);
+        this.#begun.delete(slot);
+      }),
+      drop: () => this.#safely(() => {
+        this.#store().dropKeptWrite(k);
+        this.#begun.delete(slot);
+      }),
     };
   }
 
@@ -139,8 +155,12 @@ export class KeptWrites {
       if (row !== null && row.status !== 0) {
         log.warn("admin", "a member's keyed write failed after it was done", { path: k.path, status: answer.status });
         given = json(row.status, row.body);
+        this.#begun.delete(slotOf(k));
       } else if (unknown) this.#leftBegun(k, row);
-      else if (row !== null) this.#store().dropKeptWrite(k);
+      else {
+        if (row !== null) this.#store().dropKeptWrite(k);
+        this.#begun.delete(slotOf(k));
+      }
     });
     // (not kept as this key's answer: a removal is looked at again, and the row's time is the one that counts)
     return unknown && given === answer ? { ...answer, noCache: true } : given;
@@ -149,6 +169,7 @@ export class KeptWrites {
   /// By its row: one refused before it was begun (the station busy) has none, and its retry is to be done.
   #leftBegun(k: KeptWriteKey, row: Pick<KeptWriteRow, "at" | "status"> | null): void {
     if (row?.status === 0) this.left(k, row.at);
+    else this.#begun.delete(slotOf(k));
   }
 
   #safely(run: () => void): void {
