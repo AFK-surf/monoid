@@ -7,7 +7,7 @@ Given newline-separated (or `--nul`) changed repo-relative paths on stdin, emits
   run_pion_station_unit  pion/station fmt, check, and unit tests
   run_pion_base_unit     pion/base unit tests
   run_pion_unit          run_pion_station_unit || run_pion_base_unit
-  run_build_linux        build-linux (C shims, stillfail-pion-linux-x64, readops harness)
+  run_build_linux        build-linux (C shims, stillfail-pion-linux-x64, readops harness, dedup contracts)
   gate_data_2_workers_sqlite  gate-data-2-workers-sqlite (W7-A front + data-2 mb-reader-* + read-tail, then
                          footprint/memory/packed/builders/usage/contracts)
   gate_data_1_replica    gate-data-1-replica (W7 data-1 + locator + search + replica)
@@ -635,7 +635,7 @@ def plan(
                 direct_gates.update(gate_tests[p])
             elif p == PASSKEY_HOOK_PION:
                 direct_gates.update(gate_tests.get(PASSKEY_HOOK_TEST) or ALL_GATE_KEYS)
-            elif p.startswith("pion/station-test-harness/"):
+            elif p.startswith(("pion/station-test-harness/", "pion/station/tests/dedup/")):
                 direct_harness = True
         for k in ALL_GATE_KEYS:
             if k not in direct_gates:

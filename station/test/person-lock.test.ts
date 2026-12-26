@@ -47,48 +47,6 @@ function personal(sub: string) {
 const who = (sub: string, base: Key, endpoint = "ee".repeat(32)) => ({ sub, endpoint, base: base.hex, proof: base.sign(endpointBytes(WS, endpoint)) });
 const genesisOf = (chain: Entry[]) => entryHash(chain[0]!);
 
-test("only a member's own device binds them to a lock", () => {
-  const w = workspace();
-  const lock = personal("carol");
-  const bind = (sub: string) => ({ sub, person: genesisOf(lock.chain) });
-  // Their own.
-  const bound = apply(w.state, signed(next(w.state, "person", bind("carol")), w.carol.signer), 2000);
-  assert.equal(bound.persons.get("carol"), genesisOf(lock.chain));
-  // Another member's, or an admin's, or the owner's: no one binds someone else.
-  assert.throws(() => apply(w.state, signed(next(w.state, "person", bind("alice")), w.carol.signer), 2000), /bind only themselves/);
-  assert.throws(() => apply(w.state, signed(next(w.state, "person", bind("carol")), w.bob.signer), 2000), /bind only themselves/);
-  assert.throws(() => apply(w.state, signed(next(w.state, "person", bind("carol")), w.alice.signer), 2000), /bind only themselves/);
-  // A device an admin put in under carol's name is not her own: stays in the chain, and binds no one.
-  const planted = ed(), plantedBase = ed();
-  const withPlanted = apply(w.state, signed(next(w.state, "device", { id: plantedBase.hex, sub: "carol", kind: "app", label: "x", sign_key: planted.id }), w.bob.signer), 2000);
-  assert.throws(() => apply(withPlanted, signed(next(withPlanted, "person", bind("carol")), planted), 2000), /bind only themselves/);
-  // Not a lock's name, not a member.
-  assert.throws(() => apply(w.state, signed(next(w.state, "person", { sub: "carol", person: "nope" }), w.carol.signer), 2000), /genesis's hash/);
-  assert.throws(() => apply(w.state, signed(next(w.state, "person", { sub: "dan", person: genesisOf(lock.chain) }), w.carol.signer), 2000), /member's/);
-  // Taken out of the workspace, the binding goes too.
-  const removed = apply(bound, signed(next(bound, "member.remove", { sub: "carol" }), w.alice.signer), 2000);
-  assert.equal(removed.persons.has("carol"), false);
-});
-
-test("a chain holds only as signed by a device on it", () => {
-  const lock = personal("carol");
-  const second = { key: ed(), base: ed() };
-  lock.add("device", { key: second.key.id, id: second.base.hex, label: "second" }, lock.first.key);
-  assert.deepEqual(personFold(lock.chain, "carol").devices.map((d) => d.label).sort(), ["first", "second"]);
-  assert.throws(() => personFold(lock.chain, "alice"), /another lock/);
-  assert.throws(() => personFold(lock.chain.slice(1), "carol"), /genesis|follow/);
-  const stranger = ed();
-  const forged = personal("carol");
-  forged.add("device", { key: stranger.id, id: ed().hex, label: "x" }, stranger);
-  assert.throws(() => personFold(forged.chain, "carol"), /not signed by a device/);
-  const lastGoes = personal("carol");
-  lastGoes.add("device.remove", { key: lastGoes.first.key.id }, lastGoes.first.key);
-  assert.throws(() => personFold(lastGoes.chain, "carol"), /its last/);
-  const changed = [...lock.chain];
-  changed[1] = { ...changed[1]!, body: { key: stranger.id, id: second.base.hex, label: "x" } };
-  assert.throws(() => personFold(changed, "carol"), /signature invalid|follow/);
-});
-
 test("a device is let in on the lock its member bound, and no other way", () => {
   const w = workspace();
   const lock = personal("carol");

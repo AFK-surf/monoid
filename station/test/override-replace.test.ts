@@ -118,14 +118,6 @@ test("override.ts: parseWaitSpec, formatWaitCondition, needsIncluded, and multi-
   assert.equal(conditionsMet([parseWaitSpec("after:0.1.11130")], rel, null, 0), false);
 });
 
-test("allowed: enforces overrideBaseBuild floor against cloud downgrade", () => {
-  const relOld: Release = { kind: "stillfail-station-release", version: "0.1.109", build: 109, commit: "a".repeat(40), node: "", builds: {} };
-  const relBase: Release = { kind: "stillfail-station-release", version: "0.1.110", build: 110, commit: "b".repeat(40), node: "", builds: {} };
-  assert.equal(allowed(relOld, 115, "stable", "stable", 110), false);
-  assert.equal(allowed(relBase, 115, "stable", "stable", 110), true);
-  assert.equal(allowed(relOld, 115, "stable", "beta", 110), true);
-});
-
 test("Updates: override holds auto-update, triggers on PR+fix match, skips delta, exposes tool/route, and reconciles on official", async () => {
   const dir = mkdtempSync(join(tmpdir(), "updates-override-test-"));
   const data = join(dir, "data");

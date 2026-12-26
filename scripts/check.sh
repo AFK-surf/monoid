@@ -1034,13 +1034,13 @@ if part ts; then
   fi
   # The mesh's base (station/AGENTS.md, Its shape): its wire and door, and what they stand on, serve another program
   # without the station's business, so none of them imports a file outside their own set, a type's either, nor says
-  # still.fail's name in its code (scripts/mesh-base.ts lists the set and the leaves it may import).
-  if touches '^station/(src|test/support/mesh)/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
+  # still.fail's name in its code (scripts/mesh-base.ts lists the set).
+  if touches '^station/test/support/mesh/|^pion/station-main/packages/mesh_(wire|door|accept)/|^scripts/mesh-base\.ts$'; then
     step --inline "the mesh's base imports nothing of the station's business" node scripts/mesh-base.ts
   fi
   # What tests outside station/ take of the TypeScript station stands without station/src, they take it from there, and
-  # nothing outside station/ reaches station/src by what it imports
-  # (scripts/station-support-apart.ts). Here, not in station/test: check-station leaves those tests out of its checkout,
+  # nothing outside station/ reaches station/src by what it imports, nor does a test of the station's that outlives the
+  # Node one (scripts/station-support-apart.ts, `KEPT`). Here, not in station/test: check-station leaves those tests out of its checkout,
   # and a change to them alone does not run it.
   if [ $full = 1 ] && touches '\.([cm]?[jt]s|[jt]sx)$'; then
     step --inline "the station's test support stands apart from station/src" index node scripts/station-support-apart.ts
@@ -1397,14 +1397,14 @@ if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHEC
   fi
 fi
 
-# Host-only changes can skip check-linux and never run 8-shard check-station. Run the two refusal-code guards inline
+# Host-only changes can skip check-linux and never run 8-shard check-station. Run the refusal-code guards inline
 # (pure Node, no natives or node_modules) whenever non-test Pion/Node station sources, station refusal catalogs, or
 # the guard files themselves change.
-refusal_guard_paths='^pion/(station|station-main|station-host)/.*\.pion$|^station/src/.*\.ts$|^client/i18n/catalog/[^/]+/station(\.refused)?\.json$|^station/test/(refusal-codes\.test\.ts|pion-refusal-calls\.test\.ts|refusal-fixtures\.ts|fixtures/refusal-routes\.json)$|^scripts/check\.sh$'
+refusal_guard_paths='^pion/(station|station-main|station-host)/.*\.pion$|^station/src/.*\.ts$|^client/i18n/catalog/[^/]+/station(\.refused)?\.json$|^station/test/(refusal-catalog\.test\.ts|refusal-codes\.test\.ts|support/ops/(generic-key|notice-code)\.ts|pion-refusal-calls\.test\.ts|refusal-fixtures\.ts|fixtures/refusal-routes\.json)$|^scripts/check\.sh$'
 refusal_guard_but='_test\.pion$|_codec_gen\.pion$|(^|/)(i18n_catalog|catalog_gen[^/]*)\.pion$|^pion/(station|station-main|station-host)/(.*/)?(tests|integration|scripts)/|^station/src/.*\.test\.ts$'
 if [ "$delegate" = false ] && { part ts || { part station && [ "${STILLFAIL_CHECK_LINUX_RUNS:-0}" != 1 ]; }; } &&
    touches_but "$refusal_guard_paths" "$refusal_guard_but"; then
-  step --inline "station: refusal codes and Pion refusal calls" node --test --test-timeout=60000 station/test/refusal-codes.test.ts station/test/pion-refusal-calls.test.ts
+  step --inline "station: refusal codes and Pion refusal calls" node --test --test-timeout=60000 station/test/refusal-catalog.test.ts station/test/refusal-codes.test.ts station/test/pion-refusal-calls.test.ts
 fi
 
 # The cloud's tests on their own (part cloud-tests: CI's check-base, beside the station's and the core's checks, not

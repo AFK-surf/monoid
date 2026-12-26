@@ -6,7 +6,6 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { inputsIn, inputsOf, key, tree } from "../../scripts/native.ts";
-import { isRig } from "../src/cli.ts";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const HEX32 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
@@ -214,7 +213,7 @@ test("W10-0 cache-key isolation and pion-station-main.yml paths dispatch (4 chec
   );
 });
 
-test("TS isRig and Rust launcher data::is_rig + strict corrupt-config CLI agree 1:1 on shared on-disk fixtures", { skip: process.platform === "win32" }, (t) => {
+test("the launcher tells a rig's data directory from a whole station's, and refuses a corrupt config strictly, on on-disk fixtures", { skip: process.platform === "win32" }, (t) => {
   const launcher = findLauncherBinary();
   if (!launcher) {
     t.skip("stillfail-station launcher binary not built yet (set STILLFAIL_LAUNCHER or cargo build launcher)");
@@ -281,9 +280,6 @@ exit 0
     if (fx.cloudJson !== null) writeFileSync(join(data, "mesh/cloud.json"), fx.cloudJson);
     rmSync(marker, { force: true });
 
-    const tsResult = isRig(data);
-    assert.equal(tsResult, fx.expectedRig, `TS isRig mismatch on fixture '${fx.name}'`);
-
     const run: SpawnSyncReturns<string> = spawnSync(launcher, ["run", "--app", app, "--data", data, "--port", "0"], {
       encoding: "utf8",
       timeout: 10000,
@@ -294,13 +290,13 @@ exit 0
         STILLFAIL_STATION_PION: fakePion,
       },
     });
-    const rustSelectedRig = existsSync(marker);
+    const selectedRig = existsSync(marker);
     assert.equal(
-      rustSelectedRig,
-      tsResult,
-      `Rust launcher vs TS isRig mismatch on fixture '${fx.name}' (status=${run.status}, stderr=${run.stderr})`,
+      selectedRig,
+      fx.expectedRig,
+      `the launcher's reading of fixture '${fx.name}' (status=${run.status}, stderr=${run.stderr})`,
     );
-    if (!tsResult) {
+    if (!fx.expectedRig) {
       assert.notEqual(run.status, 0, `strict mode must exit non-zero for whole fixture '${fx.name}'`);
       assert.match(run.stderr, /required role 'whole'/, `fixture '${fx.name}' stderr: ${run.stderr}`);
     }
@@ -377,6 +373,7 @@ test("scripts/check.sh Pion static guards reject negative mutations and allow co
   putIn(baseDir, "scripts/pion-station-hygiene.mjs", "process.exit(0);\n");
   putIn(baseDir, "scripts/pion-station-gaps.ts", "process.exit(0);\n");
   putIn(baseDir, "test/pion-station-gaps.test.ts", "");
+  putIn(baseDir, "station/test/refusal-catalog.test.ts", "");
   putIn(baseDir, "station/test/refusal-codes.test.ts", "");
   putIn(baseDir, "station/test/pion-refusal-calls.test.ts", "");
   putIn(baseDir, "pion/station-main/packages/station_cli/src/cli.pion", "pub fn ok() -> Int { 1 }\n");
@@ -547,25 +544,7 @@ test("scripts/mesh-base.ts enforces Pion mesh_{wire,door,accept} isolation when 
   };
 
   copy("scripts/mesh-base.ts");
-  for (const rel of [
-    "station/src/mesh/wire.ts",
-    "station/test/support/mesh/wire.ts",
-    "station/src/mesh/door.ts",
-    "station/src/mesh/accept.ts",
-    "station/src/mesh/reply-watch.ts",
-    "station/src/mesh/endpoint.ts",
-    "station/test/support/mesh/endpoint.ts",
-    "station/src/mesh/compress.ts",
-    "station/src/mesh/storms.ts",
-    "station/src/mesh/superseded.ts",
-    "station/src/mesh/lan.ts",
-    "station/src/mesh/settings.ts",
-    "station/src/api/event-log.ts",
-    "station/src/ops/log.ts",
-    "station/src/ops/fibers.ts",
-  ]) {
-    copy(rel);
-  }
+  for (const rel of ["station/test/support/mesh/wire.ts", "station/test/support/mesh/endpoint.ts"]) copy(rel);
 
   const runMeshBase = () => spawnSync(process.execPath, [join(dir, "scripts/mesh-base.ts")], { cwd: dir, encoding: "utf8" });
 

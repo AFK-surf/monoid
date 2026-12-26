@@ -93,17 +93,6 @@ function setupRig(clock: ReturnType<typeof testClock>, dir: string, pat: ReturnT
   return { fibers, cloud, bus, rig };
 }
 
-test("shared/rig-form validates rig-wide offline flag and rejects device-level or null offline", () => {
-  const pat = person("pat");
-  const mk = (extra: Partial<SettingsBody>) =>
-    pat.says("settings", { v: 1, sub: "pat", ws: WS, rig: RIG, open: false, seq: 1, at: 1_800_000_000, ...extra });
-
-  assert.equal(wellFormed("settings", mk({ offline: true })), true);
-  assert.equal(wellFormed("settings", mk({ offline: false })), true);
-  assert.equal(wellFormed("settings", mk({ device: "dev-1", offline: true })), false);
-  assert.equal(wellFormed("settings", mk({ offline: null as unknown as boolean })), false);
-});
-
 test("Rig enforces freshness, 60s sync heartbeat, dropped heartbeat retry without killing tasks, 30s grace, clock backward-jump recovery, and offline mode", async () => {
   const clock = testClock();
   await clock.adjust(START);

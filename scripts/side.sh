@@ -45,14 +45,11 @@ for part in $parts; do
     ) || status=1 ;;
     # The full Pion station's real-machine E2E suite (station/side/pion-station-*.test.ts), using the prebuilt
     # `station-pion` and `pion-reader` binaries via scripts/native.ts instead of resolving/building per test file.
-    # Build the bundled Node release once (`dist/main.js`, `dist/admin-cli.js`) so Node handover/CLI spawns match
-    # production rather than paying raw TS strip-types import cost under parallel load.
     # Run up to 3 independent files in parallel (each uses its own mkdtempSync dir and ephemeral ports; Node sorts
     # test files alphabetically) so macOS and 4-vCPU Linux stay well under the 5-minute cap.
     station-pion) (
       # The two-station run beside them takes the built host by its path.
-      (cd station && pnpm run build:node && \
-        STILLFAIL_ENGINE_MAIN="$PWD/dist/main.js" STILLFAIL_ENGINE_ADMIN_CLI="$PWD/dist/admin-cli.js" \
+      (cd station && \
         node ../scripts/native.ts run mesh runner archive-rs pion-reader launcher station-pion cli -- sh -ec '
           export STILLFAIL_MB_STATION_BIN="${STILLFAIL_STATION_PION:?}"
           exec node --import ./test/setup-env.mjs --test --test-concurrency="${STILLFAIL_SIDE_PION_JOBS:-3}" \
@@ -75,7 +72,7 @@ for part in $parts; do
         node --test --test-concurrency=1 pion/station-host/tests/steady/*.test.ts
       '
     ) || status=1 ;;
-    # G4 20k-chunk / 5k-file scale latency gate (Node baseline vs Pion), isolated from parallel E2E workers and
+    # G4 20k-chunk / 5k-file scale latency gate of the Pion station, isolated from parallel E2E workers and
     # iOS Simulators so latency budgets measure real contention rather than sibling jobs, using prebuilt
     # `station-pion`, `pion-reader`, `launcher`, and `runner` binaries via scripts/native.ts.
     pion-scale) (

@@ -229,47 +229,6 @@ test("the chain changing branch to one without moved makes the folded chain the 
   assert.equal(c.locked()!.state!.stations.size, 2);
 });
 
-test("a workspace that moved under build 9040's rules, everything said in its people's logs: the same state as those rules gave, but for a web page of the chain's that move shut out", () => {
-  clock = NOW;
-  const w = world();
-  const said = handover(w);
-  // after that move: alice takes carol out by her admit alone, makes bob a member (removal, admit) and takes station s1
-  // out by its statement alone, each naming what was in force then (none names the `moved`)
-  w.alice.say("member.remove", { sub: "carol", cancels: [said.carol.h] });
-  w.alice.say("member.remove", { sub: "bob", cancels: [said.bob.h] });
-  w.alice.say("member", { sub: "bob", email: "bob@x", lock: w.bob.genesis, role: "member" });
-  w.alice.say("station.remove", { key: w.stations[1]!.hex, cancels: [said.s1.h] });
-  const chains = [w.alice, w.bob, w.carol].map((l) => l.entries);
-  const bodies = [w.alice, w.bob, w.carol].flatMap((l) => [...l.bodies.values()]);
-  const said4 = (s: any) => ({ members: [...s.members].sort(), persons: [...s.persons].sort(), devices: [...s.devices.keys()].sort(), stations: [...s.stations.keys()].sort(), settings: [s.origins, s.rp_id] });
-  const old = state4(WS, w.alice.genesis, chains, bodies, NOW);
-  const now = state4Moved(WS, [w.first, w.moved], chains, bodies, NOW);
-  assert.equal(old.on, "on");
-  assert.equal(now.on, "on");
-  assert.deepEqual(said4(now.state), said4(old.state), "the same state: carol out, bob a member, s1 out");
-  assert.equal(now.state.members.has("carol"), false);
-  // the chain had a web page of bob's the old move shut out (another member's, not said again by his app): in now,
-  // until its exp there
-  const page = { id: ed().hex, sub: "bob", kind: "web", label: "bob's browser", exp: NOW + 86400 };
-  const g = signed({ ...w.first, body: { ...w.first.body, devices: [...(w.first.body as any).devices, page] } } as any, w.alice.app.signer);
-  const moved = signed({ v: 1, ws: WS, seq: 1, prev: entryHash(g), at: 1000, kind: "moved", body: { root: w.alice.genesis } }, w.alice.app.signer);
-  const paged = state4Moved(WS, [g, moved], chains, bodies, NOW);
-  assert.deepEqual([...paged.state.devices.keys()].sort(), [...old.state.devices.keys(), page.id].sort());
-  assert.equal(paged.state.devices.get(page.id)?.by, "chain");
-  assert.equal(state4Moved(WS, [g, moved], chains, bodies, NOW + 86400).state.devices.has(page.id), false, "out at its exp");
-  // and a member the chain names with only a web page (no app, no log of theirs: nothing holds a move back for them, the
-  // owner's 2026-11-14): in by the chain, their page too until its exp, then still a member with no device
-  const dora = { id: ed().hex, sub: "dora", kind: "web", label: "dora's browser", exp: NOW + 86400 };
-  const gd = signed({ ...w.first, body: { ...w.first.body, members: [...(w.first.body as any).members, { sub: "dora", email: "dora@x", role: "member" }], devices: [...(w.first.body as any).devices, dora] } } as any, w.alice.app.signer);
-  const movedD = signed({ v: 1, ws: WS, seq: 1, prev: entryHash(gd), at: 1000, kind: "moved", body: { root: w.alice.genesis } }, w.alice.app.signer);
-  const doraIn = state4Moved(WS, [gd, movedD], chains, bodies, NOW).state;
-  assert.equal(doraIn.members.get("dora")?.role, "member", "the web-only member in by the chain");
-  assert.equal(doraIn.devices.get(dora.id)?.by, "chain", "their page carried");
-  const doraLater = state4Moved(WS, [gd, movedD], chains, bodies, NOW + 86400).state;
-  assert.equal(doraLater.devices.has(dora.id), false, "their page out at its exp");
-  assert.equal(doraLater.members.has("dora"), true, "still a member, with no device in");
-});
-
 test("waiting moved station: grantKeys uses pinned chain cloud_keys, serve returns lock_station waiting without lock head or seenDevices write, and real client hello (person only) admits", async (t) => {
   clock = NOW;
   const grant = new GrantKey("k-chain");

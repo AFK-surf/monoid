@@ -29,7 +29,7 @@ import type { Duplex } from "node:stream";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { loadAddon, type Connection, type Endpoint, type Stream } from "../src/mesh/endpoint.ts";
+import { loadAddon, type Connection, type Endpoint, type Stream } from "../test/support/mesh/endpoint.ts";
 import { childProcesses, psField } from "../test/child-processes.ts";
 
 const PEER_BYTES_ALPN = Buffer.from("stillfail/station/2");

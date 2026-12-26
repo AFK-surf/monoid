@@ -22,7 +22,6 @@ export const KNOWN_RUN: Record<string, number> = {
   "searchChatList | station | 0b50e3cfe3d60dc6 | stepsMax": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | stepsMax": 9006,
-  "sharedOf | station | ipc-ask-bytes | steps": 7776,
   "usageWorkload | station | a1d1f7f5b81d9041 | steps": 2810,
   "usageWorkload | station | a1d1f7f5b81d9041 | stepsMax": 2810,
   "usageWorkload | station | 81ca0a5ad7ac3b4f | steps": 460,
@@ -69,7 +68,6 @@ export const KNOWN_TEN: Record<string, number> = {
   "searchChatList | station | 0b50e3cfe3d60dc6 | stepsMax": 30006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 30006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | stepsMax": 30006,
-  "sharedOf | station | ipc-ask-bytes | steps": 26326,
   "threadList | station | 7d84ac30a11bab4c | fullscan": 4999,
   "threads | station | 425fea07371f64a0 | fullscan": 4999,
   "threads active page | station | * | pages": 949,
@@ -160,8 +158,6 @@ export const WHY: Record<string, string> = {
     "Reads thread_people whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
   "fe4b6c3c4472e53d":
     "Reads sessions whole (a full scan). In chats archived it is the archive read whole for cores from before its pages (`GET /chats?archived=1` without `page`, the old contract): the archive is most of the station, so a scan is its cheapest plan; current cores read it a page at a time. Mender: the station line, taking the read out with its old cores once OLDEST_CORE passes them.",
-  "ipc-ask-bytes":
-    "The first read a reader is given that uses Node's names, processes and client keys carries them whole (pool.ts give), once a reader; the reads after carry only what changed. Mender: the database performance line, ordering it by what core.held shows in use.",
 };
 
 export const ANSWER_GROWS: Record<string, string> = {

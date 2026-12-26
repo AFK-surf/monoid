@@ -1,4 +1,4 @@
-// Pion has no strict mode like Node's (STILLFAIL_STRICT_CODES, api/request.ts `error`): a Pion site that names a key
+// A Pion site that names a key
 // the catalog lacks, or an argument its words do not take, sends no `errorCode` and no test fails. This reads every
 // production Pion call that makes a refusal's code from a literal key (station-host's `coded`, `coded_body` and
 // `said_coded` of `refusal_reply.pion`, and the reader's `refused_coded`: the key stands where `KEY_AT` says) and holds
@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { placeholdersOf } from "../src/ops/notice-code.ts";
+import { type Words, codesOf } from "./support/ops/notice-code.ts";
 
 const ROOT = new URL("../../pion/", import.meta.url).pathname;
 const WORKSPACES = ["station-main/packages", "station/packages", "station-host"];
@@ -119,7 +119,8 @@ function sites(file: string): Site[] {
 const EN = {
   ...JSON.parse(readFileSync(new URL("../../client/i18n/catalog/en/station.json", import.meta.url), "utf8")),
   ...JSON.parse(readFileSync(new URL("../../client/i18n/catalog/en/station.refused.json", import.meta.url), "utf8")),
-} as Record<string, unknown>;
+} as Words;
+const { placeholdersOf } = codesOf(EN);
 const hasKey = (key: string) => EN[key] !== undefined;
 
 test("every Pion refusal code made of a literal key names its catalog key and exactly the args its words take, in order", () => {
@@ -172,52 +173,6 @@ test("every Pion reader code made by worded_json, error_coded_json (refusal_code
   assert.deepEqual(wrong, []);
 });
 
-/// A cause Pion codes as generic (`generic`/`generic_body` with a literal) must not be plain on Node
-/// (`error(`/`new Refused(`/`new Refusal(` with the same literal): Node's genericError is its code (the r2 `invalid JSON`
-/// misses). Only this direction is held: Pion's plain `api_bad`/`json_error` literals share words (`invalid JSON`,
-/// `request too large`) with Node generic sites that its own handlers (lock, projects socket) make by other paths,
-/// so the reverse reports sites that are not twins.
-const LIT = '("(?:[^"\\\\\\n]|\\\\.)*")';
-const PION_GENERIC = new RegExp(`\\b(?:generic|generic_body|board_generic)\\(\\s*[^,"]+,\\s*${LIT}`, "g");
-const NODE_PLAIN = new RegExp(`\\b(?:error\\(|new (?:Refused|Refusal)\\()\\s*[^,"]+,\\s*${LIT}`, "g");
-/// Node sites whose Pion twin is not checked to answer through the generic call (a route Pion lacks, a body Node
-/// reads differently): this list only falls.
-const UNTWINNED = new Set([
-  "api/routes/copies.ts", // (a non-object body is refused here; Pion's json_input reads it as {})
-  "api/routes/usage.ts", // (a plain `invalid JSON` Pion codes as generic elsewhere; Tier C is not applied here, in Node's usage.ts or station-host's member_ops.pion)
-  "screens/service-module.ts",
-  "elevation/module.ts", // (a plain `invalid JSON` Pion codes as generic elsewhere; Tier C is not applied here)
-]);
-
-function* nodeSources(dir: string): Generator<string> {
-  for (const e of readdirSync(dir, { withFileTypes: true })) {
-    const p = join(dir, e.name);
-    if (e.isDirectory()) yield* nodeSources(p);
-    else if (e.name.endsWith(".ts") && !e.name.endsWith(".test.ts")) yield p;
-  }
-}
-
-test("a literal Pion codes as generic is not plain on Node", () => {
-  const nodeRoot = new URL("../src/", import.meta.url).pathname;
-  const generic = new Set<string>();
-  for (const file of WORKSPACES.flatMap((w) => [...sources(join(ROOT, w))])) {
-    for (const m of uncommented(readFileSync(file, "utf8")).matchAll(PION_GENERIC)) generic.add(m[1]!);
-  }
-  assert.ok(generic.size >= 10, `only ${generic.size} Pion generic literals found`);
-  const wrong: string[] = [];
-  let plain = 0;
-  for (const file of nodeSources(nodeRoot)) {
-    const text = readFileSync(file, "utf8");
-    for (const m of text.matchAll(NODE_PLAIN)) {
-      plain++;
-      const at = `${file.slice(nodeRoot.length)}:${text.slice(0, m.index).split("\n").length}`;
-      if (generic.has(m[1]!) && !UNTWINNED.has(file.slice(nodeRoot.length))) wrong.push(`${at}: ${m[1]} is plain here, generic on Pion`);
-    }
-  }
-  assert.ok(plain >= 100, `only ${plain} Node plain refusals found`);
-  assert.deepEqual(wrong, []);
-});
-
 /// A body written out in a literal with an `errorCode` (a gate of host_mesh, which has `station_ops` now but still writes some bodies out as constants) is JSON with
 /// `error` first and the code right after it, a key the catalog has and exactly the args its words take.
 test("a Pion string literal that carries an errorCode is whole: error first, the code a client takes", () => {
@@ -245,30 +200,37 @@ test("a Pion string literal that carries an errorCode is whole: error first, the
   assert.deepEqual(wrong, []);
 });
 
-/// The other way round: a literal Node refuses with `genericError` is not said plain by a station-host route of the same
-/// requests (the files below hold them; the other plain `said` literals of station-host belong to later parts).
+/// A cause coded as generic (a client shows the status's own words for it) is not said plain by a station-host route of
+/// the member's requests (the files below hold them; the other plain `said` literals of station-host belong to later
+/// parts).
+const LIT = '("(?:[^"\\\\\\n]|\\\\.)*")';
 const SAID_PLAIN = new RegExp(`\\b(?:said|mcp_said)\\(\\s*[^,"]+,\\s*${LIT}`, "g");
-const NODE_GENERIC = new RegExp(`\\bgenericError\\(\\s*[^,"]+,\\s*${LIT}`, "g");
+/// Those causes, as clients have had them coded since codes were first sent.
+const GENERIC = new Set([
+  "\"held: each held row's digest by its id\"",
+  "\"idempotency key already used with different request body\"",
+  "\"invalid JSON\"",
+  "\"invalid offset or length\"",
+  "\"no poster\"",
+  "\"read cancelled\"",
+  "\"request too large\"",
+]);
 const GENERIC_ROUTE_FILES = ["member_settings", "member_records", "member_batch", "member_marks", "member_chat_marks", "member_report", "board_files", "member_reads", "member_threads", "machine_sessions", "managed_mcp_door"];
 
-test("a literal Node refuses as generic is not said plain by the station-host routes of the same requests", () => {
-  const nodeRoot = new URL("../src/", import.meta.url).pathname;
-  const generic = new Set<string>();
-  for (const file of nodeSources(nodeRoot)) for (const m of readFileSync(file, "utf8").matchAll(NODE_GENERIC)) generic.add(m[1]!);
-  assert.ok(generic.size >= 5, `only ${generic.size} Node generic literals found`);
+test("a cause clients have coded as generic is not said plain by the station-host routes", () => {
   const wrong: string[] = [];
   for (const name of GENERIC_ROUTE_FILES) {
     const file = join(ROOT, "station-host/host_sessions/src", `${name}.pion`);
     const text = uncommented(readFileSync(file, "utf8"));
-    for (const m of text.matchAll(SAID_PLAIN)) if (generic.has(m[1]!)) wrong.push(`${name}.pion:${text.slice(0, m.index).split("\n").length}: ${m[1]} is generic on Node, plain here`);
+    for (const m of text.matchAll(SAID_PLAIN)) if (GENERIC.has(m[1]!)) wrong.push(`${name}.pion:${text.slice(0, m.index).split("\n").length}: ${m[1]} is generic to a client, plain here`);
   }
   // (preset-projects' route only: the rest of the file, `/projects/*`, carries its own project codes now, and its plain Tier C `said(413, ...)` stays out of this scan)
   const projects = readFileSync(join(ROOT, "station-host/host_sessions/src/projects_routes.pion"), "utf8");
   const from = uncommented(projects.slice(projects.indexOf("fn preset_projects_route")));
-  for (const m of from.matchAll(SAID_PLAIN)) if (generic.has(m[1]!)) wrong.push(`projects_routes.pion preset_projects_route: ${m[1]} is generic on Node, plain here`);
+  for (const m of from.matchAll(SAID_PLAIN)) if (GENERIC.has(m[1]!)) wrong.push(`projects_routes.pion preset_projects_route: ${m[1]} is generic to a client, plain here`);
   // (host_mesh has `station_ops` now; a body it writes out as a constant is the one to check, so a plain `json_error` of a generic literal is the miss)
   const lock = readFileSync(join(ROOT, "station-host/host_mesh/src/member_lock.pion"), "utf8");
   const route = uncommented(lock.slice(lock.indexOf("fn Plane::workspaces_route")));
-  for (const m of route.matchAll(new RegExp(`\\bjson_error\\(\\s*[^,"]+,\\s*${LIT}`, "g"))) if (generic.has(m[1]!)) wrong.push(`member_lock.pion workspaces_route: ${m[1]} is generic on Node, plain here`);
+  for (const m of route.matchAll(new RegExp(`\\bjson_error\\(\\s*[^,"]+,\\s*${LIT}`, "g"))) if (GENERIC.has(m[1]!)) wrong.push(`member_lock.pion workspaces_route: ${m[1]} is generic to a client, plain here`);
   assert.deepEqual(wrong, []);
 });

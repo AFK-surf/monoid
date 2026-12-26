@@ -1,20 +1,21 @@
 // scripts/station-support-apart.ts: the station's test support stands without station/src, nothing outside station/
 // goes back to the old places of its modules, and nothing there reaches station/src, itself or by what it imports.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { test } from "node:test";
-import { OUTSIDE, wrongs } from "../scripts/station-support-apart.ts";
+import { KEPT, OUTSIDE, UNREAD, readInto, wrongs } from "../scripts/station-support-apart.ts";
 
 const root = resolve(import.meta.dirname, "..");
 const SEAL = "station/test/support/secret-run/seal.ts";
 /// Its old place, put together here: this file is one of those looked at.
 const OLD = ["station", "src", "secret-run/seal.ts"].join("/");
 
-/// What is wrong in a repository of these files, beside one of each tree that has to be there.
-function of(files: Record<string, string>, then?: (git: (...args: string[]) => void, dir: string) => void): string[] {
+/// What is wrong in a repository of these files, beside one of each tree that has to be there; `kept`: the station's own
+/// tests held to it.
+function of(files: Record<string, string>, then?: (git: (...args: string[]) => void, dir: string) => void, kept: string[] = []): string[] {
   const dir = mkdtempSync(join(tmpdir(), "support-apart-"));
   try {
     const git = (...args: string[]) => { execFileSync("git", args, { cwd: dir, stdio: "ignore" }); };
@@ -26,7 +27,7 @@ function of(files: Record<string, string>, then?: (git: (...args: string[]) => v
     }
     git("add", "-A");
     then?.(git, dir);
-    return wrongs(dir);
+    return wrongs(dir, kept);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -58,12 +59,18 @@ test("station/src is reached by nothing outside station/, however far the way th
     `import "${src("../")}";`, `await import("${src("../")}");`, `require("${src("../")}");`, `new URL("${src("../")}", import.meta.url);`,
     `await import(\`${src("../")}\`);`, `import {\n  a,\n} from\n  "${src("../")}";`, `import "${src("../")}?fresh";`,
     `import(/*webpackIgnore: true*/ "${src("../")}");`, `require(\n  // why\n  "${src("../")}");`, `import /* a ** b */ "${src("../")}";`,
-    `new URL(/* a */ "${src("../")}", import.meta.url);`, `require.resolve("${src("../")}");`, `import.meta.resolve("${src("../")}");`,
+    `new URL(/* a */ "${src("../")}", import.meta.url);`, `new/* a */URL("${src("../")}", import.meta.url);`, `new URL/* a */("${src("../")}", import.meta.url);`,
+    `new // why\nURL("${src("../")}", import.meta.url);`, `require.resolve("${src("../")}");`, `import.meta.resolve("${src("../")}");`,
   ]) {
     for (const file of ["test/x.ts", "web/x.tsx", "web/x.jsx", "cloud/x.mjs"]) {
       assert.match(of({ [file]: line }).join("\n"), new RegExp(`^${file}:\\d+: names ${src("")}$`), line);
     }
   }
+  // A `$` is a letter of a path in quotes; in a template the path is not written out.
+  for (const quote of ['"', "'"]) {
+    assert.deepEqual(of({ "test/x.ts": `import ${quote}${src("../", "a$b.ts")}${quote};\n` }), [`test/x.ts:1: names ${src("", "a$b.ts")}`]);
+  }
+  assert.deepEqual(of({ "test/x.ts": `newURL("${src("../")}"); renew URL;\n` }), [], "no `new` of its own");
   // Through a station's test, through two, round a circle, and through a file no commit has yet.
   const [a, b] = ["station/test/a.ts", "station/test/b.ts"];
   const through = { "test/x.ts": '\nimport "../station/test/a.ts";\n', [a]: 'import "./b.ts";\n', [b]: `import "./a.ts";\n\nimport "../${"src"}/main.ts";\n` };
@@ -71,7 +78,6 @@ test("station/src is reached by nothing outside station/, however far the way th
   assert.deepEqual(of(through, (git) => git("rm", "-q", "--cached", b)), [`${b}:3: names ${src("", "main.ts")}, reached from ${a} from test/x.ts`]);
   assert.deepEqual(of({ ...through, "test/x.ts": "export {};\n" }), [], "a station's test nothing outside imports");
   assert.deepEqual(of({ "test/x.ts": `new URL("../station/${"src"}", import.meta.url);\n` }), [`test/x.ts:1: names station/${"src"}`], "the whole of it");
-  assert.deepEqual(of({ "scripts/mesh-base.ts": `import "${src("../")}";\n` }), [], "what holds the mesh to its rule");
 });
 
 test("a module's old place is found however it is written, and each place is said once", () => {
@@ -116,6 +122,107 @@ test("a support module imports itself, shared/ and packages alone", () => {
     [file]: '// import "../../../src/vault/plain.ts"\n/* require("../../../src/a.ts") */\nimport "../secret-run/seal.ts";\n'
       + 'import "../../../../shared/lock.ts";\nimport "node:fs";\nimport "hono";\n',
   }), []);
+});
+
+test("a station's test that is kept reaches station/src by nothing, and writes no path into it", () => {
+  const [a, b] = ["station/test/a.test.ts", "station/test/b.ts"];
+  const main = `station/${"src"}/main.ts`;
+  const direct = { [a]: `import "../${"src"}/main.ts";\n` };
+  assert.deepEqual(of(direct), [], "one that goes with the Node station");
+  assert.deepEqual(of(direct, undefined, [a]), [`${a}:1: names ${main}`]);
+  assert.deepEqual(of({ [a]: 'import "./b.ts";\n', [b]: `\nimport "../${"src"}/main.ts";\n` }, undefined, [a]), [`${b}:2: names ${main}, reached from ${a}`]);
+  assert.deepEqual(of({ [a]: 'import "./support/secret-run/seal.ts";\n' }, undefined, [a]), []);
+  for (const written of [`"${main}"`, `'../../${main}'`, `\`\${root}/${main}\``, `"station/${"src"}"`]) {
+    assert.match(of({ [a]: `\nread(${written});\n` }, undefined, [a]).join("\n"), /^station\/test\/a\.test\.ts:2: writes .*, which goes with the Node station$/, written);
+  }
+  assert.deepEqual(of({ [a]: `spawn(node, ["-e", pathToFileURL(join(root, "${b}")).href]);\n`, [b]: `import "../${"src"}/main.ts";\n` }, undefined, [a]), [`${b}:1: names ${main}, reached from ${a}`], "one a program written out imports");
+  assert.deepEqual(of({ [a]: `// what ${main} said\n` }, undefined, [a]), [], "a word of it in a comment");
+  assert.deepEqual(of({}, undefined, [a]), [`${a}: a kept test that is not there: take it out of KEPT, or put it back`]);
+  assert.deepEqual([...KEPT].sort(), KEPT, "in order, so that two changes merge");
+  assert.equal(new Set(KEPT).size, KEPT.length);
+});
+
+test("a station's test that is kept reads no file of station/src, itself or by a helper two away", () => {
+  const [a, b, c] = ["station/test/a.test.ts", "station/test/b.ts", "station/test/deep/c.ts"];
+  const [src, main] = ["src", `station/${"src"}/main.ts`];
+  const says = (text: string, file = a) => of({ [file]: text }, undefined, [file]);
+  for (const line of [
+    `readFileSync("../${src}/main.ts");`, `fs.readFileSync("${src}/main.ts", "utf8");`, `await readFile("./${src}/main.ts");`,
+    `readFileSync(join(root, "station", "${src}", "main.ts"));`, `join(root, "station", "${src}", "main.ts");`,
+    `path.resolve("station", "${src}", "main.ts");`, `readFileSync(resolve(import.meta.dirname, "..", "${src}", "main.ts"));`,
+    `join(__dirname, "../${src}/main.ts");`, `readFileSync(join(import.meta.dirname, "../..", "station") + "/${src}/main.ts");`,
+    `readFileSync(\`\${import.meta.dirname}/../${src}/main.ts\`);`, `createReadStream(join(dirname(import.meta.dirname), "${src}", "main.ts"));`,
+    `const station = join(import.meta.dirname, "..");\nconst from = resolve(station, "${src}");\nreadFileSync(join(from, "main.ts"));`,
+    `const up = fileURLToPath(new URL("..", import.meta.url));\nreadFileSync(join(up, "${src}", "main.ts"));`,
+  ]) assert.match(says(line).join("\n"), new RegExp(`^${a}:\\d+: reads station/${src}(/main\\.ts)?, which goes with the Node station(\n|$)`), line);
+  assert.deepEqual(says(`readdirSync(join(root, "station", "${src}", name));\n`), [`${a}:1: reads station/${src}, which goes with the Node station`], "one of it, whichever");
+  // By a helper, and by a helper's helper, whose own directory a path beside it starts from.
+  const by = (text: string) => of({ [a]: 'import "./b.ts";\n', [b]: 'import "./deep/c.ts";\n', [c]: text }, undefined, [a]);
+  for (const line of [
+    `readFileSync("${main}");`, `readFileSync("../../${src}/main.ts");`, `readFileSync(join(root, "station", "${src}", "main.ts"));`,
+    `readFileSync(join(import.meta.dirname, "../../${src}/main.ts"));`,
+  ]) assert.deepEqual(by(`\n${line}\n`), [`${c}:2: reads ${main}, which goes with the Node station, reached from ${b} from ${a}`], line);
+  assert.deepEqual(of({ [a]: 'import "./b.ts";\n', [b]: `readFileSync("${main}");\n` }), [], "one no kept test comes to");
+  // What is not one: another tree's src, a comment, words joined, a path from the file system's root.
+  assert.deepEqual(by(`// readFileSync("${main}")\n`), []);
+  for (const line of [
+    `readFileSync(join(root, "pion", "${src}", "main.pion"));`, `readFileSync(join(import.meta.dirname, "${src}/a.ts"));`,
+    `["station", "${src}"].join("/");`, `readFileSync("/${"src"}/main.ts");`, `writeFileSync(join(dir, "${src}", "a.ts"), "");`,
+  ]) assert.deepEqual(says(line), [], line);
+  // Said once where the path is written out in the kept test itself.
+  assert.deepEqual(says(`readFileSync("${main}");\n`), [`${a}:1: writes ${main}, which goes with the Node station`]);
+});
+
+test("what a helper names of station/src and reads nothing of is still there", () => {
+  for (const [file, paths] of Object.entries(UNREAD)) {
+    assert.deepEqual(readInto(file, readFileSync(join(root, file), "utf8")).map(({ path }) => path), paths, `${file}: take it out of UNREAD`);
+  }
+});
+
+test("what a string, a regular expression, a comment or a type holds misleads no reading of what follows", () => {
+  const read = (text: string) => readInto("station/test/a.ts", `${text}\nreadFileSync("../${"src"}/main.ts");\n`).map(({ path }) => path);
+  for (const before of [
+    `const a = /["'\`(]/.test(b) ? 1 : 2;`, `if (a) /[/"]\\//.exec(b);`, `const a = (b + c) / d; const e = f[0] / 2; // it's`, `return /\`/;`,
+    "const a = `x ${b ? `(${c[\"}\"]}` : '`'} \\` ${/[}`]/.source}`;", `/* it's ( */ const a = '\\'(';`, `const a: Map<string, () => void> = new Map<string, () => void>();`,
+    `const a = <T,>(b: T): b is T => b as unknown === (c satisfies D);`, `class A<B> { #a = 1; get b(): string { return \`\${this.#a}\`; } }`,
+  ]) assert.deepEqual(read(before), [`station/${"src"}/main.ts`], before);
+  const at = (text: string) => readInto("station/test/a.ts", text).map(({ path }) => path);
+  const dir = `const dir = join(import.meta.dirname, "..", "${"src"}")`;
+  assert.deepEqual(at(`${dir}\nconst b = readFileSync(\`\${dir}/main.ts\`)`), [`station/${"src"}`, `station/${"src"}/main.ts`], "a line's end ends it, with no semicolon");
+  assert.deepEqual(at(`const up = "../${"src"}";\nconst f = (up: string): string => readFileSync(join(up, "a.ts"));`), [], "a name that is also what a function is given");
+  assert.deepEqual(at(`resolve(path: "${"src"}/a.ts"): void {}`), [], "a method said, not called");
+});
+
+test("it runs, and finds what is wrong, where no package is installed: check.sh runs it before any is", () => {
+  // (out of the repository, whose node_modules Node would find above)
+  const dir = mkdtempSync(join(tmpdir(), "support-apart-bare-"));
+  try {
+    for (const file of ["scripts/station-support-apart.ts", "scripts/check-listeners.ts"]) {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      copyFileSync(join(root, file), join(dir, file));
+    }
+    const put = (file: string, text: string) => {
+      mkdirSync(dirname(join(dir, file)), { recursive: true });
+      writeFileSync(join(dir, file), text);
+    };
+    for (const tree of OUTSIDE) put(`${tree}here.test.ts`, "export {};\n");
+    put(SEAL, "export {};\n");
+    // (each reads a file, so that each is read as code)
+    for (const file of KEPT) put(file, `readFileSync(join(root, "pion", "${"src"}", "a.pion"));\n`);
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["add", "-A"], { cwd: dir });
+    const { NODE_PATH: _, NODE_OPTIONS: __, ...env } = process.env;
+    const run = () => {
+      const { status, stdout, stderr } = spawnSync(process.execPath, [join(dir, "scripts/station-support-apart.ts")], { cwd: dir, env, encoding: "utf8" });
+      return { status, stdout, stderr };
+    };
+    assert.notEqual(spawnSync(process.execPath, ["-e", 'require("typescript")'], { cwd: dir, env }).status, 0, "no package is found from there");
+    assert.deepEqual(run(), { status: 0, stdout: "", stderr: "" });
+    put(KEPT[0]!, `readFileSync(join(root, "station", "${"src"}", "main.ts"));\n`);
+    assert.deepEqual(run(), { status: 1, stdout: `${KEPT[0]}:1: reads station/${"src"}/main.ts, which goes with the Node station\n`, stderr: "" });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("a checkout that left files out, or lacks a tree, is refused and not passed", () => {

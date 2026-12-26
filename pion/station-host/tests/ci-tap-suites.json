@@ -5,9 +5,10 @@
       "pion/station-host/tests/e2e/launcher-install-guards-parity.test.ts",
       "pion/station-host/tests/e2e/live-hooks-parity.test.ts",
       "pion/station-host/tests/e2e/builders-carry-permit-parity.test.ts",
-      "station/test/mb-admin-cli.test.ts"
+      "station/test/mb-admin-cli.test.ts",
+      "station/test/handoff-chat-tables.test.ts"
     ],
-    "pass": 25,
+    "pass": 26,
     "skipped": 0,
     "format": "tap"
   },
@@ -94,6 +95,13 @@
       "pion/station-host/tests/e2e/rows-parity-compare.test.ts"
     ],
     "pass": 26,
+    "skipped": 0
+  },
+  "token:member-routes": {
+    "files": [
+      "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts"
+    ],
+    "pass": 3,
     "skipped": 0
   },
   "token:claude-token": {
@@ -272,10 +280,9 @@
   },
   "rows-parity:side-by-side": {
     "files": [
-      "pion/station-host/tests/e2e/rows-parity.test.ts",
-      "pion/station-host/tests/e2e/member-route-matrix-parity.test.ts"
+      "pion/station-host/tests/e2e/rows-parity.test.ts"
     ],
-    "pass": 4,
+    "pass": 1,
     "skipped": 0
   },
   "rows-parity:handover": {
