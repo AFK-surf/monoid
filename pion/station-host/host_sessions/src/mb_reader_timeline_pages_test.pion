@@ -1,5 +1,5 @@
 // Every way a page of a session's history is asked for, in each language and in none: the transcripts are written here,
-// and the answers (`TLP_WANT`) are those the last Node station's reader gave of the same files.
+// and the answers (`tlp_want`) are those the last Node station's reader gave of the same files.
 
 import "base_codec"
 import "builders_core"
@@ -12,241 +12,252 @@ import "station_jobs"
 import "station_sys"
 import "transcript_io"
 
-let TLP_KEYS : Array[String] = ["long", "chain", "packed", "old", "unwritten", "fresh", "back", "missing"]
+// The tables are functions, never package-level `let`s: an `Array` there is made as the package starts, before every test
+// of it, so `pionc test --affected-from` takes each of them for changed and a pull request's run tests the whole package.
+
+fn tlp_keys() -> Array[String] {
+  ["long", "chain", "packed", "old", "unwritten", "fresh", "back", "missing"]
+}
 
 /// The pages asked, as their arguments; a bare number is one given as a number, which is none of these.
-let TLP_PAGES : Array[String] = [
-  "{}",
-  "{\"before\":\"50\",\"limit\":\"10\"}",
-  "{\"before\":\"900\",\"limit\":\"300\",\"brief\":\"1\"}",
-  "{\"limit\":\"0\"}",
-  "{\"limit\":\"5000\"}",
-  "{\"before\":\"1200\",\"limit\":\"5000\"}",
-  "{\"after\":\"0\",\"limit\":\"5000\"}",
-  "{\"before\":\"+12\",\"limit\":\"007\"}",
-  "{\"before\":\"99999999999999999999999\"}",
-  "{\"before\":\"abc\",\"limit\":\"-3\"}",
-  "{\"after\":\"0\",\"limit\":\"5\"}",
-  "{\"after\":\"260\",\"brief\":\"1\"}",
-  "{\"after\":\"1000000\"}",
-  "{\"from\":\"0\",\"to\":\"9\"}",
-  "{\"from\":\"250\",\"to\":\"270\",\"brief\":\"1\"}",
-  "{\"from\":\"5\",\"to\":\"2000\"}",
-  "{\"from\":\"20\"}",
-  "{\"from\":\"40\",\"to\":\"3\"}",
-  "{\"from\":\"18446744073709551615\",\"to\":\"18446744073709551615\"}",
-  "{\"before\":5}",
-  "{\"limit\":5}",
-]
+fn tlp_pages() -> Array[String] {
+  [
+    "{}",
+    "{\"before\":\"50\",\"limit\":\"10\"}",
+    "{\"before\":\"900\",\"limit\":\"300\",\"brief\":\"1\"}",
+    "{\"limit\":\"0\"}",
+    "{\"limit\":\"5000\"}",
+    "{\"before\":\"1200\",\"limit\":\"5000\"}",
+    "{\"after\":\"0\",\"limit\":\"5000\"}",
+    "{\"before\":\"+12\",\"limit\":\"007\"}",
+    "{\"before\":\"99999999999999999999999\"}",
+    "{\"before\":\"abc\",\"limit\":\"-3\"}",
+    "{\"after\":\"0\",\"limit\":\"5\"}",
+    "{\"after\":\"260\",\"brief\":\"1\"}",
+    "{\"after\":\"1000000\"}",
+    "{\"from\":\"0\",\"to\":\"9\"}",
+    "{\"from\":\"250\",\"to\":\"270\",\"brief\":\"1\"}",
+    "{\"from\":\"5\",\"to\":\"2000\"}",
+    "{\"from\":\"20\"}",
+    "{\"from\":\"40\",\"to\":\"3\"}",
+    "{\"from\":\"18446744073709551615\",\"to\":\"18446744073709551615\"}",
+    "{\"before\":5}",
+    "{\"limit\":5}",
+  ]
+}
 
 /// Where the reading of each key's transcripts stands: of each file its entries and bytes, the start of a line still being
 /// written, its scripts with no answer yet, and whether it is put away.
-let TLP_STATES : Array[String] = [
-  "200 /transcripts/claude/-w-long/c1.jsonl claude 1293@2937844 partial:eyJ0eXBlIjoiYXNzaXN0YW50IiwidGltZXN0YW1w open:0 plain;",
-  "200 /transcripts/claude/-w-chain/c-old.jsonl claude 36@24394 partial: open:0 plain; /homes/own/sessions/2026/11/09/rollout-2026-11-09T00-00-00-x-new.jsonl codex 925@108711 partial: open:40 plain;",
-  "200 /transcripts/claude/-w-packed/c2.jsonl claude 535@511511 partial: open:0 packed;",
-  "200 /transcripts/claude/-w-old/c3.jsonl claude 254@232585 partial: open:0 packed;",
-  "200",
-  "200 none",
-  "200 /transcripts/claude/-w-back/c6.jsonl claude 22@11871 partial: open:0 plain; /transcripts/claude/-w-back/c5.jsonl claude 18@9258 partial: open:0 plain;",
-  "404 unknown session missing",
-]
+fn tlp_states() -> Array[String] {
+  [
+    "200 /transcripts/claude/-w-long/c1.jsonl claude 1293@2937844 partial:eyJ0eXBlIjoiYXNzaXN0YW50IiwidGltZXN0YW1w open:0 plain;",
+    "200 /transcripts/claude/-w-chain/c-old.jsonl claude 36@24394 partial: open:0 plain; /homes/own/sessions/2026/11/09/rollout-2026-11-09T00-00-00-x-new.jsonl codex 925@108711 partial: open:40 plain;",
+    "200 /transcripts/claude/-w-packed/c2.jsonl claude 535@511511 partial: open:0 packed;",
+    "200 /transcripts/claude/-w-old/c3.jsonl claude 254@232585 partial: open:0 packed;",
+    "200",
+    "200 none",
+    "200 /transcripts/claude/-w-back/c6.jsonl claude 22@11871 partial: open:0 plain; /transcripts/claude/-w-back/c5.jsonl claude 18@9258 partial: open:0 plain;",
+    "404 unknown session missing",
+  ]
+}
 
-/// Of each key, what each of `TLP_PAGES` is answered (`tlp_told`), the same in every language.
-let TLP_WANT : Array[Array[String]] = [
-  // long
+/// Of each key, what each of `tlp_pages` is answered (`tlp_told`), the same in every language.
+fn tlp_want() -> Array[Array[String]] {
   [
-    "0+0/1293 b6af7e65ca85",
-    "40+10/1293 4db38979d214",
-    "600+300/1293 5c7b3ad49cab",
-    "0+0/1293 b6af7e65ca85",
-    "0+0/1293 b6af7e65ca85",
-    "200+1000/1293 b3753e688db3",
-    "1+1000/1293 f7e8b7b10056",
-    "5+7/1293 d59276b7c00e",
-    "0+0/1293 b6af7e65ca85",
-    "0+0/1293 b6af7e65ca85",
-    "1+5/1293 a0b41c4e8258",
-    "261+200/1293 41182872cd2c",
-    "1293+0/1293 ba620778ba2a",
-    "0+10/1293 15a783f76e35",
-    "250+21/1293 17771bdbc6cc",
-    "5+1000/1293 274114c1f0ba",
-    "0+0/1293 b6af7e65ca85",
-    "40+0/1293 93b2c326a510",
-    "18446744073709552000+0/1293 e24b225bc454",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // chain
-  [
-    "0+0/961 6a9c2288c6b8",
-    "40+10/961 cf81101bef12",
-    "600+300/961 6a20e0c8581c",
-    "0+0/961 6a9c2288c6b8",
-    "0+0/961 6a9c2288c6b8",
-    "0+961/961 3076baf17d73",
-    "1+960/961 0de0621bc2a1",
-    "5+7/961 64a6f0edfe68",
-    "0+0/961 6a9c2288c6b8",
-    "0+0/961 6a9c2288c6b8",
-    "1+5/961 47ee58f989aa",
-    "261+200/961 0b64d6c457c7",
-    "961+0/961 76ad3a6a3048",
-    "0+10/961 151c405303f5",
-    "250+21/961 c74a17d97c74",
-    "5+956/961 426882ff8501",
-    "0+0/961 6a9c2288c6b8",
-    "40+0/961 561af43028b7",
-    "18446744073709552000+0/961 243e96d9edf7",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // packed
-  [
-    "0+0/535 4734ea52d6b6",
-    "40+10/535 7c323c5e62da",
-    "235+300/535 e0dbb6512930",
-    "0+0/535 4734ea52d6b6",
-    "0+0/535 4734ea52d6b6",
-    "0+535/535 a9826659bb71",
-    "1+534/535 f2d589e0f21a",
-    "5+7/535 6710284dc05e",
-    "0+0/535 4734ea52d6b6",
-    "0+0/535 4734ea52d6b6",
-    "1+5/535 f0fc9688a26f",
-    "261+200/535 e464246ce953",
-    "535+0/535 1f7cd9a7a236",
-    "0+10/535 fb9f9ccce28a",
-    "250+21/535 0fbdd8ec5277",
-    "5+530/535 b4fb59d68dd9",
-    "0+0/535 4734ea52d6b6",
-    "40+0/535 af750dd1fc55",
-    "18446744073709552000+0/535 0163aa1fadc9",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // old
-  [
-    "0+0/254 62924bef4fad",
-    "40+10/254 e9aa00b53ce5",
-    "0+254/254 9ae9023f3085",
-    "0+0/254 62924bef4fad",
-    "0+0/254 62924bef4fad",
-    "0+254/254 c987b4c7fdbb",
-    "1+253/254 a57b0d1de278",
-    "5+7/254 9ab645e1cc84",
-    "0+0/254 62924bef4fad",
-    "0+0/254 62924bef4fad",
-    "1+5/254 8aee3870465d",
-    "254+0/254 c4b76a57cb59",
-    "254+0/254 c4b76a57cb59",
-    "0+10/254 0464a8834a82",
-    "250+4/254 eed0d6e2c735",
-    "5+249/254 b3d6d91b3ce1",
-    "0+0/254 62924bef4fad",
-    "40+0/254 65622662d228",
-    "18446744073709552000+0/254 18ad4ba04d16",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // unwritten
-  [
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "250+0/0 afc33ba49521",
-    "5+0/0 476671dea82d",
-    "0+0/0 d1c25aa512e4",
-    "40+0/0 5898940d4660",
-    "18446744073709552000+0/0 2a6d0b5e441b",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // fresh
-  [
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "0+0/0 d1c25aa512e4",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // back
-  [
-    "0+0/40 8a03db89f6c6",
-    "30+10/40 6054e6c682d0",
-    "0+40/40 e667006a6f37",
-    "0+0/40 8a03db89f6c6",
-    "0+0/40 8a03db89f6c6",
-    "0+40/40 cd8d7f9e4dfe",
-    "1+39/40 3d8446833c80",
-    "5+7/40 fd184317a627",
-    "0+0/40 8a03db89f6c6",
-    "0+0/40 8a03db89f6c6",
-    "1+5/40 fff3b21e9732",
-    "40+0/40 16d572093847",
-    "40+0/40 16d572093847",
-    "0+10/40 692d5c810c80",
-    "250+0/40 184e3b72ba7b",
-    "5+35/40 e1d4f0cff890",
-    "0+0/40 8a03db89f6c6",
-    "40+0/40 16d572093847",
-    "18446744073709552000+0/40 b6bca2bc8807",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-  // missing
-  [
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "404 unknown session missing",
-    "500 text.replace is not a function",
-    "500 text.replace is not a function",
-  ],
-]
+    // long
+    [
+      "0+0/1293 b6af7e65ca85",
+      "40+10/1293 4db38979d214",
+      "600+300/1293 5c7b3ad49cab",
+      "0+0/1293 b6af7e65ca85",
+      "0+0/1293 b6af7e65ca85",
+      "200+1000/1293 b3753e688db3",
+      "1+1000/1293 f7e8b7b10056",
+      "5+7/1293 d59276b7c00e",
+      "0+0/1293 b6af7e65ca85",
+      "0+0/1293 b6af7e65ca85",
+      "1+5/1293 a0b41c4e8258",
+      "261+200/1293 41182872cd2c",
+      "1293+0/1293 ba620778ba2a",
+      "0+10/1293 15a783f76e35",
+      "250+21/1293 17771bdbc6cc",
+      "5+1000/1293 274114c1f0ba",
+      "0+0/1293 b6af7e65ca85",
+      "40+0/1293 93b2c326a510",
+      "18446744073709552000+0/1293 e24b225bc454",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // chain
+    [
+      "0+0/961 6a9c2288c6b8",
+      "40+10/961 cf81101bef12",
+      "600+300/961 6a20e0c8581c",
+      "0+0/961 6a9c2288c6b8",
+      "0+0/961 6a9c2288c6b8",
+      "0+961/961 3076baf17d73",
+      "1+960/961 0de0621bc2a1",
+      "5+7/961 64a6f0edfe68",
+      "0+0/961 6a9c2288c6b8",
+      "0+0/961 6a9c2288c6b8",
+      "1+5/961 47ee58f989aa",
+      "261+200/961 0b64d6c457c7",
+      "961+0/961 76ad3a6a3048",
+      "0+10/961 151c405303f5",
+      "250+21/961 c74a17d97c74",
+      "5+956/961 426882ff8501",
+      "0+0/961 6a9c2288c6b8",
+      "40+0/961 561af43028b7",
+      "18446744073709552000+0/961 243e96d9edf7",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // packed
+    [
+      "0+0/535 4734ea52d6b6",
+      "40+10/535 7c323c5e62da",
+      "235+300/535 e0dbb6512930",
+      "0+0/535 4734ea52d6b6",
+      "0+0/535 4734ea52d6b6",
+      "0+535/535 a9826659bb71",
+      "1+534/535 f2d589e0f21a",
+      "5+7/535 6710284dc05e",
+      "0+0/535 4734ea52d6b6",
+      "0+0/535 4734ea52d6b6",
+      "1+5/535 f0fc9688a26f",
+      "261+200/535 e464246ce953",
+      "535+0/535 1f7cd9a7a236",
+      "0+10/535 fb9f9ccce28a",
+      "250+21/535 0fbdd8ec5277",
+      "5+530/535 b4fb59d68dd9",
+      "0+0/535 4734ea52d6b6",
+      "40+0/535 af750dd1fc55",
+      "18446744073709552000+0/535 0163aa1fadc9",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // old
+    [
+      "0+0/254 62924bef4fad",
+      "40+10/254 e9aa00b53ce5",
+      "0+254/254 9ae9023f3085",
+      "0+0/254 62924bef4fad",
+      "0+0/254 62924bef4fad",
+      "0+254/254 c987b4c7fdbb",
+      "1+253/254 a57b0d1de278",
+      "5+7/254 9ab645e1cc84",
+      "0+0/254 62924bef4fad",
+      "0+0/254 62924bef4fad",
+      "1+5/254 8aee3870465d",
+      "254+0/254 c4b76a57cb59",
+      "254+0/254 c4b76a57cb59",
+      "0+10/254 0464a8834a82",
+      "250+4/254 eed0d6e2c735",
+      "5+249/254 b3d6d91b3ce1",
+      "0+0/254 62924bef4fad",
+      "40+0/254 65622662d228",
+      "18446744073709552000+0/254 18ad4ba04d16",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // unwritten
+    [
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "250+0/0 afc33ba49521",
+      "5+0/0 476671dea82d",
+      "0+0/0 d1c25aa512e4",
+      "40+0/0 5898940d4660",
+      "18446744073709552000+0/0 2a6d0b5e441b",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // fresh
+    [
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "0+0/0 d1c25aa512e4",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // back
+    [
+      "0+0/40 8a03db89f6c6",
+      "30+10/40 6054e6c682d0",
+      "0+40/40 e667006a6f37",
+      "0+0/40 8a03db89f6c6",
+      "0+0/40 8a03db89f6c6",
+      "0+40/40 cd8d7f9e4dfe",
+      "1+39/40 3d8446833c80",
+      "5+7/40 fd184317a627",
+      "0+0/40 8a03db89f6c6",
+      "0+0/40 8a03db89f6c6",
+      "1+5/40 fff3b21e9732",
+      "40+0/40 16d572093847",
+      "40+0/40 16d572093847",
+      "0+10/40 692d5c810c80",
+      "250+0/40 184e3b72ba7b",
+      "5+35/40 e1d4f0cff890",
+      "0+0/40 8a03db89f6c6",
+      "40+0/40 16d572093847",
+      "18446744073709552000+0/40 b6bca2bc8807",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+    // missing
+    [
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "404 unknown session missing",
+      "500 text.replace is not a function",
+      "500 text.replace is not a function",
+    ],
+  ]
+}
 
 fn tlp_rep(s : String, n : Int) -> String {
   let sb = StringBuilder::new()
@@ -437,7 +448,7 @@ fn tlp_told(answer : (Int, String)) -> String {
   num("start") + "+" + entries.to_string() + "/" + num("end") + " " + transcript_io::sha1_utf8_hex(text).slice(0, 12)
 }
 
-/// Where a reading stands, in the words of `TLP_STATES`.
+/// Where a reading stands, in the words of `tlp_states`.
 fn tlp_stands(answer : (Int, String), data : String) -> String {
   let (code, text) = answer
   if code != 200 { return code.to_string() + " " + text }
@@ -460,17 +471,21 @@ test "a session's history: every page asked every way in each language, as the N
   debug_assert(host_native::acquire_shell(data), "acquire_shell")
   let client = builders_core::ShellClient::new()
   let db = tlp_store(data, client)
+  let keys = tlp_keys()
+  let pages = tlp_pages()
+  let states = tlp_states()
+  let want = tlp_want()
   // Read with nothing kept, then by another reader from the marks the first kept.
   for round in ["anew", "from its marks"] {
     let reader = reader_data::Reader::new(client, data, "/")
-    for k in 0..<TLP_KEYS.length() {
-      let key = TLP_KEYS[k]
+    for k in 0..<keys.length() {
+      let key = keys[k]
       let stands = tlp_stands(tlp_ask(reader, db, "transcriptState", key, "{}", None), data)
-      debug_assert(stands == TLP_STATES[k], round + ", " + key + "'s state: " + stands)
-      for p in 0..<TLP_PAGES.length() {
+      debug_assert(stands == states[k], round + ", " + key + "'s state: " + stands)
+      for p in 0..<pages.length() {
         for lang in [None, Some("zh"), Some("en")] {
-          let told = tlp_told(tlp_ask(reader, db, "timeline", key, TLP_PAGES[p], lang))
-          debug_assert(told == TLP_WANT[k][p], round + ", " + key + " " + TLP_PAGES[p] + " in " + lang.unwrap_or("none") + ": " + told + ", not " + TLP_WANT[k][p])
+          let told = tlp_told(tlp_ask(reader, db, "timeline", key, pages[p], lang))
+          debug_assert(told == want[k][p], round + ", " + key + " " + pages[p] + " in " + lang.unwrap_or("none") + ": " + told + ", not " + want[k][p])
         }
       }
     }
