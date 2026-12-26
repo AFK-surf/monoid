@@ -1415,6 +1415,7 @@ MAIN_IGNORED_SCRIPT_FILES: frozenset[str] = frozenset({
     "scripts/plan.sh",
     "scripts/pq-release-guard.ts",
     "scripts/pq-tls-guard.ts",
+    "scripts/privacy-page.ts",
     "scripts/promote-web.py",
     "scripts/reader-skips.ts",
     "scripts/release-deltas.ts",

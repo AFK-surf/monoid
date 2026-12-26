@@ -9,7 +9,7 @@ export const MONOID_OPERATOR = { zh: "在美国特拉华州注册成立的公司
  *  still.fail's stands alone and its own terms where they differ (`data-product`), then its hosts and addresses where
  *  still.fail's are (still.fail: monoid.build, youdid.wtf: monoid.zone), as cloud/deploy.py `rebrand_static` makes the
  *  web app's copies of them on app.monoid.build. */
-export function monoidLegal(html) {
+export function monoidLegal(html: string): string {
   const en = /<html lang="en"/.test(html);
   return html
     .replace(/<span data-operator>[^<]*<\/span>/g, `<span data-operator>${MONOID_OPERATOR[en ? "en" : "zh"]}</span>`)

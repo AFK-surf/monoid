@@ -19,7 +19,7 @@ import { dirname, resolve } from "node:path";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { monoidLegal } from "./legal.mjs";
+import { monoidLegal } from "../shared/legal.ts";
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
@@ -75,7 +75,7 @@ export function withBeta(html, site) {
   return html.replace(brand, () => `${brand.replace(`"${name}"`, `"${name} Beta"`)}<span class="beta">Beta</span>`);
 }
 
-/** A legal page of still.fail's (web/public) as `site`'s product has it (legal.mjs). */
+/** A legal page of still.fail's (web/public) as `site`'s product has it (shared/legal.ts). */
 export function legal(html, site) {
   return SITES[site].style === "monoid" ? monoidLegal(html) : html;
 }

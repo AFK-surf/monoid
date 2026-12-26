@@ -5596,6 +5596,8 @@ test("the api job's sparse checkout holds every file the API's Worker is bundled
       todo.push([at, `${at}.ts`, `${at}/index.ts`].find((p) => existsSync(join(root, p)) && statSync(join(root, p)).isFile())!);
     }
   }
-  for (const file of ["web/public/privacy.html", "web/public/en/privacy.html", "website/legal.mjs", "pion/rules/js/rules.wasm"]) assert.ok(seen.has(file), `${file} is followed`);
-  assert.deepEqual([...seen].filter((f) => !held.some((d) => f.startsWith(d + "/"))), []);
+  for (const file of ["web/public/privacy.html", "web/public/en/privacy.html", "shared/legal.ts", "pion/rules/js/rules.wasm"]) assert.ok(seen.has(file), `${file} is followed`);
+  // (a cone also holds the files of each directory above the ones it names)
+  const isHeld = (f: string) => held.some((d) => f.startsWith(d + "/") || d.startsWith(dirname(f) + "/"));
+  assert.deepEqual([...seen].filter((f) => !isHeld(f)), []);
 });

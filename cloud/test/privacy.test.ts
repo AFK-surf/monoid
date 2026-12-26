@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { monoidLegal } from "../../website/legal.mjs";
+import { monoidLegal } from "../../shared/legal.ts";
 import { harness } from "./harness.ts";
 
 // src/privacy.ts: the privacy policy goes out with the API, ahead of the static Workers, which only a stable release

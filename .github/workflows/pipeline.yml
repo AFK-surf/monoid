@@ -1860,6 +1860,8 @@ jobs:
             !/pion/ui/**
             !/pion/client-core/**
             !/web/public/**
+            /web/public/privacy.html
+            /web/public/en/privacy.html
             !/docs/**
             !/website/**
             !/design/**
@@ -2815,6 +2817,7 @@ jobs:
             e2e
             station
             cloud
+            web/public/en
             shared
             client
             vendor
@@ -4921,8 +4924,7 @@ jobs:
             client
             shared
             pion/rules/js
-            web/public
-            website
+            web/public/en
         id: checkout
         timeout-minutes: 1
         continue-on-error: true

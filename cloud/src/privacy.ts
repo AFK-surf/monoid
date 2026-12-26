@@ -4,7 +4,7 @@
 // for days of what the cloud already kept. So the page goes out in the same deploy as what it tells of.
 import zh from "../../web/public/privacy.html";
 import en from "../../web/public/en/privacy.html";
-import { monoidLegal } from "../../website/legal.mjs";
+import { monoidLegal } from "../../shared/legal.ts";
 import { STILLFAIL, productOf } from "../../client/i18n/brand.ts";
 
 const PATH = /^(\/(?:en\/)?privacy)(\.html|\/)?$/;

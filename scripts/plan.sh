@@ -205,7 +205,7 @@ decide() {
   # cloud, 2026-11-05)
   if has '^(pion/rules/js/|shared/(lock|lock-form|log-keep|picture-relay|plain|release-keys|revocations|rig-form|pq-sig|rules-runtime|whitespace)\.ts$|client/(i18n/(catalog/[^/]+/(common|cloud)\.json|brand\.ts)$|limits\.ts$))'; then api=true; fi
   # (the privacy policy goes out with the API: cloud/src/privacy.ts)
-  if has '^(web/public/(en/)?privacy\.html|website/legal\.mjs)$'; then api=true; fi
+  if has '^(web/public/(en/)?privacy\.html|shared/legal\.ts)$'; then api=true; fi
   # deploy.py --dry-run (pipeline.yml's bundle) bundles neither pion/app nor pion/ui: skip it for pure-Pion changes,
   # and defer non-cloud/deploy.sh changes to merge_group on pull_request.
   bundle=false
