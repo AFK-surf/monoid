@@ -45,10 +45,10 @@ full=0
 against=HEAD
 if [ "$mode" = commit ] && git rev-parse -q --verify MERGE_HEAD > /dev/null; then against=MERGE_HEAD; fi
 case "$mode" in
-  commit) changed=$(git diff --cached --name-only --diff-filter=ACMRD "$against" 2>/dev/null || git diff --cached --name-only --diff-filter=ACMRD) ;;
-  push) range=${2:?push needs a range}; changed=$(git diff --name-only "$range") ;;
-  full) full=1; range=${2:?full needs a range}; changed=$(git diff --name-only "$range") ;;
-  all) full=1; changed=$(git ls-files) ;;
+  commit) changed=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRD "$against" 2>/dev/null || git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMRD) ;;
+  push) range=${2:?push needs a range}; changed=$(git -c core.quotePath=false diff --name-only "$range") ;;
+  full) full=1; range=${2:?full needs a range}; changed=$(git -c core.quotePath=false diff --name-only "$range") ;;
+  all) full=1; changed=$(git -c core.quotePath=false ls-files) ;;
   # Run the same selectors as the CI jobs. Only reaching the end proves a shortcut safe.
   plan-linux)
     full=1
@@ -604,7 +604,7 @@ case "$mode" in
   commit) sleeps_base="--base $against" ;;
   push|full) sleeps_base="--base ${range%%..*}" ;;
 esac
-sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/src/tests\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
+sleeps_main='^(station/test|cloud/test|test|e2e)/|^pion/(.+/)?tests/|^client/shell/(src/tests|tests/.+)\.rs$|^libs/mesh-transport/tests/.+\.rs$|^station/native/rescue/tests/.+\.rs$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$'
 parser_gates() {
   if [ "$delegate" = true ]; then return 0; fi
   # The tests wait on nothing real (AGENTS.md): what waits on the wall in them only falls (scripts/test-sleeps.ts).
@@ -694,10 +694,10 @@ if part ts; then
   fi
   # (what reads code by TypeScript's parser: parser_gates, check-base's too)
   parser_gates
-  # Pion unit tests (*_test.pion) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
+  # Pion unit tests (*_test.pion, *_test.c) need only scripts/lex.ts (no TypeScript parser or root deps), so run them inline
   # whenever the full test-sleeps.ts gate above did not already cover them (plan, or check-base's sparse checkout).
   if [ "${STILLFAIL_TEST_SLEEPS_WITHOUT_PION_UNIT:-}" != 1 ] &&
-    touches '^pion/.+_test\.pion$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
+    touches '^pion/.+_test\.(pion|c)$|^scripts/(test-sleeps\.(ts|allow\.json)|side\.sh|lex\.ts)$' &&
     { [ "$delegate" = true ] || ! touches "$sleeps_main"; }; then
     step --inline "the tests' real waits only fall (pion unit tests)" index node scripts/test-sleeps.ts --only-pion-unit $sleeps_base
   fi
@@ -750,7 +750,7 @@ if part ts; then
   if touches '^pion/app/scripts/(film-pairs|test_film_pairs)\.py$'; then
     step --inline "film-pairs script's own test" python3 pion/app/scripts/test_film_pairs.py
   fi
-  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$'; then
+  if [ $tests_ran = 0 ] && touches '^scripts/test-sleeps\.ts$|^test/test-sleeps\.test\.ts$|^scripts/check\.sh$'; then
     parsed "the tests' real waits check's own test" node --test test/test-sleeps.test.ts
   fi
   # Every production native Rust TLS/QUIC endpoint uses official rustls aws-lc-rs with prefer-post-quantum (X25519MLKEM768).
