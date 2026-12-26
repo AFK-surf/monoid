@@ -993,6 +993,8 @@ fn chat_entries_same(a : ChatView, b : ChatView) -> Bool {
   a.cache_cold == b.cache_cold &&
   a.moving == b.moving &&
   a.move_failed == b.move_failed &&
+  a.switch_station == b.switch_station &&
+  (a.switch_station is Option::None || a.offline == b.offline) &&
   a.archived == b.archived &&
   a.elsewhere.is_empty() && b.elsewhere.is_empty() &&
   a.outbox.is_empty() && b.outbox.is_empty() &&
