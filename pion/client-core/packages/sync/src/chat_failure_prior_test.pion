@@ -19,19 +19,20 @@ fn cfn_with_other(core : ClientCore, other : String, inbox : Bool, reverse : Boo
   cfn_open(core, 4)
 }
 
-fn cfn_prior(page : base_codec::Json) -> base_codec::Json {
+fn cfn_prior(page : base_codec::Json, session : String = "k") -> base_codec::Json {
   let messages = present::cj_arr(page, "messages")
   imt_must(messages.length() == 2, "both notices stay")
   let first = present::cj_at(messages[0], "notice")
-  imt_must(cj_string(first, "againSession") == Some("k") && cj_string(first, "detail") == Some("connection reset"), "original action and detail")
+  imt_must(cj_string(first, "againSession") == Some(session) && cj_string(first, "detail") == Some("connection reset"), "original action and detail")
   first
 }
 
 fn cfn_still_dismissed(page : base_codec::Json) -> Unit {
-  let old = present::cj_at(cfn_prior(page), "standing")
-  imt_must(cj_string(old, "state") == Some("stopped") && cj_string(old, "session") == Some("k") &&
-    cj_string(old, "failure") == Some(DL_ST + "/c8@3000") && base_codec::json_get(old, "dismissed") is Some(base_codec::Json::Bool(true)),
-    "dismissed turn came back: " + b6a_json(old))
+  cfn_check_turn(cfn_prior(page), "k", DL_ST + "/c8@3000", true)
+}
+
+fn cfn_undo(core : ClientCore, id : Int, key : String) -> Unit {
+  imt_ok(core, id, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + key + "\",\"undo\":true}")
 }
 
 fn cfn_new_failure(inbox : Bool, reverse : Bool) -> Unit {
@@ -44,10 +45,9 @@ fn cfn_new_failure(inbox : Bool, reverse : Bool) -> Unit {
   cfn_still_dismissed(page)
   let _ = ops_frames(core)
   if inbox {
-    // Undo can restore the old ring, but cannot give that row a dismissal button.
-    imt_ok(core, 5, "inbox.dismiss", "{\"workspace\":\"" + OPS_WS + "\",\"key\":\"fail:" + DL_ST + "/c8@3000\",\"undo\":true}")
+    cfn_undo(core, 5, DL_ST + "/c8@3000")
     let restored = b6a_follow(page, ops_frames(core), 4)
-    cfn_absent(cfn_prior(restored), "stopped")
+    cfn_check_turn(cfn_prior(restored), "k", DL_ST + "/c8@3000", false)
     imt_must(base_codec::json_eq(cfn_notice(page), cfn_notice(restored)) && ig_marks(core).contains(next), "undo changed the new failure")
   } else {
     // Legacy preferences append the new key without losing the earlier one.
@@ -72,6 +72,16 @@ fn cfn_active_other(other : String, status : String, retry : Bool = false) -> Un
   imt_must(agents.length() == 2 && cj_string(agents[1], "status") == Some(status), "other agent: " + status)
   if retry { cfn_absent(cfn_notice(page), "retry") }
   cfn_still_dismissed(page)
+  let _ = ops_frames(core)
+  let key = DL_ST + "/c8@3000"
+  cfn_undo(core, 5, key)
+  let restored = b6a_follow(page, ops_frames(core), 4)
+  cfn_check_turn(cfn_prior(restored), "k", key, false)
+  imt_must(base_codec::json_eq(cfn_notice(page), cfn_notice(restored)), "undo changed the active agent")
+  cfn_write(core, 6, true, key)
+  let again = b6a_follow(restored, ops_frames(core), 4)
+  cfn_still_dismissed(again)
+  imt_must(base_codec::json_eq(cfn_notice(page), cfn_notice(again)), "dismissal changed the active agent")
 }
 
 test "chat failure notice: prior dismissal while another agent runs" {
@@ -105,5 +115,22 @@ test "chat failure notice: prior dismissal cannot hide an ambiguous, interrupted
     let messages = present::cj_arr(cfn_open(core, 4), "messages")
     imt_must(messages.length() == 2, "both notices stay")
     cfn_absent(present::cj_at(messages[0], "notice"), "stopped")
+  }
+}
+
+test "chat failure notice: a tie in either summary blocks only the shared time" {
+  let first = cfn_agent("k", 1, 3000)
+  for times in [(3000, 5000), (5000, 3000), (5000, 7000), (7000, 5000)] {
+    let core = cfn_core()
+    cfn_seed(core, 2, first + "," + cfn_agent("other", 2, times.0))
+    cfn_entry(core, 1)
+    mt_run(core.db, "INSERT INTO session (station, key, listed, ord, summary) VALUES (?, 'other', 1, 1, ?)", params=[base_codec::json_str(DL_ST), base_codec::json_str(cfn_agent("other", 2, times.1))])
+    let page = cfn_open(core, 1)
+    cfn_absent(cfn_notice(page), "stopped")
+    if times.0 == 3000 || times.1 == 3000 {
+      cfn_absent(cfn_prior(page), "stopped")
+    } else {
+      cfn_check_turn(cfn_prior(page), "k", DL_ST + "/c8@3000", false)
+    }
   }
 }

@@ -541,33 +541,38 @@ fn same_notice_failure(listed : session_state::RawSession, agent : session_state
   detail == j_str(shown, "detail") || standing_state(listed, outcome, detail, status) == "stopped"
 }
 
-/// Match a stopped turn to its own key. Only the latest failure in both summaries can be offered
-/// for dismissal. Another agent taking over the chat's badge does not undo an earlier dismissal.
-fn notice_failure(station : String, row : base_codec::Json, agents : Array[session_state::RawSession], email : String, viewer : String) -> Option[(Int) -> Option[(String, Bool)]] {
+/// A failure key names a time within a chat. A tie leaves that time without a unique owner.
+fn notice_owners(agents : Array[session_state::RawSession]) -> Map[Int64, Int] {
+  let owners : Map[Int64, Int] = Map::new()
+  for i in 0..<agents.length() {
+    let at = marks_failure_at(agents[i])
+    if at > 0L { owners.set(at, if owners.contains(at) { -1 } else { i }) }
+  }
+  owners
+}
+
+/// Each stopped turn can be dismissed while the list and thread agree on its owner, regardless
+/// of which agent sets the chat's badge.
+fn notice_failure(station : String, row : base_codec::Json, agents : Array[session_state::RawSession], email : String, viewer : String) -> Option[(Int) -> Option[String]] {
   if json_is_archived(row) || is_led_subchat(row) { return None }
-  let failed = session_state::row_state(agents) == Some("failed")
-  if !failed && agents.length() <= 1 { return None }
-  // Ask who may dismiss a failure independently of the chat's current badge.
+  if agents.length() <= 1 && session_state::row_state(agents) != Some("failed") { return None }
   if attention(row, marks_viewer(email, viewer), Some("failed"), false) != Some("alert") { return None }
   let listed = session_state::raw_sessions_of_row(row)
-  let multi = agents.length() > 1 || listed.length() > 1
-  let by_list : Option[Map[Int64, Int]] = if multi { Some(Map::new()) } else { None }
-  let by_thread : Option[Map[Int64, Int]] = if multi { Some(Map::new()) } else { None }
-  let (list_at, list_owner) = latest_failure(listed, by_list)
-  let (thread_at, thread_owner) = latest_failure(agents, by_thread)
-  if list_at == 0L || thread_at == 0L { return None }
-  let alert = failed && session_state::row_state(listed) == Some("failed")
-  Some(fn(ai : Int) -> Option[(String, Bool)] {
+  if listed.length() == 0 { return None }
+  let owners = if agents.length() > 1 || listed.length() > 1 {
+    Some((notice_owners(listed), notice_owners(agents)))
+  } else { None }
+  Some(fn(ai : Int) -> Option[String] {
     let raw = agents[ai]
-    let at = if multi { marks_turn_at(raw.as_json()) } else { thread_at }
-    let current = at == list_at && at == thread_at
-    let (i, owner) = match (by_list, by_thread) {
-      (Some(l), Some(t)) => (l.get(at).unwrap_or(-1), t.get(at).unwrap_or(-1))
-      _ if current => (list_owner, thread_owner)
+    let at = marks_turn_at(raw.as_json())
+    if at <= 0L { return None }
+    let i = match owners {
+      Some((by_list, by_thread)) if by_thread.get(at) == Some(ai) => by_list.get(at).unwrap_or(-1)
+      None if marks_turn_at(listed[0].as_json()) == at => 0
       _ => return None
     }
-    if at <= 0L || i < 0 || owner != ai || !same_notice_failure(listed[i], raw) { return None }
-    Some((failure_key_at(station, row, at), current && alert))
+    if i < 0 || !same_notice_failure(listed[i], raw) { return None }
+    Some(failure_key_at(station, row, at))
   })
 }
 
@@ -592,7 +597,7 @@ pub fn mark_turn_notices(
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
   held : Array[Int] = [],
-  failure : Option[(Int) -> Option[(String, Bool)]] = None,
+  failure : Option[(Int) -> Option[String]] = None,
   failure_dismissed : Option[(String) -> Bool] = None,
   lang~ : String = "zh",
 ) -> Array[Int64] {
@@ -675,9 +680,8 @@ pub fn mark_turn_notices(
       for mk in marks { notice = notice_marked(notice, mk, key) }
       let (failure_key, dismissed) = match (failure, failure_dismissed) {
         (Some(find), Some(gone)) if state == "stopped" && notice.failed => match find(ai) {
-          Some((k, _)) if gone(k) => (Some(k), Some(true))
-          Some((k, true)) => (Some(k), None)
-          _ => (None, None)
+          Some(k) => (Some(k), if gone(k) { Some(true) } else { None })
+          None => (None, None)
         }
         _ => (None, None)
       }
