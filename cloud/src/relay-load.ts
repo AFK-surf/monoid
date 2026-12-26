@@ -30,6 +30,15 @@ import type { RelayHealthSnapshot } from "./relay-registry";
 const KEEP = 8 * 86_400;
 const CLIENT_REFRESH = 60;
 
+function parseProbeLines<T>(raw: string): T[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : null;
+  } catch {
+    return null;
+  }
+}
+
 /** Every relay's samples, in one object ("primary"). */
 export class RelayLoad extends DurableObject<Env> {
   #officialRelays: Set<string> | null = null;
@@ -147,7 +156,7 @@ export class RelayLoad extends DurableObject<Env> {
       return due.map(({ kind }) => kind);
     });
     await this.#scheduleAlarm();
-    if (lists.length > 0) await this.env.DIRECTORY.getByName("primary").tellAdmins({ type: "admin", lists });
+    if (lists.length > 0) await this.env.DIRECTORY.getByName("primary").tellAdmins({ type: "admin", lists }).catch(() => undefined);
   }
 
   #keepDue(kind: Extract<AdminList, "hub/load" | "client-metrics">, due: number): void {
@@ -161,30 +170,35 @@ export class RelayLoad extends DurableObject<Env> {
   async #scheduleAlarm(): Promise<void> {
     const pending = await this.ctx.storage.getAlarm();
     const { due } = this.ctx.storage.sql.exec<{ due: number | null }>("SELECT MIN(due) AS due FROM alarm_due").one();
+    if (due === null && pending !== null) await this.ctx.storage.deleteAlarm();
     if (due !== null && due * 1000 !== pending) await this.ctx.storage.setAlarm(due * 1000);
   }
 
   /** What the probes found now, by relay: each relay's latest kept, those older than KEEP gone. */
   recordProbes(found: Record<string, ProbeLine[]>): void {
     const now = nowSeconds();
-    for (const [relay, lines] of Object.entries(found)) {
-      if (lines.length > 0) {
-        this.#noteOfficialRelay(relay);
-        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+    this.ctx.storage.transactionSync(() => {
+      for (const [relay, lines] of Object.entries(found)) {
+        if (lines.length > 0) {
+          this.#noteOfficialRelay(relay);
+          this.ctx.storage.sql.exec("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+        }
       }
-    }
-    this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
-    // (no HTTP probes come once every relay reports again: theirs go with the round's TCP probes)
-    this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+      this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
+      // (no HTTP probes come once every relay reports again: theirs go with the round's TCP probes)
+      this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+    });
   }
 
   /** What the `GET /ping` probes found now, by relay: each relay's latest kept, those older than KEEP gone. */
   recordHttpProbes(found: Record<string, HttpProbeLine[]>): void {
     const now = nowSeconds();
-    for (const [relay, lines] of Object.entries(found)) {
-      if (lines.length > 0) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
-    }
-    this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+    this.ctx.storage.transactionSync(() => {
+      for (const [relay, lines] of Object.entries(found)) {
+        if (lines.length > 0) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+      }
+      this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+    });
   }
 
   /**
@@ -233,9 +247,11 @@ export class RelayLoad extends DurableObject<Env> {
     for (const url of relays) {
       lastSampled[url] = this.lastSampled(url);
       const p = probed.get(url);
-      if (p) probes[url] = { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] };
+      const parsedP = p ? parseProbeLines<ProbeLine>(p.lines) : null;
+      if (p && parsedP) probes[url] = { at: p.at, lines: parsedP };
       const h = httpProbed.get(url);
-      if (h) httpProbes[url] = { at: h.at, lines: JSON.parse(h.lines) as HttpProbeLine[] };
+      const parsedH = h ? parseProbeLines<HttpProbeLine>(h.lines) : null;
+      if (h && parsedH) httpProbes[url] = { at: h.at, lines: parsedH };
     }
     return { lastSampled, probes, httpProbes };
   }
@@ -249,7 +265,8 @@ export class RelayLoad extends DurableObject<Env> {
       const view = this.ctx.storage.transactionSync(() => rolledView(this.ctx.storage.sql, url, now));
       const p = probed.get(url);
       if (!p) return view;
-      const lines = JSON.parse(p.lines) as ProbeLine[];
+      const lines = parseProbeLines<ProbeLine>(p.lines);
+      if (!lines) return view;
       const cn = summarizeCnProbe(lines);
       return { ...view, probes: { at: p.at, lines, ...(cn ? { cn } : {}) } };
     });
@@ -332,6 +349,10 @@ export async function sampleOwnRelay(env: Env): Promise<string[]> {
     // A scrape timeout/RPC error is not evidence the container stopped (its `metrics()` returns null when not running).
     scrapeError = ((e instanceof Error ? e.message : String(e)).trim() || "metrics_failed").slice(0, 200);
   }
+  if (text !== null && !hasMetricSample(text)) {
+    scrapeError = "invalid_metrics";
+    text = null;
+  }
   const url = ownRelay(env);
   const loads = env.RELAY_LOAD.getByName("primary");
   const load = text === null ? null : relayLoad(text);
@@ -342,14 +363,18 @@ export async function sampleOwnRelay(env: Env): Promise<string[]> {
   const limitFrames = budget?.limitFrames ?? LIMITS.framesPerDay;
   const today = { bytes: Math.max(sampled.bytes, budget?.bytes ?? 0), frames: Math.max(sampled.frames, budget?.frames ?? 0) };
   const open = load === null ? 0 : Math.max(0, load.accepts - load.disconnects);
-  const connects = minute === null ? null : Math.round((minute.accepts * 60) / minute.secs);
+  const connects = minute === null || minute.secs <= 0 ? null : Math.round((minute.accepts * 60) / minute.secs);
   const spent = [
-    ...(today.bytes >= limitBytes ? ["bytes"] : []),
-    ...(today.frames >= limitFrames ? ["frames"] : []),
+    ...(limitBytes > 0 && today.bytes >= limitBytes ? ["bytes"] : []),
+    ...(limitFrames > 0 && today.frames >= limitFrames ? ["frames"] : []),
   ];
   // The budget says it ran out though neither count reached its limit here (a limit of its own, a count at the edge):
   // the nearer of the two is what ran out.
-  if (budget?.exhausted && spent.length === 0) spent.push(today.bytes / limitBytes >= today.frames / limitFrames ? "bytes" : "frames");
+  if (budget?.exhausted && spent.length === 0) {
+    const bytesRatio = limitBytes > 0 ? today.bytes / limitBytes : 0;
+    const framesRatio = limitFrames > 0 ? today.frames / limitFrames : 0;
+    spent.push(bytesRatio >= framesRatio ? "bytes" : "frames");
+  }
   const full = [
     ...spent,
     ...(open >= LIMITS.connections ? ["connections"] : []),
@@ -386,7 +411,7 @@ async function budgetStanding(budget: DurableObjectStub<RelayBudget>, running: b
       bytes: refused.bytes,
       frames: refused.frames,
       limitBytes: LIMITS.bytesPerDay,
-      limitFrames: ranOut && refused.bytes < LIMITS.bytesPerDay && refused.frames < LIMITS.framesPerDay ? refused.frames : LIMITS.framesPerDay,
+      limitFrames: ranOut && refused.bytes < LIMITS.bytesPerDay && refused.frames > 0 && refused.frames < LIMITS.framesPerDay ? refused.frames : LIMITS.framesPerDay,
       exhausted: ranOut,
     };
   });
