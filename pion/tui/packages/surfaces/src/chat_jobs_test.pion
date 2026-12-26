@@ -1,0 +1,54 @@
+import "codec"
+import "input"
+import "tui_words"
+
+fn check_chat_job_target(job : codec::Json, expected : String) -> Unit {
+  let home = "ws-find/maple"
+  let jobs = Jobs::new(JobsPage::Chat(home, Some(7L), "sess"))
+  jobs.receive(obj([("jobs", codec::Json::Array([job]))]))
+  let id = field(job, "id")
+  let opened = jobs.handle(input::Event::Key(13, 0, 1), 100, 24)
+  require(opened.length() == 1, "Enter did not open one job")
+  let params = match opened[0] {
+    SurfaceEffect::Navigate("JobLog", target) => target
+    _ => panic("expected a job log")
+  }
+  require(field(params, "station") == expected && field(params, "job") == id, "wrong log target: " + params.stringify())
+  require(jobs.list.current() is Some(row) && row.id == expected + "/" + id, "wrong job row id")
+  match jobs.subscription() {
+    SurfaceEffect::Subscribe("chatJobs", args) => require(field(args, "station") == home, "moved the owning chat")
+    _ => panic("expected the chat jobs subscription")
+  }
+  let log = match open_surface("JobLog", params, test_context(100, 24), []) {
+    Some(PageBinding::Professional(Surface::Log(view))) => view
+    _ => panic("missing job log")
+  }
+  let mut reads_log = false
+  let mut reads_job = false
+  for effect in log.subscriptions() {
+    if effect is SurfaceEffect::Subscribe("jobLog", args) {
+      reads_log = field(args, "station") == expected && field(args, "job") == id
+    }
+    if effect is SurfaceEffect::Subscribe("job", args) {
+      reads_job = field(args, "station") == expected && field(args, "id") == id
+    }
+  }
+  require(reads_log && reads_job, "log and job must both follow the selected task")
+}
+
+test "chat jobs open the log on the station running the job" {
+  let _ = tui_words::set_lang(tui_words::Lang::En)
+  check_chat_job_target(obj([
+    ("id", str("remote_1")), ("state", str("running")), ("name", str("build")),
+    ("session", str("remote:ws-find:maple:chat:a")),
+    ("station", str("ws-find/cedar")), ("stationName", str("Cedar")),
+  ]), "ws-find/cedar")
+}
+
+test "chat jobs fall back to the chat station when station is missing or empty" {
+  let _ = tui_words::set_lang(tui_words::Lang::En)
+  let home = "ws-find/maple"
+  check_chat_job_target(obj([("id", str("local")), ("state", str("running"))]), home)
+  check_chat_job_target(obj([("id", str("local")), ("state", str("running")), ("station", str(""))]), home)
+  check_chat_job_target(obj([("id", str("local")), ("state", str("running")), ("station", str(home))]), home)
+}
