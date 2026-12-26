@@ -15,7 +15,10 @@ import "plugin_proto" as proto
 import "plugin_registry" as reg
 
 /// The plugins this build comes with: each id and its `manifest.json`'s SHA-256.
-let BUNDLED_PINS : ImmArray[(String, String)] = []
+let BUNDLED_PINS : ImmArray[(String, String)] = [
+  // `AFK-surf/monoid-link-client` at `a5775d8ed647ac46b9a4a689f96b0cf326048f87`: `station_plugin/build.sh` writes both files.
+  ("build.monoid.link", "0c68543857fa07d0975d37f61e4ac21b6f3dd43474e1a35e5da2b19091c19d16"),
+]
 
 struct BundledPlugin {
   entry : reg::InstalledPlugin
