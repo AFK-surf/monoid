@@ -1,6 +1,8 @@
 // The machine's end of joining by a code (enroll_pair.pion) against an app's end played here, message by message.
 import "json"
 import "pair"
+import "station_cli"
+import "station_sys"
 
 fn ep_random(seed : Int) -> (Int) -> Bytes {
   let at = [seed]
@@ -110,4 +112,23 @@ fn ep_repeat(s : String, n : Int) -> String {
   let mut out = ""
   for _i in 0..<n { out = out + s }
   out
+}
+
+test "enrolling: one at a time in a data directory, a new one too, and what it ended with is what is answered" (w : World) {
+  station_sys::set_world(w)
+  let data = station_sys::tmpdir() + "/enroll-turn-" + station_sys::random_hex(6).unwrap_or("0")
+  let path = data + "/mesh/enroll.lock"
+  let ran = [0]
+  let first = enroll_in_turn(data, fn() -> station_cli::CliResult {
+    ran[0] = ran[0] + 1
+    // Another installer's, let in meanwhile: it does not begin, and says so.
+    let other = enroll_in_turn(data, fn() -> station_cli::CliResult { panic("two enrolled at once") }, attempts=2)
+    ep_must(other.exit_code == 1 && other.stderr.contains("enroll.lock"), "the other one's answer: " + other.stderr)
+    station_cli::CliResult::err(4, "refused\n")
+  })
+  ep_must(ran[0] == 1 && first.exit_code == 4 && first.stderr == "refused\n", "the answer of what ran")
+  ep_must(enroll_in_turn(data, fn() -> station_cli::CliResult { station_cli::CliResult::ok("in\n") }, attempts=1).stdout == "in\n", "let go of")
+  let _ = station_sys::unlink(path)
+  let _ = station_sys::rmdir(data + "/mesh")
+  let _ = station_sys::rmdir(data)
 }
