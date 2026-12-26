@@ -222,15 +222,23 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
     // Read now, answered only once the test lets it go (slowRead): what it says is what was counted when it was asked.
     if (this.slow > 0) {
       this.slow--;
-      await new Promise<void>((go) => this.slowed.push(go));
+      await new Promise<void>((go) => {
+        this.slowed.push(go);
+        for (const w of this.slowWaiters.splice(0)) w();
+      });
     }
     return text;
   }
   private slow = 0;
   private slowed: (() => void)[] = [];
+  private slowWaiters: (() => void)[] = [];
   /** The next read of its counters is answered late (releaseRead), after reads asked later. */
   slowRead() {
     this.slow = 1;
+  }
+  waitSlowReadStarted() {
+    if (this.slowed.length > 0) return Promise.resolve();
+    return new Promise<void>((resolve) => this.slowWaiters.push(resolve));
   }
   releaseRead() {
     for (const go of this.slowed.splice(0)) go();
@@ -285,6 +293,11 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
       this.arrivals.push({ n, resolve });
       this.wake();
     });
+  }
+  /** Lets the oldest held upgrade proceed while keeping any others held. */
+  releaseOne() {
+    const go = this.held?.shift();
+    go?.();
   }
   /** Lets every held upgrade go on, and holds no more. */
   release() {

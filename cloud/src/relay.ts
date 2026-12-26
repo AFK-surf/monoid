@@ -164,6 +164,7 @@ export class RelayBudget extends DurableObject<Env> {
       after.seen = { ...ZERO_COUNTERS };
       after.processGen = destroyGen + 1;
       after.pending = (after.pending ?? []).filter((p) => now - p.at < DIAL_MS).map((p) => ({ at: p.at, accepts: 0 }));
+      this.reading = null;
       this.ctx.storage.kv.put("quota", after);
     }
     return after;
@@ -177,13 +178,16 @@ export class RelayBudget extends DurableObject<Env> {
    * looked like a process started again (its counters below those last seen), and all it had counted was added once more
    * (2026-10-30: 14.8 GB and 78.5M frames counted by 12:20 in Beijing, some 650 MB carried; every connect refused after). */
   private read(): Promise<ReadResult> {
-    this.reading ??= this.readOnce().finally(() => {
-      this.reading = null;
+    if (this.reading) return this.reading;
+    const inFlight = this.readOnce().finally(() => {
+      if (this.reading === inFlight) this.reading = null;
     });
-    return this.reading;
+    this.reading = inFlight;
+    return inFlight;
   }
 
   private async readOnce(): Promise<ReadResult> {
+    const startGen = this.load().processGen ?? 0;
     let result: ReadResult;
     try {
       const text = await this.env.RELAY.getByName("primary").metrics();
@@ -191,7 +195,12 @@ export class RelayBudget extends DurableObject<Env> {
     } catch {
       result = { status: "error" };
     }
-    this.applyProcessSample(this.load(), result);
+    const q = this.load();
+    if ((q.processGen ?? 0) !== startGen) {
+      // Discard stale scrapes captured before a destroy() or process generation rollover completed.
+      return { status: "error" };
+    }
+    this.applyProcessSample(q, result);
     return result;
   }
 
@@ -219,10 +228,10 @@ export class RelayBudget extends DurableObject<Env> {
   override async alarm(): Promise<void> {
     const read = await this.read();
     const q = this.load();
+    const dialing = this.reconcilePending(q, read, clock.now());
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
       const destroyGen = q.processGen ?? 0;
-      q.pending = [];
       this.ctx.storage.kv.put("quota", q);
       await this.env.RELAY.getByName("primary").destroy();
       const after = this.resetDestroyedProcess(destroyGen, clock.now());
@@ -231,16 +240,15 @@ export class RelayBudget extends DurableObject<Env> {
       }
       return;
     }
-    const dialing = this.reconcilePending(q, read, clock.now());
     this.ctx.storage.kv.put("quota", q);
-    if (read.status === "ok") {
-      if (read.counters.accepts > read.counters.disconnects || dialing > 0) {
-        await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while connections are open
-      }
-    } else if (read.status === "error") {
-      if ((q.seen && q.seen.accepts > q.seen.disconnects) || dialing > 0) {
-        await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: retry relay counter sample after transient scrape failure
-      }
+    const hasOpen =
+      read.status === "ok"
+        ? read.counters.accepts > read.counters.disconnects
+        : read.status === "error"
+          ? Boolean(q.seen && q.seen.accepts > q.seen.disconnects)
+          : false;
+    if (hasOpen || dialing > 0) {
+      await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while connections are open or dials are pending
     }
   }
 

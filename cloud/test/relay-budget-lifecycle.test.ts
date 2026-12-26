@@ -384,3 +384,170 @@ test("RelayBudget reconciles older reservation before pruning on restart and fai
   sockets2.push(bRes.webSocket!);
   for (const s of sockets2) s.close();
 });
+
+test("scraping stopped while a dial is still pending keeps the alarm scheduled", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  const budget = budgets.get(budgets.idFromName("primary"));
+
+  // Start and stop the relay container, then admit dial B at t=59.9s before it reaches the container.
+  const first = await openRelay(h);
+  assert.equal(first.status, 101);
+  first.webSocket!.close();
+  await relay.stopProcess();
+  await budget.advanceClock(59.9);
+
+  await relay.hold();
+  const bPromise = h.fetch("/relay", { headers: upgrade });
+  await relay.arrived(1);
+
+  // At t=60s the alarm scrapes stopped while B is still pending (0.1s < DIAL_MS).
+  await budget.advanceClock(0.1);
+  await budget.poll();
+  assert.equal((await budget.statistics()).pending.length, 1, "pending dial B must remain tracked");
+  assert.notEqual(await budget.alarmAt(), null, "scraping stopped while dialing > 0 must reschedule the alarm");
+
+  // Once B connects and boots a new relay process, monitoring must remain active and stop at daily quota.
+  await relay.release();
+  const bRes = await bPromise;
+  assert.equal(bRes.status, 101);
+  bRes.webSocket!.accept();
+  await relay.carried(LIMITS.bytesPerDay, 100);
+  await budget.poll();
+  assert.equal((await budget.standing()).exhausted, true);
+  assert.equal(await relay.destroyCount(), 1);
+  bRes.webSocket!.close();
+
+  // If a pending dial never reaches a stopped container, the follow-up poll past DIAL_MS clears both pending and alarm.
+  await budget.advanceClock(86_400);
+  await relay.stopProcess();
+  assert.equal(await budget.admit(), null);
+  await budget.poll();
+  assert.notEqual(await budget.alarmAt(), null, "fresh unconfirmed dial keeps alarm armed when scraping stopped");
+  await budget.advanceClock(60);
+  await budget.poll();
+  assert.equal((await budget.statistics()).pending.length, 0);
+  assert.equal(await budget.alarmAt(), null, "expired dial on stopped container clears alarm");
+});
+
+test("destroy() settles confirmed accepts while retaining unconfirmed in-flight dials and keeping the alarm scheduled", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  const budget = budgets.get(budgets.idFromName("primary"));
+
+  // Establish 1 confirmed connection and 15,350 MiB used on Day D, then advance to 23:59:58.9 UTC.
+  const first = await openRelay(h);
+  assert.equal(first.status, 101);
+  await relay.carried(LIMITS.bytesPerDay - 10 * MIB, 100);
+  await budget.poll();
+  const nowSec = await budget.advanceClock(0);
+  const toMidnight = 86_400 - (nowSec % 86_400);
+  await budget.advanceClock(toMidnight - 1.1);
+
+  // Admit A2 and B before shutdown: A2 reaches the old relay (confirmed accept), while B stays in transit.
+  await relay.hold();
+  const a2Promise = h.fetch("/relay", { headers: upgrade });
+  await relay.arrived(1);
+  const bPromise = h.fetch("/relay", { headers: upgrade });
+  await relay.arrived(2);
+  await relay.releaseOne();
+  const a2Res = await a2Promise;
+  assert.equal(a2Res.status, 101);
+  a2Res.webSocket!.accept();
+
+  // Exhaust Day D quota at 23:59:59 and destroy the old process while B is still in transit.
+  await relay.carried(10 * MIB, 100);
+  await budget.advanceClock(0.1);
+  await relay.slowDestroy(true);
+  const pollDestroy = budget.poll();
+  await relay.waitDestroyStarted();
+  await relay.releaseDestroy();
+  await pollDestroy;
+
+  // Confirmed A2 must be settled, unconfirmed B must survive in pending, and alarm must stay scheduled.
+  assert.equal((await budget.statistics()).pending.length, 1, "destroy() must settle confirmed A2 and retain unconfirmed dial B");
+  assert.notEqual(await budget.alarmAt(), null, "destroy() must keep the alarm scheduled while dial B remains pending");
+
+  // Cross midnight to 00:00:00.1: at most TEST_CONNECTIONS - 1 additional dials may be admitted while B is pending.
+  await budget.advanceClock(1.1);
+  const sockets: NonNullable<Awaited<ReturnType<typeof h.fetch>>["webSocket"]>[] = [];
+  const nextDayPromises: ReturnType<typeof h.fetch>[] = [];
+  for (let i = 0; i < TEST_CONNECTIONS - 1; i++) {
+    nextDayPromises.push(h.fetch("/relay", { headers: upgrade }));
+  }
+  await relay.arrived(TEST_CONNECTIONS);
+  const overflow = await h.fetch("/relay", { headers: upgrade });
+  assert.equal(overflow.status, 429, "retaining pre-destroy dial B must prevent admitting TEST_CONNECTIONS + 1 total connections");
+
+  await relay.release();
+  const bRes = await bPromise;
+  assert.equal(bRes.status, 101);
+  bRes.webSocket!.accept();
+  sockets.push(bRes.webSocket!);
+  for (const r of await Promise.all(nextDayPromises)) {
+    assert.equal(r.status, 101);
+    r.webSocket!.accept();
+    sockets.push(r.webSocket!);
+  }
+  for (const s of sockets) s.close();
+  first.webSocket!.close();
+  a2Res.webSocket!.close();
+});
+
+test("stale pre-destroy scrape resolving after destroy() is discarded instead of charging yesterday's 15 GiB to the new day", async (t) => {
+  const h = await harness({ noGoogle: true });
+  t.after(async () => {
+    await h.close();
+  });
+  const relays: any = await h.mf.getDurableObjectNamespace("RELAY", "relay");
+  const budgets: any = await h.mf.getDurableObjectNamespace("RELAY_BUDGET", "relay");
+  const relay = relays.get(relays.idFromName("primary"));
+  const budget = budgets.get(budgets.idFromName("primary"));
+
+  // Day D carries full daily quota (15 GiB) and triggers destroy(), paused before finishing.
+  const first = await openRelay(h);
+  assert.equal(first.status, 101);
+  await relay.carried(LIMITS.bytesPerDay, 100_000);
+  await relay.slowDestroy(true);
+  const pollDestroy = budget.poll();
+  await relay.waitDestroyStarted();
+
+  // Cross UTC midnight to Day D+1 and start a concurrent admit() whose scrape captures the old 15 GiB process.
+  await budget.advanceClock(86_400);
+  await relay.slowRead();
+  const bPromise = h.fetch("/relay", { headers: upgrade });
+  await relay.waitSlowReadStarted();
+
+  // Finish yesterday's destroy() (zeroing counters and resetting baseline to 0), then let the stale 15 GiB scrape return.
+  await relay.releaseDestroy();
+  await pollDestroy;
+  await relay.releaseRead();
+
+  const bRes = await bPromise;
+  assert.equal(bRes.status, 101, "stale pre-destroy 15 GiB scrape must not exhaust Day D+1 or refuse dial B");
+  bRes.webSocket!.accept();
+  const afterStale = await budget.statistics();
+  assert.equal(afterStale.bytes, 0, "stale pre-destroy scrape must not charge yesterday's 15 GiB to Day D+1");
+  assert.equal(afterStale.frames, 0, "stale pre-destroy scrape must not charge yesterday's frames to Day D+1");
+  assert.equal((await budget.standing()).exhausted, false);
+
+  // Subsequent Day D+1 traffic on the fresh process is billed accurately from 0.
+  await relay.carried(100 * MIB, 500);
+  await budget.poll();
+  const nextStats = await budget.statistics();
+  assert.equal(nextStats.bytes, 100 * MIB);
+  assert.equal(nextStats.frames, 500);
+  assert.equal((await budget.standing()).exhausted, false);
+  bRes.webSocket!.close();
+  first.webSocket!.close();
+});
