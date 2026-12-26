@@ -430,6 +430,41 @@ test "machine sessions on a narrow phone or at large words: where it ran and whe
 }
 
 ///|
+test "machine sessions: a folder longer than its line has its lines to itself, when it last went on and that it is a chat already whole under it, no dot before them; on phones and at 大屏, in either look" {
+  let wrong : Array[String] = []
+  let bare = fn(s : String) { s.split(" ").join("") }
+  for on in machine_row_cases {
+    let desk = on.3 == 0
+    // (each on two lines, which leave the room for a time or for the tag beside them)
+    let folders = if desk {
+      ["~/Library/Application Support/Automation/QuarterlyCustomerInterviewTranscriptsAndRecordingsFor2026"]
+    } else {
+      ["~/Library/Application Support/Code/User/workspaceStorage", "~/Documents/Office/归档/longDirectoryWithoutAnySpacesExample_2026"]
+    }
+    for chat in ["", "s-c2"] {
+      let title = fn(i : Int) { "第 \{i + 1} 个" }
+      let t = machine_panel_of(on, collections::arr_mapi(folders, fn(i, folder) { settings::fixture_machine_session("s\{i}", "claude", title(i), "", folder, ("昨天", 1, "11:24"), chat) }))
+      let tag = if chat == "" { "" } else { sf::t("android-chat.new.machine.inApp", args=[("app", sf::product())]) }
+      let want = collections::arr_filter([if desk { "" } else { "11:24" }, tag], fn(s) { s != "" }).join(" ")
+      for i, folder in folders {
+        let lines = collections::arr_map(machine_row_lines(t, title(i)), machine_line_said)
+        let mut own = ""
+        let mut n = 1
+        while n < lines.length() && own != bare(folder) {
+          own = own + bare(lines[n])
+          n += 1
+        }
+        let from = n
+        let under = collections::arr_makei(lines.length() - from, fn(k) { lines[from + k] }).join(" | ")
+        if n != 3 || own != bare(folder) || under != want { wrong.push("\{on.0}: “\{lines.join(" | ")}”") }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !wrong.is_empty() { panic("a long folder and what is said after it:\n  " + wrong.join("\n  ")) }
+}
+
+///|
 test "machine sessions at 大屏: when it last went on stands on the baseline of its title's first line, however many lines and whatever is under it; in either look, at large words" {
   let wrong : Array[String] = []
   let long = "把下周出差的航班、酒店和要带的东西整理成一页，按天排好，每天留出两小时的空档；改签和退订的截止时间也标出来，再把每天的交通和要见的人补上"

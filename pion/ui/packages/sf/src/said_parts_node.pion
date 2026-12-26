@@ -15,20 +15,24 @@ pub enum SaidPart {
 
 ///|
 /// What is said of one thing in parts beside each other (where it ran · when, then a tag), as join_meta's words are, in
-/// `look`: each part goes whole to the next line where its line has not the room, on more lines only where one of its own
-/// has not, and no dot is left where a line ends or starts. Each is there by itself, whatever the others are. The node.
+/// `look`: each part goes whole to the next line where its line has not the room; one longer than a line goes on more of
+/// them, nothing beside it there, what comes after it under it. No dot is left where a line ends or starts. Each is there
+/// by itself, whatever the others are. The node.
 ///
 /// Every part is led by the room of a dot, the first on a line too, and the line starts that much before the box that cuts
-/// it: a dot that would start a line is past its edge. So no part asks where it stands or what stands before it.
+/// it: a dot that would start a line is past its edge. So no part asks where it stands or what stands before it. One of
+/// words asks for the room they take on one line, so where they go on more it has all of a line's: what comes after it is
+/// never beside it, across the middle of its lines.
 pub fn said_parts_node(parent : view::View, parts : Array[SaidPart], look : () -> ui::TextStyle, loc~ : String = "") -> view::View {
   parent.box(made_for=loc, fn(cut) {
     cut.clips(.Is(true), loc="src/controls/said_parts_node.pion@ui") |> ignore
     let hugging = fn() { look().then(ui::text_style(w=.Hug)) }
-    let lead = fn() {
+    // (how long words are on one line, measured as they are drawn)
+    let long = fn(s : String) {
       cut.words_redone() |> ignore
-      let l = ui::style_words(look())
-      node_words_w(" · ", node_sp(cut, l.size), weight=l.weight)
+      ui::host_words_measure(s, ui::style_words(look()), -1.0, cut.words_scale()).0
     }
+    let lead = fn() { long(" · ") }
     cut.box(fn(line) {
       line
       .row(.Is(true), loc="src/controls/said_parts_node.pion@ui")
@@ -41,6 +45,7 @@ pub fn said_parts_node(parent : view::View, parts : Array[SaidPart], look : () -
         let (there, dot, up, made) = match part {
           Words(said) =>
           (fn() { said() != "" }, "·", view::Along::Start, fn(p : view::View) {
+            p.basis(.By(fn() { Some(lead() + long(said())) }), loc="src/controls/said_parts_node.pion@ui") |> ignore
             words_node(p, said, hugging, loc="src/controls/said_parts_node.pion@ui").shrink(.Is(1.0), loc="src/controls/said_parts_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/said_parts_node.pion@ui")
             |> ignore
           })
