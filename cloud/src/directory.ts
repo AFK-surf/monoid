@@ -426,7 +426,7 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#members.invitationsFor(email);
   }
 
-  acceptById(sub: string, email: string, id: string): WorkspaceView {
+  acceptById(sub: string, email: string, id: string): Promise<WorkspaceView> {
     return this.#members.acceptById(sub, email, id);
   }
 
