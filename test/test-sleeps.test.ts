@@ -218,8 +218,8 @@ test("aliases imported or required from timer modules are counted without matchi
   const before = baseCounts(["a.ts"], () => 'import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);');
   const after = new Map([["a.ts", waits('import { setTimeout as delay } from "node:timers/promises";\nawait delay(10);\nawait delay(20);')]]);
   assert.deepEqual(judge(after, { "a.ts": 2 }, before).raised, [{ file: "a.ts", now: 2, was: 1 }]);
-  // Real repository regression: replica-pace.test.ts's local delay() must never be counted.
-  assert.equal(waits(readFileSync(new URL("../station/test/replica-pace.test.ts", import.meta.url), "utf8"), "station/test/replica-pace.test.ts"), 0);
+  // A tested pace of that name, called as the replica's own test calls it, is no wait.
+  assert.equal(waits('const delay = paced();\nassert.equal(delay(1000, { recentCpu: 50 }), 0);\nassert.equal(delay(1000, { recentCpu: 80 }), 1000);'), 0);
 });
 
 test("scripts/check.sh sleeps_main stays aligned with SCOPE including cloud/test/", () => {

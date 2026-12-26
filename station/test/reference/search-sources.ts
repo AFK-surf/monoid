@@ -20,8 +20,14 @@ import { DEFAULT_SERVICES, serviceOf } from "../../src/accounts/services.ts";
 import { STILLFAIL_SURFACE } from "./store.ts";
 import { given, shownTitleOf } from "./views.ts";
 import { type Asker, type Doc, type Group, type Hit, excerpt, has, sees } from "../../src/search/match.ts";
+import {
+  SEARCH_FIRST_MESSAGES, SEARCH_NEXT_MESSAGES, LEGACY_SEARCH_FIRST_MESSAGES, LEGACY_SEARCH_NEXT_MESSAGES,
+  SEARCH_FIRST_MESSAGE_TIMES, SEARCH_NEXT_MESSAGE_TIMES, LEGACY_SEARCH_FIRST_MESSAGE_TIMES, LEGACY_SEARCH_NEXT_MESSAGE_TIMES,
+} from "../support/search/messages.ts";
 import { readSearchScopePage } from "./search-scope-read.ts";
 import { smallJobScope } from "./search-job-scope.ts";
+
+export * from "../support/search/messages.ts";
 
 /// The workspace documents of nothing in particular are in (`ws` null: the station's home one).
 type Ws = string | null;
@@ -43,29 +49,6 @@ export function chatOf(s: Store, thread: number): { ws: Ws; chat: string | null;
 
 
 const MESSAGE_BATCH = 256;
-
-/// The next message numbers, in order, before the end captured for this search. The two indexes are merged before
-/// fetching the messages and their edits, so a batch does not walk intervening edits. As with LAST_MESSAGE, a missing
-/// entries_letters index or old letter metadata on non-messages can make the legacy lookup walk more entries.
-const searchMessageKeys = (range: string, limit: string, legacy = false) => `
-  SELECT n FROM ${legacy ? "legacy_said" : "entries INDEXED BY entries_said"}
-    WHERE thread = ?1 AND ${range}${legacy ? "" : " AND kind = 'message' AND letter IS NULL"}
-  UNION ALL
-  SELECT n FROM entries
-    WHERE thread = ?1 AND ${range} AND kind = 'message' AND letter IS NOT NULL
-  ORDER BY n LIMIT ${limit}`;
-const searchMessages = (range: string, limit: string, legacy = false) =>
-  `SELECT * FROM merged WHERE thread = ?1 AND n IN (${searchMessageKeys(range, limit, legacy)}\n) ORDER BY n`;
-const searchMessageTimes = (range: string, limit: string, legacy = false) =>
-  `SELECT n, at FROM entries WHERE thread = ?1 AND kind = 'message' AND n IN (${searchMessageKeys(range, limit, legacy)}\n) ORDER BY n`;
-export const SEARCH_FIRST_MESSAGES = searchMessages("n <= ?2", "?3");
-export const SEARCH_NEXT_MESSAGES = searchMessages("n > ?2 AND n <= ?3", "?4");
-export const LEGACY_SEARCH_FIRST_MESSAGES = searchMessages("n <= ?2", "?3", true);
-export const LEGACY_SEARCH_NEXT_MESSAGES = searchMessages("n > ?2 AND n <= ?3", "?4", true);
-export const SEARCH_FIRST_MESSAGE_TIMES = searchMessageTimes("n <= ?2", "?3");
-export const SEARCH_NEXT_MESSAGE_TIMES = searchMessageTimes("n > ?2 AND n <= ?3", "?4");
-export const LEGACY_SEARCH_FIRST_MESSAGE_TIMES = searchMessageTimes("n <= ?2", "?3", true);
-export const LEGACY_SEARCH_NEXT_MESSAGE_TIMES = searchMessageTimes("n > ?2 AND n <= ?3", "?4", true);
 
 /// A thread's documents, with a yield after each batch even when none of its messages is searchable.
 function* threadDocSteps(s: Store, id: number, asker?: Asker, kinds: Set<string> | null = null, onlyArchived = false,

@@ -2,9 +2,9 @@
 // (corresponds to station/test/search-scope-lifecycle.test.ts: GET /search?kinds=chat reflects
 // newly created chats, title updates, session deletion removal, and strict w1 vs w2 workspace scope)
 // against `stillfail-station-pion`. And every page of a chat search, for a joined workspace's member and the home's,
-// as the Node station's own documents and `pick` give it over the same store (station/test/reference/search-sources.ts
-// `stationDocs`, search/match.ts): shared, public, orphan and other workspaces' chats, unusual identities, through a
-// session moving between workspaces, a chat joined and rehomed, a session removed.
+// as the chats' documents, made here of the same store (`chatDocs`), and `pick` (search/match.ts) give it: shared,
+// public, orphan and other workspaces' chats, unusual identities, through a session moving between workspaces, a chat
+// joined and rehomed, a session removed.
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -12,13 +12,25 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { loadAddon } from "../../../../station/test/support/mesh/endpoint.ts";
-import { pick } from "../../../../station/test/support/search/match.ts";
-import { makeStore } from "../../../../station/test/reference/store.ts";
-import { stationDocs } from "../../../../station/test/reference/search-sources.ts";
+import { type Asker, type Doc, pick, sees } from "../../../../station/test/support/search/match.ts";
 import { adminRaw, makeGrantKeysAndSigner, openAdminConn } from "./member-door.ts";
 import { stationDir, plane, launch, given, readJson, binOf, fresh, setupRetireHarness, skip } from "./fault-replica-retire-harness.ts";
 
 setupRetireHarness();
+
+/// What a search of chats alone looks through, by the rule itself, every chat read with no index of the station's: a
+/// chat is in the workspace of its home session where that is one of its members, else of its first member still there,
+/// else in the station's home one. (None here has a message, nor a session a title or a model.)
+function chatDocs(db: DatabaseSync, asker: Asker): Doc[] {
+  const members = db.prepare("SELECT s.key, s.ws FROM thread_sessions t JOIN sessions s ON s.key = t.session WHERE t.thread = ? ORDER BY t.joined_at, t.rowid");
+  const threads = db.prepare("SELECT id, title, created_at, channel, home FROM threads ORDER BY id").all() as { id: number; title: string; created_at: number; channel: string; home: string | null }[];
+  return threads.flatMap((t) => {
+    const of = members.all(t.id) as { key: string; ws: string | null }[];
+    const ws = (of.find((s) => s.key === t.home) ?? of[0])?.ws ?? null;
+    if (!sees({ ws }, asker)) return [];
+    return [{ key: `c:${t.id}`, kind: "chat", ws, title: t.title, body: "", at: t.created_at, ref: { thread: t.id, surface: "slack", archived: false, channel: t.channel } }];
+  });
+}
 
 test("blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete & strict workspace scope", { skip, timeout: 60000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
@@ -99,7 +111,7 @@ test("blackbox HTTP: GET /search?kinds=chat tracks chat create, rename, delete &
   }
 });
 
-test("blackbox HTTP: chat search pages agree with the Node station's documents through scope changes and unusual identities", { skip, timeout: 120000 }, async () => {
+test("blackbox HTTP: chat search pages hold the chats of each asker's workspaces through scope changes and unusual identities", { skip, timeout: 120000 }, async () => {
   const { grantKeys, signMemberJwt } = makeGrantKeysAndSigner();
   const a = stationDir({ language: "en", autoArchiveDays: 0, slackArchiveDays: 0 });
   const peers = [{ id: a.id, name: "a", ips: [] as string[] }];
@@ -142,25 +154,21 @@ test("blackbox HTTP: chat search pages agree with the Node station's documents t
     chat("surrogate", "away", "surrogate\ud800");
     const moving = chat("moving", "away", "away");
     db.exec("COMMIT");
-    const read = makeStore(reader, a.data);
     const askers = [
       { conn: joined, asker: { workspace: "w2", home: false, scopes: [] as string[] } },
       { conn: home, asker: { workspace: "w1", home: true, scopes: [] as string[] } },
     ];
-    // (which session a hit opens, `chat`, is the chat's conversation in the station's builder, its first member in the
-    // reference: the two differ only where a chat's home session is none of its members; the scope is what is compared)
+    // (which session a hit opens, `chat`, is left out: the scope is what is compared)
     const strip = (groups: any[]) => groups.map((g) => ({ ...g, hits: g.hits.map(({ link: _link, chat: _chat, ...h }: any) => h) }));
     const compare = async (when: string) => {
       for (const { conn, asker } of askers) {
-        // (the reference's documents read once a round and asker, each page picked of them: reading them again for every
-        // page is the reference's work four times over, nothing the station is asked)
-        const docs = [...stationDocs(read, a.data, {}, new Set(["chat"]), asker)];
+        const docs = chatDocs(reader, asker);
         for (const offset of [0, 125, 255, 300]) {
           const r = await adminRaw(conn.conn, "GET", `/search?q=needle&kinds=chat&limit=80&offset=${offset}`, { "stillfail-lang": "en" });
           assert.equal(r.status, 200, r.body.toString());
           const pion = strip(JSON.parse(r.body.toString("utf8")).groups);
-          const node = strip(pick(docs, ["needle"], asker, { limit: 80, offset }));
-          assert.deepEqual(pion, node, `${when}: workspace=${asker.workspace} home=${asker.home} offset=${offset}`);
+          const wanted = strip(pick(docs, ["needle"], asker, { limit: 80, offset }));
+          assert.deepEqual(pion, wanted, `${when}: workspace=${asker.workspace} home=${asker.home} offset=${offset}`);
         }
       }
     };

@@ -1121,7 +1121,6 @@ _MAIN_IGNORED_SCRIPT_FILES = frozenset({
     "scripts/gate-rerun-check.test.mjs",
     "scripts/gen-pion-i18n.d.mts",
     "scripts/gen-pion-i18n.mjs",
-    "scripts/gen-usage-cache-pion.ts",
     "scripts/git-history.sh",
     "scripts/git-history.test.mjs",
     "scripts/github-ci-wait-test.sh",
