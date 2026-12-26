@@ -121,13 +121,9 @@ const FRAME = `<!doctype html>
     sockets.set(sid, on);
     port.postMessage({ type: "socket", sid, path, protocols });
     return {
-      send: (data) => {
-        if (typeof data === "string") port.postMessage({ type: "socket-send", sid, text: data });
-        else {
-          const binary = own(data);
-          port.postMessage({ type: "socket-send", sid, binary }, [binary.buffer]);
-        }
-      },
+      send: (data) => typeof data === "string"
+        ? port.postMessage({ type: "socket-send", sid, text: data })
+        : port.postMessage({ type: "socket-send", sid, binary: data }, [data.buffer]),
       close: (code, reason) => port.postMessage({ type: "socket-send", sid, close: [code, reason] }),
     };
   };

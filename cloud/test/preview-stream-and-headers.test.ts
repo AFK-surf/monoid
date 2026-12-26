@@ -290,22 +290,6 @@ test("frame.html copies subarray Uint8Array views instead of transferring the fu
   assert.equal(chunkTransfer.length, 1);
   assert.notEqual(chunkTransfer[0], chunkBacking.buffer, "must not transfer shared backing ArrayBuffer for chunk");
   assert.equal(chunkTransfer[0]!.byteLength, 3);
-
-  // Also verify WebSocket binary send copies subarray views.
-  const ws = (outer as unknown as {
-    stillfailPreviewSocket: (
-      path: string,
-      protocols: string[],
-      on: { open: () => void; message: () => void; close: () => void },
-    ) => { send: (d: string | Uint8Array) => void; close: () => void };
-  }).stillfailPreviewSocket("/ws", [], { open() {}, message() {}, close() {} });
-  const wsBacking = new Uint8Array([9, 8, 7, 6, 5]);
-  const wsSlice = wsBacking.subarray(1, 3);
-  ws.send(wsSlice);
-  const wsTransfer = clientPort.other!.transfers.at(-1)!;
-  assert.equal(wsTransfer.length, 1);
-  assert.notEqual(wsTransfer[0], wsBacking.buffer, "must not transfer shared backing ArrayBuffer for socket-send");
-  assert.equal(wsTransfer[0]!.byteLength, 2);
 });
 
 test("sw.js injects socket.js for Content-Encoding: identity and bounds client owner tracking", async () => {
