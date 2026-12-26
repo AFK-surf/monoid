@@ -305,15 +305,34 @@ class Hand(Dir):
 
     def test_decrypt_on_windows_helper(self):
         d, report = self.programs()
-        with mock.patch.dict(os.environ, {"MONOID_LINK_BUNDLE_KEY": KEY}):
-            said, stopped = quietly(cli.main, ["pack", "--dir", str(d), "--report", str(report), "--out", str(self.dir / "win.gpg")])
+        win_gpg = self.dir / "win.gpg"
+        with mock.patch.dict(os.environ, {"MONOID_LINK_BUNDLE_KEY": KEY, "GNUPGHOME": r"C:\bogus\gnupg"}):
+            said, stopped = quietly(cli.main, ["pack", "--dir", str(d), "--report", str(report), "--out", str(win_gpg)])
             self.assertFalse(stopped, said)
             tar_out = self.dir / "win.tar"
             (self.dir / "wout").mkdir()
             (self.dir / "wrep").mkdir()
-            cli.decrypt_on_windows(self.dir / "win.gpg", tar_out, KEY.encode("utf-8"))
+            with mock.patch.object(cli.subprocess, "run", wraps=subprocess.run) as spy:
+                cli.decrypt_on_windows(win_gpg, tar_out, KEY.encode("utf-8"))
             cli.unpack_tar(tar_out, self.dir / "wout", self.dir / "wrep")
         self.assertEqual((self.dir / "wout/monoid-link-windows-x64.exe").read_bytes(), (d / "monoid-link-windows-x64.exe").read_bytes())
+        gpg_calls = [c for c in spy.call_args_list if "--decrypt" in c.args[0]]
+        self.assertEqual(len(gpg_calls), 1)
+        argv = gpg_calls[0].args[0]
+        kwargs = gpg_calls[0].kwargs
+        self.assertEqual(argv[argv.index("--homedir") + 1], ".")
+        self.assertEqual(argv[argv.index("--status-file") + 1], "status.txt")
+        self.assertEqual(argv[argv.index("--output") + 1], "out.tar")
+        self.assertEqual(argv[argv.index("--decrypt") + 1], "in.gpg")
+        self.assertTrue(kwargs.get("cwd"))
+        self.assertNotIn("GNUPGHOME", kwargs["env"])
+        self.assertNotIn("MONOID_LINK_BUNDLE_KEY", kwargs["env"])
+        empty = self.dir / "empty.gpg"
+        empty.write_bytes(b"")
+        self.assertTrue(quietly(cli.decrypt_on_windows, empty, self.dir / "e.tar", KEY.encode("utf-8"))[1])
+        link = self.dir / "link.gpg"
+        link.symlink_to(win_gpg)
+        self.assertTrue(quietly(cli.decrypt_on_windows, link, self.dir / "l.tar", KEY.encode("utf-8"))[1])
 
     def test_checksums_need_all_five(self):
         d, report = self.programs(tuple(cli.PROGRAMS)[:4])
