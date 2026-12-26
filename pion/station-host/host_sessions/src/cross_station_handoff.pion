@@ -569,7 +569,7 @@ fn handoff_account_refusal(
     }
   }
   let detail = req + ": " + picked.join("; ")
-  let capped = if detail.length() > 200 { detail.slice(0, 199) + "…" } else { detail }
+  let capped = if detail.length() > 200 { utf8_prefix_bytes(detail, 199) + "…" } else { detail }
   base + ": " + capped
 }
 

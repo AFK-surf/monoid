@@ -203,7 +203,7 @@ fn MoveHandle::peer_tool_ask(self : MoveHandle, req : host_mesh::PeerRequest) ->
   let told = match base_codec::json_get(request,"told") { Some(Str(t)) => t; _ => "" }
   let peer_short = if req.peer.length() > 12 { req.peer.slice(0,12) } else { req.peer }
   let raw_by = field(request,"by").trim()
-  let trimmed_by = if raw_by.length() > 120 { raw_by.slice(0,120) } else { raw_by }
+  let trimmed_by = if raw_by.length() > 120 { utf8_prefix_bytes(raw_by, 120) } else { raw_by }
   let caller_by = if trimmed_by != "" { peer_short + ":" + trimmed_by } else { peer_short }
   if told.length() > TOLD_KEY_MOST { req.answer(Err("move.tool: a step's key is too long")); return None }
   if told != "" {

@@ -31,6 +31,7 @@ struct TurnDeliveryLedger {
   mut logged : Bool
   mut requeued_report : Option[ZeroOutputRequeueReport]
   text_steps : Map[String, String]
+  capped_steps : Map[String, Bool]
 }
 
 struct ZeroOutputRequeueReport {
@@ -57,6 +58,7 @@ fn ledger_for(owner : TurnOwner, key : String, turn : String) -> TurnDeliveryLed
         logged: false,
         requeued_report: None,
         text_steps: Map::new(),
+        capped_steps: Map::new(),
       }
       owner.failover.turn_deliveries.set(key, fresh)
       fresh
@@ -96,10 +98,16 @@ fn ledger_note_text_delta(owner : TurnOwner, key : String, turn : String, id : S
   if key == "" || turn == "" || chunk == "" { return }
   let step_id = if id != "" { id } else { "_" }
   let l = ledger_for(owner, key, turn)
+  if l.capped_steps.contains(step_id) { return }
   let cur = l.text_steps.get(step_id).unwrap_or("")
   if cur.length() >= LEDGER_TEXT_CAP { return }
   let next = cur + chunk
-  l.text_steps.set(step_id, if next.length() > LEDGER_TEXT_CAP { next.slice(0, LEDGER_TEXT_CAP) } else { next })
+  if next.length() > LEDGER_TEXT_CAP {
+    l.text_steps.set(step_id, utf8_prefix_bytes(next, LEDGER_TEXT_CAP))
+    l.capped_steps.set(step_id, true)
+  } else {
+    l.text_steps.set(step_id, next)
+  }
 }
 
 fn ledger_note_tool_call(owner : TurnOwner, key : String, turn : String) -> Unit {
