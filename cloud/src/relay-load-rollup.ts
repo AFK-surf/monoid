@@ -15,7 +15,7 @@
 //   any other way (seedLoad's, by hand) mark their relay (triggers on `samples`), and a relay so marked, or one from
 //   before this, is made again as it is next read.
 import type { Load } from "./relay-metrics";
-import { addPair, emptyBucket, GAP, grew, NOW, readAt, relayLoadView, seriesOf, type BucketSums, type RelayLoadView, type Sample } from "./relay-load-view";
+import { addPair, emptyBucket, GAP, NOW, readAt, relayGrew, relayLoadView, relayRestarted, seriesOf, type BucketSums, type RelayLoadView, type Sample } from "./relay-load-view";
 
 /** The ranges kept: the day's buckets and the week's. */
 const STEPS = [300, 3600] as const;
@@ -72,9 +72,10 @@ function putPair(sql: SqlStorage, relay: string, a: Sample, b: Sample): void {
   }
   const day = Math.floor(b.at / DAY);
   if (Math.floor(a.at / DAY) !== day) return;
+  const restarted = relayRestarted(a.load, b.load);
   sql.exec(`INSERT INTO relay_daily (relay, day, bytes, frames) VALUES (?, ?, ?, ?)
     ON CONFLICT (relay, day) DO UPDATE SET bytes = bytes + excluded.bytes, frames = frames + excluded.frames`,
-  relay, day, grew(a.load.sent, b.load.sent), grew(a.load.frames, b.load.frames));
+  relay, day, relayGrew(a.load, b.load, "sent", restarted), relayGrew(a.load, b.load, "frames", restarted));
 }
 
 /** The relay's rollup made again from all its samples (none kept: all of it gone). */
@@ -101,8 +102,9 @@ export function rebuildRelayRollup(sql: SqlStorage, relay: string): void {
     const day = Math.floor(b.at / DAY);
     if (Math.floor(a.at / DAY) !== day) continue;
     const d = days.get(day) ?? { bytes: 0, frames: 0 };
-    d.bytes += grew(a.load.sent, b.load.sent);
-    d.frames += grew(a.load.frames, b.load.frames);
+    const restarted = relayRestarted(a.load, b.load);
+    d.bytes += relayGrew(a.load, b.load, "sent", restarted);
+    d.frames += relayGrew(a.load, b.load, "frames", restarted);
     days.set(day, d);
   }
   for (const s of buckets.values()) {
@@ -219,8 +221,9 @@ function todayOf(sql: SqlStorage, relay: string, now: number, from: number): { b
   const today = { bytes: 0, frames: 0 };
   const edge = crossing(sql, relay, midnight, from);
   if (edge) {
-    today.bytes += grew(edge.a.load.sent, edge.b.load.sent);
-    today.frames += grew(edge.a.load.frames, edge.b.load.frames);
+    const restarted = relayRestarted(edge.a.load, edge.b.load);
+    today.bytes += relayGrew(edge.a.load, edge.b.load, "sent", restarted);
+    today.frames += relayGrew(edge.a.load, edge.b.load, "frames", restarted);
   }
   const day = sql.exec<{ bytes: number; frames: number }>(ROLLUP_SQL.daily, relay, midnight / DAY).toArray()[0];
   if (day) {
