@@ -48,6 +48,10 @@ struct Catalog {
   mut attachment_budget : Int
   pending : Map[String,station_replica::BundleItem]
   opened : Map[String,CatalogPack]
+  opened_used : Map[String,Int64]
+  mut opened_tick : Int64
+  mut opened_seeded : Bool
+  mut opened_replay_slot : String
   mut frame : String
   mut plain : Bytes
   last_stats : CatalogCommitStats
@@ -222,7 +226,7 @@ fn Catalog::open(client : station_replica::S3Client, ws : String, origin : Strin
     owner:match state { Some(s) => s.pin.owner; None => "" }, present:state.is_some(), replayed:replayed,
     committed_hash:"",root_rows:Map::new(), root_dirty:false, pages:Map::new(), page_parents:Map::new(), loaded:Map::new(), loaded_limit:8, opened_limit:4, dirty:Map::new(), previous:[], retired:Map::new(), released:Map::new(), archive_mutated:false,
     allocated:Map::new(), unpublished:None, seed:crypto::bytes_to_hex(ca_nonce()?), seq:0, closed:false, snapshot:false, snap_base:Map::new(), attachment_budget:8388608,
-    pending:Map::new(), opened:Map::new(),
+    pending:Map::new(), opened:Map::new(), opened_used:Map::new(), opened_tick:0L, opened_seeded:false, opened_replay_slot:"",
     frame:"", plain:Bytes::new(0),
     last_stats:CatalogCommitStats::new(),
   }
@@ -766,6 +770,10 @@ fn Catalog::commit(self : Catalog, events : Array[station_replica::S3Tombstone],
 /// committed catalog takes no more writes; a read after it loads its leaves again.
 fn Catalog::release_caches(self : Catalog) -> Unit {
   self.opened.clear()
+  self.opened_used.clear()
+  self.opened_tick = 0L
+  self.opened_seeded = false
+  self.opened_replay_slot = ""
   self.loaded.clear()
   self.snap_base.clear()
   self.pending.clear()

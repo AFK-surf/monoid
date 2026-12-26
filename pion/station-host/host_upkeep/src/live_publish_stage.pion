@@ -517,7 +517,8 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
 }
 
 fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, contended : Bool,
-  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool]) -> Result[Bool, String] {
+  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
+  checked_broken : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
     live_drop_carry_bundle(carry, b)
     return Ok(false)
@@ -532,7 +533,8 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   for stored in b.entries {
     match cat.get("c:" + stored)? {
       Some(prior) if prior == "b:s:" + stored => {
-        if live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? { inv.present.set(stored, true); continue }
+        let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
+        if !pre_broken && live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? { inv.present.set(stored, true); continue }
         cat.forget_small(stored)?
         adopt.push(stored)
       }
@@ -614,7 +616,7 @@ fn live_commit_pass(
     } else {
       match prewrite {
         Some(pw) => match pw.snap {
-          Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp) }
+          Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
           None => ()
         }
         None => ()
@@ -642,8 +644,9 @@ fn live_commit_pass(
     for c in stager.cas_order {
       if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
     }
+    let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set)?
     for b in stager.bundles {
-      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set)? { return Ok(Retry(false)) }
+      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken))? { return Ok(Retry(false)) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
