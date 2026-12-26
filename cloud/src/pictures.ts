@@ -2,7 +2,7 @@
 // picture-relay.ts says which): fetched here and answered as this host's own. Slack's people's and bots' pictures,
 // whose server says nothing of other pages, so the app in a browser drew their initials instead. Only those: any other
 // address is refused, and what comes back is answered only when it is a picture (not SVG, which runs scripts) of up to
-// PICTURE_BYTES. Their addresses name each picture for good, so they are kept a day, here and by the browser.
+// PICTURE_BYTES. Their addresses name each picture for good, so valid pictures are kept a day by the browser.
 import { reply } from "./auth";
 import { relayedPicture } from "../../shared/picture-relay.ts";
 
@@ -13,17 +13,21 @@ const PICTURE_TIMEOUT_MS = 10_000;
 const IMAGE_TYPE = /^image\/[a-z0-9][a-z0-9.+-]{0,63}$/;
 
 /** GET /v1/pictures: the picture at `url`, as `get` (the Worker's fetch) has it. */
-export async function servePicture(request: Request, get: (url: string, init: RequestInit) => Promise<Response> = fetch): Promise<Response> {
+export async function servePicture(
+  request: Request,
+  get: (url: string, init: RequestInit) => Promise<Response> = fetch,
+  signal?: AbortSignal,
+): Promise<Response> {
   const url = new URL(request.url).searchParams.get("url") ?? "";
   if (!relayedPicture(url)) return reply({ error: "not_relayed" }, 400);
+  const fetchSignal = signal ?? AbortSignal.timeout(PICTURE_TIMEOUT_MS);
   let r: Response;
   try {
     r = await get(url, {
       redirect: "manual",
-      signal: AbortSignal.timeout(PICTURE_TIMEOUT_MS),
+      signal: fetchSignal,
       headers: { "user-agent": "stillfail-cloud" },
-      cf: { cacheEverything: true, cacheTtl: KEPT_SECONDS },
-    } as RequestInit);
+    });
   } catch {
     return reply({ error: "unreachable" }, 502);
   }
@@ -42,11 +46,24 @@ export async function servePicture(request: Request, get: (url: string, init: Re
   let length = 0;
   const reader = r.body?.getReader();
   if (reader) {
+    let abortCancel: Promise<void> | undefined;
+    const onAbort = () => {
+      abortCancel = reader.cancel().catch(() => {});
+    };
+    if (fetchSignal.aborted) {
+      await reader.cancel().catch(() => {});
+      reader.releaseLock();
+      return reply({ error: "unreachable" }, 502);
+    }
+    fetchSignal.addEventListener("abort", onAbort, { once: true });
     try {
       for (;;) {
         const { value, done } = await reader.read();
+        if (fetchSignal.aborted) {
+          await abortCancel;
+          return reply({ error: "unreachable" }, 502);
+        }
         if (done) break;
-        if (!value || value.byteLength === 0) continue;
         length += value.byteLength;
         if (length > PICTURE_BYTES) {
           // A broken connection's cleanup must not turn a size rejection into an unrelated error.
@@ -61,9 +78,9 @@ export async function servePicture(request: Request, get: (url: string, init: Re
         body.set(value, length - value.byteLength);
       }
     } catch {
-      await reader.cancel().catch(() => {});
       return reply({ error: "unreachable" }, 502);
     } finally {
+      fetchSignal.removeEventListener("abort", onAbort);
       reader.releaseLock();
     }
   }
