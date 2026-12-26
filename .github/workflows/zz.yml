@@ -1,0 +1,73 @@
+name: zz-win-panic (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-panic]
+permissions: { contents: read, actions: read }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [main, fix]
+        a: [arm64, x64]
+    steps:
+      - uses: actions/checkout@v7
+      - if: matrix.which == 'fix'
+        run: cp zz/fix/runner_socket.c pion/station-host/host_sessions/native/ && git diff --stat
+      - uses: ./.github/actions/node
+        with: { allow-preinstalled: 'true' }
+      - uses: ./.github/actions/setup-native-linux
+        with: { parts: "station-pion:win32-${{ matrix.a }} runner:win32-${{ matrix.a }}" }
+      - uses: actions/cache/restore@v6
+        with:
+          path: ~/.cache/pion-station-toolchain
+          key: pion-station-toolchain-linux-x64-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/station-host/pion.lock') }}
+          restore-keys: pion-station-toolchain-linux-x64-v1-
+      - id: pion-cas
+        uses: ./.github/actions/pion-cas
+        with: { slot: "natives-win32-${{ matrix.a }}" }
+      - env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir out
+          cp -r "$(dirname "$(node scripts/native.ts file runner win32-${{ matrix.a }} | tail -1)")"/. out/
+          python3 zz/instr.py
+          bash pion/station-host/scripts/build.sh win32-${{ matrix.a }} "$PWD/out/stillfail-station-pion.exe"
+          ls -la out; pdb=$(ls out/*.pdb | head -1); u=$(command -v llvm-pdbutil || ls /usr/bin/llvm-pdbutil-* | tail -1); echo "pdb $pdb util $u"
+          { $u dump --publics --symbols "$pdb" || $u dump --publics "$pdb"; } > /tmp/pub.txt || true; grep -m3 -A1 'S_PUB32' /tmp/pub.txt || true; grep -m3 -A1 'PROC32' /tmp/pub.txt || true
+          python3 zz/pub.py out/stillfail-station-pion.exe < /tmp/pub.txt > out/syms.txt || true; wc -l out/syms.txt; grep pion_bytes_new out/syms.txt || true; gzip -9 "$pdb" || true
+      - uses: actions/upload-artifact@v7
+        with: { name: "${{ matrix.which }}-${{ matrix.a }}", path: out, retention-days: 2 }
+  loop:
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ${{ matrix.a == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 14
+    strategy:
+      fail-fast: false
+      matrix:
+        which: [main, fix]
+        a: [arm64, x64]
+        n: [stopped and started, handed over, killed and started]
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "pion/station-host/tests\nzz" }
+      - uses: actions/download-artifact@v8
+        with: { name: "${{ matrix.which }}-${{ matrix.a }}", path: new }
+      - env: { ONLY: "${{ matrix.n }}" }
+        run: |
+          echo "machine: ${{ matrix.which }} ${{ matrix.a }} $ONLY"; mv new/syms.txt syms.txt
+          bash zz/loop.sh "$(cygpath -w "$PWD/new/stillfail-station-pion.exe")" "$(cygpath -w "$PWD/new/stillfail-runner.exe")" 420 4
+  unit:
+    runs-on: ${{ matrix.a == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 5
+    strategy: { fail-fast: false, matrix: { a: [arm64, x64] } }
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "zz" }
+      - run: |
+          cc=gcc; command -v gcc > /dev/null || cc=clang; echo "machine: $cc $(uname -m)"
+          for d in test fix; do echo "== $d"; "$cc" -std=c11 -O1 -o $d.exe zz/$d/runner_socket_win_test.c -lws2_32 -ladvapi32 && ./$d.exe; echo "TOTAL $d exit $?"; done

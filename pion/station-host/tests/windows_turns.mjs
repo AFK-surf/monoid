@@ -220,7 +220,7 @@ async function wentOn(at, door) {
   const ended = await at.told(door, () => at.turns().find((t) => t.ended_at));
   at.fixture.go();
   const turn = await ended();
-  assert.notEqual(turn.outcome, "aborted", JSON.stringify(turn));
+  assert.equal(turn.outcome, "completed", JSON.stringify(turn));
   assert.deepEqual(at.fixture.prompts.filter((p) => p.what === "first").map((p) => p.pid), [at.agent], "its message given once");
 }
 
