@@ -231,6 +231,11 @@ export class Station extends DurableObject<Env> {
     return enrolled;
   }
 
+  /** Whether the station currently holds an open presence socket (for `mesh.connect` trace enrichment). */
+  async isOnline(): Promise<boolean> {
+    return this.#open().length > 0;
+  }
+
   /**
    * The presence socket, which the Worker authenticated (`x-stillfail-station`, whose signature it checked; its
    * version in `x-stillfail-version`). One per station: a reconnect replaces the one it gave up on.
