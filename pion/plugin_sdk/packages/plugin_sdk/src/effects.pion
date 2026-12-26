@@ -131,6 +131,27 @@ pub fn Effects::kv_del(self : Effects, key : String) -> Int64 {
   id
 }
 
+/// Reads `key` of the calling chat's own store (a tool's alone, of an API of `v1.1` or later): what is kept there is
+/// kept by the host for this chat, sealed on disk, and goes as the chat is deleted or leaves the station. The answer is
+/// `kv_result`'s. No other chat's is ever read: the host alone knows which chat calls.
+pub fn Effects::chat_kv_get(self : Effects, key : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatKvGet(id, key))
+  id
+}
+
+pub fn Effects::chat_kv_put(self : Effects, key : String, value : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatKvPut(id, key, value))
+  id
+}
+
+pub fn Effects::chat_kv_del(self : Effects, key : String) -> Int64 {
+  let id = self.id()
+  self.items.push(proto::Effect::ChatKvDel(id, key))
+  id
+}
+
 /// Posts `text` into `thread` as external user `uid` (the host names them `plugin:<id>:<uid>`).
 pub fn Effects::connect_message(self : Effects, uid : String, thread : String, text : String) -> Int64 {
   let id = self.id()

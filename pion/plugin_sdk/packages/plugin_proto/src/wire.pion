@@ -106,7 +106,7 @@ pub fn op_point(m : Manifest, op : Int) -> String {
 
 /// What operations of class `cls` may do for `m` (its effective manifest) on this host, each a tag: `net.http`,
 /// `net.ws` (a connect's or a speech-to-text session's own sockets alone), `secret.inject` (added to either, where a request of that class may carry
-/// one), `secret.signin` (a view's person may sign in with their own account), `timer`, `kv`, `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
+/// one), `secret.signin` (a view's person may sign in with their own account), `timer`, `kv`, `kv.chat` (the calling chat's own store, a tool's alone), `connect.message`, `sched.signal`, `ui.tree` and `ui.patch_state` (what a view's host draws),
 /// `stt.transcript` (what a speech-to-text session says it heard), and `workspace.read:<scope>` for each scope granted,
 /// to a hook alone (what reads the workspace: a chat's title under `chats.meta`). A tag is said only where the class may ask for the effect and the manifest grants what it needs.
 pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
@@ -141,6 +141,9 @@ pub fn surface_capabilities(m : Manifest, cls : OpClass) -> Array[String] {
   }
   if may(Effect::KvGet(1L, "")) && caps.kv.is_some() {
     out.push("kv")
+  }
+  if may(Effect::ChatKvGet(1L, "")) && caps.kv.is_some() {
+    out.push("kv.chat")
   }
   if may(Effect::EmitConnectMessage(1L, "", "", "")) && m.contributes.connect.is_some() {
     out.push("connect.message")

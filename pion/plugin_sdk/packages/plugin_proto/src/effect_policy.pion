@@ -8,6 +8,8 @@
 // never post into a workspace chat by naming its address.
 
 pub let MAX_KV_KEY : Int = 256
+/// Most one chat's own store of a plugin holds, keys and values, whatever `capabilities.kv.maxBytes` allows.
+pub let MAX_CHAT_KV : Int64 = 1048576L
 pub let MAX_TIMER_MS : Int64 = 86400000L
 pub let MAX_SIGNAL_TTL_MS : Int64 = 604800000L
 pub let MAX_HTTP_BODY : Int = 1048576
@@ -105,6 +107,16 @@ pub fn check_kv_op(m : Manifest, current_total_bytes : Int64, key : String, valu
     } else {
       Ok(())
     }
+  }
+}
+
+/// `check_kv_op` for one chat's own store: held to `MAX_CHAT_KV` too, for a plugin has as many of them as chats call it.
+pub fn check_chat_kv_op(m : Manifest, current_total_bytes : Int64, key : String, value_len : Int) -> Result[Unit, PolicyError] {
+  check_kv_op(m, current_total_bytes, key, value_len)?
+  if current_total_bytes + (value_len + key.length()).to_int64() > MAX_CHAT_KV {
+    Err(policy_err("kv_quota", "a chat's store is at most " + MAX_CHAT_KV.to_string() + " bytes"))
+  } else {
+    Ok(())
   }
 }
 
@@ -236,6 +248,9 @@ pub fn check_effect_with(m : Manifest, c : OpClass, e : Effect, opts : NetOpts) 
     Effect::KvGet(_, k) => check_kv_op(m, 0L, k, 0)
     Effect::KvPut(_, k, v) => check_kv_op(m, 0L, k, v.length())
     Effect::KvDel(_, k) => check_kv_op(m, 0L, k, 0)
+    Effect::ChatKvGet(_, k) => check_chat_kv_op(m, 0L, k, 0)
+    Effect::ChatKvPut(_, k, v) => check_chat_kv_op(m, 0L, k, v.length())
+    Effect::ChatKvDel(_, k) => check_chat_kv_op(m, 0L, k, 0)
     Effect::SetTimer(_, ms) =>
     if ms < 0L || ms > MAX_TIMER_MS {
       Err(policy_err("timer", "timers are 0.." + MAX_TIMER_MS.to_string() + " ms"))

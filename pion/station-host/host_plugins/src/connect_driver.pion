@@ -237,7 +237,7 @@ fn ConnectDriver::op(self : ConnectDriver, op : Int, req : proto::Json, budget :
   self.emitted = 0
   self.trim_given()
   let fx = ConnectFx::{ perform: fn(e) { self.perform(e) }, conns: fn() { self.conns.copy() } }
-  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Connect, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx) }
+  let run = Run::{ tools: self.tools, ws: self.ws, id: self.id, m: self.m, cls: proto::OpClass::Connect, op, env: CallEnv::{ ..self.env, now_ms: self.now() }, given: self.given, deadline: self.now() + budget, signalled: 0, fx: Some(fx), chat: None }
   match self.tools.kept(self.ws, self.id, self.sha, run.go(self.wasm, req)) {
     Ran::Trapped(why) => {
       // (whether it is quarantined now is the plugin's one state, every surface's runs in it: never a count of its own)

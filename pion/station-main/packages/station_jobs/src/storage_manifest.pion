@@ -95,6 +95,7 @@ pub fn storage_manifest() -> Array[StorageEntry] {
     manifest_entry("share", StorageClass::Authoritative, "the memory's versions shared between stations"),
     manifest_entry("xshare", StorageClass::Authoritative, "chats shared with other workspaces"),
     manifest_entry("link", StorageClass::SessionBound, "the monoid.link rooms its chats were opened for: each room's keys and how far its agent read (host_link/saved.pion)", reclaim=Some("host_link/saved.pion forget_saved, as its session is deleted")),
+    manifest_entry("plugin-chats", StorageClass::SessionBound, "what plugins keep for one chat, sealed (host_plugins/chat_kv.pion)", reclaim=Some("host_sessions/plugin_chats.pion, as its session is deleted or handed over, and at the next start")),
     manifest_entry("mesh", StorageClass::Authoritative, "the station's key and what the cloud said"),
     manifest_entry("rescue", StorageClass::Authoritative, "offline rescue plane identity, trust snapshot, peer cache, and audit log"),
     manifest_entry("vault", StorageClass::Authoritative, "the vault's state"),

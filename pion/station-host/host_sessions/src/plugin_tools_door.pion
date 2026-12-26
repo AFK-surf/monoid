@@ -144,8 +144,9 @@ struct PluginCallJob {
   tools : host_plugins::PluginTools
   vault : Option[host_vault::VaultDoor]
   caller : host_vault::Caller
-  // The asking chat's session.
+  // The asking chat's session, and its seat as it asked (its plugins' stores for it: host_plugins `chat_kv.pion`).
   session : String
+  seat : host_plugins::ChatSeat
   // The sessions actor's mailbox: a card posted here told its chat's devices (`thread_told`), never waited on.
   box : host_runtime::Mailbox[Request]
   home : String
@@ -222,7 +223,7 @@ fn PluginCallJob::run(self : PluginCallJob, w : World, stop : host_runtime::Canc
     Err(why) => return self.answer(text_result("the plugin's tool did not run: " + why + "; ask again shortly", true))
   }
   let env = host_plugins::CallEnv::{ secret, net, stop, now_ms: clock_now_ms(w), clock: host_plugins::wall_clock }
-  let a = self.tools.call(ws, policy, self.name, args, env)
+  let a = self.tools.call(ws, policy, self.name, args, env, chat=Some(self.seat))
   host_runtime::unsubscribe(w, stop, wake)
   if a.is_error { self.refuse(w, ws, a.text) } else { self.answer(text_result(a.text, false)) }
 }
@@ -241,7 +242,7 @@ fn McpServers::plugin_call(self : McpServers, w : World, grants : WaitPool, box 
     None => None
   }
   match self.plugins {
-    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, box, home, name, args: a, rid: base_codec::json_stringify(id), done, indirect })) => None
+    Some(t) if grants.submit(Job::PluginCall(PluginCallJob::{ tools: t, vault, caller, session, seat: t.chat_seat(session), box, home, name, args: a, rid: base_codec::json_stringify(id), done, indirect })) => None
     _ => refuse("the station is busy; ask again shortly")
   }
 }
