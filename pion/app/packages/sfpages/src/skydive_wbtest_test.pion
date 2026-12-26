@@ -796,8 +796,8 @@ test "skydive 22-account picker stays 1-row high, searches, selects lazily, and 
 
 /// What is wrong with the picker opened over a few accounts, come to rest, in Comma's look or still.fail's own, its words
 /// `scale` times as large: a row not wholly in sight, or one further in from the popover's top or foot than from its
-/// sides. `who` is signed in: one of the workspace's; one by itself, so no way to sign in under them; or nobody, with no
-/// account to choose, the ways to sign in alone.
+/// sides. `who` is signed in: one of the workspace's three; one by itself, beside those or the only account there is, no
+/// way to sign in under either; or nobody, with no account to choose, the ways to sign in alone.
 fn skydive_few_accounts_wrong(comma : Bool, scale : Double, who : String) -> Array[String] {
   sfbase::reset()
   reset()
@@ -805,20 +805,18 @@ fn skydive_few_accounts_wrong(comma : Bool, scale : Double, who : String) -> Arr
   sffixture::fixture_reset()
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
-  let names : Array[String] = if who == "nobody" { [] } else { ["lin", "alex", "mira"] }
+  let names : Array[String] = if who == "nobody" || who == "the only one" { [] } else { ["lin", "alex", "mira"] }
   let core = skydive_named_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), names)
   let ready = settings::SkydiveUiState::{ ..settings::skydive_default_state(), supported: true, available: true }
+  let by_itself = settings::SkydiveUiState::{ ..ready, auth_source: "standalone", auth_status: "signed_in", auth_email: "kai@example.com", standalone_status: "signed_in", standalone_email: "kai@example.com" }
   let (state, opener, tall) = match who {
     "one of the workspace's" => (
       settings::SkydiveUiState::{ ..ready, auth_source: "profile", auth_profile_station: "ws1/st-0", auth_profile_id: "cx-0", auth_profile_label: "lin@example.com (Pro)" },
       "lin@example.com",
       5,
     )
-    "one by itself" => (
-      settings::SkydiveUiState::{ ..ready, auth_source: "standalone", auth_status: "signed_in", auth_email: "kai@example.com", standalone_status: "signed_in", standalone_email: "kai@example.com" },
-      "kai@example.com",
-      4,
-    )
+    "one beside the workspace's" => (by_itself, "kai@example.com", 4)
+    "the only one" => (by_itself, "kai@example.com", 1)
     _ => (ready, sf::t("web-pages.skydive.account.choose"), 2)
   }
   settings::skydive_set_state(state)
@@ -864,7 +862,7 @@ test "skydive picker over a few accounts or none opens with every row whole, as 
   let wrong : Array[String] = []
   for comma in [false, true] {
     for scale in [1.0, 1.3] {
-      for who in ["one of the workspace's", "one by itself", "nobody"] {
+      for who in ["one of the workspace's", "one beside the workspace's", "the only one", "nobody"] {
         for w in skydive_few_accounts_wrong(comma, scale, who) { wrong.push(w) }
       }
     }
