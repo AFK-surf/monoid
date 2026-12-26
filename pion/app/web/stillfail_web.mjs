@@ -234,8 +234,19 @@ export function watchSandboxedFrames(doc = globalThis.document) {
     dismissAll();
   };
   const onOut = (event) => {
+    if (event?.pointerType === "touch") return;
     if (isSandboxedFrame(event.target) && event.target.contentWindow) {
       notifyWindow(event.target.contentWindow);
+    }
+  };
+  const onDocLeave = (event) => {
+    if (event?.pointerType !== "touch") dismissAll();
+  };
+  const onBlur = () => {
+    const active = doc.activeElement;
+    const focusedWin = isSandboxedFrame(active) ? active.contentWindow : null;
+    for (const targetWin of [...openWindows]) {
+      if (targetWin !== focusedWin) notifyWindow(targetWin);
     }
   };
   win?.addEventListener?.("message", onMessage);
@@ -243,16 +254,16 @@ export function watchSandboxedFrames(doc = globalThis.document) {
   doc.addEventListener("pointerover", onParentPointer, true);
   doc.addEventListener("pointerdown", onParentPointer, true);
   doc.addEventListener("pointerout", onOut, true);
-  doc.documentElement?.addEventListener("pointerleave", dismissAll);
-  win?.addEventListener?.("blur", dismissAll);
+  doc.documentElement?.addEventListener("pointerleave", onDocLeave);
+  win?.addEventListener?.("blur", onBlur);
   return () => {
     win?.removeEventListener?.("message", onMessage);
     doc.removeEventListener("pointermove", onParentPointer, true);
     doc.removeEventListener("pointerover", onParentPointer, true);
     doc.removeEventListener("pointerdown", onParentPointer, true);
     doc.removeEventListener("pointerout", onOut, true);
-    doc.documentElement?.removeEventListener("pointerleave", dismissAll);
-    win?.removeEventListener?.("blur", dismissAll);
+    doc.documentElement?.removeEventListener("pointerleave", onDocLeave);
+    win?.removeEventListener?.("blur", onBlur);
     openWindows.clear();
   };
 }
