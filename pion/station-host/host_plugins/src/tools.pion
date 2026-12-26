@@ -593,7 +593,35 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
   let mut awaiting = 0L
   let id_of = self.id
   let secret = fn(key : String, host : String) { (self.env.secret)(id_of, key, host) }
+  // (reads asked for one after another are on their way together, each answered in its place before anything else the
+  // plugin asked for is done)
+  let under_way : Array[(Int64, Result[Fetch, proto::PolicyError])] = []
+  let settle = fn() -> Unit {
+    let began = (self.env.clock)()
+    for asked in under_way {
+      let (id, f) = asked
+      let got = match f {
+        Ok(f) => {
+          f.passed_over((self.env.clock)() - began)
+          f.finish()
+        }
+        Err(pe) => Err(pe)
+      }
+      let r = match got {
+        Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)
+        Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+      }
+      if id != 0L {
+        results.push(r)
+      }
+    }
+    under_way.clear()
+  }
   for e in effects {
+    match e {
+      proto::Effect::HttpRequest(_, method, _, _, _, _, _) if only_reads(method) => ()
+      _ => settle()
+    }
     let id = proto::effect_id(e)
     let checked = match self.over() {
       Some(_) => Err(proto::policy_err("stopped", "the call is over"))
@@ -617,16 +645,22 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
       }
     }
     let r = match (refused, e) {
+      (Some(pe), proto::Effect::HttpRequest(_, _, _, _, _, _, _)) => {
+        under_way.push((id, Err(pe)))
+        continue
+      }
       (Some(pe), _) => proto::AsyncResult::Failed(id, pe.code, pe.message)
       (None, _) if is_connect_effect(e) =>
       match self.fx {
         Some(fx) => (fx.perform)(e)
         None => proto::AsyncResult::Failed(id, "effect_forbidden", "a " + proto::op_class_name(self.cls) + " may not ask for `" + proto::effect_kind(e) + "`")
       }
-      (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc)) =>
-      match fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, body_encoding=enc) {
-        Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)
-        Err(pe) => proto::AsyncResult::Failed(id, pe.code, pe.message)
+      (None, proto::Effect::HttpRequest(_, method, url, hs, body, secret_ref, enc)) => {
+        under_way.push((id, begin_fetch(m, method, url, hs, body, secret_ref, secret, self.env.net, self.given, self.deadline, self.env.stop, self.env.clock, body_encoding=enc)))
+        if !only_reads(method) {
+          settle()
+        }
+        continue
       }
       (None, proto::Effect::KvGet(_, _)) | (None, proto::Effect::KvPut(_, _, _)) | (None, proto::Effect::KvDel(_, _)) => kv_effect(self.tools.kv, self.tools.data, self.ws, m, e)
       (None, proto::Effect::ChatKvGet(_, _)) | (None, proto::Effect::ChatKvPut(_, _, _)) | (None, proto::Effect::ChatKvDel(_, _)) => self.tools.chat_kv_effect(self.ws, m, self.chat, e)
@@ -648,5 +682,6 @@ fn Run::perform_all(self : Run, effects : Array[proto::Effect]) -> Array[proto::
       results.push(r)
     }
   }
+  settle()
   results
 }

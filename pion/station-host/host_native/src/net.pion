@@ -15,7 +15,9 @@ extern "C" fn host_sock_end(h : Int64) -> Unit
 extern "C" fn host_sock_close(h : Int64) -> Unit
 extern "C" fn host_sock_pipe(a : Int64, b : Int64, wake : Int, ms : Int) -> Int
 extern "C" fn host_lookup_all_timeout(host : Ptr, out : Ptr, cap : Int, ms : Int) -> Int
-extern "C" fn host_shell_run(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
+extern "C" fn host_shell_begin(op : Ptr, json : Ptr, bytes : Ptr, bytes_len : Int, has_bytes : Int) -> Ptr
+extern "C" fn host_shell_finish(call : Ptr, wake : Int, ms : Int, json_len : Ptr, bytes_out : Ptr, bytes_out_len : Ptr, err : Ptr) -> Ptr
+extern "C" fn host_shell_drop(call : Ptr) -> Unit
 
 extern "C" fn host_env_ca_pem(out_len : Ptr) -> Ptr
 extern "C" fn host_env_proxy(url : Ptr) -> Ptr
@@ -147,14 +149,39 @@ fn cstr_in(p : Ptr, cap : Int) -> String {
 /// One operation of the host's private shell run to its end within `ms` (0: none) unless `wake` is readable first
 /// (-1: none): its answer's JSON and bytes (empty when it gave none).
 pub fn shell_run(op : String, json : String, bytes : Option[Bytes], wake : Int, ms : Int) -> Result[(String, Bytes), String] {
+  shell_begin(op, json, bytes)?.finish(wake, ms)
+}
+
+/// An operation begun, on its way while its caller begins others: ended once, by `finish` or `drop`.
+pub struct ShellCall {
+  op : String
+  mut at : Ptr
+}
+
+pub fn shell_begin(op : String, json : String, bytes : Option[Bytes]) -> Result[ShellCall, String] {
   let given = bytes.unwrap_or(Bytes::new(0))
-  let has = if bytes is Some(_) { 1 } else { 0 }
+  let at = host_shell_begin(op.as_cstr(), json.as_cstr(), bytes_data_ptr(given), given.length(), if bytes is Some(_) { 1 } else { 0 })
+  if ptr_is_null(at) { Err("the network shell did not start") } else { Ok(ShellCall::{ op, at }) }
+}
+
+/// Given up, whatever its answer makes closed; nothing once it was ended.
+pub fn ShellCall::drop(self : ShellCall) -> Unit {
+  host_shell_drop(self.at)
+  self.at = ptr_null()
+}
+
+/// Its answer, as `shell_run` gives it.
+pub fn ShellCall::finish(self : ShellCall, wake : Int, ms : Int) -> Result[(String, Bytes), String] {
+  if ptr_is_null(self.at) { return Err(self.op + " was given up") }
+  let op = self.op
+  let call = self.at
+  self.at = ptr_null()
   let out = ptr_alloc(32L)
   ptr_write_i64(out, 0L, 0L)
   ptr_write_i64(out, 8L, 0L)
   ptr_write_i64(out, 16L, 0L)
   ptr_write_i64(out, 24L, 0L)
-  let jp = host_shell_run(op.as_cstr(), json.as_cstr(), bytes_data_ptr(given), given.length(), has, wake, ms, out, ptr_offset(out, 8L), ptr_offset(out, 16L), ptr_offset(out, 24L))
+  let jp = host_shell_finish(call, wake, ms, out, ptr_offset(out, 8L), ptr_offset(out, 16L), ptr_offset(out, 24L))
   let jlen = ptr_read_i32(out, 0L)
   let bp = ptr_read_ptr(out, 8L)
   let blen = ptr_read_i32(out, 16L)
