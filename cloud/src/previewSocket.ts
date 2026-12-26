@@ -133,6 +133,12 @@ export function socketScript(link: string): string {
         open.get(data.id)?.close(data.close[0], data.close[1]);
       }
     };
+    return () => {
+      port.onmessage = null;
+      for (const socket of [...open.values()]) socket.close(1001, "");
+      open.clear();
+      port.close();
+    };
   };
   const withShim = (code) => {
     // A "use strict" directive only counts first: it stays first.
@@ -154,7 +160,11 @@ export function socketScript(link: string): string {
       }
       const worker = new Native(URL.createObjectURL(new Blob([withShim(code)], { type: "text/javascript" })), options);
       const { port1, port2 } = new MessageChannel();
-      relay(port1);
+      const closeAll = relay(port1);
+      if (!shared && typeof worker.terminate === "function") {
+        const terminate = worker.terminate.bind(worker);
+        worker.terminate = () => { closeAll(); return terminate(); };
+      }
       (shared ? worker.port : worker).postMessage({ stillfailSockets: port2 }, [port2]);
       return worker;
     };
@@ -208,6 +218,8 @@ const WORKER_SOCKET = `(() => {
       // A blob: worker's own location has no host: the page's origin is its.
       const here = new URL(location.origin);
       const to = new URL(url, location.protocol === "blob:" ? here : location.href);
+      if (to.protocol === "http:" || to.protocol === "https:") to.protocol = to.protocol === "http:" ? "ws:" : "wss:";
+      if (to.protocol !== "ws:" && to.protocol !== "wss:") throw new DOMException(${browserWords("cloud.preview.socket.notWebSocket", { url: "url" })}, "SyntaxError");
       if (to.host !== here.host) return new Native(url, protocols);
       this.url = to.href;
       this.readyState = 0;
