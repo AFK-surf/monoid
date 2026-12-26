@@ -1,0 +1,28 @@
+name: zz-launcher-watched (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-install]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  e2e:
+    runs-on: ${{ matrix.arch == 'x64' && 'windows-2025' || 'windows-11-arm' }}
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [talk]
+        arch: [x64, arm64]
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "zz\npion/station-host/tests\nstation/src\nstation/test/support\nstation/package.json\nshared" }
+      - if: true
+        uses: actions/download-artifact@v8
+        with: { name: "new-win32-${{ matrix.arch }}", path: new, run-id: 51852934792, github-token: "${{ github.token }}" }
+      - shell: bash
+        run: curl -fsSL --retry 3 -o zz/st.zip https://app.youdid.wtf/releases/stillfail-station-win32-${{ matrix.arch }}.zip; ls -la zz new || true
+      - shell: cmd
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File zz\e2e.ps1 zz ${{ matrix.part }}
+        env: { ZZ_ARCH: "${{ matrix.arch }}" }
+

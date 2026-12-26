@@ -333,7 +333,7 @@ impl Station {
     fn stop_pion(&mut self) {
         let pid = u64::from(self.wrapper.as_ref().unwrap().id());
         self.ask(pid, "stop");
-        self.until("launcher stopped", |_| !alive(pid));
+        self.await_pid_gone("launcher stopped", pid);
         let status = self.wrapper.as_mut().unwrap().wait().unwrap();
         self.wrapper = None;
         assert!(status.success(), "{}", self.file("stillfail.log"));
@@ -349,6 +349,10 @@ impl Station {
 
     fn event(&self, kind: &str) -> Option<Value> {
         self.file("run/launcher-events.jsonl").lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()).find(|e| e["kind"] == kind)
+    }
+
+    fn await_event(&self, what: &str, kind: &str) {
+        self.until(what, |s| s.event(kind).is_some());
     }
 
     fn serving(&self, pid: u64, version: &str) -> bool {
@@ -514,12 +518,12 @@ fn windows_no_node_same_version_transient_recovery() {
         std::fs::write(s.data.join(format!("crash-{build}")), "1").unwrap();
     }
     let pid = s.start_pion();
-    s.until("no engine available", |s| s.event("engine_self_heal_waiting").is_some());
+    s.await_event("no engine available", "engine_self_heal_waiting");
     let breaker = s.file(BREAKER);
     assert_eq!(s.json(BREAKER)["fallbackEngine"], "none");
     assert_eq!(s.said().unwrap()["pid"], pid);
     assert!(s.file("starts").starts_with("16817\n16818\n16818\n16818\n16817\n16817\n16817\n"));
-    s.until("first retry failed", |s| s.event("engine_self_heal_retry_failed").is_some());
+    s.await_event("first retry failed", "engine_self_heal_retry_failed");
     let failure = s.event("engine_self_heal_retry_failed").unwrap();
     assert_eq!(failure["delayMs"], 1000);
     assert_eq!(failure["pionVersion"], "0.1.16818");
@@ -549,7 +553,7 @@ fn windows_a_breaker_latched_at_node_heals_itself() {
     }
     let wait = "backoff=10,backoff_max=20,stable=200,heal_backoff=60000,heal_backoff_max=60000,heal_retry=60000,heal_retry_max=60000";
     s.start_pion_with_times(wait);
-    s.until("no engine available", |s| s.event("engine_self_heal_waiting").is_some());
+    s.await_event("no engine available", "engine_self_heal_waiting");
     s.stop_pion();
     let mut record = s.json(BREAKER);
     assert_eq!(record["fallbackEngine"], "none");
@@ -597,13 +601,13 @@ fn windows_pion_update_with_another_launcher_renews_ports_carry_and_lock_without
     assert_ne!(second, first, "{said}");
     assert_eq!(said["renewedFrom"].as_u64(), Some(first), "{said}");
     station.check_pion_handover(ports, old);
-    station.until("first launcher exited", |_| !alive(first));
+    station.await_pid_gone("first launcher exited", first);
     assert!(station.wrapper.as_mut().unwrap().try_wait().unwrap().is_none());
 
     let held = station.pion_command(launcher()).stdout(Stdio::null()).stderr(Stdio::null()).status().unwrap();
     assert_eq!(held.code(), Some(3), "the new launcher holds station.lock");
     station.ask(second, "stop");
-    station.until("wrapper stopped", |_| !alive(second));
+    station.await_pid_gone("wrapper stopped", second);
     let status = station.wrapper.as_mut().unwrap().wait().unwrap();
     let log = station.file("stillfail.log");
     assert_eq!(status.code(), Some(0), "{log}");
@@ -722,7 +726,7 @@ fn windows_no_node_self_heal_idle_handover_and_drain() {
     }
     let started = Instant::now();
     let pid = s.start_pion_with_times("backoff=10,backoff_max=20,stable=200,heal_backoff=60000,heal_backoff_max=60000,heal_retry=60000,heal_retry_max=60000");
-    s.until("no engine available", |s| s.event("engine_self_heal_waiting").is_some());
+    s.await_event("no engine available", "engine_self_heal_waiting");
     let check_idle = |s: &Station| {
         assert_eq!(s.json(BREAKER)["fallbackEngine"], "none");
         let station = s.said().unwrap();
@@ -796,4 +800,224 @@ fn windows_no_node_self_heal_updater_plan_and_backoff() {
         assert!(args.windows(2).any(|pair| pair[0] == flag && pair[1].ends_with(name)), "{flag}: {args:?}");
     }
     s.stop_pion();
+}
+
+/// The station's task in Task Scheduler, taken away as the test ends.
+struct Task(String);
+
+/// (schtasks.exe and the system's own list of processes, never PowerShell: on ARM64 each start of one takes many seconds)
+fn schtasks(args: &[&str]) -> String {
+    let out = Command::new("schtasks.exe").args(args).output().unwrap();
+    assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+impl Drop for Task {
+    fn drop(&mut self) {
+        for name in [self.0.clone(), format!("{} renamed", self.0)] {
+            let _ = Command::new("schtasks.exe").args(["/End", "/TN", &name]).output();
+            let _ = Command::new("schtasks.exe").args(["/Delete", "/F", "/TN", &name]).output();
+        }
+    }
+}
+
+/// PROCESSENTRY32W.
+#[repr(C)]
+struct Entry {
+    size: u32,
+    usage: u32,
+    pid: u32,
+    heap: usize,
+    module: u32,
+    threads: u32,
+    parent: u32,
+    priority: i32,
+    flags: u32,
+    name: [u16; 260],
+}
+
+#[link(name = "kernel32")]
+unsafe extern "system" {
+    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> isize;
+    fn Process32FirstW(snapshot: isize, entry: *mut Entry) -> i32;
+    fn Process32NextW(snapshot: isize, entry: *mut Entry) -> i32;
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> isize;
+    fn QueryFullProcessImageNameW(process: isize, flags: u32, name: *mut u16, len: *mut u32) -> i32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+/// Every process: its id, its parent's, and its program's name.
+fn processes() -> Vec<(u32, u32, String)> {
+    let mut all = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(2, 0); // TH32CS_SNAPPROCESS
+        assert_ne!(snapshot, -1, "{}", std::io::Error::last_os_error());
+        let mut entry: Entry = std::mem::zeroed();
+        entry.size = size_of::<Entry>() as u32;
+        let mut more = Process32FirstW(snapshot, &mut entry);
+        while more != 0 {
+            let len = entry.name.iter().position(|c| *c == 0).unwrap_or(entry.name.len());
+            all.push((entry.pid, entry.parent, String::from_utf16_lossy(&entry.name[..len])));
+            more = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+    }
+    all
+}
+
+/// The path of the program a process runs; none once it ended.
+fn image(pid: u32) -> Option<String> {
+    let mut name = [0u16; 1024];
+    let mut len = name.len() as u32;
+    unsafe {
+        let process = OpenProcess(0x1000, 0, pid); // PROCESS_QUERY_LIMITED_INFORMATION
+        if process == 0 {
+            return None;
+        }
+        let ok = QueryFullProcessImageNameW(process, 0, name.as_mut_ptr(), &mut len);
+        CloseHandle(process);
+        (ok != 0).then(|| String::from_utf16_lossy(&name[..len as usize]))
+    }
+}
+
+impl Station {
+    /// The task `name`, as the installer registers it, that runs this release on `data`.
+    fn register(&self, name: &str, data: &str) {
+        let xml = format!(
+            r#"<?xml version="1.0" encoding="UTF-16"?>
+<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+<Principals><Principal id="Author"><UserId>{}\{}</UserId><LogonType>InteractiveToken</LogonType></Principal></Principals>
+<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries></Settings>
+<Actions Context="Author"><Exec><Command>{}</Command><Arguments>run --app "{}" --data "{data}"</Arguments></Exec></Actions>
+</Task>"#,
+            std::env::var("USERDOMAIN").unwrap(),
+            std::env::var("USERNAME").unwrap(),
+            self.app.join(IN_APP).join("stillfail-station-w.exe").display(),
+            self.app.display()
+        );
+        let file = self.dir.join("task.xml");
+        std::fs::write(&file, format!("\u{feff}{xml}").encode_utf16().flat_map(u16::to_le_bytes).collect::<Vec<u8>>()).unwrap();
+        schtasks(&["/Create", "/TN", name, "/XML", file.to_str().unwrap()]);
+    }
+
+    /// Registered and run.
+    fn start_task(&self, name: &str) -> Task {
+        let task = Task(format!("stillfail launcher test {name} {}", std::process::id()));
+        std::fs::write(self.data.join("windows.json"), "{}").unwrap();
+        self.register(&task.0, &self.data.display().to_string());
+        schtasks(&["/Run", "/TN", &task.0]);
+        task
+    }
+
+    /// The launcher that serves, another than `before`.
+    fn launched(&self, before: u64) -> u64 {
+        self.await_pion_said("a launcher serving", |j| {
+            j["pid"].as_u64().is_some_and(|p| p != before && alive(p)) && j["startedAt"].as_u64().unwrap_or_default() > 0
+        })["pid"].as_u64().unwrap()
+    }
+
+    /// The task's program that `launcher` is a child of.
+    fn program(&self, launcher: u64) -> u64 {
+        processes().iter().find(|(pid, ..)| u64::from(*pid) == launcher).unwrap().1.into()
+    }
+
+    /// How many launchers of its release there are.
+    fn launchers(&self) -> usize {
+        let dir = format!("\\{}\\", self.dir.file_name().unwrap().display());
+        processes().iter().filter(|(pid, _, name)| name == "stillfail-station.exe" && image(*pid).is_some_and(|path| path.contains(&dir))).count()
+    }
+
+    fn starts(&self) -> usize {
+        self.file("starts").lines().count()
+    }
+}
+
+fn end(pid: u64) {
+    assert!(Command::new("taskkill").args(["/F", "/PID", &pid.to_string()]).output().unwrap().status.success());
+}
+
+#[test]
+fn windows_task_starts_a_launcher_that_ended_again_until_it_is_turned_off() {
+    let s = Station::empty("task");
+    s.pion_release(16817);
+    let task = s.start_task("kept");
+    let first = s.launched(0);
+    let program = s.program(first);
+    end(first);
+    let second = s.launched(first);
+    assert_eq!(s.program(second), program, "by the same program");
+
+    // The task ended alone: its launcher runs on, and the task run again goes on with it.
+    schtasks(&["/End", "/TN", &task.0]);
+    s.await_pid_gone("the task's program ended", program);
+    assert!(alive(second));
+    schtasks(&["/Run", "/TN", &task.0]);
+    s.until("followed", |s| s.file("stillfail.log").contains(&format!("goes on with the launcher that runs already (pid {second})")));
+    end(second);
+    let third = s.launched(second);
+    let program = s.program(third);
+
+    // Registered again under another name, as the installer does: its program is out of the new task's reach. The data
+    // directory in it is the same one in other letters.
+    let renamed = format!("{} renamed", task.0);
+    s.register(&renamed, &s.data.display().to_string().to_uppercase());
+    schtasks(&["/Delete", "/F", "/TN", &task.0]);
+    end(third);
+    let fourth = s.launched(third);
+    s.await_pid_gone("the program of the task before", program);
+    let program = s.program(fourth);
+    assert!(schtasks(&["/Query", "/TN", &renamed, "/FO", "CSV", "/NH"]).contains("\"Running\""));
+
+    // Turned off, as the app stops a station, then its launcher ended: not started again.
+    schtasks(&["/Change", "/TN", &renamed, "/DISABLE"]);
+    let starts = s.starts();
+    end(fourth);
+    s.await_pid_gone("the task's program", program);
+    assert_eq!(s.starts(), starts, "{}", s.file("stillfail.log"));
+
+    // Stopped the moment a launcher was started again: that one does not stay either.
+    schtasks(&["/Change", "/TN", &renamed, "/ENABLE"]);
+    schtasks(&["/Run", "/TN", &renamed]);
+    let again = s.launched(fourth);
+    let program = s.program(again);
+    assert_eq!(s.launchers(), 1);
+    end(again);
+    s.until("started again", |s| s.launchers() > 0);
+    schtasks(&["/Change", "/TN", &renamed, "/DISABLE"]);
+    schtasks(&["/End", "/TN", &renamed]);
+    s.await_pid_gone("the task's program", program);
+    // (the launcher that station.json names is the stopping's own to end)
+    if let Some(named) = s.said().and_then(|j| j["pid"].as_u64()).filter(|p| alive(*p)) {
+        let _ = Command::new("taskkill").args(["/F", "/PID", &named.to_string()]).output();
+    }
+    s.until("no launcher left", |s| s.launchers() == 0);
+    let starts = s.starts();
+
+    // Turned on and run: nothing left holds it back.
+    schtasks(&["/Change", "/TN", &renamed, "/ENABLE"]);
+    schtasks(&["/Run", "/TN", &renamed]);
+    let fifth = s.launched(again);
+    let program = s.program(fifth);
+    // Stopped as it should: it stays so.
+    s.ask(fifth, "stop");
+    s.await_pid_gone("the task's program", program);
+    assert_eq!(s.starts(), starts + 1);
+}
+
+#[test]
+fn windows_task_waits_longer_each_time_the_launcher_ends_at_once() {
+    let s = Station::empty("task-crash");
+    s.pion_release(16817);
+    std::fs::write(s.data.join("config.json"), "not a config").unwrap();
+    let _task = s.start_task("crash");
+    let again = |s: &Station| -> Vec<u32> {
+        s.file("stillfail.log").lines().filter_map(|l| l.split("looked at again in ").nth(1)?.split(' ').next()?.parse().ok()).collect()
+    };
+    s.until("three waits", |s| again(s).len() >= 3);
+    assert_eq!(again(&s)[..3], [2000, 4000, 8000]);
+    std::fs::write(s.data.join("config.json"), r#"{"http":{"port":0}}"#).unwrap();
+    let pid = s.launched(0);
+    end(s.program(pid));
+    s.ask(pid, "stop");
+    s.await_pid_gone("launcher stopped", pid);
 }
