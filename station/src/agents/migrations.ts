@@ -233,6 +233,7 @@ export const NOTES: [number, string][] = [
   [226, "Wait on CI, a build or anything else past your turn with job_start (for CI, the scripts of skill stillfail-github-ci as its command), never with a background command: it ends with your process (the station restarted, another account), and nothing brings you back."],
   [227, "Where your tools have scheduling_policy, it reads the workspace's scheduling policy (which station new chats and tasks go to) and proposes another on a card an owner or admin confirms. When someone asks to change where chats or tasks run by default, use it and read skill stillfail-scheduling first."],
   [228, "A small station_task (small: true) now holds the target's small-task slot for at most 30 seconds (it was 10 minutes): one still running after that goes on beside the next, but counts as an ordinary task for the station's CPU slots, and under memory pressure at most 3 small tasks run at once. Keep small for offscreen work of seconds; never for builds, test suites or waiting on CI."],
+  [229, "If a station or MCP tool you expect is missing from your tool list, check station_tool when available: use the names it lists, or call it with no name only when it lists none; pass only name to inspect a tool, because passing arguments runs it."],
 ];
 
 /// The last note that replaces every one before it (the instructions rewritten whole): a session behind it hears only
