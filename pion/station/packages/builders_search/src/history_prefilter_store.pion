@@ -234,7 +234,8 @@ pub fn hydrate_history_prefilter_from_disk(dir : String) -> HydrateStats {
         ctime_ms,
         ctime_nsec: ctime_nsec_i64.to_int(),
       }
-      if !is_valid_bloom_byte_len(blen) ||
+      if (!stamp.is_zst && stamp.size >= BLOCK_FILTER_MIN_TEXT) ||
+      !is_valid_bloom_byte_len(blen) ||
       !is_valid_hist_stamp(stamp) ||
       blen != bloom_byte_len_for_stamp(stamp) {
         skipped = skipped + 1
@@ -281,9 +282,39 @@ pub fn hydrate_history_prefilter_from_disk(dir : String) -> HydrateStats {
   HydrateStats::{ loaded, skipped, bytes: loaded_bytes, dropped_db: false, ms: elapsed_ms_from_us(t0) }
 }
 
+fn delete_removed_bloom_rows_once(
+  db_path : String,
+  removed_paths : Array[String],
+) -> Result[Int, sql_db::SqlError] {
+  let db = sql_db::Db::attach_isolated(db_path, wait_ms=1000)?
+  match db.set_busy_timeout_ms(1000) {
+    Ok(_) => ()
+    Err(e) => { db.close(); return Err(e) }
+  }
+  match db.has_schemas([("table", "bloom_entries")]) {
+    Ok(xs) if xs.length() == 1 && xs[0] => ()
+    Ok(_) => { db.close(); return Ok(0) }
+    Err(e) => { db.close(); return Err(e) }
+  }
+  let res = db.tx(fn(tx : sql_db::Db) -> Result[Int, sql_db::SqlError] {
+    let mut deleted = 0
+    for i in 0..<removed_paths.length() {
+      let p = removed_paths[i]
+      if p != "" {
+        let _ = tx.run_args("DELETE FROM bloom_entries WHERE path = ?1", [sql_db::SqlArg::Str(p)])?
+        deleted = deleted + 1
+      }
+    }
+    Ok(deleted)
+  })
+  db.close()
+  res
+}
+
 fn write_bloom_batch_once(
   db_path : String,
   batch : Array[HistPrefilterSnapshot],
+  removed_paths : Array[String],
   now_ms : Int64,
 ) -> Result[Int, sql_db::SqlError] {
   let db = sql_db::Db::create_isolated(db_path, wait_ms=1000)?
@@ -326,6 +357,16 @@ fn write_bloom_batch_once(
       "INSERT OR REPLACE INTO bloom_meta(id, format_version, updated_at) VALUES(1, ?1, ?2)",
       [sql_db::SqlArg::I64(HIST_BLOOM_FORMAT_VERSION), sql_db::SqlArg::I64(now_ms)],
     )?;
+    let _ = tx.run_args(
+      "DELETE FROM bloom_entries WHERE is_zst = 0 AND size >= ?1",
+      [sql_db::SqlArg::I64(BLOCK_FILTER_MIN_TEXT)],
+    )?;
+    for i in 0..<removed_paths.length() {
+      let rp = removed_paths[i]
+      if rp != "" {
+        let _ = tx.run_args("DELETE FROM bloom_entries WHERE path = ?1", [sql_db::SqlArg::Str(rp)])?
+      }
+    }
     let mut written = 0
     for i in 0..<batch.length() {
       let snap = batch[i]
@@ -378,15 +419,17 @@ fn write_bloom_batch_once(
 }
 
 /// Persists a batch of warmed Bloom snapshots into `<dir>/history-bloom-v1.db` inside a single
-/// transaction, pruning oldest rows to stay within `PREFILTER_MAX_ENTRIES` and `PREFILTER_MAX_BYTES`.
-/// Never creates a DB when `batch` has no valid entries. Closes the connection before returning.
-/// Callers must ensure `dir` exists (e.g. via `station_sys::mkdir_p(dir)`).
+/// transaction, pruning oldest rows to stay within `PREFILTER_MAX_ENTRIES` and `PREFILTER_MAX_BYTES`,
+/// and deleting any `removed_paths` superseded by block filters.
+/// Never creates a DB when `batch` has no valid entries (deletes are a 0-IO no-op if the DB is absent).
+/// Closes the connection before returning. Callers must ensure `dir` exists (e.g. via `station_sys::mkdir_p(dir)`).
 pub fn persist_history_prefilter_batch(
   dir : String,
   batch : Array[HistPrefilterSnapshot],
   now_ms : Int64,
+  removed_paths~ : Array[String] = [],
 ) -> Result[Int, String] {
-  if dir == "" || batch.length() == 0 {
+  if dir == "" || (batch.length() == 0 && removed_paths.length() == 0) {
     return Ok(0)
   }
   let valid : Array[HistPrefilterSnapshot] = []
@@ -394,22 +437,36 @@ pub fn persist_history_prefilter_batch(
     let snap = batch[i]
     let blen = snap.bits.length()
     if snap.path != "" &&
+    (snap.stamp.is_zst || snap.stamp.size < BLOCK_FILTER_MIN_TEXT) &&
     is_valid_bloom_byte_len(blen) &&
     is_valid_hist_stamp(snap.stamp) &&
     blen == bloom_byte_len_for_stamp(snap.stamp) {
       valid.push(snap)
     }
   }
-  if valid.length() == 0 {
-    return Ok(0)
-  }
   let db_path = history_bloom_db_path(dir)
-  match write_bloom_batch_once(db_path, valid, now_ms) {
+  if valid.length() == 0 {
+    if removed_paths.length() == 0 || sql_db::file_id_of(db_path).is_none() {
+      return Ok(0)
+    }
+    return match delete_removed_bloom_rows_once(db_path, removed_paths) {
+      Ok(_) => Ok(0)
+      Err(e) => {
+        if is_bloom_corruption_msg(e.message) {
+          remove_history_bloom_db_files(db_path)
+          Ok(0)
+        } else {
+          Err(e.message)
+        }
+      }
+    }
+  }
+  match write_bloom_batch_once(db_path, valid, removed_paths, now_ms) {
     Ok(n) => Ok(n)
     Err(e) => {
       if is_bloom_corruption_msg(e.message) {
         remove_history_bloom_db_files(db_path)
-        match write_bloom_batch_once(db_path, valid, now_ms) {
+        match write_bloom_batch_once(db_path, valid, removed_paths, now_ms) {
           Ok(n) => Ok(n)
           Err(e2) => Err(e2.message)
         }

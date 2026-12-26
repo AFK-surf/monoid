@@ -206,7 +206,7 @@ test "block filter: the disk's share: the longest unused go, one in use stays, a
   bf_expect(!block_filters_make_room(5L * one, free, 100L * hour) && block_filter_stats().entries == 3, "more than all the share")
   // The share itself shrinks as the disk fills up.
   bf_expect(block_filters_make_room(0L, Some(one * 50L), 10L * hour + 1000L) && block_filter_stats().entries == 1, "down to the share")
-  bf_expect(block_filter_disk_limit(None) == 536870912L && block_filter_disk_limit(Some(1099511627776L)) == 536870912L, "512 MiB at most")
+  bf_expect(block_filter_disk_limit(None) == 1073741824L && block_filter_disk_limit(Some(1099511627776L)) == 1073741824L, "1 GiB at most")
   bf_done(w, dir)
 }
 
@@ -586,5 +586,45 @@ test "block filter: searches while filters are let go, damaged and read anew aft
   })
   bf_expect(wrong.load() == 0, "wrong " + wrong.load().to_string())
   bf_expect(absent.load() > 0 && missing.load() > 0, "both were met")
+  bf_done(w, dir)
+}
+
+test "make_history_filter removes superseded small bloom and prefilter_miss_maybe splits small vs block" (w : World) {
+  let dir = bf_dir(w)
+  let now = 20000L
+  clear_history_prefilter_cache()
+  clear_block_filters()
+
+  // 1. Building a .hbf block filter removes any superseded in-memory small bloom for the same path ("/t/m.jsonl").
+  let sb = StringBuilder::new()
+  while sb.length() < 1200000 {
+    sb.write_string("long transcript filler line with needle xyz beta gamma delta epsilon\n")
+  }
+  let long_text = sb.to_string()
+  let st_long = pf_stamp(size=long_text.length().to_int64(), ino=22L, mtime_ms=1000L, ctime_ms=1000L)
+  let zombie_bb = BloomBuilder::new_for_stamp(st_long)
+  zombie_bb.feed("old zombie content")
+  hist_prefilter_insert("/t/m.jsonl", st_long, zombie_bb)
+  bf_expect(hist_prefilter_has_matching_stamp("/t/m.jsonl", st_long), "zombie small bloom seeded")
+
+  let r = bf_reads([Some(st_long), Some(st_long)], [Ok(Some(long_text)), Ok(None)], Some(false))
+  let out = bf_make_with(dir, r, wall_ms=now, free=Some(1073741824L))
+  bf_expect(out is HistoryFilterOutcome::Built(_), "block filter built")
+  bf_expect(!hist_prefilter_has_matching_stamp("/t/m.jsonl", st_long), "zombie small bloom evicted on Built")
+
+  // 2. Small file Maybe ("alp" 3-byte present in small bloom) vs block file Maybe (3-byte word bypasses 4-gram .hbf).
+  let _ = bf_make(dir, "/s/0", st_long, long_text, wall_ms=now)
+  let small_text = "alpha small transcript needle"
+  let st_small = pf_stamp(size=small_text.length().to_int64(), ino=11L, mtime_ms=1000L, ctime_ms=1000L)
+  let small_bb = BloomBuilder::new_for_stamp(st_small)
+  small_bb.feed(small_text)
+  hist_prefilter_insert("/s/1", st_small, small_bb)
+
+  let (_, stats) = bf_search(["alp"], [long_text, small_text], [st_long, st_small], 1L)
+  bf_expect(stats.prefilter_miss_maybe_block == 1, "block 3-byte Maybe counted: got " + stats.prefilter_miss_maybe_block.to_string())
+  bf_expect(stats.prefilter_miss_maybe_small == 1, "small Maybe counted: got " + stats.prefilter_miss_maybe_small.to_string())
+  bf_expect(stats.prefilter_miss_maybe == stats.prefilter_miss_maybe_small + stats.prefilter_miss_maybe_block, "maybe split sum invariant")
+  bf_expect(stats.prefilter_misses == stats.prefilter_miss_none + stats.prefilter_miss_changed + stats.prefilter_miss_maybe + stats.prefilter_miss_budget, "total misses invariant")
+
   bf_done(w, dir)
 }
