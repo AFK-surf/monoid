@@ -32,12 +32,12 @@ export interface FeedbackInput {
   logs: string | null;
 }
 
-const text = (value: unknown, max: number): string => (typeof value === "string" ? value.trim().slice(0, max) : "");
+const text = (value: unknown, max: number): string => (typeof value === "string" ? safeSlice(value.trim(), max) : "");
 
 const ROUTING_CONTEXT_KEYS = new Set(["workspace", "link", "session", "thread", "desktopPlatform"]);
 const PRIORITY_CONTEXT_KEYS = ["workspace", "link", "session", "thread", "desktopPlatform", "version", "runtime"] as const;
 
-function safeSlice(s: string, end: number): string {
+export function safeSlice(s: string, end: number): string {
   if (end <= 0) return "";
   if (end >= s.length) return s;
   const last = s.charCodeAt(end - 1);

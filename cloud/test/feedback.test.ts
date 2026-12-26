@@ -654,6 +654,41 @@ test("the chat's people answer in the app, or their agent answers for them: kept
   }
 });
 
+test("truncating feedback titles and replies does not split UTF-16 surrogate pairs", async () => {
+  const h = await harness();
+  try {
+    const { id: home, station, aliceTokens } = await workspace(h);
+    const alice = h.as(aliceTokens);
+    const created = await send(h, station, report({
+      key: "surrogate-cut",
+      title: "a".repeat(199) + "😀",
+      body: "b".repeat(19_999) + "😀",
+      reporter: "u".repeat(199) + "😀",
+      context: { session: "chat:c-surr", thread: "CHAT/s.1", workspace: home },
+    }));
+    assert.equal(created.status, 201);
+    const made = (await created.json()) as { id: string; number: number };
+    assert.equal((await teamReply(h, made.id, "收到")).status, 201);
+
+    const memberReply = await alice("POST", `/v1/workspaces/${home}/feedback/${made.id}/reply`, { text: "m".repeat(7_999) + "😀" });
+    assert.equal(memberReply.status, 200);
+    const agentReply = await answer(h, station, { number: made.number, text: "r".repeat(7_999) + "😀", session: "chat:c-surr" });
+    assert.equal(agentReply.status, 201);
+
+    const shown = ((await (await alice("GET", `/v1/workspaces/${home}/feedback`)).json()) as any).feedback[0];
+    const loneHighSurrogate = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
+    assert.equal(shown.title, "a".repeat(199));
+    assert.ok(!loneHighSurrogate.test(shown.title), "title has no split UTF-16 surrogate pair");
+    assert.equal(shown.replies.length, 3);
+    assert.equal(shown.replies[1].text, "m".repeat(7_999));
+    assert.ok(!loneHighSurrogate.test(shown.replies[1].text), "member reply has no split UTF-16 surrogate pair");
+    assert.equal(shown.replies[2].text, "r".repeat(7_999));
+    assert.ok(!loneHighSurrogate.test(shown.replies[2].text), "agent reply has no split UTF-16 surrogate pair");
+  } finally {
+    await h.close();
+  }
+});
+
 const later = (h: Harness, seconds: number) =>
   h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds }) });
 
