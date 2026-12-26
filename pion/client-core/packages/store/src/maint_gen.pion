@@ -31,6 +31,7 @@ pub fn maint_specs() -> Array[MaintSpec] {
     MaintSpec::{ name: "session.detailMeta", whole: false, never: true, recurring: false, after: [], n: 16, least: 1 },
     MaintSpec::{ name: "session.jobCols", whole: false, never: true, recurring: false, after: [], n: 16, least: 1 },
     MaintSpec::{ name: "shared.reword", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
+    MaintSpec::{ name: "shared.marks", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
     MaintSpec::{ name: "md.copy", whole: false, never: true, recurring: false, after: [], n: 64, least: 1 },
     MaintSpec::{ name: "md.swap", whole: true, never: true, recurring: false, after: ["md.copy"], n: 1, least: 1 },
     MaintSpec::{ name: "log.bytes", whole: false, never: true, recurring: false, after: [], n: 256, least: 1 },

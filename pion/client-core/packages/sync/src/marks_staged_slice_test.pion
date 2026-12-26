@@ -24,10 +24,15 @@ fn mss_dump(db : sql::Sql, tags : Bool) -> String {
   lines.join("\n")
 }
 
-/// A delta's rows whose marks moved are written twice when sliced (the marks first, then the row): `made` alternates with
+/// Rows whose marks moved are written twice when sliced (the marks first, then the row): `made` alternates with
 /// each write of a row, so its sign is the count's parity, not what the row is.
 fn mss_made_kept(db : sql::Sql) -> Unit {
   mt_run(db, "UPDATE chat SET made = abs(made) WHERE made < 0")
+}
+
+/// The list's `rev` moves where its own rows were written: not where the marks alone moved them, written before it.
+fn mss_rev_dropped(db : sql::Sql) -> Unit {
+  mt_run(db, "UPDATE list SET rev = 0")
 }
 
 /// The first line two dumps differ at, for a failure to name.
@@ -145,13 +150,14 @@ fn mss_open(rt : effect::Runtime, name : String, c : MssCase, empty_marks : Bool
 }
 
 /// The same answer applied in one burst over the same staged list (and the same stream event after it).
-fn mss_reference(rt : effect::Runtime, c : MssCase, live : Array[wire::Event], empty_marks : Bool = false, refetch : Bool = false) -> String {
+fn mss_reference(rt : effect::Runtime, c : MssCase, live : Array[wire::Event], empty_marks : Bool = false, refetch : Bool = false, made_kept : Bool = false, rev_dropped : Bool = false) -> String {
   let r = mss_open(rt, "marks-staged-reference", c, empty_marks~, refetch~)
   let _ = pcb_ok(r.ev.apply_marks_to_db(mss_marks(c.selves, empty=empty_marks), true, shared_fence=r.sy.shared_read_fence()))
   if live.length() > 0 {
     let _ = pcb_ok(r.ev.apply_sse_batch(live))
-    mss_made_kept(r.ev.db)
   }
+  if live.length() > 0 || made_kept { mss_made_kept(r.ev.db) }
+  if rev_dropped { mss_rev_dropped(r.ev.db) }
   let out = mss_dump(r.ev.db, live.length() == 0)
   r.sh.dispose()
   out
@@ -255,9 +261,11 @@ test "marks staged slices: a new identity rewrites every row and its meta last; 
   let (r, slices, answers) = mss_run("marks-staged-selves", c)
   ses_must(answers[0] is effect::Exit::Succeeded(_) && slices.length() == 2, "every row rewritten: " + slices.length().to_string())
   ses_must(mss_selves(r).contains("alias@example.com") && !r.ev.shared_refetch, "the new identity kept last")
+  mss_made_kept(r.ev.db)
+  mss_rev_dropped(r.ev.db)
   let got = mss_dump(r.ev.db, true)
   r.sh.dispose()
-  ses_must(got == mss_reference(effect::Runtime::new(), c, []), "every kept column matches one burst")
+  mss_same(got, mss_reference(effect::Runtime::new(), c, [], made_kept=true, rev_dropped=true), "every kept column matches one burst")
   let (cut, cut_slices, cut_answers) = mss_run("marks-staged-selves-cut", c, mode="transport")
   ses_must(cut_slices.length() == 1 && cut_answers[0] is effect::Exit::Succeeded(_), "cut after its first slice")
   ses_must(cut.confirmed.length() == 0 && cut.ev.read_sync_tag("shared").is_none(), "nothing confirmed")
@@ -309,9 +317,10 @@ test "marks staged slices: auth_stale mid-slice still succeeds marks, leaves mar
   ses_must(r.confirmed.length() == 1 && r.confirmed[0] == "chats:" + r.ev.station, "chats confirmed once on refetch")
   ses_must(!r.ev.shared_refetch && !r.ev.shared_list_read && !r.ev.cursor.owes("chats") && !r.ev.cursor.owes("marks"), "recovered cleanly")
   ses_must(r.ev.read_sync_tag("shared") is Some(("fresh", _)), "validator kept after refetch")
+  mss_made_kept(r.ev.db)
   let got = mss_dump(r.ev.db, true)
   r.sh.dispose()
-  ses_must(got == mss_reference(effect::Runtime::new(), c, []), "recovered db matches one burst")
+  mss_same(got, mss_reference(effect::Runtime::new(), c, [], made_kept=true), "recovered db matches one burst")
 }
 
 test "marks staged slices: pre-existing shared_refetch rewrites every row even when marks and digests match" {

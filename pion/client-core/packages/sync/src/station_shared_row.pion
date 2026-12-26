@@ -774,29 +774,38 @@ fn StationEvents::reproject_shared_thread_in_burst(
   thread : Int,
   affected : Array[String],
 ) -> sql::SqlResult[Unit] {
-  if self.shared_refetch && !self.woke.shared_slice_draining { return sql::SqlResult::Ok(()) }
-  let viewer = match self.shared_viewer {
+  // (while the whole list is owed, the rows are still of the identity they are kept under)
+  let shown = if self.shared_refetch && !self.woke.shared_slice_draining { None } else { self.shared_viewer }
+  let viewer = match shown {
     Some(v) => v
-    None => {
-      // (its viewer and what it knows, in one read of the station's row)
-      let row = match shared_viewer_row(b.db, SHARED_META_VIEWER, self.station) {
-        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-        sql::SqlResult::Ok(Some(row)) => row
-        sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(())
-      }
-      if !same_email(row.me, self.answered_as()) { return sql::SqlResult::Ok(()) }
-      let selves : Array[String] = []
-      match row.selves {
-        base_codec::Json::Arr(items) => {
-          for item in items { if item is base_codec::Json::Str(alias) { selves.push(alias) } }
-        }
-        _ => return sql::SqlResult::Ok(())
-      }
-      let (hidden_known, muted_known) = (row.hidden != 0, row.muted != 0)
-      SharedViewer::{ me: row.me, selves, hidden_known, muted_known }
+    None => match shared_rows_viewer(b.db, self.station) {
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(Some(v)) => v
+      sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(())
     }
   }
-  self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new())
+  self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new(), me=Some(viewer.me))
+}
+
+/// The identity the shared rows kept were made for and what it knows (`shared_meta`), None where none is kept.
+fn shared_rows_viewer(db : sql::Sql, station : String) -> sql::SqlResult[Option[SharedViewer]] {
+  let row = match shared_viewer_row(db, SHARED_META_VIEWER, station) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(row)) => row
+    sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
+  }
+  let selves : Array[String] = []
+  match row.selves {
+    base_codec::Json::Arr(items) => {
+      for item in items { if item is base_codec::Json::Str(alias) { selves.push(alias) } }
+    }
+    _ => return sql::SqlResult::Ok(None)
+  }
+  sql::SqlResult::Ok(Some(SharedViewer::{ me: row.me, selves, hidden_known: row.hidden != 0, muted_known: row.muted != 0 }))
+}
+
+fn same_shared_viewer(a : SharedViewer, b : SharedViewer) -> Bool {
+  same_email(a.me, b.me) && str_arrays_equal_cc(a.selves, b.selves) && a.hidden_known == b.hidden_known && a.muted_known == b.muted_known
 }
 
 fn StationEvents::reproject_shared_marks_in_burst(
@@ -810,6 +819,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
   muted_known : Bool,
   affected : Array[String],
   seen : Map[String, Bool],
+  me : Option[String] = None,
 ) -> sql::SqlResult[Unit] {
   if !whole && sessions.length() == 0 && threads.length() == 0 {
     return sql::SqlResult::Ok(())
@@ -874,7 +884,7 @@ fn StationEvents::reproject_shared_marks_in_burst(
       Some(th) => Some(base_codec::parse_int64_str(marks.get("read:" + th.to_string()).unwrap_or("")).unwrap_or(0L))
       None => None
     }
-    let projected = project_shared_marks(held, said, self.answered_as(), selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
+    let projected = project_shared_marks(held, said, me.unwrap_or(self.answered_as()), selves, mark, hidden_known, muted_known, confirmed_read=conf_read)
     match upsert_chat_change_in_burst(b, self.station, projected, self.kept_docs, prior_row=Some(existing), place=shared_row_place(projected), need_counts~) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(put) => {
