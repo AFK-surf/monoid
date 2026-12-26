@@ -73,22 +73,12 @@
     tip.style.left = "4px";
     tip.style.top = "4px";
     tip.style.removeProperty?.("--viz-tip-cols");
-    tip.style.removeProperty?.("max-height");
     tip.textContent = text;
     const availH = Math.max(0, innerHeight - 8);
     const availW = Math.max(0, innerWidth - 8);
-    const capHeight = () => {
-      if (availH > 0 && tip.getBoundingClientRect().height > availH + 0.5) {
-        tip.className += " is-scrollable";
-        tip.style.maxHeight = `${Math.max(24, availH)}px`;
-      }
-    };
     if (tip.getBoundingClientRect().height <= availH) return;
     const lines = text.split("\n");
-    if (lines.length < 2) {
-      capHeight();
-      return;
-    }
+    if (lines.length < 2) return;
     const hasHead = lines.length > 2 && !lines[0].includes(": ");
     const head = hasHead ? lines[0] : null;
     const rows = hasHead ? lines.slice(1) : lines;
@@ -123,7 +113,6 @@
       }
     }
     tip.style.setProperty?.("--viz-tip-cols", String(bestCols));
-    capHeight();
   };
   const place = (target) => {
     const r = target.getBoundingClientRect();
@@ -152,26 +141,18 @@
     tip?.remove();
     tellTip(false);
   };
-  addEventListener("pointerover", (e) => {
-    if (tip && tip.contains?.(e.target)) return;
-    const t = e.target.closest?.("[data-tooltip]");
-    t ? show(t) : hide();
-  });
+  addEventListener("pointerover", (e) => { const t = e.target.closest?.("[data-tooltip]"); t ? show(t) : hide(); });
   addEventListener("pointermove", (e) => {
     if (tipOpen || e.pointerType === "touch") return;
     const t = e.target.closest?.("[data-tooltip]");
     if (t) show(t);
   });
-  addEventListener("pointerdown", (e) => {
-    if (tip && tip.contains?.(e.target)) return;
-    const t = e.target.closest?.("[data-tooltip]");
-    t ? show(t) : hide();
-  });
+  addEventListener("pointerdown", (e) => { const t = e.target.closest?.("[data-tooltip]"); t ? show(t) : hide(); });
   addEventListener("focusin", (e) => { const t = e.target.closest?.("[data-tooltip]"); t ? show(t) : hide(); });
   addEventListener("focusout", (e) => { if (!e.relatedTarget?.closest?.("[data-tooltip]")) hide(); });
   root.addEventListener("pointerleave", (e) => { if (e?.pointerType !== "touch") hide(); });
   addEventListener("blur", hide);
-  addEventListener("scroll", (e) => { if (e?.target !== tip) hide(); }, true);
+  addEventListener("scroll", hide, true);
 
   addEventListener("DOMContentLoaded", () => {
     sendHeight();

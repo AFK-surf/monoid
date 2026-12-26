@@ -215,15 +215,17 @@ test("viz bridge hides tooltips on root pointerleave, focusout, and blur", () =>
   emit(winListeners, "blur");
   assert.equal(mounted, null, "tooltip hidden on window blur");
 
-  // Touch pointerleave keeps tooltip open; pointerdown on blank area hides it; scrolling inside tooltip keeps it open.
+  // Touch pointerleave keeps tooltip open; pointerdown on blank area and scroll hide it.
   emit(winListeners, "pointerover", { target: tipTarget, pointerType: "touch" });
   assert.ok(mounted, "tooltip shown on touch pointerover");
   emit(rootListeners, "pointerleave", { pointerType: "touch" });
   assert.ok(mounted, "touch pointerleave must not dismiss tooltip");
-  emit(winListeners, "scroll", { target: mounted });
-  assert.ok(mounted, "scrolling inside tooltip must not dismiss it");
   emit(winListeners, "pointerdown", { target: { closest: () => null } });
   assert.equal(mounted, null, "pointerdown outside tooltip target hides touch tooltip");
+  emit(winListeners, "pointerover", { target: tipTarget });
+  assert.ok(mounted, "tooltip re-shown on pointerover");
+  emit(winListeners, "scroll");
+  assert.equal(mounted, null, "scroll hides tooltip");
 });
 
 test("watchSandboxedFrames skips leave on blur into focused iframe and touch lift, but dismisses other targets", async () => {
@@ -469,7 +471,7 @@ test("real Chromium: sandboxed iframe hides tooltips on focusout and iframe blur
   await page.close();
 });
 
-test("real Chromium: touch tap, first mouse click inside sandboxed iframe, and scrollable 20-series tooltip", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+test("real Chromium: touch tap and first mouse click inside sandboxed iframe preserve tooltips, while 20-series switches Mon to Tue and stays closed on direct leave", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
   const watchSandboxedFrames = await loadWatchSandboxedFrames();
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
@@ -617,82 +619,66 @@ body { margin: 0; padding: 0; }
     await page.close();
   }
 
-  // (c) 320px height="80" 20-series area chart caps tooltip height to viewport and scrolls to S19-S20 without dismissing.
-  {
+  // (c) 320px height="80" 20-series area chart keeps .viz-tooltip pointer-events: none so Mon -> Tue switches immediately
+  // and moving directly from Mon out to the parent page stays closed without re-triggering pointerover.
+  const tall20 = {
+    labels: ["Mon", "Tue", "Wed"],
+    series: Array.from({ length: 20 }, (_, i) => ({
+      name: `S${i + 1}`,
+      values: [Number((12345.67 + 7 * i).toFixed(2)), Number((12400.12 + 5 * i).toFixed(2)), Number((12380.45 + 6 * i).toFixed(2))],
+    })),
+  };
+  const tall20Html = `<viz-chart id="tall20" type="area" height="80" unit=" ms" data='${JSON.stringify(tall20)}'></viz-chart>`;
+
+  await t.test("20-series direct leave from Mon to parent stays closed", async () => {
     const page = await browser.newPage({ viewport: { width: 400, height: 320 } });
-    const tall20 = {
-      labels: ["Mon", "Tue", "Wed"],
-      series: Array.from({ length: 20 }, (_, i) => ({
-        name: `S${i + 1}`,
-        values: [Number((12345.67 + 7 * i).toFixed(2)), Number((12400.12 + 5 * i).toFixed(2)), Number((12380.45 + 6 * i).toFixed(2))],
-      })),
-    };
-    await mountChart(page, 320, `<viz-chart id="tall20" type="area" height="80" unit=" ms" data='${JSON.stringify(tall20)}'></viz-chart>`);
-    const frame = page.frameLocator("#f");
-    const frameBox = await page.locator("#f").boundingBox();
-    assert.ok(frameBox);
-    const dotBox = await frame.locator("svg circle").nth(0).boundingBox();
-    assert.ok(dotBox);
-    await page.mouse.move(dotBox.x + dotBox.width / 2, dotBox.y + dotBox.height / 2);
-    const tip = frame.locator(".viz-tooltip");
-    const tipBox = await tip.boundingBox();
-    assert.ok(tipBox);
-    assert.ok(tipBox.y >= frameBox.y, "scrollable tooltip top must stay inside frame");
-    assert.ok(tipBox.y + tipBox.height <= frameBox.y + frameBox.height + 0.5, "scrollable tooltip bottom must not clip past frame");
+    try {
+      await mountChart(page, 320, tall20Html);
+      const frame = page.frameLocator("#f");
+      const tip = frame.locator(".viz-tooltip");
+      const monDot = await frame.locator("svg circle").nth(0).boundingBox();
+      const outBox = await page.locator("#outside").boundingBox();
+      assert.ok(monDot && outBox);
 
-    const beforeScroll = await tip.evaluate((el) => ({
-      isCompact: el.classList.contains("is-compact"),
-      isScrollable: el.classList.contains("is-scrollable"),
-      overflowY: getComputedStyle(el).overflowY,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-    }));
-    assert.equal(beforeScroll.isCompact, true);
-    assert.equal(beforeScroll.isScrollable, true);
-    assert.equal(beforeScroll.overflowY, "auto");
-    assert.ok(beforeScroll.scrollHeight > beforeScroll.clientHeight, "20-series tooltip must overflow vertically inside scroll container");
+      await page.mouse.move(monDot.x + monDot.width / 2, monDot.y + monDot.height / 2);
+      assert.equal(await tip.count(), 1, "Mon tooltip opens on hover");
+      assert.ok((await tip.textContent())?.startsWith("Mon\n"), "Mon tooltip shows Mon data");
 
-    // Hover onto tooltip and wheel-scroll to reveal S19 and S20 without dismissing.
-    await page.mouse.move(tipBox.x + tipBox.width / 2, tipBox.y + tipBox.height / 2);
-    await page.mouse.wheel(0, 160);
-    await flushFrames(page);
-    assert.equal(await tip.count(), 1, "scrolling inside overflow tooltip must keep tooltip open");
-    const afterScroll = await tip.evaluate((el) => {
-      const spans = [...el.querySelectorAll(".viz-tooltip-grid > span")];
-      const tipRect = el.getBoundingClientRect();
-      const s19 = spans.at(-2)?.getBoundingClientRect();
-      const s20 = spans.at(-1)?.getBoundingClientRect();
-      return {
-        scrollTop: el.scrollTop,
-        tipBottom: tipRect.bottom,
-        innerHeight: window.innerHeight,
-        s19Text: spans.at(-2)?.textContent,
-        s20Text: spans.at(-1)?.textContent,
-        s19Bottom: s19?.bottom ?? Infinity,
-        s20Bottom: s20?.bottom ?? Infinity,
-      };
-    });
-    assert.ok(afterScroll.scrollTop > 0, "wheel scroll must advance tooltip scrollTop");
-    assert.equal(afterScroll.s19Text, `S19: ${(12471.67).toLocaleString()} ms`);
-    assert.equal(afterScroll.s20Text, `S20: ${(12478.67).toLocaleString()} ms`);
-    assert.ok(afterScroll.s19Bottom <= afterScroll.tipBottom + 0.5 && afterScroll.s19Bottom <= afterScroll.innerHeight, "S19 must be visible after scroll");
-    assert.ok(afterScroll.s20Bottom <= afterScroll.tipBottom + 0.5 && afterScroll.s20Bottom <= afterScroll.innerHeight, "S20 must be visible after scroll");
+      // Move directly from Mon's data point out to parent #outside without stepping onto another element first.
+      await page.mouse.move(outBox.x + 20, outBox.y + 18);
+      await flushFrames(page);
+      assert.equal(await tip.count(), 0, "moving pointer directly from Mon out of iframe must keep tooltip closed");
+    } finally {
+      await page.close();
+    }
+  });
 
-    // Moving pointer out of iframe hides scrollable tooltip cleanly.
-    const outBox = await page.locator("#outside").boundingBox();
-    assert.ok(outBox);
-    const closed = page.evaluate(() => new Promise<void>((resolve) => {
-      const onMsg = (e: MessageEvent) => {
-        if (e.data?.vizMessage && e.data.type === "tooltip" && e.data.open === false) {
-          window.removeEventListener("message", onMsg);
-          resolve();
-        }
-      };
-      window.addEventListener("message", onMsg);
-    }));
-    await page.mouse.move(outBox.x + 20, outBox.y + 18);
-    await closed;
-    assert.equal(await tip.count(), 0, "moving pointer outside iframe must hide scrollable tooltip");
-    await page.close();
-  }
+  await t.test("20-series Mon -> Tue hover switches immediately and keeps pointer-events: none", async () => {
+    const page = await browser.newPage({ viewport: { width: 400, height: 320 } });
+    try {
+      await mountChart(page, 320, tall20Html);
+      const frame = page.frameLocator("#f");
+      const tip = frame.locator(".viz-tooltip");
+      const monDot = await frame.locator("svg circle").nth(0).boundingBox();
+      const tueDot = await frame.locator("svg circle").nth(1).boundingBox();
+      assert.ok(monDot && tueDot);
+
+      await page.mouse.move(monDot.x + monDot.width / 2, monDot.y + monDot.height / 2);
+      assert.equal(await tip.count(), 1, "Mon tooltip opens on hover");
+      assert.ok((await tip.textContent())?.startsWith("Mon\n"), "Mon tooltip shows Mon data");
+
+      // Move directly from Mon to Tue -> tooltip must switch to Tue immediately (not stuck on Mon).
+      await page.mouse.move(tueDot.x + tueDot.width / 2, tueDot.y + tueDot.height / 2);
+      await flushFrames(page);
+      assert.equal(await tip.count(), 1, "Tue tooltip stays visible after moving directly from Mon");
+      assert.ok((await tip.textContent())?.startsWith("Tue\n"), `expected Tue tooltip after moving directly from Mon, got: ${(await tip.textContent())?.slice(0, 32)}`);
+      assert.equal(
+        await tip.evaluate((el) => getComputedStyle(el).pointerEvents),
+        "none",
+        ".viz-tooltip must stay pointer-events: none so it never intercepts adjacent columns",
+      );
+    } finally {
+      await page.close();
+    }
+  });
 });
