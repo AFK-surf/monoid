@@ -46,7 +46,10 @@ export function provider(env: Env): Promise<Provider> {
 
 async function discover(issuer: string): Promise<Provider> {
   const response = await fetch(`${issuer}/.well-known/openid-configuration`, { redirect: "manual", signal: AbortSignal.timeout(10_000) });
-  if (!response.ok) throw new Error("oidc_discovery_failed");
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("oidc_discovery_failed");
+  }
   const doc = (await response.json()) as { issuer?: unknown; authorization_endpoint?: unknown; token_endpoint?: unknown; jwks_uri?: unknown };
   const https = (value: unknown): value is string => typeof value === "string" && /^https:\/\//.test(value);
   if (doc.issuer !== issuer || !https(doc.authorization_endpoint) || !https(doc.token_endpoint) || !https(doc.jwks_uri)) throw new Error("oidc_discovery_invalid");
@@ -92,11 +95,13 @@ export function pastedSecret(draw: () => string = randomSecret): string {
     if (!secret.startsWith("-")) return secret;
   }
 }
-export const b64url = (value: Uint8Array) =>
-  btoa(String.fromCharCode(...value))
-    .replaceAll("+", "-")
-    .replaceAll("/", "_")
-    .replaceAll("=", "");
+export function b64url(value: Uint8Array): string {
+  let binary = "";
+  for (let i = 0; i < value.length; i += 0x8000) {
+    binary += String.fromCharCode(...value.subarray(i, i + 0x8000));
+  }
+  return btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
 export const digest = async (value: string) => b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", encoder.encode(value))));
 export const validSecret = (value: unknown): value is string => typeof value === "string" && /^[A-Za-z0-9_-]{43}$/.test(value);
 export const validId = (value: unknown): value is string => typeof value === "string" && /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/.test(value);
@@ -172,7 +177,7 @@ export async function readTextSized(request: Request | Response, maximum = 8192)
       if (done) break;
       length += value.byteLength;
       if (length > maximum) {
-        await reader.cancel();
+        await reader.cancel().catch(() => {});
         throw new Error("body_too_large");
       }
       chunks.push(value);
@@ -195,7 +200,7 @@ export async function readJson(request: Request, maximum?: number): Promise<Reco
 
 /** `readJson` with the bytes its body came as (`readTextSized`). */
 export async function readJsonSized(request: Request, maximum?: number): Promise<{ data: Record<string, unknown>; bytes: number }> {
-  if (request.headers.get("content-type")?.split(";")[0] !== "application/json") throw new Error("content_type");
+  if (request.headers.get("content-type")?.split(";")[0]?.trim().toLowerCase() !== "application/json") throw new Error("content_type");
   const { text, bytes } = await readTextSized(request, maximum);
   const body = JSON.parse(text);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid_body");
@@ -332,7 +337,10 @@ export async function googleIdentity(env: Env, code: string, verifier: string, n
       code_verifier: verifier,
     }),
   });
-  if (!response.ok) throw new Error("google_exchange_failed");
+  if (!response.ok) {
+    await response.body?.cancel().catch(() => {});
+    throw new Error("google_exchange_failed");
+  }
   const tokens = (await response.json()) as { id_token?: string };
   if (!tokens.id_token) throw new Error("google_identity_missing");
   const { payload } = await jwtVerify(tokens.id_token, from.keys, {

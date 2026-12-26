@@ -114,7 +114,10 @@ export default {
       try {
         // Fixed routing and a fresh URL keep cookies and query values from the relay process and its logs.
         const response = await env.RELAY.getByName("primary").fetch(new Request("http://relay/relay", { headers, signal: AbortSignal.timeout(15_000) }));
-        if (!response.webSocket || response.status !== 101) return reply({ error: "relay_unavailable" }, 502);
+        if (!response.webSocket || response.status !== 101) {
+          await response.body?.cancel().catch(() => {});
+          return reply({ error: "relay_unavailable" }, 502);
+        }
         const selected = response.headers.get("sec-websocket-protocol");
         return new Response(null, { status: 101, webSocket: response.webSocket, headers: selected ? { "sec-websocket-protocol": selected } : undefined });
       } catch {
