@@ -1,0 +1,202 @@
+// Non-PII missing-chunk / step / refresh diagnostics and in-flight chunk pin/unpin helpers for S3 backup sync.
+import "base_codec"
+import "host_runtime"
+import "station_common"
+import "station_replica"
+
+let S3_PIN_SCOPE_SEQ : AtomicInt = AtomicInt::new(0)
+let S3_PIN_ASK_TIMEOUT_US : Int64 = 30000000L
+let S3_MISS_ASK_TIMEOUT_US : Int64 = 2000000L
+let S3_STEP_LOG_EVERY : Int = 4
+
+fn s3_hash8(hash : String) -> String {
+  if hash.length() > 8 { hash.slice(0, 8) } else { hash }
+}
+
+/// Non-PII extension category for a transcript path. Never returns any path or filename.
+fn s3_chunk_ext_class(path : String) -> String {
+  if path == "" { return "none" }
+  let low = station_common::ascii_lower(path)
+  if low.ends_with(".db-wal") || low.ends_with(".sqlite-wal") { ".db-wal" }
+  else if low.ends_with(".db") || low.ends_with(".sqlite") || low.ends_with(".sqlite3") { ".db" }
+  else if low.ends_with(".jsonl") { ".jsonl" }
+  else if low.ends_with(".zst") { ".zst" }
+  else if low.ends_with(".json") { ".json" }
+  else if low.ends_with(".md") { ".md" }
+  else if low.ends_with(".txt") { ".txt" }
+  else if low.ends_with(".log") { ".log" }
+  else { "other" }
+}
+
+fn s3_chunk_miss_line(target_id : String, branch : String, hash : String, reason : String, ext : String) -> String {
+  "copies: S3 " + target_id + " missing transcript chunk branch=" + branch + " hash=" + s3_hash8(hash) + " reason=" + reason + " ext=" + ext
+}
+
+fn s3_missing_chunk(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[LiveStagedPass, String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_missing_chunk_bytes(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[Bytes, String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_missing_chunk_unit(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[Int, String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_missing_chunk_opt(
+  on_chunk_miss : (String, String, String, String) -> Unit,
+  branch : String,
+  hash : String,
+  local_reason : String,
+  path_hint : String,
+) -> Result[Option[LivePass], String] {
+  on_chunk_miss(branch, hash, local_reason, s3_chunk_ext_class(path_hint))
+  Err("Missing local transcript chunk")
+}
+
+fn s3_try_read_chunk(path : String, hash : String) -> Result[(Option[Bytes], String), S3Failure] {
+  match read_verified_own(path, hash, PLACE_MOST) {
+    Ok(Some(bytes)) => Ok((Some(bytes), ""))
+    Ok(None) => Ok((None, "origin_missing"))
+    Err(e) if e.starts_with("hash mismatch") => Ok((None, "hash_changed"))
+    Err(e) if e.starts_with("a link") || e.starts_with("not a file") => Ok((None, "origin_not_file"))
+    Err(_) => Err(s3_failed("Cannot read a file from the local copy"))
+  }
+}
+
+fn s3_collect_pin_hashes(
+  real : String,
+  head : station_replica::Head,
+  target : station_replica::NormalizedS3Target,
+  stop : host_runtime::CancelToken,
+) -> Array[String] {
+  if !target.include_transcripts { return [] }
+  match own_transcripts(real, head, stopped=fn() { host_runtime::cancelled(stop) }) {
+    Ok(Some(tf)) => tf.keys()
+    _ => []
+  }
+}
+
+fn s3_pin_head_chunks(
+  real : String,
+  exports : host_runtime::BoundedChan[ExportAsk],
+  closed : AtomicInt,
+  stop : host_runtime::CancelToken,
+  head : station_replica::Head,
+  target : station_replica::NormalizedS3Target,
+) -> String {
+  if host_runtime::cancelled(stop) || closed.load() != 0 { return "" }
+  let hashes = s3_collect_pin_hashes(real, head, target, stop)
+  if hashes.length() == 0 { return "" }
+  let seq = S3_PIN_SCOPE_SEQ.fetch_add(1) + 1
+  let pin_scope = "s3-" + seq.to_string()
+  let arr : Array[base_codec::Json] = []
+  for h in hashes { arr.push(base_codec::json_str(h)) }
+  let ask = base_codec::json_obj([
+    ("type", base_codec::json_str("pinChunks")),
+    ("scope", base_codec::json_str(pin_scope)),
+    ("hashes", base_codec::json_arr(arr)),
+  ])
+  // Wait on `closed` (not `stop`) once enqueued so a cancel arriving mid-IPC never orphans a registered pin.
+  match ask_export(exports, fn() { closed.load() != 0 }, ask, until_us=clock_monotonic_us() + S3_PIN_ASK_TIMEOUT_US) {
+    Ok(_) => pin_scope
+    Err(e) if e != "replica export queue is not available" && e != "the export is not running" && e != "station stopping" && !e.contains("no such ask") => pin_scope
+    Err(_) => ""
+  }
+}
+
+fn s3_unpin_head_chunks(
+  exports : host_runtime::BoundedChan[ExportAsk],
+  closed : AtomicInt,
+  pin_scope : String,
+) -> Unit {
+  if pin_scope == "" || closed.load() != 0 { return }
+  let ask = base_codec::json_obj([
+    ("type", base_codec::json_str("unpinChunks")),
+    ("scope", base_codec::json_str(pin_scope)),
+  ])
+  // Use `closed` (not `stop`) so reconfigure cancellations still release the pin on the live exporter.
+  let _ = ask_export(exports, fn() { closed.load() != 0 }, ask, until_us=clock_monotonic_us() + S3_PIN_ASK_TIMEOUT_US)
+}
+
+fn s3_query_chunk_miss(
+  exports : host_runtime::BoundedChan[ExportAsk],
+  stop : host_runtime::CancelToken,
+  hash : String,
+) -> (String, String) {
+  let ask = base_codec::json_obj([
+    ("type", base_codec::json_str("chunkMiss")),
+    ("hashes", base_codec::json_arr([base_codec::json_str(hash)])),
+  ])
+  match ask_export(exports, fn() { host_runtime::cancelled(stop) }, ask, until_us=clock_monotonic_us() + S3_MISS_ASK_TIMEOUT_US) {
+    Ok(j) => {
+      let item = jget(j, hash)
+      (jstr(item, "reason"), jstr(item, "ext"))
+    }
+    Err(_) => ("", "")
+  }
+}
+
+fn s3_refresh_reason_tag(why : String) -> String {
+  if why == "Missing local transcript chunk" { "missing_chunk" }
+  else if why == "The local copy changed before it could be sent" { "copy_changed" }
+  else if why == "Attachment changed before packing" { "attachment_changed" }
+  else if why == live_stale { "live_stale" }
+  else if why == "S3 already holds a newer generation" { "newer_gen" }
+  else { "other" }
+}
+
+fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64) -> Unit {
+  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT {
+    let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
+    log_err("copies: S3 " + target_id + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string())
+  }
+}
+
+fn s3_log_refresh(log_err : (String) -> Unit, target_id : String, why : String, tries : Int, streak : Int, elapsed_ms : Int64) -> Unit {
+  let local = is_local_copy_change(why)
+  if !local || tries <= 1 || tries >= S3_LOCAL_CHANGE_REFRESH_LIMIT || streak >= S3_LOCAL_CHANGE_STREAK_LIMIT {
+    let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
+    log_err("copies: S3 " + target_id + " refresh reason=" + s3_refresh_reason_tag(why) + " tries=" + tries.to_string() + " streak=" + streak.to_string() + " elapsed_ms=" + ms.to_string())
+  }
+}
+
+fn s3_run_live_sync_pinned(
+  w : World, real : String, level : S3Level, head : station_replica::Head, stamp : String,
+  exports : host_runtime::BoundedChan[ExportAsk], closed : AtomicInt,
+  published : (Int64) -> Unit, refresh : (Int64) -> Unit,
+  prior : Option[LiveReceipt], remember : (LiveReceipt) -> Unit, store : CloudStoreStop,
+  retained_logs : Option[Map[String, LiveStagedLog]],
+  has_newer_head : () -> Bool,
+  step_ms : Int64, step_staged : Int64,
+  verified_packs : Option[LiveVerifiedPacks],
+  now_mono_ms : () -> Int64,
+  log_err : (String) -> Unit,
+) -> Result[Int, S3Failure] {
+  let pin_scope = s3_pin_head_chunks(real, exports, closed, level.stop, head, level.client.target)
+  let r = live_sync(w, real, level, head, stamp, exports, published, refresh, prior, remember, store, retained_logs=retained_logs, has_newer_head=has_newer_head, step_ms=step_ms, step_staged=step_staged, verified_packs=verified_packs, now_mono_ms=now_mono_ms, log_err=Some(log_err))
+  s3_unpin_head_chunks(exports, closed, pin_scope)
+  r
+}

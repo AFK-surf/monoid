@@ -1,0 +1,162 @@
+// Pin/unpin protection and non-PII miss diagnostics for `chunks/` (`chunk_cache.pion`).
+
+/// Hard safety ceiling for `chunks/` when pinned chunks prevent trimming to `chunk_cache_bytes`.
+pub let CHUNK_CACHE_HARD_MAX_BYTES : Double = 268435456.0
+
+/// Maximum entries retained in the non-PII `chunk_miss_reasons` lookup table.
+let CHUNK_MISS_KEPT_MOST : Int = 256
+
+fn chunk_cache_hard_limit(soft : Double, explicit_hard : Double) -> Double {
+  if explicit_hard > 0.0 {
+    if explicit_hard > soft { explicit_hard } else { soft }
+  } else {
+    let scaled = soft * 4.0
+    if scaled > CHUNK_CACHE_HARD_MAX_BYTES { scaled } else { CHUNK_CACHE_HARD_MAX_BYTES }
+  }
+}
+
+/// Non-PII extension category for a transcript source path. Never returns any path or filename.
+pub fn chunk_ext_class(path : String) -> String {
+  if path == "" {
+    return "none"
+  }
+  let low = str_to_ascii_lower(path)
+  if low.ends_with(".db-wal") || low.ends_with(".sqlite-wal") {
+    ".db-wal"
+  } else if low.ends_with(".db") || low.ends_with(".sqlite") || low.ends_with(".sqlite3") {
+    ".db"
+  } else if low.ends_with(".jsonl") {
+    ".jsonl"
+  } else if low.ends_with(".zst") {
+    ".zst"
+  } else if low.ends_with(".json") {
+    ".json"
+  } else if low.ends_with(".md") {
+    ".md"
+  } else if low.ends_with(".txt") {
+    ".txt"
+  } else if low.ends_with(".log") {
+    ".log"
+  } else {
+    "other"
+  }
+}
+
+fn chunk_miss_rank(reason : String) -> Int {
+  if reason == "zstd_drifted" || reason == "hash_changed" || reason == "size_changed" || reason == "read_err" {
+    3
+  } else if reason == "origin_not_file" || reason == "path_disallowed" || reason == "invalid_len" {
+    2
+  } else if reason == "origin_missing" {
+    1
+  } else {
+    0
+  }
+}
+
+/// Registers (replacing any prior set for `pin_scope`) the chunk hashes protected from soft-budget eviction.
+pub fn Exporter::pin_chunks(self : Exporter, pin_scope : String, hashes : Array[String]) -> Int {
+  if pin_scope == "" {
+    return self.pinned_counts.length()
+  }
+  let released = self.release_pin_scope(pin_scope)
+  let next : Map[String, Bool] = Map::new()
+  for i in 0..<hashes.length() {
+    let h = hashes[i]
+    if h == "" || next.contains(h) {
+      continue
+    }
+    next.set(h, true)
+    let cur = self.pinned_counts.get(h).unwrap_or(0)
+    self.pinned_counts.set(h, cur + 1)
+  }
+  if next.length() > 0 {
+    self.pinned_chunks.set(pin_scope, next)
+  }
+  if released {
+    self.chunk_cache_trim([])
+  }
+  self.pinned_counts.length()
+}
+
+/// Releases all chunk hashes pinned under `pin_scope` and immediately trims `chunks/` back to `chunk_cache_bytes`.
+pub fn Exporter::unpin_chunks(self : Exporter, pin_scope : String) -> (Bool, Int) {
+  let released = self.release_pin_scope(pin_scope)
+  if released {
+    self.chunk_cache_trim([])
+  }
+  (released, self.pinned_counts.length())
+}
+
+fn Exporter::release_pin_scope(self : Exporter, pin_scope : String) -> Bool {
+  match self.pinned_chunks.get(pin_scope) {
+    Some(prev) => {
+      for h in prev.keys() {
+        let cur = self.pinned_counts.get(h).unwrap_or(0)
+        if cur <= 1 {
+          let _ = self.pinned_counts.remove(h)
+        } else {
+          self.pinned_counts.set(h, cur - 1)
+        }
+      }
+      let _ = self.pinned_chunks.remove(pin_scope)
+      true
+    }
+    None => false
+  }
+}
+
+pub fn Exporter::is_chunk_pinned(self : Exporter, h : String) -> Bool {
+  self.pinned_counts.contains(h)
+}
+
+pub fn Exporter::pinned_chunk_count(self : Exporter) -> Int {
+  self.pinned_counts.length()
+}
+
+pub fn Exporter::chunk_cache_hard_evicts(self : Exporter) -> Int {
+  self.chunk_cache_hard_evicts
+}
+
+pub fn Exporter::chunk_miss_of(self : Exporter, h : String) -> Option[(String, String)] {
+  self.chunk_miss_reasons.get(h)
+}
+
+fn Exporter::record_chunk_miss(self : Exporter, h : String, reason : String, ext : String) -> Unit {
+  if !self.chunk_miss_reasons.contains(h) {
+    self.chunk_miss_order.push(h)
+    while self.chunk_miss_order.length() > CHUNK_MISS_KEPT_MOST {
+      let oldest = self.chunk_miss_order[0]
+      let rest : Array[String] = []
+      for i in 1..<self.chunk_miss_order.length() {
+        rest.push(self.chunk_miss_order[i])
+      }
+      self.chunk_miss_order.clear()
+      for i in 0..<rest.length() {
+        self.chunk_miss_order.push(rest[i])
+      }
+      let _ = self.chunk_miss_reasons.remove(oldest)
+    }
+  }
+  self.chunk_miss_reasons.set(h, (reason, ext))
+  if self.sources_misses.length() < 32 {
+    self.sources_misses.push((h, reason, ext))
+  }
+}
+
+fn Exporter::clear_chunk_miss(self : Exporter, h : String) -> Unit {
+  let _ = self.chunk_miss_reasons.remove(h)
+}
+
+pub fn Exporter::sources_misses_json(self : Exporter) -> Option[String] {
+  if self.sources_misses.length() == 0 {
+    return None
+  }
+  let entries : Array[(String, js_json::JValue)] = []
+  for i in 0..<self.sources_misses.length() {
+    let (h, reason, ext) = self.sources_misses[i]
+    let prefix = if h.length() > 8 { str_slice(h, 0, 8) } else { h }
+    entries.push((prefix, jval_str(reason + ":" + ext)))
+  }
+  Some(js_json::stringify(jval_obj(entries)))
+}

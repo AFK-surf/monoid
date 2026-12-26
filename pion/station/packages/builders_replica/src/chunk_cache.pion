@@ -169,8 +169,9 @@ fn Exporter::chunk_gone(self : Exporter, h : String) -> Unit {
   }
 }
 
-/// The oldest files of `chunks/` removed while those there are more than the budget, but those in `keep`; one that
-/// cannot be removed stays counted, as the newest.
+/// The oldest files of `chunks/` removed while those there are more than the budget, skipping those in `keep` and
+/// currently pinned chunks; if total bytes still exceed `chunk_cache_hard_bytes`, the oldest pinned chunks (outside
+/// `keep`) are evicted so disk remains bounded. One that cannot be removed stays counted, as the newest.
 fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
   let cache = match self.chunk_cache {
     Some(c) => c
@@ -192,7 +193,7 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
     match cache.sizes.get(name) {
       Some((_, t)) =>
       if t == turn {
-        if kept.contains(name) || !self.removed(self.files.join([dir, name])) {
+        if kept.contains(name) || self.pinned_counts.contains(name) || !self.removed(self.files.join([dir, name])) {
           again.push(name)
         } else {
           cache.forget(name)
@@ -201,9 +202,23 @@ fn Exporter::chunk_cache_trim(self : Exporter, keep : Array[String]) -> Unit {
       None => ()
     }
   }
-  for i in 0..<again.length() {
-    match cache.sizes.get(again[i]) {
-      Some((size, _)) => cache.put(again[i], size)
+  let mut put_back = again
+  if cache.bytes > self.chunk_cache_hard_bytes {
+    let still_again : Array[String] = []
+    for i in 0..<again.length() {
+      let name = again[i]
+      if cache.bytes > self.chunk_cache_hard_bytes && !kept.contains(name) && self.removed(self.files.join([dir, name])) {
+        cache.forget(name)
+        self.chunk_cache_hard_evicts = self.chunk_cache_hard_evicts + 1
+      } else {
+        still_again.push(name)
+      }
+    }
+    put_back = still_again
+  }
+  for i in 0..<put_back.length() {
+    match cache.sizes.get(put_back[i]) {
+      Some((size, _)) => cache.put(put_back[i], size)
       None => ()
     }
   }
@@ -298,7 +313,10 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   // reading every row into `chunk_origins`: an attachment gone from disk is asked for so after each restart)
   if self.chunk_origins.is_none() && retired.length() == 0 {
     match self.refs {
-      Some(refs) => if !refs.total.contains(h) { return Ok(false) }
+      Some(refs) => if !refs.total.contains(h) {
+        self.record_chunk_miss(h, "no_ref", "none")
+        return Ok(false)
+      }
       None => ()
     }
   }
@@ -319,16 +337,29 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   // name it, and only a chunk of a transcript is one)
   if kept.length() == 0 && retired.length() == 0 {
     if !self.chunk_origins_capped.contains(h) {
+      self.record_chunk_miss(h, "origin_missing", "none")
       return Ok(false)
     }
     match self.state.all("SELECT 1 AS n FROM transcript_chunks WHERE chunk_hash = ? LIMIT 1", [base_codec::json_str(h)]) {
-      Ok(rows) => if rows.length() == 0 { return Ok(false) }
+      Ok(rows) => if rows.length() == 0 {
+        self.record_chunk_miss(h, "no_ref", "none")
+        return Ok(false)
+      }
       Err(e) => return Err(e.message)
     }
   }
   let real_data = self.files.real(self.data_dir)
   let tried : Map[String, Bool] = Map::new()
   let dead : Map[String, Bool] = Map::new()
+  let mut best_reason = "origin_missing"
+  let mut best_ext = "none"
+  let note_miss = fn(reason : String, path : String) -> Unit {
+    let ext = chunk_ext_class(path)
+    if chunk_miss_rank(reason) > chunk_miss_rank(best_reason) || (best_ext == "none" && ext != "none") {
+      best_reason = reason
+      best_ext = ext
+    }
+  }
   let attempt = fn(at : (String, Int64, Int)) -> Result[Int, String] {
     let (path, offset, length) = at
     let key = path + "\n" + offset.to_string()
@@ -337,19 +368,37 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     }
     tried.set(key, true)
     match self.chunk_from(h, path, offset, length, real_data, keep) {
-      Ok(0) => {
+      Ok((1, _)) => {
+        self.clear_chunk_miss(h)
+        Ok(1)
+      }
+      Ok((0, reason)) => {
         dead.set(key, true)
+        note_miss(reason, path)
         Ok(0)
       }
-      other => other
+      Ok((code, reason)) => {
+        note_miss(reason, path)
+        Ok(code)
+      }
+      Err(e) => {
+        note_miss("read_err", path)
+        Err(e)
+      }
     }
   }
   for i in 0..<kept.length() {
     match attempt(kept[i]) {
       Ok(1) => return Ok(true)
-      Ok(2) => return Ok(false)
+      Ok(2) => {
+        self.record_chunk_miss(h, best_reason, best_ext)
+        return Ok(false)
+      }
       Ok(_) => ()
-      Err(e) => return Err(e)
+      Err(e) => {
+        self.record_chunk_miss(h, "read_err", best_ext)
+        return Err(e)
+      }
     }
   }
   // (those kept that failed let go of: a row naming it found below takes their place)
@@ -375,12 +424,19 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   for i in 0..<retired.length() {
     match attempt(retired[i]) {
       Ok(1) => return Ok(true)
-      Ok(2) => return Ok(false)
+      Ok(2) => {
+        self.record_chunk_miss(h, best_reason, best_ext)
+        return Ok(false)
+      }
       Ok(_) => ()
-      Err(e) => return Err(e)
+      Err(e) => {
+        self.record_chunk_miss(h, "read_err", best_ext)
+        return Err(e)
+      }
     }
   }
   if !capped {
+    self.record_chunk_miss(h, best_reason, best_ext)
     return Ok(false)
   }
   match self.chunk_rows_naming(h) {
@@ -391,14 +447,21 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
             origins.set(h, [found[i]])
             return Ok(true)
           }
-          Ok(2) => return Ok(false)
+          Ok(2) => {
+            self.record_chunk_miss(h, best_reason, best_ext)
+            return Ok(false)
+          }
           Ok(_) => ()
-          Err(e) => return Err(e)
+          Err(e) => {
+            self.record_chunk_miss(h, "read_err", best_ext)
+            return Err(e)
+          }
         }
       }
     }
     Err(e) => return Err(e)
   }
+  self.record_chunk_miss(h, best_reason, best_ext)
   Ok(false)
 }
 
@@ -429,16 +492,27 @@ fn Exporter::chunk_rows_naming(self : Exporter, h : String) -> Result[Array[(Str
   Ok(out)
 }
 
-/// `h` made again from `length` plain bytes of `path` from `offset`: 1 when it was (written to `chunks/`), 0 when they
-/// are not `h`'s, 2 when they are what `h` was made of yet store to other bytes now (let go of, `chunk_drifted`).
+/// `h` made again from `length` plain bytes of `path` from `offset`: `(1, "")` when it was (written to `chunks/`),
+/// `(0, reason)` when they are not `h`'s, `(2, "zstd_drifted")` when they are what `h` was made of yet store to other
+/// bytes now (let go of, `chunk_drifted`).
 fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int64, length : Int, real_data : Option[String],
-  keep : Array[String]) -> Result[Int, String] {
-  if length <= 0 || !self.files.is_transcript_path(self.data_dir, path) || !self.plain_file_in_data(path, real_data) {
-    return Ok(0)
+  keep : Array[String]) -> Result[(Int, String), String] {
+  if length <= 0 {
+    return Ok((0, "invalid_len"))
+  }
+  if !self.files.is_transcript_path(self.data_dir, path) {
+    return Ok((0, "path_disallowed"))
+  }
+  let file_size = match self.plain_file_in_data_size(path, real_data) {
+    Ok(sz) => sz
+    Err(reason) => return Ok((0, reason))
+  }
+  if offset + length.to_int64() > file_size {
+    return Ok((0, "size_changed"))
   }
   let plain = match self.read_chunk(path, offset, length) {
-    Some(p) => if p.length() == length { p } else { return Ok(0) }
-    None => return Ok(0)
+    Some(p) => if p.length() == length { p } else { return Ok((0, "size_changed")) }
+    None => return Ok((0, "read_err"))
   }
   let raw = path.ends_with(".zst")
   let stored = match self.stored_chunk(plain, raw) {
@@ -447,11 +521,11 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
   }
   if host_shim::sha256_hex(stored) != h {
     if raw {
-      return Ok(0)
+      return Ok((0, "hash_changed"))
     }
     match self.chunk_drifted(h, host_shim::sha256_hex(plain)) {
-      Ok(true) => return Ok(2)
-      Ok(false) => return Ok(0)
+      Ok(true) => return Ok((2, "zstd_drifted"))
+      Ok(false) => return Ok((0, "hash_changed"))
       Err(e) => return Err(e)
     }
   }
@@ -461,18 +535,30 @@ fn Exporter::chunk_from(self : Exporter, h : String, path : String, offset : Int
     Err(e) => return Err(e.message)
   }
   self.chunk_cached(h, stored.length().to_double(), keep)
-  Ok(1)
+  Ok((1, ""))
 }
 
-/// Whether `path` is a regular file (no link) whose real path is under the data directory's (`real_data`).
-fn Exporter::plain_file_in_data(self : Exporter, path : String, real_data : Option[String]) -> Bool {
-  match self.files.lstat_result(path) {
-    Ok(Some((kind, _, _, _))) => if kind != "file" { return false }
-    _ => return false
+/// Checks `path` is a regular file (no link) under `real_data`, returning its byte size or a non-PII reason code.
+fn Exporter::plain_file_in_data_size(self : Exporter, path : String, real_data : Option[String]) -> Result[Int64, String] {
+  let size = match self.files.lstat_result(path) {
+    Ok(Some((kind, sz, _, _))) => {
+      if kind != "file" {
+        return Err("origin_not_file")
+      }
+      sz.to_int64()
+    }
+    Ok(None) => return Err("origin_missing")
+    Err(_) => return Err("read_err")
   }
   match (real_data, self.files.real(path)) {
-    (Some(root), Some(real)) => real != root && self.files.inside(real, root)
-    _ => false
+    (Some(root), Some(real)) => {
+      if real != root && self.files.inside(real, root) {
+        Ok(size)
+      } else {
+        Err("path_disallowed")
+      }
+    }
+    _ => Err("path_disallowed")
   }
 }
 
