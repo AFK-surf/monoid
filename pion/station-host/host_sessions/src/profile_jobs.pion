@@ -1,8 +1,10 @@
 import "base_codec"
 import "host_http"
 import "host_connects"
+import "host_plugins"
 import "host_runtime"
 import "host_upkeep"
+import "host_vault"
 import "station_jobs"
 import "station_sys"
 
@@ -197,7 +199,21 @@ fn ProfileJob::run_check(self : ProfileJob, id : String, then : Bool, ticket : I
   self.told(Checked(self.ask,id,base_codec::json_stringify(c),then,ticket,generation,""))
 }
 
-fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_json : String, recheck : Bool, ticket : Int64, generation : String, prev_check_json : String, by_person : Bool, rediscover_decision~ : Bool, assets~ : String = "") -> Unit {
+fn ProfileJob::run_check_any(
+  self : ProfileJob,
+  w : World,
+  id : String,
+  profile_json : String,
+  recheck : Bool,
+  ticket : Int64,
+  generation : String,
+  prev_check_json : String,
+  by_person : Bool,
+  rediscover_decision~ : Bool,
+  assets~ : String = "",
+  plugins~ : Option[host_plugins::PluginTools] = None,
+  vault~ : Option[host_vault::VaultDoor] = None,
+) -> Unit {
   let prof = if profile_json == "" {
     match config_profile(w,self.data,id) {
       Some(p) => p
@@ -214,7 +230,7 @@ fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_
   } else {
     match base_codec::json_parse(prev_check_json) { Ok(j) => Some(j); Err(_) => None }
   }
-  let (check0,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person,share=self.share,assets=assets,prev_check=prev_check_opt,keep_models_on_codex_err=false)
+  let (check0,quota0) = check_profile_with_quota_person(w,self.stop,self.data,prof,recheck,by_person,share=self.share,assets=assets,prev_check=prev_check_opt,keep_models_on_codex_err=false,plugins=plugins,vault=vault)
   let check = attach_decision_to_check(w,self.stop,self.data,prof,check0,prev_check_json=prev_check_json,rediscover=rediscover_decision)
   let rt = field(prof,"runtime")
   let is_quota_rt = rt == "claude" || rt == "codex" || rt == "agy" || rt == "cursor" || rt == "grok"
@@ -233,7 +249,14 @@ fn ProfileJob::run_check_any(self : ProfileJob, w : World, id : String, profile_
 fn ProfileJob::refused(self : ProfileJob, status : Int, words : String) -> Unit { self.told(Refused(self.ask,status,words)) }
 
 // `leaving`: the station's stop begun, while the mesh still answers people (`WaitPool.leaving`).
-fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Unit {
+fn ProfileJob::run(
+  self : ProfileJob,
+  w : World,
+  assets~ : String = "",
+  leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+  plugins~ : Option[host_plugins::PluginTools] = None,
+  vault~ : Option[host_vault::VaultDoor] = None,
+) -> Unit {
   match self.work {
     OpenLoginPage(connects,ask,failed,nothing) => match connects.open_login_page(ask) {
       Ok(screen) => self.told(LoginPageOpened(self.ask,ask.id,ask.generation,screen,nothing))
@@ -264,8 +287,8 @@ fn ProfileJob::run(self : ProfileJob, w : World, assets~ : String = "", leaving~
         None => c0
       }
     })
-    CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,false,rediscover_decision=rediscover_decision,assets=assets)
-    CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,rediscover_decision=rediscover_decision,assets=assets)
+    CheckAny(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,false,rediscover_decision=rediscover_decision,assets=assets,plugins=plugins,vault=vault)
+    CheckAnyByPerson(id,profile_json,recheck,ticket,generation,prev_check_json,rediscover_decision) => self.run_check_any(w,id,profile_json,recheck,ticket,generation,prev_check_json,true,rediscover_decision=rediscover_decision,assets=assets,plugins=plugins,vault=vault)
     QuotaAny(id,profile_json,ticket,login_gen) => {
       let prof = match base_codec::json_parse(profile_json) { Ok(j) => j; Err(_) => base_codec::json_obj([]) }
       // (one restricted asked by hand that a short turn says Google still closes says so alone: `agy_still_closed`)

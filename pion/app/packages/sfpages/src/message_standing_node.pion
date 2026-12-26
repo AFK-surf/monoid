@@ -210,9 +210,10 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[sfbase::ChatSwitchStatio
       .NoRing
     },
     title: standing_title_words(title),
+    // (said where its clock says nothing: standing_row_node)
     goes: match (percent, stands) {
       (Some(p), _) => p.to_int().to_string() + "%"
-      (_, Some(st)) if clock == .NoClock => st.goes
+      (_, Some(st)) => st.goes
       _ => ""
     },
     clock,

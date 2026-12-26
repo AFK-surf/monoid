@@ -435,6 +435,22 @@ fn ProfileDoor::edit_profile_with(
               }
               if (pk == "directQuota" || pk == "fast") && v is Bool(false) { continue }
               if (pk == "backgroundOnMessage" || pk == "claudeArtifacts") && v is Bool(true) { continue }
+              if pk == "acp" {
+                match v {
+                  Obj(afs) if base_codec::json_obj_get(afs, "plugin") is None && base_codec::json_obj_get(afs, "builtin") is None => {
+                    match base_codec::json_get(prop(p, "acp"), "plugin") {
+                      Some(Str(old_pid)) if old_pid != "" => {
+                        let next_afs = afs.copy()
+                        next_afs.push(("plugin", base_codec::json_str(old_pid)))
+                        merged.push((pk, base_codec::json_obj(next_afs)))
+                        continue
+                      }
+                      _ => ()
+                    }
+                  }
+                  _ => ()
+                }
+              }
               merged.push((pk, v))
             }
             match apply_profile_model_patch(merged, p, model_patch, patch, catalog) {

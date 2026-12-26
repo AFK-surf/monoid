@@ -270,7 +270,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     let group_bridge = host_connects::GroupBridge::new()
     let group_shell = host_connects::GroupShellTransport::new()
     let group_router = GroupShellRouter::new()
-    let owner = TurnOwner::{runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms, cascades: Map::new(),inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),said_turns:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),retries:SessionRetries::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(carry=cmft_carry.unwrap_or(CmftCarry::new()), handover_flag=handover_flag),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),sayer:None,model_servers:ModelServersHub::new(),device_tunnels:LocalDeviceTunnels::new(), link: LinkRooms::new()}
+    let owner = TurnOwner::{vault:vault,runners_stop: host_runtime::CancelToken::new(),signin_values:Map::new(),memory:memory,moves:moves,mcp:match mcp { Some(m) => Some(McpServers::new(w, m, data=data, plugins=plugins)); None => None },rooms:rooms, cascades: Map::new(),inbox_changed:false,assets:assets,site_instructions:site_instructions,status_procs:status_procs,failed_input:Map::new(),notices:remoting.notices,quota_generation:Map::new(),warm:Map::new(),left:Map::new(),warm_count:count,warm_grace:grace,accounts:Map::new(),events:events,active:Map::new(),box:box,data:data,port:port,nudging:Map::new(),said_turns:Map::new(), asked_to_name: Map::new(),stopping:Map::new(),clearing:Map::new(),switching:Map::new(),waited:Map::new(),suspending:Map::new(),progress_reminded:Map::new(),active_progress:Map::new(),interrupted:Map::new(),read_back: Map::new(), afresh_pending: Map::new(),long_chat_pending:Map::new(),hooks:hooks,waiting:Map::new(),retries:SessionRetries::new(),archived:[],borrow:Borrowing::new(share),comma_bridge:comma_bridge.clone(),group_bridge:group_bridge.clone(),owner_active:OwnerActivity::new(),tar_waiters:Map::new(),tar_lock_waiters:Map::new(),next_tar_id:usage_shell_id+1L,stop:stop,copies:copies,once:match moves { Some(m) => m.once; None => host_mesh::OnceBook::new(data=data) },names:remoting.events.shared.names,opener:Some(fn(turn : String, child : String, state : String, words : String) -> Unit { remoting.tell_opener(turn,child,state,words) }),remote_live:None,cmft:CmftState::new(carry=cmft_carry.unwrap_or(CmftCarry::new()), handover_flag=handover_flag),tiers:TierWaits::new(),told:Some(fn(rows : Array[base_codec::Json]) -> Unit { remoting.events.changed(rows) }),connect_bots:Map::new(),people:match connects { Some(c) => Some(c.people); None => None },tags_told:Map::new(),failover:FailoverState::new(),chat_made:Some(fn(key : String, at : Int64) -> Unit { engine.hooks.made(key,at) }),sayer:None,model_servers:ModelServersHub::new(),device_tunnels:LocalDeviceTunnels::new(), link: LinkRooms::new()}
     // (the plugins' schedule signals, read by the account pick on this actor from memory alone)
     owner.failover.sched_signals = match plugins { Some(p) => Some(p.signals); None => None }
     report_starting_phase(w, control_fd, "sessions_open")
@@ -350,7 +350,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
     }
     let mcp_trace_done = host_http::TraceObserver::new(cap=256)
     let started = clock_now_ms(w)
-    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop))
+    let waits = WaitPool::new(4,16,name="waits",assets=assets,on_empty_done=on_empty_done,leaving=shutdown_started.unwrap_or(stop),plugins=plugins,vault=vault)
     let previews = PreviewPool::new(32)
     // (a grant's command may run an hour: these are kept apart from the short waits above)
     let grants = WaitPool::new(8,8,name="grants",forwards=waits.forwards)
@@ -1280,6 +1280,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if wait_ms < 0L || wait_ms > 30000L { wait_ms = 30000L }
         watch.at(STEP_WAITING)
         let mut ev = engine.wait(wait_ms)
+        waits_slept(db, owner, owner.wall_ms(w), owner.mono_ms())
         trim_pace.waited(owner.mono_ms())
         // (the store connection's clean pages let go once a quiet spell, on this thread: actor_idle_release.pion)
         match ev { None => if idle_release.due(owner.mono_ms()) { db.release_memory() }; Some(_) => idle_release.worked(owner.mono_ms()) }
@@ -1602,6 +1603,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 }
                 owner.cmft.live(owner, session, payload, now_wall)
                 note_live_said(owner, session, payload)
+                net_heard(Some(w), db, owner, session, payload, now_wall, now_m)
                 working_step(db, owner, session, payload, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
                 active_progress_live(db, owner, session, fn() -> String { home_workspace(w, owner.data).unwrap_or("") }, payload, now_wall)
               })
@@ -2770,7 +2772,7 @@ fn actor_handle_ended_with(
   }
   circuit_turn_ended(w_opt, db, owner, key, run.profile, error, fail_kind, user_or_suspend, now_ms)
   // (a model reached again, or a count of tries to start anew: net_retry.pion)
-  if !is_compact && !user_or_suspend { net_turn_ended(db, owner, key, session_runtime_of(db, key), error, fail_kind, now_mono_ms) }
+  if !is_compact && !user_or_suspend { net_turn_ended(w_opt, db, owner, key, session_runtime_of(db, key), error, fail_kind, now_ms, now_mono_ms) }
   if handle_suspended_turn_ended(engine, db, owner, key, turn, is_compact, now_ms) { on_suspended(); return false }
   // (a turn the person stopped ends as stopped: nothing kept to retry, nudged or waited on: session_actions.pion)
   // Check stopping BEFORE automatic failover / 402 grace / FB-66 backoff so a late error on a stopped turn never schedules retries.

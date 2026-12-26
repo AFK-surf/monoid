@@ -1,12 +1,16 @@
 import "host_runtime"
 import "host_http"
 import "host_connects"
+import "host_mesh"
+import "host_plugins"
 import "host_shim"
+import "host_vault"
 import "base_codec"
 import "sql_db"
 import "station_drivers"
 import "station_sessions"
 import "station_store"
+import "station_sys"
 import "station_tools"
 
 let DIRECT_ACK_WRITTEN : Int = 1
@@ -134,6 +138,7 @@ struct LeftRunner {
 }
 
 struct TurnOwner {
+  vault : Option[host_vault::VaultDoor]
   signin_values : Map[String,SigninHeld]
   // The station's managed MCP servers, when it keeps any.
   mcp : Option[McpServers]
@@ -623,7 +628,26 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   team_try_begun(Some(w),db,owner,key,profile_id,text_column(row,"runtime"),text_column(row,"model"),owner.wall_ms(w))
   prior.push(profile_id)
   // (a terminal ends on a message given while it works: kept for the next turn)
-  let steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && !claude_tui_row(row) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
+  let base_steerable = is_steerable_runtime(spec.runtime, text_column(row,"runtime"), compact) && !claude_tui_row(row) && (!(spec.runtime is Vibe) || has_in_proc || spec.bridge_script.is_some())
+  let plugin_steerable = if spec.runtime is Acp && !compact {
+    match generic_runtime_plugin(spec) {
+      Some(pid) => match owner.failover.handoff_plugins {
+        Some(pt) => {
+          let raw_ws = text_column(row, "ws")
+          let eff_ws = if raw_ws != "" && raw_ws != host_mesh::LOCAL_WORKSPACE { raw_ws } else { home_workspace(w, owner.data).unwrap_or("") }
+          match pt.policy(w, eff_ws) {
+            Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, pid, "steer", policy=Some(pol))
+            None => false
+          }
+        }
+        None => false
+      }
+      None => false
+    }
+  } else {
+    false
+  }
+  let steerable = base_steerable || plugin_steerable
   let _ = owner.failover.turn_ends.changed_runs.remove(key)
   let made = Running::{queue: steer_queue(text_column(row, "runtime")),progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
@@ -746,7 +770,7 @@ fn CompactRefusal::notice(self : CompactRefusal) -> Option[(String, Array[(Strin
   }
 }
 
-fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
+fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String, w_opt~ : Option[World] = None) -> Result[(Map[String,base_codec::Json], Option[CmftPrepared]),CompactRefusal] {
   if owner.rooms.held(key) { return Err(Held) }
   if owner.active.get(key).is_some() || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) || owner.failover.held_runners.contains(key) { return Err(Busy) }
   let target = base_codec::json_str(key)
@@ -755,14 +779,52 @@ fn compact_chat_preflight(db : sql_db::Db, owner : TurnOwner, key : String) -> R
     _ => return Err(NoConversation)
   }
   let rt = text_column(row,"runtime")
-  if rt != "claude" && rt != "codex" && rt != "mar" && rt != "copilot" { return Err(CannotCompact(runtime_title_of(rt))) }
+  let can_compact_acp = if rt == "acp" {
+    let pid_cfg = text_column(row, "profile")
+    match profile_from_config(w_opt, owner.data, pid_cfg) {
+      Some(prof) => match field(prop(prof, "acp"), "plugin") {
+        "" => false
+        plugin_id => match owner.failover.handoff_plugins {
+          Some(pt) => {
+            let raw_ws = text_column(row, "ws")
+            let eff_ws = if raw_ws != "" && raw_ws != host_mesh::LOCAL_WORKSPACE {
+              raw_ws
+            } else {
+              match w_opt {
+                Some(ww) => home_workspace(ww, owner.data).unwrap_or("")
+                None => match station_sys::read_file_strict(owner.data + "/mesh/cloud.json") {
+                  Ok(b) => match base_codec::json_parse(b.to_string()) {
+                    Ok(cloud) if matches_null(prop(cloud, "removed_at")) => field(cloud, "workspace")
+                    _ => ""
+                  }
+                  Err(_) => ""
+                }
+              }
+            }
+            match w_opt {
+              Some(ww) => match pt.policy(ww, eff_ws) {
+                Some(pol) => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact", policy=Some(pol))
+                None => false
+              }
+              None => host_plugins::RuntimeDriver::new(pt).has_capability(eff_ws, plugin_id, "compact")
+            }
+          }
+          None => false
+        }
+      }
+      None => false
+    }
+  } else {
+    false
+  }
+  if rt != "claude" && rt != "codex" && rt != "mar" && rt != "copilot" && !can_compact_acp { return Err(CannotCompact(runtime_title_of(rt))) }
   let cmft_prep = match cmft_prepare_turn(db, owner.cmft, key) { Ok(p) => p; Err(e) => return Err(Other(e)) }
   Ok((row, cmft_prep))
 }
 
 fn compact_chat(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, auto~ : Bool = false) -> Result[Unit,CompactRefusal] {
   if owner.leaving() { return Err(Other(STATION_STOPPING)) }
-  let (row, cmft_prep) = compact_chat_preflight(db, owner, key)?
+  let (row, cmft_prep) = compact_chat_preflight(db, owner, key, w_opt=Some(w))?
   let rsid = text_column(row,"runtime_session_id")
   if rsid == "" { return Err(Empty(host_upkeep::config_lang(w,owner.data).tr("station.context.empty",[]))) }
   let rt = text_column(row,"runtime")

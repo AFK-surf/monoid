@@ -855,7 +855,7 @@ fn MoveHandle::begin(self : MoveHandle, w : World, data : String, lang : host_up
   }
   // (a station out of reach, or one that moves nothing: said before anything is held)
   let stop = self.told_to_leave()
-  match ask_station(lang,plane,home,to,base_codec::json_obj([("method",base_codec::json_str("move.open")),("workspace",base_codec::json_str(home))]),None,stop=stop) {
+  match ask_open(lang,plane,home,to,stop=stop) {
     // (not asked to its end: the other station refused nothing)
     Err(_) if host_runtime::cancelled(stop) => return move_error(503,"station is stopping")
     Err(_) => {

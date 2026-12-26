@@ -162,57 +162,13 @@ pub struct Card {
   pub station : String
   pub vault : String
   pub ask : Option[VaultAsk]
-  pub phone : Option[PhoneAsk]
+  pub phone : Option[core_bus::TypedPhoneAsk]
   pub signin : Option[SignInAsk]
-  pub rig : Option[RigAsk]
+  pub rig : Option[core_bus::TypedRigAsk]
   pub password : Option[PasswordAsk]
-  pub plugin : Option[PluginAsk]
-  pub enroll : Option[EnrollAsk]
-  pub folder_organize : Option[FolderOrganizeAsk]
-}
-
-///|
-/// An agent's proposal to reorganize a member's personal folders and chat pins (FolderOrganizeAsk).
-
-#derive(Eq)
-pub struct FolderOrganizeAsk {
-  pub request : String
-  pub ws : String
-  pub reason : String
-  pub person : String
-  pub create_count : Int
-  pub update_count : Int
-  pub delete_count : Int
-  pub move_count : Int
-  pub creates : Array[String]
-  pub updates : Array[String]
-  pub deletes : Array[String]
-  pub moves : Array[String]
-  pub status : String
-  pub by : String
-  pub created : Int
-  pub updated : Int
-  pub deleted : Int
-  pub applied : Int
-  pub skipped : Int
-  pub failed : Int
-}
-
-///|
-/// An agent's ask to enroll a new station in the workspace, as its card says it (EnrollAsk): its id, workspace,
-/// proposed name, mode (`full` | `tasks`), reason, optional requested approver (`person`), and once decided how
-/// (`status`: approved, denied, expired, withdrawn; `by`: who decided it).
-
-#derive(Eq)
-pub struct EnrollAsk {
-  pub request : String
-  pub ws : String
-  pub name : String
-  pub mode : String
-  pub reason : String
-  pub person : String
-  pub status : String
-  pub by : String
+  pub plugin : Option[core_bus::TypedPluginAsk]
+  pub enroll : Option[core_bus::TypedEnrollAsk]
+  pub folder_organize : Option[core_bus::TypedFolderOrganizeAsk]
 }
 
 ///|
@@ -244,52 +200,6 @@ pub struct PasswordAsk {
 }
 
 ///|
-/// An agent's ask to install a plugin in the workspace, or to have an installed one approved again, as its card says it
-/// (PluginAsk): its id, workspace, kind (install, reapprove), plugin, version, name and module's size; once it ended,
-/// how (`status`: approved, rejected, expired, withdrawn; "" while it waits). What it may do is never here: the card reads
-/// the manifest (`plugin.inspectAsk`).
-
-#derive(Eq)
-pub struct PluginAsk {
-  pub request : String
-  pub ws : String
-  pub kind : String
-  pub plugin_id : String
-  pub version : String
-  pub name : String
-  pub wasm_size : Int
-  pub status : String
-}
-
-///|
-/// An agent's request for a rig (a station that only runs tasks) as its card says it (RigAsk): its id, the rig and its name, the agent's
-/// reason and the time it asked for; the chat as the card named it (what the rig's person's device signs with the
-/// grant: `rig.decide`'s `ask`); once decided, how (`status`: granted, denied, ended; `why`; granted, whether the rig
-/// took it yet, `delivered`, and for how long it was signed).
-
-#derive(Eq)
-pub struct RigAsk {
-  pub request : String
-  pub rig : String
-  pub name : String
-  pub reason : String
-  pub timeout_kind : String
-  pub timeout_seconds : Int
-  pub session : String
-  pub chat : String
-  pub title : String
-  pub by : String
-  pub status : String
-  pub why : String
-  pub delivered : Bool
-  pub granted_kind : String
-  pub granted_seconds : Int
-  pub device : String
-  pub device_name : String
-  pub station : String
-}
-
-///|
 /// An agent's ask to sign in to a site as its card says it (SignInAsk 登录态): its id, the site,
 /// why, the chat's tab it is on (a screen of the chat's station), and how it goes (`status`: "" waiting, filling, code,
 /// person, left, done, denied, expired, ended; `why` a person is needed; what the agent `said` is left; whether it is
@@ -309,21 +219,6 @@ pub struct SignInAsk {
   pub keep : Bool
   pub save : String
   pub kept : String
-}
-
-///|
-/// An agent's request to debug its person's phone as its card says it (PhoneAsk): its id, the
-/// agent's reason, and once decided how (`status`: granted, denied, ended; `scope`: hour, chat; `why` it ended).
-
-#derive(Eq)
-pub struct PhoneAsk {
-  pub request : String
-  pub reason : String
-  pub status : String
-  pub scope_ : String
-  pub why : String
-  pub link : String
-  pub lasts : String
 }
 
 ///|

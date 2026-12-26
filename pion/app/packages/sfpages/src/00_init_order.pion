@@ -797,9 +797,6 @@ let chat_sent_unseen_looked : Int = 24
 // origin: chat_jump_node.mbt:109:1:31:31
 let to_newest_away : Double = 120.0
 
-// origin: chat_jump_node.mbt:352:1:39:58
-let find_goes : collections::OrderedMap[String, Double] = collections::ordered_map_new()
-
 // origin: chat_jump_node.mbt:1465:1:32:32
 fn rail_day_gap() -> ui::Style {
   css_kept("w=Full align=AEnd justify=JCenter")
@@ -5252,18 +5249,19 @@ fn notice_toggle() -> ui::Style {
 }
 
 /// A row that says how something stands (standing_row_node): its mark out in the margin as an agent's picture at work, in
-/// the words' column where the list is narrow; its words; its title's line with what may be done after it; the buttons
-/// under them, closer where they are words alone.
+/// the words' column where the list is narrow, by the first line of its words whatever size they are
+/// (standing_face_node); its words; its title's line with what may be done after it; the buttons under them, closer where
+/// they are words alone.
 fn standing_row() -> ui::Style {
-  style_kept("standing_row", fn() { ui::style(row=true, w=ui::Len::Full, gap=.S2, align=.AStart, ml=sf::message_avatar_out) })
+  style_kept("standing_row", fn() { ui::style(row=true, w=ui::Len::Full, gap=.S2, align=.ABaseline, ml=sf::message_avatar_out) })
 }
 
 fn standing_row_narrow() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=AStart")
+  css_kept("row w=Full gap=S2 align=ABaseline")
 }
 
 fn standing_words() -> ui::Style {
-  style_kept("standing_words", fn() { ui::style(w=sf::grow, pt=.S0_5) })
+  style_kept("standing_words", fn() { ui::style(w=sf::grow) })
 }
 
 /// Whose row it is, over what happened: its name's line, its press no wider than the name.
@@ -5316,6 +5314,9 @@ let standing_act_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5,
 
 /// How long before a retry its countdown's clock counts from: each second within its last hour (agent_card_seconds).
 let standing_retry_clock_from : Double = 3600000.0
+
+/// How long a row says of a retry whose time has come that it is tried now: what that takes to show, no longer.
+let standing_due_for : Double = 10000.0
 
 /// How long before a quota's refill its countdown's clock counts from: whole minutes to it, longer than any wait.
 let refill_clock_from : Double = 31536000000.0
@@ -5407,29 +5408,39 @@ let agent_home_flight : view::Flight = view::Flight::{
 }
 
 // origin: message_cards_node.mbt:160:1:29:37
-let rig_ask_none : sfbase::RigAsk = sfbase::RigAsk::{
+let rig_ask_none : core_bus::TypedRigAsk = core_bus::TypedRigAsk::{
   request: "",
   rig: "",
   name: "",
+  owner: "",
   reason: "",
   timeout_kind: "",
-  timeout_seconds: 0,
+  timeout_seconds: 0L,
   session: "",
   chat: "",
   title: "",
   by: "",
-  status: "",
-  why: "",
-  delivered: false,
-  granted_kind: "",
-  granted_seconds: 0,
-  device: "",
-  device_name: "",
-  station: "",
+  status: Option::None,
+  why: Option::None,
+  delivered: Option::None,
+  until: Option::None,
+  granted_kind: Option::None,
+  granted_seconds: Option::None,
+  device: Option::None,
+  device_name: Option::None,
+  station: Option::None,
 }
 
 // origin: message_cards_node.mbt:258:1:33:41
-let phone_ask_none : sfbase::PhoneAsk = sfbase::PhoneAsk::{ request: "", reason: "", status: "", scope_: "", why: "", link: "", lasts: "" }
+let phone_ask_none : core_bus::TypedPhoneAsk = core_bus::TypedPhoneAsk::{
+  request: "",
+  reason: "",
+  status: Option::None,
+  grant_scope: Option::None,
+  why: Option::None,
+  link: Option::None,
+  lasts: Option::None,
+}
 
 // origin: message_cards_node.mbt:342:1:33:41
 let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{

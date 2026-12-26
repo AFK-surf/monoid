@@ -138,8 +138,10 @@ const LISTINGS: Partial<Record<RuntimeKind, Listing>> = {
 };
 
 /// A session's listing. A TUI session keeps its closing request: its turn ends on a hook, and only print mode was
-/// measured ending on a tool result.
-export function listingFor(runtime: RuntimeKind, tui: boolean): Listing | undefined {
+/// measured ending on a tool result. Antigravity CLI sessions with lazy MCP (`foldTools = false`) list all visible
+/// tools without `AGY_TOOL_BUDGET` folding.
+export function listingFor(runtime: RuntimeKind, tui: boolean, foldTools = true): Listing | undefined {
+  if (runtime === "agy" && !foldTools) return undefined;
   const listing = LISTINGS[runtime];
   if (!tui || listing?.ended === undefined) return listing;
   const { ended: _ended, ...rest } = listing;
@@ -950,7 +952,7 @@ export const AgentsLive = (control: Control) =>
         (session) => {
           const row = store.getSession(session);
           const runtime = runtimeKind(row?.runtime);
-          return runtime === undefined ? undefined : listingFor(runtime, row?.tui === true);
+          return runtime === undefined ? undefined : listingFor(runtime, row?.tui === true, runtime === "agy" ? agy.foldToolsFor(session) : true);
         },
         {
           traces: () => meshSide.traces ?? null,

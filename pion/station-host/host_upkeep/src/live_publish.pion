@@ -224,19 +224,24 @@ let LOCAL_SOURCE_BATCH : Int = 32
 // A transcript chunk's file is a cache entry the exporter can evict before the bundle reads it:
 // `resolve` asks the exporter to make the chunk again from its transcript.
 fn live_chunk_loader(path : String, hash : String, size : Int,
-  resolve : () -> Result[Option[String],String]) -> () -> Result[Bytes,String] {
+  resolve : () -> Result[Option[String],String],
+  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {}) -> () -> Result[Bytes,String] {
   fn() -> Result[Bytes,String] {
-    let read = fn(p : String) -> Result[Option[Bytes],String] {
-      match s3_step("files",fn() { s3_file_bytes(p,hash) }) {
-        Ok(Some(b)) if b.length() == size => Ok(Some(b))
-        Ok(_) => Ok(None)
+    let read = fn(p : String) -> Result[(Option[Bytes], String),String] {
+      match s3_step("files",fn() { s3_try_read_chunk(p,hash) }) {
+        Ok((Some(b), _)) if b.length() == size => Ok((Some(b), ""))
+        Ok((Some(_), _)) => Ok((None, "size_changed"))
+        Ok((None, r)) => Ok((None, r))
         Err(e) => Err(e.why)
       }
     }
-    match read(path)? { Some(b) => return Ok(b); None => () }
+    match read(path)? { (Some(b), _) => return Ok(b); _ => () }
     match resolve()? {
-      Some(again) => match read(again)? { Some(b) => Ok(b); None => Err("Missing local transcript chunk") }
-      None => Err("Missing local transcript chunk")
+      Some(again) => match read(again)? {
+        (Some(b), _) => Ok(b)
+        (None, r) => s3_missing_chunk_bytes(on_chunk_miss, if r == "hash_changed" || r == "origin_not_file" { "reload_err" } else { "reload_none" }, hash, r, again)
+      }
+      None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", hash, "", path)
     }
   }
 }
@@ -244,7 +249,8 @@ fn live_chunk_loader(path : String, hash : String, size : Int,
 fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash : String,
   bytes : Bytes, attachment : Bool, pack_chunks : Bool = false,
   written : Option[Map[String,Bool]] = None,
-  resolve : Option[() -> Result[Option[String],String]] = None) -> Result[station_replica::FileMeta,String] {
+  resolve : Option[() -> Result[Option[String],String]] = None,
+  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {}) -> Result[station_replica::FileMeta,String] {
   let cat = self.cat
   let (meta,body) = if attachment { cas_pack(bytes) } else { (live_raw_meta(hash,bytes.length().to_int64()),bytes) }
   if meta.orig_sha256 != hash { return Err("Live attachment changed") }
@@ -272,7 +278,7 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
   // Use the original attachment length or the stored transcript length. Raw chunks use no attachment budget.
   if (attachment || pack_chunks) && station_replica::bundle_eligible(bytes.length()) {
     let load = match resolve {
-      Some(again) if !attachment => live_chunk_loader(path,stored,bytes.length(),again)
+      Some(again) if !attachment => live_chunk_loader(path,stored,bytes.length(),again,on_chunk_miss=on_chunk_miss)
       Some(again) => {
         // (an attachment that is also a chunk: read from the chunk cache, made again once evicted)
         let first = cat.attachment_loader(path,meta,body)
@@ -282,9 +288,9 @@ fn LiveView::send_file(self : LiveView, inv : LiveInventory, path : String, hash
             Err(_) => match again()? {
               Some(p) => match cas_attachment_load(p,meta,None,fn() { Ok(()) })() {
                 Ok(b) => Ok(b)
-                Err(_) => Err("Missing local transcript chunk")
+                Err(_) => s3_missing_chunk_bytes(on_chunk_miss, "reload_err", hash, "read_err", p)
               }
-              None => Err("Missing local transcript chunk")
+              None => s3_missing_chunk_bytes(on_chunk_miss, "reload_none", hash, "", path)
             }
           }
         }
@@ -530,6 +536,7 @@ fn live_publish(
   has_newer_head : () -> Bool = fn() { false },
   verified_packs : Option[LiveVerifiedPacks] = None,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
+  on_chunk_miss : (String, String, String, String) -> Unit = fn(_, _, _, _) {},
 ) -> Result[Int,String] {
   let head = station_replica::Head::{..source_head,files:source_head.attachments(true)}
   let originals = level.client.target.include_attachments
@@ -540,7 +547,7 @@ fn live_publish(
   let tf = if level.client.target.include_transcripts { s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) })?.unwrap_or(Map::new()) } else { Map::new() }
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   for hash in head.files.keys() {
-    if tf.contains(hash) && tf[hash] != head.files[hash] { return Err("Missing local transcript chunk") }
+    if tf.contains(hash) && tf[hash] != head.files[hash] { return s3_missing_chunk_unit(on_chunk_miss, "size_mismatch", hash, "size_changed", "") }
   }
   // What an earlier pass of this call sent or checked: while a head still claims it, it is not checked again.
   let proven : Map[String,Bool] = Map::new()
@@ -613,7 +620,7 @@ fn live_publish(
             let held = station_replica::Held::{gens:gens,files:[],has_unverified_head:false,unverified_gens:[]}
             if behind(head,held) || cat.get("h:"+gen)? == Some("-") { return Err("S3 already holds a newer generation") }
             if legacy.length() == 0 { return Ok(LegacyOutcome::Gone) }
-            Ok(LegacyOutcome::Step(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged,prefetched_logs=Some(prefetched_logs))?))
+            Ok(LegacyOutcome::Step(live_publish_legacy_locked(level,data,head,originals,light,tf,sources,retire,cat,view,base,heads,legacy,single,proven,pass,settled,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss)?))
           }) },op="live_publish_legacy") })
         let leg_del = match leg_cat[0] { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
         let leg = leg?
@@ -632,7 +639,7 @@ fn live_publish(
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
         let mut retained_complete = true
-        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs)) {
+        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs),on_chunk_miss=on_chunk_miss) {
           Ok(s) => {
             retained_complete = match retained_logs {
               Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)

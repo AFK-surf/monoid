@@ -32,6 +32,9 @@ struct TurnDeliveryLedger {
   mut requeued_report : Option[ZeroOutputRequeueReport]
   text_steps : Map[String, String]
   capped_steps : Map[String, Bool]
+  // Its model gave something while others waited for that model to be reached (`net_heard`), and its session's runtime.
+  mut heard : Bool
+  mut runtime : String
 }
 
 struct ZeroOutputRequeueReport {
@@ -59,6 +62,8 @@ fn ledger_for(owner : TurnOwner, key : String, turn : String) -> TurnDeliveryLed
         requeued_report: None,
         text_steps: Map::new(),
         capped_steps: Map::new(),
+        heard: false,
+        runtime: "",
       }
       owner.failover.turn_deliveries.set(key, fresh)
       fresh

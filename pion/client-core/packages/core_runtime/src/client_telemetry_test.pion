@@ -719,6 +719,8 @@ fn ct_waiting_open(mode : String) -> Unit {
     ct_must(ct_num(ct_get(ct_get(span, "status"), "code")) == 2.0, "the opening failed")
     ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nvcsw"), "intValue") is base_codec::Json::Str("1"), "error turn sampled")
     ct_must(ct_attribute(span, "stillfail.offcpu.inblock") is base_codec::Json::Null, "no evidence of block accounting")
+    ct_must(ct_attribute(span, "stillfail.waiting_reason") is base_codec::Json::Null, "non-waiting error omits waiting_reason")
+    ct_must(ct_attribute(span, "stillfail.waiting_last") is base_codec::Json::Null, "non-waiting error omits waiting_last")
     unsafe { pion_rt_test_open_samples(-1L) }
     return
   }
@@ -777,6 +779,8 @@ fn ct_waiting_open(mode : String) -> Unit {
       ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.nivcsw"), "intValue") is base_codec::Json::Str("6"), "involuntary switches")
       ct_must(ct_attribute(span, "stillfail.offcpu.majflt") is base_codec::Json::Null, "one unknown turn omits the field")
       ct_must(ct_get(ct_attribute(span, "stillfail.offcpu.inblock"), "intValue") is base_codec::Json::Str("16384"), "zero first turn followed by 16384 blocks")
+      ct_must(ct_get(ct_attribute(span, "stillfail.waiting_reason"), "stringValue") is base_codec::Json::Str("chat_unconfirmed"), "shared waiting opening reports waiting_reason")
+      ct_must(ct_attribute(span, "stillfail.waiting_last") is base_codec::Json::Null, "single reason omits waiting_last")
       count += 1
     }
   }
@@ -801,6 +805,55 @@ test "client telemetry cancelled chat.open preserves subscribe open_id" {
   let span = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
   ct_must(ct_get(ct_attribute(span, "stillfail.open_id"), "intValue") is base_codec::Json::Str("95"), "cancelled chat.open carries subscribe open_id")
   ct_must(ct_get(ct_attribute(span, "stillfail.cancelled"), "boolValue") is base_codec::Json::Bool(true), "cancelled chat.open marks cancelled")
+  ct_must(ct_get(ct_attribute(span, "stillfail.waiting_reason"), "stringValue") is base_codec::Json::Str("chat_unconfirmed"), "cancelled waiting opening reports waiting_reason")
+  ct_must(ct_attribute(span, "stillfail.waiting_last") is base_codec::Json::Null, "single reason omits waiting_last")
+}
+
+test "client telemetry chat.open omits waiting_reason when immediate and records waiting_last on transition" {
+  let h = Harness::new()
+  let sess = signed_in_session(h)
+  sess.core.init_client_reporting(base_codec::json_obj([]))
+  ct_reports(h, sess, true)
+  read_me(h, sess)
+  answer_me(h, [IT_WS1])
+  answer_workspace(h, IT_WS1, [IT_ST1])
+  let station = IT_WS1 + "/" + IT_ST1
+  sess.station_online.set(station, true)
+  h.canned.set("SELECT id, last, read, unread, sort_at, created_at, surface, first_member, json FROM thread WHERE station = ? AND id = ?", [
+    base_codec::json_arr([
+      base_codec::json_int(42), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(0), base_codec::json_int(1),
+      base_codec::json_int(1), base_codec::json_str("chat"), base_codec::json_null(), base_codec::json_str("{\"title\":\"t\"}"),
+    ]),
+  ])
+  h.canned.set(store::sql_chat_by_thread(), [
+    base_codec::json_arr([
+      base_codec::json_str(station), base_codec::json_int(0), base_codec::json_str("c-42"),
+      base_codec::json_str("{\"id\":\"c-42\",\"thread\":42,\"title\":\"t\",\"agents\":[]}"),
+    ]),
+  ])
+  send(h, sess, "{\"id\":101,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":42}}")
+  ct_must(emitted("\"id\":101,\"value\"") > 0, "immediate open emits value: " + emitted_text())
+  ct_pass(h, sess, 3000)
+  let imm_fetch = ct_take(h, CT_EXPORT)
+  let imm = ct_named(ct_body(imm_fetch), "chat.open")
+  ct_must(ct_attribute(imm, "stillfail.waiting_reason") is base_codec::Json::Null, "immediate open omits waiting_reason")
+  ct_must(ct_attribute(imm, "stillfail.waiting_last") is base_codec::Json::Null, "immediate open omits waiting_last")
+  h.reply(imm_fetch, 200, "{}")
+  ct_pass(h, sess, 0)
+  let gen = sess.core.auth.workspace_auth_gen(IT_WS1).to_int64()
+  let _ = sess.core.membership.install_pending_auth_confirm(IT_WS1, gen, 2L)
+  send(h, sess, "{\"id\":102,\"subscribe\":{\"topic\":\"chat\",\"station\":\"" + station + "\",\"thread\":43}}")
+  let opening = match rf_sub_of(sess, 102L).opening {
+    Some(o) => o
+    None => panic("missing opening for transition test")
+  }
+  opening.note_wait("")
+  opening.note_wait("cold_fetch")
+  send(h, sess, "{\"id\":102,\"unsubscribe\":true}")
+  ct_pass(h, sess, 3000)
+  let tr = ct_named(ct_body(ct_take(h, CT_EXPORT)), "chat.open")
+  ct_must(ct_get(ct_attribute(tr, "stillfail.waiting_reason"), "stringValue") is base_codec::Json::Str("chat_unconfirmed"), "keeps first waiting_reason")
+  ct_must(ct_get(ct_attribute(tr, "stillfail.waiting_last"), "stringValue") is base_codec::Json::Str("cold_fetch"), "records latest waiting_last when changed")
 }
 
 test "client telemetry Comma wake and refresh leave tracing disabled" {
