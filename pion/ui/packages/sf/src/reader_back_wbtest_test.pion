@@ -147,3 +147,78 @@ test "reader narrow: system back dismisses sheet before search hit pill and rele
 
   reader_let_go(key)
 }
+
+///|
+test "reader find: Enter waits for the replacement word before jumping" {
+  let key = "reader-find-replace"
+  let (t, r, _) = reader_back_harness(key, 1024.0, 768.0)
+  let book = collections::opt_unwrap(r.book.untracked())
+  let echo = 59
+  if book.starts != [0, 46] || tx_sub(book.text, echo, echo + 4) != "echo" {
+    panic("expected echo at offset 59 in the second chapter")
+  }
+  for pos in [13, 25, 64] {
+    if tx_sub(book.text, pos, pos + 5) != "alpha" { panic("unexpected alpha offset") }
+  }
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let host = viewer_host()
+  let calls : Array[String] = []
+  let replies : Array[(Result[Array[Int], (String, String)]) -> Unit] = []
+  set_viewer_host(ViewerHost::{
+    ..host,
+    search_book: fn(_, query, reply) {
+      calls.push(query)
+      replies.push(reply)
+    },
+  })
+  reader_open_panel(r, .Find)
+  t.draw()
+  t.type_text("alpha")
+  t.run_for_exact(reader_search_ms)
+  if calls != ["alpha"] { panic("expected the first query") }
+  tree.event(t.time(), fn() { (replies[0])(Ok([13, 25, 64])) })
+  let original = collections::arr_map(r.matches.untracked(), fn(m) { (m.chunk, m.start, m.length) })
+  if original != [(0, 13, 5), (0, 25, 5), (1, 18, 5)] { panic("expected all three alpha matches") }
+
+  t.ime_select(0, 5)
+  t.type_text("echo")
+  t.run_for_exact(reader_search_ms - 1.0)
+  if calls != ["alpha"] || r.query.untracked() != "echo" { panic("expected echo before dispatch") }
+  let waiting = fn() { r.hit.untracked() == -1 && r.jump.untracked() is Option::None }
+  if !waiting() { panic("typing must not select a match") }
+  t.enter()
+  if !waiting() { panic("Enter selected a hit before the echo reply") }
+  if calls != ["alpha", "echo"] { panic("Enter must request echo immediately") }
+  t.run_for_exact(reader_search_ms)
+  if !waiting() || calls != ["alpha", "echo"] { panic("wait for the single echo request") }
+
+  tree.event(t.time(), fn() { (replies[1])(Ok([echo])) })
+  let at_echo = fn() {
+    let hits = r.matches.untracked()
+    r.query.untracked() == "echo" && r.searched.untracked() == "echo" &&
+    hits.length() == 1 && hits[0].chunk == 1 && hits[0].start == 13 && hits[0].length == 4 &&
+    book.starts[1] + hits[0].start == echo && r.hit.untracked() == 0 &&
+    r.jump.untracked() == Some((1, 13, true))
+  }
+  if !at_echo() { panic("Enter must jump to the only echo match at absolute offset 59") }
+  t.run_for_exact(ui::move_most_ms)
+  if !at_echo() || calls != ["alpha", "echo"] { panic("the jump to echo must remain stable") }
+  reader_let_go(key)
+  set_viewer_host(host)
+}
+
+///|
+test "reader find: a new run drops the pending jump and ignores the old reply" {
+  let host = viewer_host()
+  let replies : Array[(Result[Array[Int], (String, String)]) -> Unit] = []
+  set_viewer_host(ViewerHost::{ ..host, search_book: fn(_, _, reply) { replies.push(reply) } })
+  let r = reading_for("reader-find-reset")
+  reader_search(r, back_test_book(), "echo", first=fn() { panic("jump after reset") })
+  let pending = collections::opt_unwrap(r.finding)
+  if pending.first is Option::None { panic("expected a pending jump") }
+  readings_reset()
+  if r.finding is Some(_) || pending.first is Some(_) { panic("reset kept the pending jump") }
+  (replies[0])(Ok([59]))
+  if r.matches.untracked().length() != 0 { panic("reset accepted an old reply") }
+  set_viewer_host(host)
+}
