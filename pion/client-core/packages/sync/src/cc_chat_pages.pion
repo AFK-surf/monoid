@@ -909,6 +909,7 @@ fn ClientCore::evaluate_chat_things_topic(self : ClientCore, id : Int64, topic :
 /// chat held where it has a thread (its messages marked with what of the outbox they were), else of its page.
 fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : protocol::Topic) -> Option[protocol::CoreEvent] {
   let path = topic_text(topic, "path")
+  let own_media_first = topic.param("ownMediaFirst") is Some(base_codec::Json::Bool(true))
   let at : Option[String] = match topic.param("at") {
     Some(base_codec::Json::Str(s)) => Some(s)
     _ => None
@@ -931,7 +932,7 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
           _ => ()
         }
       }
-      let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) })
+      let result = drawn.order.near(path, at, outgoing, present::cj_arr(view, "outbox"), fn(p) { self.upload_of(st, p) }, own_media_first~)
       Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", result), None))
     }
     _ => {
@@ -945,7 +946,7 @@ fn ClientCore::evaluate_image_near_topic(self : ClientCore, id : Int64, topic : 
           let agents = present::cj_arr(v, "agents")
           let drawn = present::page_drawn(present::cj_arr(v, "messages"), agents, fn(_ : String) -> base_codec::Json { base_codec::json_null() })
           let chat = base_codec::json_obj([("messages", base_codec::json_arr(drawn)), ("outbox", match base_codec::json_get(v, "outbox") { Some(o) => o; None => base_codec::json_null() })])
-          Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at)), None))
+          Some(protocol::CoreEvent::Value(id, present::as_shaped("ImageNear", present::image_near(chat, path, at, own_media_first~)), None))
         }
         other => other
       }

@@ -478,6 +478,7 @@ fn topic_spec_fields(name : String) -> Option[Array[(String, ParamKind, ParamHow
       ("session", ParamKind::PStr, ParamHow::HOpt),
       ("path", ParamKind::PStr, ParamHow::HReq),
       ("at", ParamKind::PStr, ParamHow::HSkip),
+      ("ownMediaFirst", ParamKind::PBool, ParamHow::HSkipFalse),
     ])
   }
   if name == "usage" {
