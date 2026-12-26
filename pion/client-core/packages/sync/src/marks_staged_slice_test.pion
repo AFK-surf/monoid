@@ -70,7 +70,7 @@ fn mss_marks(selves : Array[String], empty : Bool = false) -> base_codec::Json {
 struct MssCase {
   before : Array[base_codec::Json]
   truth : Array[base_codec::Json]
-  delta : Bool
+  mut delta : Bool
   selves : Array[String]
 }
 
@@ -193,6 +193,9 @@ fn mss_run(name : String, c : MssCase, mode : String = "", rt : effect::Runtime 
       match mode {
         "live" => {
           let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "chat-shared", data: base_codec::json_stringify(ses_shared_row(30, rev=3)) }]))
+        }
+        "kept" => {
+          let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "kept", data: "{\"thread\":301,\"kept\":true}" }]))
         }
         "transport" => r.sy.transport_epoch += 1L
         "auth" => { let _ = r.auth.bump_workspace("ws") }

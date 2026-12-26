@@ -79,6 +79,7 @@ test "marks and rows together: a sliced list cut short leaves no row behind the 
   let (r, slices, _) = mss_run("mrt-sliced-cut", c, mode="transport")
   ses_must(slices.length() == 1, "cut after its first slice")
   mrt_level(r.ev.db, "cut short")
+  ses_must(mrt_one(r.ev.db, "SELECT me FROM shared_meta") == "alice@example.com", "rows of one identity all along: read again by their digests")
   mrt_again(r, mss_marks(MRT_ME))
   mrt_level(r.ev.db, "over the next link")
   r.sh.dispose()
@@ -116,6 +117,52 @@ test "marks and rows together: a chat kept by a stream event while the list is o
   let _ = pcb_ok(r.ev.apply_sse_batch([wire::Event::{ id: Some("live.1"), name: "kept", data: "{\"thread\":303,\"kept\":true}" }]))
   ses_must(mrt_one(r.ev.db, "SELECT count(*) FROM shared_mark WHERE kind = 'kept' AND k = '303'") == "1", "the mark is kept")
   mrt_level(r.ev.db, "after the event")
+  r.sh.dispose()
+}
+
+/// Rows an alias's person is part of: the viewer's own where they have the alias, else not.
+fn mrt_alias_rows(n : Int) -> Array[base_codec::Json] {
+  let person = base_codec::json_obj([("id", base_codec::json_str("sub-alias")), ("via", base_codec::json_str("cloud"))])
+  let out : Array[base_codec::Json] = []
+  for row in mss_rows(0, n, 2) { out.push(j_set_field(row, "mineOf", base_codec::json_arr([person]))) }
+  out
+}
+
+fn mrt_mine(db : sql::Sql) -> String {
+  mrt_one(db, "SELECT sum(mine = 1) FROM chat WHERE archived = 0")
+}
+
+test "marks and rows together: another identity's list cut short, then the first identity again, makes every row as the first" {
+  let rows = mrt_alias_rows(32)
+  let c = MssCase::{ before: rows, truth: rows, delta: false, selves: ["alice@example.com", "sub-alias"] }
+  let rt = effect::Runtime::new()
+  let (r, slices, _) = mss_run("mrt-identity-cut", c, mode="transport", rt~, empty_marks=true)
+  ses_must(slices.length() == 1, "cut after its first slice")
+  let mixed = mrt_mine(r.ev.db)
+  ses_must(mixed != "0" && mixed != "32", "some rows of each identity: " + mixed)
+  // (the first identity said again; the station's list has not changed, and it answers a delta by the digests kept)
+  let _ = c.selves.pop()
+  c.delta = true
+  r.sy.bump_epoch()
+  r.ev.marks_pending = true
+  let _ = b6c1_fetch_sync(rt, r.sy)
+  let _ = b6c1_fetch_marks(rt, r.sy)
+  if r.ev.shared_refetch { let _ = b6c1_fetch_sync(rt, r.sy) }
+  ses_must(mrt_mine(r.ev.db) == "0", "every row the first identity's: " + mrt_mine(r.ev.db))
+  ses_must(mrt_one(r.ev.db, "SELECT me FROM shared_meta") == "alice@example.com" && !r.ev.shared_refetch, "and said to be")
+  // (as on a first run, a list read before whose it is was known keeps no tag: the next read, by the digests, does)
+  let _ = b6c1_fetch_sync(rt, r.sy)
+  ses_must(r.ev.read_sync_tag("shared") is Some(("fresh", _)) && mrt_mine(r.ev.db) == "0", "the list's tag over them")
+  r.sh.dispose()
+}
+
+test "marks and rows together: a chat kept by a stream event between another identity's slices stays that identity's" {
+  let rows = mrt_alias_rows(32)
+  let c = MssCase::{ before: rows, truth: rows, delta: false, selves: ["alice@example.com", "sub-alias"] }
+  let (r, slices, _) = mss_run("mrt-identity-kept", c, mode="kept", empty_marks=true)
+  ses_must(slices.length() >= 2 && !r.ev.shared_refetch, "told to its end")
+  ses_must(mrt_mine(r.ev.db) == "32", "every row the new identity's: " + mrt_mine(r.ev.db))
+  mrt_level(r.ev.db, "kept between slices")
   r.sh.dispose()
 }
 

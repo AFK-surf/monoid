@@ -781,7 +781,8 @@ fn StationEvents::reproject_shared_thread_in_burst(
     None => match shared_rows_viewer(b.db, self.station) {
       sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
       sql::SqlResult::Ok(Some(v)) => v
-      sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(())
+      // (of no one identity: a list is making them again as this one's, `unname_shared_rows_in_burst`)
+      sql::SqlResult::Ok(None) => match self.shared_viewer { Some(v) => v; None => return sql::SqlResult::Ok(()) }
     }
   }
   self.reproject_shared_marks_in_burst(b, false, [], [thread], viewer.selves, viewer.hidden_known, viewer.muted_known, affected, Map::new(), me=Some(viewer.me))
@@ -794,6 +795,7 @@ fn shared_rows_viewer(db : sql::Sql, station : String) -> sql::SqlResult[Option[
     sql::SqlResult::Ok(Some(row)) => row
     sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
   }
+  if row.me == "" { return sql::SqlResult::Ok(None) }
   let selves : Array[String] = []
   match row.selves {
     base_codec::Json::Arr(items) => {
@@ -802,6 +804,20 @@ fn shared_rows_viewer(db : sql::Sql, station : String) -> sql::SqlResult[Option[
     _ => return sql::SqlResult::Ok(None)
   }
   sql::SqlResult::Ok(Some(SharedViewer::{ me: row.me, selves, hidden_known: row.hidden != 0, muted_known: row.muted != 0 }))
+}
+
+/// In the transaction of the first slice that makes the shared rows again for `viewer`: where they are kept as another
+/// identity's, they are no one's (`me` "") till the last slice says whose. Cut short between, they are some of each: no
+/// delta by their digests, nor the first identity said again, may take them for whole, so the list is read whole.
+fn StationEvents::unname_shared_rows_in_burst(self : StationEvents, b : sql::Burst, viewer : SharedViewer) -> sql::SqlResult[Unit] {
+  match shared_rows_viewer(b.db, self.station) {
+    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(kept)) if !same_shared_viewer(kept, viewer) => match b.run_typed("UPDATE shared_meta SET me = '' WHERE station = ?", params=[sql::SqlParam::Text(self.station)]) {
+      sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
+      sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+    }
+    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
+  }
 }
 
 fn same_shared_viewer(a : SharedViewer, b : SharedViewer) -> Bool {
