@@ -304,7 +304,7 @@ function valueAt(list: Token[], i: number, end: number, plain = false): Value | 
   else value = { is: "token", at: i, token: first, next: i + 1 };
   for (;;) {
     const n: number = value.next;
-    const token = list[n];
+    const token: Token | undefined = list[n];
     if (token === undefined || n >= end) return value;
     if (isMark(token, ".", "?.") && isWord(list[n + 1])) value = { is: "member", at: i, of: value, name: list[n + 1]!.text, next: n + 2 };
     else if (token.kind === "template" && value.is === "member" && value.name === "raw") value = { is: "token", at: i, token, next: n + 1 };
