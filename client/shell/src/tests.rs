@@ -5856,3 +5856,180 @@ fn an_entry_request_takes_no_proxy_of_the_environment() {
         assert!(crate::net::http_client(&tls, false).get("https://api.example.test/user").send().await.is_err());
     });
 }
+
+#[test]
+fn unzstd_pool_reuses_cleanly_is_bounded_and_caps_bogus_content_size() {
+    let dir = TempDir::new();
+    let shell = Shell::start(dir.path().to_path_buf(), complete, ctx()).unwrap();
+
+    // 1. Corrupt frame followed by close must leave zero state contamination when pooled decoder is reused.
+    let valid_raw: Vec<u8> = (0..10_000).map(|i| format!("{{\"seq\":{i}}}\n")).collect::<String>().into_bytes();
+    let valid_packed = zstd::stream::encode_all(&valid_raw[..], 3).unwrap();
+
+    shell.call(14_001, "zstd.open".into(), b"{}", None);
+    let id_bad = serde_json::from_str::<Value>(&answer(14_001).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_002, "zstd.push".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), Some(b"not valid zstd data at all".to_vec()));
+    assert_ne!(answer(14_002).1, "");
+    shell.call(14_003, "zstd.close".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_003).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+
+    // Normal small-window frame IS returned to the pool and reused cleanly.
+    shell.call(14_004, "zstd.open".into(), b"{}", None);
+    let id_ok = serde_json::from_str::<Value>(&answer(14_004).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_005, "zstd.push".into(), format!(r#"{{"id":{id_ok}}}"#).as_bytes(), Some(valid_packed.clone()));
+    let (json, error, bytes) = answer(14_005);
+    assert_eq!(error, "");
+    assert_eq!(bytes.as_deref(), Some(valid_raw.as_slice()));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(14_006, "zstd.close".into(), format!(r#"{{"id":{id_ok}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_006).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 1);
+
+    // 2. Truncated frame followed by close + reuse.
+    shell.call(14_007, "zstd.open".into(), b"{}", None);
+    let id_cut = serde_json::from_str::<Value>(&answer(14_007).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_008, "zstd.push".into(), format!(r#"{{"id":{id_cut}}}"#).as_bytes(), Some(valid_packed[..valid_packed.len() / 2].to_vec()));
+    let (json, error, _) = answer(14_008);
+    assert_eq!(error, "");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(false));
+    shell.call(14_009, "zstd.close".into(), format!(r#"{{"id":{id_cut}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_009).1, "");
+
+    shell.call(14_010, "zstd.open".into(), b"{}", None);
+    let id_ok2 = serde_json::from_str::<Value>(&answer(14_010).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(14_011, "zstd.push".into(), format!(r#"{{"id":{id_ok2}}}"#).as_bytes(), Some(valid_packed.clone()));
+    let (json, error, bytes) = answer(14_011);
+    assert_eq!(error, "");
+    assert_eq!(bytes.as_deref(), Some(valid_raw.as_slice()));
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(14_012, "zstd.close".into(), format!(r#"{{"id":{id_ok2}}}"#).as_bytes(), None);
+    assert_eq!(answer(14_012).1, "");
+
+    // 3. Pool bound: opening 12 concurrent decoders and closing all keeps pool len <= UNZSTD_POOL_MAX (8).
+    let mut ids = Vec::new();
+    let mut call = 14_100;
+    for _ in 0..12 {
+        shell.call(call, "zstd.open".into(), b"{}", None);
+        ids.push(serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap());
+        call += 1;
+    }
+    for id in ids {
+        shell.call(call, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+        assert_eq!(answer(call).1, "");
+        call += 1;
+    }
+    assert!(shell.inner.unzstd_pool.lock().unwrap().len() <= crate::zstd_ops::UNZSTD_POOL_MAX);
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), crate::zstd_ops::UNZSTD_POOL_MAX);
+
+    // 4. Forged huge frame_content_size header must be capped and must fail cleanly without OOM.
+    // Magic 0xFD2FB528 LE, FHD 0xE0 (FCS=8B, single segment=1, no dict), bogus FCS = 1 TiB (0x0000_0100_0000_0000)
+    let mut bogus = vec![0x28, 0xB5, 0x2F, 0xFD, 0xE0];
+    bogus.extend_from_slice(&(1u64 << 40).to_le_bytes());
+    bogus.extend_from_slice(&[0x00, 0x00, 0x00, 0x00]); // invalid block payload
+    let capped = crate::zstd_ops::Unzstd::initial_capacity(&bogus, true, 64 * 1024 * 1024);
+    assert_eq!(capped, 128 * 1024);
+    shell.call(call, "zstd.open".into(), b"{}", None);
+    let id_bogus = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 1, "zstd.push".into(), format!(r#"{{"id":{id_bogus}}}"#).as_bytes(), Some(bogus));
+    assert_ne!(answer(call + 1).1, "");
+    shell.call(call + 2, "zstd.close".into(), format!(r#"{{"id":{id_bogus}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 2).1, "");
+
+    // 5. Errored decoder is not returned to the pool.
+    shell.inner.unzstd_pool.lock().unwrap().clear();
+    let mut bad_frame = vec![0x28, 0xB5, 0x2F, 0xFD, 0x20, 0x10, 0xFF, 0xFF, 0xFF, 0xFF];
+    bad_frame.extend_from_slice(&[0x00; 16]);
+    shell.call(call + 3, "zstd.open".into(), b"{}", None);
+    let id_bad = serde_json::from_str::<Value>(&answer(call + 3).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 4, "zstd.push".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), Some(bad_frame));
+    assert_ne!(answer(call + 4).1, "");
+    shell.call(call + 5, "zstd.close".into(), format!(r#"{{"id":{id_bad}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 5).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+
+    // 6. Large-window frame (WindowLog 24 = 16 MiB > UNZSTD_POOL_MAX_BYTES 4 MiB) is not returned to pool.
+    let mut large_win_raw = Vec::with_capacity(6 * 1024 * 1024);
+    for i in 0..81920u32 {
+        large_win_raw.extend_from_slice(format!("row={i:06} payload=alpha-beta-gamma-delta-epsilon-zeta-eta-theta-0123456789\n").as_bytes());
+    }
+    let mut cctx = zstd::zstd_safe::CCtx::try_create().unwrap();
+    cctx.set_parameter(zstd::zstd_safe::CParameter::WindowLog(24)).unwrap();
+    cctx.set_parameter(zstd::zstd_safe::CParameter::CompressionLevel(3)).unwrap();
+    let mut large_win_packed = Vec::new();
+    let mut in_pos = 0;
+    let mut out_chunk = vec![0u8; 64 * 1024];
+    loop {
+        let mut in_buf = zstd::zstd_safe::InBuffer::around(&large_win_raw[in_pos..]);
+        let mut out_buf = zstd::zstd_safe::OutBuffer::around(&mut out_chunk);
+        let dir = zstd::zstd_safe::zstd_sys::ZSTD_EndDirective::ZSTD_e_end;
+        let rem = cctx.compress_stream2(&mut out_buf, &mut in_buf, dir).unwrap();
+        in_pos += in_buf.pos();
+        large_win_packed.extend_from_slice(out_buf.as_slice());
+        if in_pos == large_win_raw.len() && rem == 0 {
+            break;
+        }
+    }
+    shell.inner.unzstd_pool.lock().unwrap().clear();
+    shell.call(call + 6, "zstd.open".into(), b"{}", None);
+    let id_big = serde_json::from_str::<Value>(&answer(call + 6).0).unwrap()["id"].as_u64().unwrap();
+    shell.call(call + 7, "zstd.push".into(), format!(r#"{{"id":{id_big},"most":10485760}}"#).as_bytes(), Some(large_win_packed));
+    let (json, error, bytes) = answer(call + 7);
+    assert_eq!(error, "");
+    let got = bytes.as_deref().unwrap_or(&[]);
+    assert_eq!(got.len(), large_win_raw.len(), "large-window decoded length mismatch");
+    assert!(got == large_win_raw.as_slice(), "large-window decoded bytes mismatch");
+    assert_eq!(serde_json::from_str::<Value>(&json).unwrap()["whole"], json!(true));
+    shell.call(call + 8, "zstd.close".into(), format!(r#"{{"id":{id_big}}}"#).as_bytes(), None);
+    assert_eq!(answer(call + 8).1, "");
+    assert_eq!(shell.inner.unzstd_pool.lock().unwrap().len(), 0);
+    call += 3;
+
+    // 5. Content-size frames vs streaming (no content-size) frames decode byte-identically (small and large).
+    for raw_len in [64 * 1024usize, 2 * 1024 * 1024usize] {
+        let raw: Vec<u8> = (0..raw_len).map(|i| b'a' + (i % 26) as u8).collect();
+        let with_size = zstd::bulk::Compressor::new(3).unwrap().compress(&raw).unwrap();
+        let mut enc = zstd::stream::raw::Encoder::new(3).unwrap();
+        let mut streaming = Vec::new();
+        let mut tmp = vec![0u8; 64 * 1024];
+        {
+            use zstd::stream::raw::{InBuffer, Operation, OutBuffer};
+            let mut inb = InBuffer::around(&raw);
+            while inb.pos() < raw.len() {
+                let mut outb = OutBuffer::around(&mut tmp[..]);
+                enc.run(&mut inb, &mut outb).unwrap();
+                let n = outb.pos();
+                streaming.extend_from_slice(&tmp[..n]);
+            }
+            loop {
+                let mut outb = OutBuffer::around(&mut tmp[..]);
+                let left = enc.finish(&mut outb, true).unwrap();
+                let n = outb.pos();
+                streaming.extend_from_slice(&tmp[..n]);
+                if left == 0 {
+                    break;
+                }
+            }
+        }
+        assert!(zstd::zstd_safe::get_frame_content_size(&with_size).unwrap().is_some());
+        assert!(zstd::zstd_safe::get_frame_content_size(&streaming).unwrap().is_none());
+
+        for packed in [with_size, streaming] {
+            shell.call(call, "zstd.open".into(), b"{}", None);
+            let id = serde_json::from_str::<Value>(&answer(call).0).unwrap()["id"].as_u64().unwrap();
+            call += 1;
+            let mut out = Vec::new();
+            for pc in packed.chunks(16 * 1024) {
+                shell.call(call, "zstd.push".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), Some(pc.to_vec()));
+                let (_, error, bytes) = answer(call);
+                assert_eq!(error, "");
+                out.extend_from_slice(&bytes.unwrap_or_default());
+                call += 1;
+            }
+            assert_eq!(out, raw);
+            shell.call(call, "zstd.close".into(), format!(r#"{{"id":{id}}}"#).as_bytes(), None);
+            assert_eq!(answer(call).1, "");
+            call += 1;
+        }
+    }
+}

@@ -13,23 +13,75 @@ use crate::tar;
 use crate::work::{Running, While};
 use crate::{Answer, Done, Handle, Inner, err, id_of, str_of};
 
+/// Maximum number of idle streaming zstd decoder contexts retained per shell.
+pub(crate) const UNZSTD_POOL_MAX: usize = 8;
+
+/// Drop a decoder context on close if its libzstd memory footprint exceeds this cap (4 MiB),
+/// so a single large-window frame cannot pin high RSS in the pool across mobile/station sessions.
+pub(crate) const UNZSTD_POOL_MAX_BYTES: usize = 4 * 1024 * 1024;
+
+/// Bounded pool of reusable streaming zstd decoder contexts shared by `zstd.open` handles.
+pub(crate) type UnzstdPool = Arc<Mutex<Vec<zstd::zstd_safe::DCtx<'static>>>>;
+
 /// A zstd stream being taken apart, a piece at a time as the core is given them: libzstd's streaming decoder (frames
 /// one after another, a piece cut anywhere), and whether what it took so far ended a frame.
 pub(crate) struct Unzstd {
-    decoder: zstd::stream::raw::Decoder<'static>,
+    decoder: Option<zstd::zstd_safe::DCtx<'static>>,
+    pool: UnzstdPool,
+    reusable: bool,
     pub(crate) whole: bool,
     pending: Vec<u8>,
     pending_pos: usize,
 }
 
+impl Drop for Unzstd {
+    fn drop(&mut self) {
+        if let Some(decoder) = self.decoder.take() {
+            if self.reusable && decoder.sizeof() <= UNZSTD_POOL_MAX_BYTES {
+                let mut pool = self.pool.lock().unwrap_or_else(|e| e.into_inner());
+                if pool.len() < UNZSTD_POOL_MAX {
+                    pool.push(decoder);
+                }
+            }
+        }
+    }
+}
+
 impl Unzstd {
-    pub(crate) fn new() -> Result<Unzstd, String> {
+    pub(crate) fn new_pooled(pool: UnzstdPool) -> Result<Unzstd, String> {
+        let pooled = pool.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let decoder = match pooled {
+            Some(mut d) => {
+                if d.reset(zstd::zstd_safe::ResetDirective::SessionAndParameters).is_ok() {
+                    d
+                } else {
+                    zstd::zstd_safe::DCtx::try_create()
+                        .ok_or_else(|| "cannot create zstd decoder".to_string())?
+                }
+            }
+            None => zstd::zstd_safe::DCtx::try_create()
+                .ok_or_else(|| "cannot create zstd decoder".to_string())?,
+        };
         Ok(Unzstd {
-            decoder: zstd::stream::raw::Decoder::new().map_err(err)?,
+            decoder: Some(decoder),
+            pool,
+            reusable: true,
             whole: true,
             pending: Vec::new(),
             pending_pos: 0,
         })
+    }
+
+    pub(crate) fn initial_capacity(data: &[u8], at_frame_start: bool, ceiling: usize) -> usize {
+        if at_frame_start {
+            if let Ok(Some(sz)) = zstd::zstd_safe::get_frame_content_size(data) {
+                if sz > 0 {
+                    let safe_cap = data.len().saturating_mul(64).max(128 * 1024).min(ceiling);
+                    return sz.min(safe_cap as u64) as usize;
+                }
+            }
+        }
+        data.len().saturating_mul(8).max(16 * 1024).min(ceiling)
     }
 
     /// `input` taken apart: all it makes when `chunk` is `None`, or at most `chunk` bytes when `Some(limit)`
@@ -54,22 +106,35 @@ impl Unzstd {
             (Vec::new(), 0)
         };
         let data: &[u8] = if pending_buf.is_empty() { input } else { &pending_buf[pending_start..] };
+        let at_frame_start = pending_buf.is_empty() && self.whole;
         let mut out = Vec::new();
         let mut src = InBuffer::around(data);
         let ceiling = most.saturating_add(1).min(chunk.unwrap_or(usize::MAX));
         let mut more = false;
+        let dctx = self.decoder.as_mut().expect("unzstd decoder alive");
+        let mut decoder = zstd::stream::raw::Decoder::with_context(dctx);
         loop {
             let remaining = most - out.len();
             let start = out.len();
             if start == out.capacity() {
-                let target = start.saturating_mul(2).max(128 * 1024).min(ceiling);
+                let target = if start == 0 {
+                    Self::initial_capacity(data, at_frame_start, ceiling)
+                } else {
+                    start.saturating_mul(2).max(128 * 1024).min(ceiling)
+                };
                 out.try_reserve_exact(target - start).map_err(err)?;
             }
             // WriteBuf sets Vec's initialized length as libzstd produces bytes.
             let capacity = out.capacity() - start;
             let mut dst = OutBuffer::around_pos(&mut out, start);
             let before = src.pos();
-            let hint = self.decoder.run(&mut src, &mut dst).map_err(err)?;
+            let hint = match decoder.run(&mut src, &mut dst) {
+                Ok(h) => h,
+                Err(e) => {
+                    self.reusable = false;
+                    return Err(err(e));
+                }
+            };
             let made = dst.pos() - start;
             let consumed = src.pos() - before;
             if made > remaining {
@@ -404,7 +469,7 @@ impl Inner {
                 e.set_parameter(zstd::zstd_safe::CParameter::WindowLog(window)).map_err(err)?;
                 Ok(Answer::json(json!({ "id": self.keep(Handle::Zstd(Arc::new(Mutex::new(e)))) })))
             }
-            "zstd.open" => Ok(Answer::json(json!({ "id": self.keep(Handle::Unzstd(Arc::new(Mutex::new(Unzstd::new()?)))) }))),
+            "zstd.open" => Ok(Answer::json(json!({ "id": self.keep(Handle::Unzstd(Arc::new(Mutex::new(Unzstd::new_pooled(self.unzstd_pool.clone())?)))) }))),
             "zstd.push" => {
                 if let Handle::Zstd(z) = self.handle(id_of(a)?)? {
                     use zstd::stream::raw::{InBuffer, Operation, OutBuffer};

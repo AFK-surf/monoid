@@ -201,6 +201,8 @@ pub(crate) struct Inner {
     /// Live routed-worker tables for `conn.hand`, keyed by the client's `streams` Unix socket path so
     /// route updates (`conn.routes`) take effect immediately on already-open QUIC connections.
     pub(crate) routed: Mutex<HashMap<String, Arc<istream::RoutedTable>>>,
+    /// Bounded pool of reusable streaming zstd decoders (`zstd.open`/`zstd.close`).
+    pub(crate) unzstd_pool: zstd_ops::UnzstdPool,
 }
 
 pub struct Shell {
@@ -551,6 +553,7 @@ impl Shell {
             adb,
             demuxes: Mutex::default(),
             routed: Mutex::default(),
+            unzstd_pool: Arc::new(Mutex::new(Vec::new())),
         });
         STATS.lock().unwrap().shells.push(Arc::downgrade(&inner));
         Ok(Shell { runtime, inner })
