@@ -48,7 +48,7 @@ import { NO_ENTERPRISE, type DirectoryEnterprise } from "./enterprise";
 import { initSchema, migrateFreePlan, migrateStationCapFloor, migrateStationMembers } from "./directory/schema";
 import { DirectorySockets } from "./directory/sockets";
 import { DirectoryStations } from "./directory/stations";
-import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PushDevice, type PushRegistration, type Row } from "./directory/types";
+import { fail, FAMILIES, UNCOUNTED, sockets, type AddedMail, type Delivery, type DirectoryLoad, type OutboxKind, type PushDevice, type PushRegistration, type PushUpdate, type Row } from "./directory/types";
 import { DirectoryWorkspaces } from "./directory/workspaces";
 
 export {
@@ -664,12 +664,12 @@ export class CoreDirectory extends DurableObject<Env> {
     dropActivity(this.#db, token);
   }
 
-  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
-    this.#stations.registerPush(sub, sid, device, lang, shows, product);
+  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, update?: PushUpdate): void {
+    this.#stations.registerPush(sub, sid, device, lang, shows, product, update);
   }
 
-  unregisterPush(sub: string, device: { endpoint: string } | { token: string }): void {
-    this.#stations.unregisterPush(sub, device);
+  unregisterPush(sub: string, device: { endpoint: string } | { token: string }, update?: PushUpdate): void {
+    this.#stations.unregisterPush(sub, device, update);
   }
 
   pushApps(took: { id: string; token: string; app: string; kind?: "fcm" | "apns"; sandbox?: boolean }[]): void {

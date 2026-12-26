@@ -394,6 +394,12 @@ pub struct ClientCore {
   mut push_dirty : Bool
   /// A device registration is still awaiting its first result, possibly with newer settings.
   mut push_starting : Bool
+  /// The new subscription is not yet available to a settings refresh.
+  mut push_writing : Bool
+  /// The explicit registration call waits for the settings that superseded its first read.
+  mut push_request : Option[Int64]
+  /// Order POST and DELETE for the same device even within one millisecond.
+  mut push_revision : Int64
   /// What a chat runs on, chosen: drafts, borrowings, pending chats' keys (`cc_choose.pion`).
   choose : ChooseState
   /// The forms a page fills in (`cc_forms.pion`).
@@ -935,6 +941,9 @@ pub fn ClientCore::new(
     push_target: None,
     push_dirty: false,
     push_starting: false,
+    push_writing: false,
+    push_request: None,
+    push_revision: 0L,
     choose: ChooseState::new(),
     forms: FormsState::new(),
     adb: AdbState::new(),

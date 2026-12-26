@@ -1240,3 +1240,55 @@ test "multi-account: the calls routed to a slot are pruned as their order double
   }
   sl_must(sess.slots.call_prune_at == 512 && sess.slots.calls.length() == 256, "back to the last 256: " + sess.slots.call_prune_at.to_string())
 }
+
+test "the next primary finishes a push language change when the first account signs out" {
+  let h = Harness::new()
+  let a = sl_account("a")
+  let b = sl_account("b")
+  let dev = sl_session(h, a, [a, b])
+  wire_asks_host(dev.core, h.sh, false)
+  let peer = sl_open(h, dev, b.sub)
+  let kept : Map[String, Bytes] = Map::new()
+  let settle = fn(slot : RuntimeSession) -> Unit {
+    let _ = h.rt.run_ready()
+    rat_storage(h, kept)
+    let _ = drain_and_emit(slot)
+    rat_storage(h, kept)
+  }
+  let post = fn(slot : RuntimeSession, account : AccountInfo, lang : String) -> HeldCall {
+    settle(slot)
+    let call = match h.take_fetch(IT_ORIGIN + "/v1/push") {
+      Some(c) => c
+      None => panic("missing push for " + account.sub + " in " + lang)
+    }
+    sl_must(call_header(call, "authorization") == "Bearer " + account.access, "wrong push account")
+    sl_must(bytes_to_str(call.bytes.unwrap_or(Bytes::new(0))).contains("\"lang\":\"" + lang + "\""), "wrong push language")
+    call
+  }
+  send(h, dev, "{\"id\":31,\"call\":\"prefs.set\",\"params\":{\"language\":\"en\"}}")
+  send(h, dev, "{\"id\":32,\"call\":\"notify.set\",\"params\":{\"on\":true}}")
+  settle(dev)
+  send(h, dev, "{\"id\":33,\"call\":\"push.register\",\"params\":{\"kind\":\"web\",\"endpoint\":\"https://example.invalid/push\",\"keys\":{\"p256dh\":\"p\",\"auth\":\"a\"}}}")
+  h.reply(post(dev, a, "en"), 200, "{}")
+  h.reply(post(dev, b, "en"), 200, "{}")
+  settle(dev)
+
+  send(h, dev, "{\"id\":34,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}")
+  let pending = post(dev, a, "ja")
+  send(h, dev, "{\"id\":35,\"call\":\"auth.signOut\",\"params\":{\"account\":\"" + a.sub + "\"}}")
+  h.reply(so_logout(h), 204, "")
+  h.reply(post(peer, b, "ja"), 200, "{}")
+  settle(peer)
+
+  // The old response cannot roll back the registration or make the next identical choice send again.
+  send(h, peer, "{\"id\":36,\"call\":\"prefs.set\",\"params\":{\"language\":\"ko\"}}")
+  h.reply(post(peer, b, "ko"), 200, "{}")
+  settle(peer)
+  let saved = kept.get(sync::PUSH_KEY)
+  h.reply(pending, 200, "{}")
+  settle(peer)
+  sl_must(saved.is_some() && kept.get(sync::PUSH_KEY) == saved, "the old response changed the device record")
+  send(h, peer, "{\"id\":37,\"call\":\"prefs.set\",\"params\":{\"language\":\"ko\"}}")
+  settle(peer)
+  sl_must(emitted("\"id\":37,\"ok\"") == 1 && h.take_fetch(IT_ORIGIN + "/v1/push").is_none(), "duplicate push")
+}

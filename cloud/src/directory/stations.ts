@@ -9,7 +9,7 @@ import { appProduct, type MovedApp } from "../pushProduct.ts";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
 import { sendIfOpen } from "../ws-send";
 import type { DirectoryDb, DirectoryHost } from "./db";
-import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushAppTarget, type PushDevice, type PushRegistration, type Row } from "./types";
+import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushAppTarget, type PushDevice, type PushRegistration, type PushUpdate, type Row } from "./types";
 
 /** Uppercase Crockford Base32 ULID, used to advance past persisted future push IDs after clock rollbacks or restarts. */
 const ULID_UPPER = /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/;
@@ -652,17 +652,33 @@ export class DirectoryStations {
   // each, which belongs to the sign-in session that registered it last; signing that session out takes it
   // (revokeSessions).
 
+  // In the same transaction as the change, even for a DELETE that finds no row. Older clients
+  // send no revision. Keep only recent device digests per account, never a deleted push address.
+  #acceptPush(sub: string, update?: PushUpdate): boolean {
+    if (!update) return true;
+    const { key, revision } = update;
+    const old = this.#db.one("SELECT revision FROM push_updates WHERE sub = ? AND device = ?", sub, key);
+    if (old && Number(old.revision) >= revision) return false;
+    this.#db.run("INSERT OR REPLACE INTO push_updates (sub, device, revision) VALUES (?, ?, ?)", sub, key, revision);
+    this.#db.run(
+      "DELETE FROM push_updates WHERE sub = ? AND rowid NOT IN (SELECT rowid FROM push_updates WHERE sub = ? ORDER BY rowid DESC LIMIT ?)",
+      sub, sub, 2 * LIMITS.pushPerUser,
+    );
+    return true;
+  }
+
   /**
    * Registers a device's push subscription or token to an account's session (moving it there from the account's other),
    * as the app of `product`. Registered again, a token keeps the credential that took it (`pushApps`): it is the same app's.
    */
-  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null): void {
+  registerPush(sub: string, sid: string, device: PushDevice, lang: Lang = "zh", shows: Shows | null = null, product: string | null = null, update?: PushUpdate): void {
     const [column, value] = device.kind === "web" ? ["endpoint", device.endpoint] : ["token", device.token];
     const nowMs = clock.now();
     const now = nowSeconds();
     const said = shows ? JSON.stringify(shows) : null;
     let id = "";
     this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#acceptPush(sub, update)) return;
       // Seed strictly past surviving push rows, persisted sequence high-water mark, and in-memory state so restarts,
       // clock rollbacks, unregisters, and rapid re-registrations never reuse a registration ID.
       const maxId = (this.#db.one("SELECT MAX(id) AS id FROM push WHERE id <= ?", MAX_ULID)?.id as string | null | undefined) ?? null;
@@ -703,13 +719,16 @@ export class DirectoryStations {
         sub, id, sub, id, Math.max(0, LIMITS.pushPerUser - 1),
       );
     });
-    if (!this.#lastPushId || id > this.#lastPushId) this.#lastPushId = id;
+    if (id && (!this.#lastPushId || id > this.#lastPushId)) this.#lastPushId = id;
   }
 
   /** Takes a device's registration off an account (another account's is left alone). */
-  unregisterPush(sub: string, device: { endpoint: string } | { token: string }): void {
-    if ("endpoint" in device) this.#db.run("DELETE FROM push WHERE sub = ? AND endpoint = ?", sub, device.endpoint);
-    else this.#db.run("DELETE FROM push WHERE sub = ? AND token = ?", sub, device.token);
+  unregisterPush(sub: string, device: { endpoint: string } | { token: string }, update?: PushUpdate): void {
+    this.#db.ctx.storage.transactionSync(() => {
+      if (!this.#acceptPush(sub, update)) return;
+      if ("endpoint" in device) this.#db.run("DELETE FROM push WHERE sub = ? AND endpoint = ?", sub, device.endpoint);
+      else this.#db.run("DELETE FROM push WHERE sub = ? AND token = ?", sub, device.token);
+    });
   }
 
   /** The credential that took each of these registrations (push.ts), conditioned on the send-time registration ID and channel/env. */

@@ -269,7 +269,7 @@ test "B1a push.register: checked, kept, given to each account signed in here wit
   held[4](Ok(base_codec::json_null()))
   // turned off: let go of before notify.set is answered
   ww_later(core, "{\"id\":5,\"call\":\"notify.set\",\"params\":{\"on\":false}}")
-  ww_must(kept.get(PUSH_KEY).is_none() && asked.length() == 6 && asked[5].starts_with("u-alice DELETE /v1/push false {\"kind\":\"fcm\",\"token\":\"tok-1\"}"), "let go of: " + asked.join(" | "))
+  ww_must(kept.get(PUSH_KEY).is_none() && asked.length() == 6 && asked[5].starts_with("u-alice DELETE /v1/push false {\"kind\":\"fcm\",\"token\":\"tok-1\",\"revision\":4}"), "let go of: " + asked.join(" | "))
   held[5](Ok(base_codec::json_null()))
   held[6](Ok(base_codec::json_null()))
   ww_must(frame_of(ops_frames(core), 5).is_some(), "answered once all were told")
@@ -290,7 +290,7 @@ test "4H-18 push.unregister: the registration kept let go, then said gone to the
   })
   ww_later(core, "{\"id\":1,\"call\":\"push.unregister\",\"params\":{}}")
   ww_must(kept.get(PUSH_KEY).is_none(), "the registration let go")
-  ww_must(asked.length() == 1 && asked[0] == "u-alice DELETE /v1/push {\"kind\":\"fcm\",\"token\":\"tok-1\"}", "first account: " + asked.join(" | "))
+  ww_must(asked.length() == 1 && asked[0] == "u-alice DELETE /v1/push {\"kind\":\"fcm\",\"token\":\"tok-1\",\"revision\":1}", "first account: " + asked.join(" | "))
   held[0](Err(protocol::CoreError::{ code: "network", message: "x" }))
   ww_must(asked.length() == 2 && asked[1].starts_with("u-bob DELETE /v1/push"), "then the next, whatever the first answered: " + asked.join(" | "))
   ww_must(frame_of(ops_frames(core), 1).is_none(), "not answered before all were asked")
@@ -302,12 +302,12 @@ test "4H-18 push.unregister: the registration kept let go, then said gone to the
   // APNs registration keeps its kind; a legacy stored registration without kind still sends its token
   kept.set(PUSH_KEY, "{\"registration\":{\"kind\":\"apns\",\"token\":\"ABAB\",\"sandbox\":true},\"with\":[\"u-alice\"],\"lang\":null}".to_bytes())
   ww_later(core, "{\"id\":2,\"call\":\"push.unregister\",\"params\":{}}")
-  ww_must(asked.length() == 3 && asked[2] == "u-alice DELETE /v1/push {\"kind\":\"apns\",\"token\":\"ABAB\"}", "apns kind forwarded: " + asked.join(" | "))
+  ww_must(asked.length() == 3 && asked[2] == "u-alice DELETE /v1/push {\"kind\":\"apns\",\"token\":\"ABAB\",\"revision\":2}", "apns kind forwarded: " + asked.join(" | "))
   held[2](Ok(base_codec::json_null()))
   held[3](Ok(base_codec::json_null()))
   kept.set(PUSH_KEY, "{\"registration\":{\"token\":\"CDCD\"},\"with\":[\"u-alice\"],\"lang\":null}".to_bytes())
   ww_later(core, "{\"id\":3,\"call\":\"push.unregister\",\"params\":{}}")
-  ww_must(asked.length() == 5 && asked[4] == "u-alice DELETE /v1/push {\"token\":\"CDCD\"}", "legacy registration without kind: " + asked.join(" | "))
+  ww_must(asked.length() == 5 && asked[4] == "u-alice DELETE /v1/push {\"token\":\"CDCD\",\"revision\":3}", "legacy registration without kind: " + asked.join(" | "))
   held[4](Ok(base_codec::json_null()))
   held[5](Ok(base_codec::json_null()))
   // nothing kept: nothing asked of the cloud, answered null
@@ -728,4 +728,194 @@ test "push settings: a late language update leaves the new subscription in place
   held[0](Ok(base_codec::json_null()))
   let _ = ww_ok(ww_now(core, "{\"id\":6,\"call\":\"prefs.set\",\"params\":{\"language\":\"ko\"}}"))
   ww_must(posts == ["https://example.invalid/push/ja", "https://example.invalid/new/ja", "https://example.invalid/new/ko"], "keep the new endpoint: " + posts.join(","))
+}
+
+test "push settings: Bob gets previews off and the new language while Alice is still pending" {
+  let languages : Array[String] = []
+  let core = ww_web_push(languages)
+  core.auth_store.register_account(views::StoredAccount::{ sub: "u-bob", email: "bo@example.com", name: "Bo", picture: "", access: "a", refresh: "r", access_expires: 0L })
+  core.push_accounts_changed()
+  ww_must(languages == ["en", "en"] && core.notify_preview, "both accounts started in English with previews on")
+  let alice : Array[String] = []
+  let bob : Array[String] = []
+  let held : Array[(Result[base_codec::Json, protocol::CoreError]) -> Unit] = []
+  core.set_cloud_op_executor(fn(sub, method, path, body, _after, may, answer) {
+    ww_must(method == "POST" && path == "/v1/push" && may(), "push update")
+    let p = body.unwrap_or(base_codec::json_null())
+    let choice = j_str(p, "lang") + "/" + base_codec::json_stringify(present::cj_at(p, "preview"))
+    if sub == "u-alice" {
+      alice.push(choice)
+      held.push(answer)
+    } else {
+      ww_must(sub == "u-bob", "unexpected account: " + sub)
+      bob.push(choice)
+      answer(Ok(base_codec::json_null()))
+    }
+  })
+  let _ = ww_ok(ww_now(core, "{\"id\":4,\"call\":\"notify.set\",\"params\":{\"preview\":false}}"))
+  ww_must(alice == ["en/false"], "Alice's preview change is pending: " + alice.join(","))
+  ww_must(bob.is_empty(), "the first account is still within its deadline")
+  let _ = ww_ok(ww_now(core, "{\"id\":5,\"call\":\"prefs.set\",\"params\":{\"language\":\"ja\"}}"))
+  ww_must(alice == ["en/false", "ja/false"] && held.length() == 2, "Alice's two requests: " + alice.join(","))
+  let _ = core.rt.run_ready()
+  core.rt.advance(CLOUD_WRITE_MS + 1)
+  let _ = core.rt.run_ready()
+  let before_replies = bob.join(",")
+  held[1](Ok(base_codec::json_null()))
+  held[0](Ok(base_codec::json_null()))
+  held.clear()
+  ww_must(before_replies == "ja/false", "only the last settings reach Bob after the deadline: " + before_replies)
+  ww_must(bob.join(",") == before_replies, "no stale update for Bob: " + bob.join(","))
+  core.push_accounts_changed()
+  ww_must(alice.length() == 3 && bob.length() == 1, "only Alice still needs the latest choice")
+  held[0](Ok(base_codec::json_null()))
+  held.clear()
+}
+
+test "push settings: a failed language reread answers the original registration and leaves background notices on" {
+  // A successful stale read can arrive on either side of the new read's failure.
+  for old_first in [true, false] {
+    let rt = effect::Runtime::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+    let saved : Map[String, Bytes] = Map::new()
+    let host = ww_host(saved)
+    core.set_asks_host(host)
+    let sent : Array[String] = []
+    core.set_cloud_op_executor(fn(_sub, method, path, _body, _after, _may, answer) {
+      sent.push(method + " " + path)
+      answer(Ok(base_codec::json_null()))
+    })
+    let _ = ww_ok(ww_now(core,
+      #|{"id":1,"call":"prefs.set","params":{"language":"en"}}
+    ))
+    let _ = ww_ok(ww_now(core,
+      #|{"id":2,"call":"notify.set","params":{"on":true}}
+    ))
+    ww_must(core.notify_on && !core.push_pushing && saved.get(PUSH_KEY).is_none(), "no prior registration")
+    let reads : Array[(Result[Option[Bytes], String]) -> Unit] = []
+    let kept = host.kept
+    let later = KeptHost::{ ..kept, get_k: fn(key, k) {
+      if key == PUSH_KEY {
+        reads.push(k)
+      } else {
+        (kept.get_k)(key, k)
+      }
+    } }
+    core.set_asks_host(AsksHost::{ ..host, kept: later })
+    ww_later(core,
+      #|{"id":3,"call":"push.register","params":{"kind":"web","endpoint":"https://example.invalid/push","keys":{"p256dh":"test","auth":"test"}}}
+    )
+    guard saved.get(PUSH_KEY) is Some(initial) else { panic("the first device write never arrived") }
+    ww_must(reads.length() == 1 && sent.is_empty() && ops_frames(core).is_empty(), "first read pending")
+    let _ = ww_ok(ww_now(core,
+      #|{"id":4,"call":"prefs.set","params":{"language":"ja"}}
+    ))
+    ww_must(core.lang == "ja" && reads.length() == 2 && sent.is_empty() && ops_frames(core).is_empty(), "registration still pending after choosing Japanese")
+
+    if old_first { reads[0](Ok(Some(initial))) }
+    let early = ops_frames(core)
+    reads[1](Err("storage.get: interrupted"))
+    let answered = ops_frames(core)
+    let pushing = core.push_pushing
+    if !old_first { reads[0](Ok(Some(initial))) }
+    reads.clear()
+    let late = ops_frames(core)
+    let reply = frame_of(answered, 3)
+    let refusal = early.is_empty() && answered.length() == 1 && err_code(reply) == "storage_error" && ok_value(reply).is_none() && late.is_empty()
+    let unchanged = match saved.get(PUSH_KEY) {
+      Some(b) => bytes_to_str(b) == bytes_to_str(initial)
+      None => false
+    }
+
+    // Take a real notify subscription, hide the window, then offer a normal wait notice.
+    let _ = ww_ok(ww_now(core,
+      #|{"id":5,"call":"client.focus","params":{"visible":false,"focused":false}}
+    ))
+    let _ = ww_now(core,
+      #|{"id":6,"subscribe":{"topic":"notify"}}
+    )
+    ww_must(!core.attend_visible && core.notify_listened(), "a hidden page still listens")
+    let shown = core.notice_noticed([nc_notice("cb-wait", OPS_WS)], core.notify_listened())
+    let claim = ww_ok(ww_now(core,
+      #|{"id":7,"call":"notice.claim","params":{"id":"cb-wait"}}
+    ))
+    let trace = "old first=" + old_first.to_string() + " early=" + base_codec::json_stringify(base_codec::json_arr(early)) +
+    " at failure=" + base_codec::json_stringify(base_codec::json_arr(answered)) + " late=" + base_codec::json_stringify(base_codec::json_arr(late)) +
+    " sent=" + sent.join(",") + " unchanged=" + unchanged.to_string() + " pushing=" + pushing.to_string() + " shown=" + shown.to_string() + " claim=" + claim
+    ww_must(refusal && sent.is_empty() && unchanged && core.notify_on && !pushing && !core.push_pushing && shown && claim == "{\"show\":true}", trace)
+  }
+}
+
+test "push settings: a restart cannot reuse the revision of a deleted subscription" {
+  let kept : Map[String, Bytes] = Map::new()
+  let updates : Array[String] = []
+  for remove in [true, false] {
+    let rt = effect::Runtime::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+    core.set_asks_host(ww_host(kept))
+    core.set_cloud_op_executor(fn(_, method, _, body, _, _, answer) {
+      let rev = json_non_neg_int64(present::cj_at(body.unwrap_or(base_codec::json_null()), "revision")).unwrap_or(0L)
+      updates.push(method + rev.to_string())
+      answer(Ok(base_codec::json_null()))
+    })
+    let _ = ww_ok(ww_now(core,
+      #|{"id":1,"call":"notify.set","params":{"on":true}}
+    ))
+    ww_later(core,
+      #|{"id":2,"call":"push.register","params":{"kind":"fcm","token":"tok-1"}}
+    )
+    if remove {
+      ww_later(core,
+        #|{"id":3,"call":"notify.set","params":{"on":false}}
+      )
+      ww_must(kept.get(PUSH_KEY).is_none(), "subscription gone")
+    }
+  }
+  ww_must(updates == ["POST1", "DELETE2", "POST3"], "same device clock after reopening: " + updates.join(","))
+}
+
+test "push settings: language changes wait for the first registration write" {
+  for fail in [true, false] {
+    let rt = effect::Runtime::new()
+    let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+    let saved : Map[String, Bytes] = Map::new()
+    let host = ww_host(saved)
+    let writes : Array[() -> Unit] = []
+    let sent : Array[String] = []
+    let kept = host.kept
+    let later = KeptHost::{ ..kept, set_k: fn(key, bytes, k) {
+      if key == PUSH_KEY && writes.is_empty() {
+        writes.push(fn() {
+          if fail { k(Err("write interrupted")) } else { (kept.set_k)(key, bytes, k) }
+        })
+      } else {
+        (kept.set_k)(key, bytes, k)
+      }
+    } }
+    core.set_asks_host(AsksHost::{ ..host, kept: later })
+    core.set_cloud_op_executor(fn(_, _, _, body, _, _, answer) {
+      sent.push(j_str(body.unwrap_or(base_codec::json_null()), "lang"))
+      answer(Ok(base_codec::json_null()))
+    })
+    let _ = ww_ok(ww_now(core,
+      #|{"id":1,"call":"notify.set","params":{"on":true}}
+    ))
+    ww_later(core,
+      #|{"id":2,"call":"push.register","params":{"kind":"fcm","token":"tok-1"}}
+    )
+    let _ = ww_ok(ww_now(core,
+      #|{"id":3,"call":"prefs.set","params":{"language":"ja"}}
+    ))
+    ww_must(writes.length() == 1 && sent.is_empty(), "first write still pending")
+    let early = ops_frames(core)
+    writes[0]()
+    writes.clear()
+    let result = frame_of(ops_frames(core), 2)
+    ww_must(early.is_empty(), "registration answered before write: " + base_codec::json_stringify(base_codec::json_arr(early)))
+    if fail {
+      ww_must(err_code(result) == "storage_error" && !core.push_pushing && sent.is_empty(), "keep local notices")
+    } else {
+      ww_must(ok_value(result).is_some() && core.push_pushing && sent == ["ja"], "send the latest language once")
+    }
+  }
 }

@@ -2248,3 +2248,40 @@ test("provider-confirmed app updates all accounts sharing (token, channel, apns_
     await h.close();
   }
 });
+
+for (const change of ["hide previews", "unregister"]) {
+  test(`a late registration cannot undo a request to ${change}`, async () => {
+    const services = pushServices();
+    const h = await harness({ vapid: await vapidKeys(), push: services.answer });
+    try {
+      const { station, aliceTokens } = await workspace(h);
+      const ua = await browser();
+      const endpoint = "https://push.example/send/alice";
+      const device = { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth }, lang: "en" };
+      const rev = h.now() * 1000;
+      const post = async (revision: number, preview: boolean) => {
+        assert.equal((await register(h, aliceTokens, "POST", { ...device, revision, preview })).status, 204);
+      };
+      const send = async () => (await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "Private details" })])).json();
+      await post(rev, true);
+      if (change === "unregister") {
+        assert.equal((await register(h, aliceTokens, "DELETE", { endpoint, revision: rev + 2 })).status, 204);
+      } else {
+        await post(rev + 2, false);
+      }
+      await post(rev + 1, true);
+      if (change === "unregister") {
+        assert.deepEqual(await send(), { sent: 0 });
+      } else {
+        assert.deepEqual(await send(), { sent: 1 });
+        assert.ok(!(await decrypt(services.to(endpoint)[0]!.body, ua)).includes("Private details"));
+      }
+      await post(rev + 3, true);
+      assert.equal((await register(h, aliceTokens, "DELETE", { endpoint, revision: rev + 2 })).status, 204);
+      assert.deepEqual(await send(), { sent: 1 });
+      assert.ok((await decrypt(services.to(endpoint).at(-1)!.body, ua)).includes("Private details"));
+    } finally {
+      await h.close();
+    }
+  });
+}

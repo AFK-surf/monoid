@@ -6,7 +6,7 @@
 // service says is gone is dropped (with every account); any other failure is logged and forgotten (the person hears of
 // it the next time a client runs).
 import { HEALTHY_SAMPLE_RATE, pushSampling } from "./push-sampling.ts";
-import { clock, readJson, readText, reply } from "./auth";
+import { clock, digest, readJson, readText, reply } from "./auth";
 import type { PushDevice, PushRegistration } from "./directory";
 import type { Env } from "./env";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
@@ -70,20 +70,30 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     return reply({ error: "invalid_request" }, 400);
   }
   const dir = env.DIRECTORY.getByName("primary");
-  if (request.method === "DELETE") {
-    if (validEndpoint(input.endpoint)) await dir.unregisterPush(sub, { endpoint: input.endpoint });
-    else if (input.kind !== "fcm" && validApnsToken(input.token)) await dir.unregisterPush(sub, { token: input.token.toLowerCase() });
-    else if (validToken(input.token)) await dir.unregisterPush(sub, { token: input.token });
-    else return reply({ error: "invalid_request" }, 400);
-    return new Response(null, { status: 204 });
-  }
-  if (input.kind === "liveactivity") {
+  if (request.method !== "DELETE" && input.kind === "liveactivity") {
     const reg = liveRegistration(input, clock.now());
     if (!reg) return reply({ error: "invalid_request" }, 400);
     if (!apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE).some((k) => k.topic === reg.app)) {
       return reply({ error: "push_not_configured" }, 503);
     }
     if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
+    return new Response(null, { status: 204 });
+  }
+  const revision = input.revision;
+  if (revision !== undefined && (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision <= 0)) {
+    return reply({ error: "invalid_request" }, 400);
+  }
+  const update = async (device: { endpoint: string } | { token: string }) => revision === undefined ? undefined : {
+    key: await digest("endpoint" in device ? "endpoint:" + device.endpoint : "token:" + device.token),
+    revision,
+  };
+  if (request.method === "DELETE") {
+    let device: { endpoint: string } | { token: string };
+    if (validEndpoint(input.endpoint)) device = { endpoint: input.endpoint };
+    else if (input.kind !== "fcm" && validApnsToken(input.token)) device = { token: input.token.toLowerCase() };
+    else if (validToken(input.token)) device = { token: input.token };
+    else return reply({ error: "invalid_request" }, 400);
+    await dir.unregisterPush(sub, device, await update(device));
     return new Response(null, { status: 204 });
   }
   let device: PushDevice;
@@ -109,7 +119,7 @@ export async function registration(request: Request, env: Env, sub: string, sid:
   const lang = typeof input.lang === "string" && input.lang ? langOf(input.lang) : requestLang(request);
   // What it shows of notices (its kinds, whether what was said), as its settings say: none said, all in full.
   // Which product's app it is: the one whose origin it asked on (a guest's: guests.ts `asOrigin`).
-  await dir.registerPush(sub, sid, device, lang, showsOf(input), productOf(env.PUBLIC_ORIGIN).id);
+  await dir.registerPush(sub, sid, device, lang, showsOf(input), productOf(env.PUBLIC_ORIGIN).id, await update(device));
   return new Response(null, { status: 204 });
 }
 
