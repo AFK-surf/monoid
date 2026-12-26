@@ -1,6 +1,8 @@
 // Multiplex each browser tab's `client.focus` window IDs onto disjoint core window IDs (>= 1) so
 // multiple tabs sharing one worker never overwrite each other's `window: 0`, and closing/reloading
 // a tab cleanly releases its focus windows in the core.
+const MAX_U32 = 0xffff_ffff;
+
 export class FocusWindowMux {
   private nextWindow = 0;
   private readonly byClient = new Map<number, Map<number, number>>();
@@ -12,13 +14,21 @@ export class FocusWindowMux {
       return msg;
     }
     const params = (rawParams ?? {}) as Record<string, unknown>;
-    const rawWin = params.window;
-    if (rawWin !== undefined && rawWin !== null && (typeof rawWin !== "number" || !Number.isSafeInteger(rawWin))) {
+    const rawWin = Object.hasOwn(params, "window") ? params.window : undefined;
+    if (
+      rawWin !== undefined
+      && rawWin !== null
+      && (typeof rawWin !== "number" || !Number.isSafeInteger(rawWin) || rawWin < 0 || rawWin > MAX_U32)
+    ) {
+      return msg;
+    }
+    const rawClosed = Object.hasOwn(params, "closed") ? params.closed : undefined;
+    if (rawClosed !== undefined && rawClosed !== null && typeof rawClosed !== "boolean") {
       return msg;
     }
     const localWin = typeof rawWin === "number" ? rawWin : 0;
     let coreWin: number;
-    if (params.closed === true) {
+    if (rawClosed === true) {
       const wins = this.byClient.get(client);
       const existing = wins?.get(localWin);
       if (existing !== undefined) {
@@ -53,6 +63,7 @@ export class FocusWindowMux {
   }
 
   clear(): void {
+    this.nextWindow = 0;
     this.byClient.clear();
   }
 }
