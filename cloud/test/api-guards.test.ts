@@ -10,6 +10,7 @@ import { dirname, join, resolve } from "node:path";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import esbuild from "esbuild";
+import { exportPKCS8, generateKeyPair } from "jose";
 
 interface ApiBundle {
   api: (request: Request, env: unknown, url: URL) => Promise<Response | null>;
@@ -145,52 +146,120 @@ test("GET /v1/workspaces/:ws/lock treats blank or whitespace ?after= as -1 inste
   assert.deepEqual(seenAfter, [-1, -1, -1, -1, -1, 0, 5, -1]);
 });
 
-test("POST /v1/workspaces/:ws/lock/requests/:id/ready still succeeds when lockRequestPush throws", async () => {
+test("POST /v1/workspaces/:ws/lock/requests/:id/ready preserves delivered sent count when dropPush or pushApps fails", async (t) => {
   const { api, signToken, nowSeconds } = await loadBundle();
-  let dirCalls = 0;
+  const { privateKey } = await generateKeyPair("ES256", { extractable: true });
+  const apnsKey = JSON.stringify({ keyId: "KID1234567", teamId: "TEAM123456", key: await exportPKCS8(privateKey), topic: "fail.still.iphone" });
+
+  const liveToken = "11".repeat(32);
+  const goneToken = "22".repeat(32);
+  const realFetch = globalThis.fetch;
+  t.after(() => {
+    globalThis.fetch = realFetch;
+  });
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const reqUrl = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (reqUrl.endsWith(`/${liveToken}`)) return new Response("", { status: 200 });
+    if (reqUrl.endsWith(`/${goneToken}`)) return new Response(JSON.stringify({ reason: "Unregistered" }), { status: 410 });
+    throw new Error(`unexpected fetch: ${reqUrl}`);
+  }) as typeof fetch;
+
+  let dropCalls = 0;
+  let pushAppsCalls = 0;
   let readyCommitted = false;
+  const devices = [
+    // Live device stored under an older bundle id triggers both successful delivery and pushApps write-back.
+    { id: "p1", kind: "apns" as const, token: liveToken, sandbox: false, app: "fail.still.old", lang: "en" as const, shows: null },
+    // Gone device returns 410 and triggers dropPush cleanup.
+    { id: "p2", kind: "apns" as const, token: goneToken, sandbox: false, app: "fail.still.iphone", lang: "en" as const, shows: null },
+  ];
   const env = {
     PUBLIC_ORIGIN: ORIGIN,
     AUTH_SIGNING_KEY: SIGNING_KEY,
-    ACCOUNTS: {
-      getByName: () => ({
-        live: async () => true as const,
-      }),
-    },
+    APNS_KEY: apnsKey,
+    ACCOUNTS: { getByName: () => ({ live: async () => true as const }) },
     DIRECTORY: {
-      getByName: () => {
-        dirCalls++;
-        // First lookup serves the route handler; second lookup happens inside lockRequestPush.
-        if (dirCalls > 1) throw new Error("push directory reset");
-        return {
-          readyLockRequest: async () => {
-            readyCommitted = true;
-            return {
-              notify: { devices: [], title: "Team", name: "Alice", tag: "req-1" },
-              cooled: false,
-              off: false,
-            };
-          },
-        };
-      },
+      getByName: () => ({
+        readyLockRequest: async () => {
+          readyCommitted = true;
+          return { notify: { devices, title: "Team", name: "Alice", tag: "req-1" }, cooled: false, off: false };
+        },
+        requestLock: async () => ({ base: "ab".repeat(32), created_at: nowSeconds() }),
+        lockRequestNotify: async () => ({
+          notify: { devices, title: "Team", name: "Alice", tag: "approve:u1" },
+          cooled: false,
+        }),
+        dropPush: async () => {
+          dropCalls++;
+          throw new Error("dropPush directory reset");
+        },
+        pushApps: async () => {
+          pushAppsCalls++;
+          throw new Error("pushApps directory reset");
+        },
+      }),
     },
   };
   const token = await signToken(env, "access", { sub: "u1", email: "alice@example.com", name: "Alice", sid: SID }, nowSeconds() + 300);
-  const url = new URL(`${ORIGIN}/v1/workspaces/${WS_ID}/lock/requests/${"ab".repeat(32)}/ready`);
-  const res = await api(new Request(url, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env, url);
 
+  // Ready endpoint: 1 device delivered + 1 gone; cleanup failures must not erase sent: 1.
+  const readyUrl = new URL(`${ORIGIN}/v1/workspaces/${WS_ID}/lock/requests/${"ab".repeat(32)}/ready`);
+  const readyRes = await api(new Request(readyUrl, { method: "POST", headers: { authorization: `Bearer ${token}` } }), env, readyUrl);
   assert.equal(readyCommitted, true);
-  assert.equal(res?.status, 200);
-  assert.deepEqual(await res?.json(), { sent: 0, noted: true });
+  assert.equal(readyRes?.status, 200);
+  assert.deepEqual(await readyRes?.json(), { sent: 1, noted: true });
+  assert.equal(dropCalls, 1);
+  assert.equal(pushAppsCalls, 1);
+
+  // Ask endpoint: same non-empty targets with failing cleanup must preserve notified: 1.
+  const askUrl = new URL(`${ORIGIN}/v1/workspaces/${WS_ID}/lock/requests`);
+  const askRes = await api(
+    new Request(askUrl, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: JSON.stringify({}),
+    }),
+    env,
+    askUrl,
+  );
+  assert.equal(askRes?.status, 200);
+  assert.equal(((await askRes?.json()) as { notified: number }).notified, 1);
+  assert.equal(dropCalls, 2);
+  assert.equal(pushAppsCalls, 2);
 });
 
-test("mailAdded retries mailFailed once and returns failed list without throwing if recording still fails", async () => {
+test("mailAdded retries success-only mailFailed once, never blindly retries failed batches, and omits unrecorded unmailed", async () => {
   const { mailAdded } = await loadBundle();
 
-  // Case 1: mailFailed throws once (transient DO reset), retry succeeds.
-  let attempts1 = 0;
-  let recorded1: { workspace: string; failed: string[]; ok: string[] } | null = null;
-  const envRetry = {
+  // Case 1: all emails succeeded -> retryable DO reset on mailFailed retries once and clears retries cleanly.
+  let okAttempts = 0;
+  let okRecorded: { workspace: string; failed: string[]; ok: string[] } | null = null;
+  const envOk = {
+    PUBLIC_ORIGIN: ORIGIN,
+    EMAIL_FROM: "noreply@still.fail",
+    EMAIL: { send: async () => ({ messageId: "m1" }) },
+    DIRECTORY: {
+      getByName: () => ({
+        mailFailed: async (workspace: string, failed: string[], ok: string[]) => {
+          okAttempts++;
+          if (okAttempts === 1) throw Object.assign(new Error("durable object reset"), { retryable: true });
+          okRecorded = { workspace, failed, ok };
+        },
+      }),
+    },
+  };
+  const resOk = await mailAdded(envOk, "en", WS_ID, {
+    to: [{ email: "ok@example.com", joined: true }],
+    inviter: "Alice",
+    workspace: "Team",
+  });
+  assert.equal(okAttempts, 2);
+  assert.deepEqual(resOk, []);
+  assert.deepEqual(okRecorded, { workspace: WS_ID, failed: [], ok: ["ok@example.com"] });
+
+  // Case 2: failed email + mailFailed succeeds -> returns failed list so client knows retry is stored.
+  let failRecorded: { workspace: string; failed: string[]; ok: string[] } | null = null;
+  const envFailRecorded = {
     PUBLIC_ORIGIN: ORIGIN,
     EMAIL_FROM: "noreply@still.fail",
     EMAIL: {
@@ -202,14 +271,12 @@ test("mailAdded retries mailFailed once and returns failed list without throwing
     DIRECTORY: {
       getByName: () => ({
         mailFailed: async (workspace: string, failed: string[], ok: string[]) => {
-          attempts1++;
-          if (attempts1 === 1) throw Object.assign(new Error("durable object reset"), { retryable: true });
-          recorded1 = { workspace, failed, ok };
+          failRecorded = { workspace, failed, ok };
         },
       }),
     },
   };
-  const res1 = await mailAdded(envRetry, "en", WS_ID, {
+  const resRecorded = await mailAdded(envFailRecorded, "en", WS_ID, {
     to: [
       { email: "ok@example.com", joined: true },
       { email: "fail@example.com", joined: false },
@@ -217,30 +284,29 @@ test("mailAdded retries mailFailed once and returns failed list without throwing
     inviter: "Alice",
     workspace: "Team",
   });
-  assert.equal(attempts1, 2);
-  assert.deepEqual(res1, ["fail@example.com"]);
-  assert.deepEqual(recorded1, { workspace: WS_ID, failed: ["fail@example.com"], ok: ["ok@example.com"] });
+  assert.deepEqual(resRecorded, ["fail@example.com"]);
+  assert.deepEqual(failRecorded, { workspace: WS_ID, failed: ["fail@example.com"], ok: ["ok@example.com"] });
 
-  // Case 2: mailFailed throws a retryable error on both attempts; mailAdded still returns failed without failing the committed write.
-  let attempts2 = 0;
-  const envDown = {
-    ...envRetry,
+  // Case 3: failed email + mailFailed throws retryable error -> no blind retry and returns [] instead of promising resend.
+  let failAttempts = 0;
+  const envFailDown = {
+    ...envFailRecorded,
     DIRECTORY: {
       getByName: () => ({
         mailFailed: async () => {
-          attempts2++;
+          failAttempts++;
           throw Object.assign(new Error("durable object reset"), { retryable: true });
         },
       }),
     },
   };
-  const res2 = await mailAdded(envDown, "en", WS_ID, {
+  const resDown = await mailAdded(envFailDown, "en", WS_ID, {
     to: [{ email: "fail@example.com", joined: false }],
     inviter: "Alice",
     workspace: "Team",
   });
-  assert.equal(attempts2, 2);
-  assert.deepEqual(res2, ["fail@example.com"]);
+  assert.equal(failAttempts, 1);
+  assert.deepEqual(resDown, []);
 });
 
 test("GET /v1/events cancels unread 403 DO response body before returning not_beta", async () => {

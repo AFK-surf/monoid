@@ -133,11 +133,50 @@ export async function mailAdded(env: Env, lang: Lang, workspace: string, mail: A
   for (const s of sent) if (s.status === "rejected") console.warn(`an added member's mail not sent: ${(s.reason as { code?: string })?.code ?? s.reason}`);
   const ok = mail.to.filter((_, i) => sent[i]!.status === "fulfilled").map((m) => m.email);
   try {
-    await onceMore(() => env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, ok));
+    // Never blindly retry failed-mail write-backs via onceMore: mailFailed keys on (workspace, email), so a
+    // retried failure after a dropped reply could erase a newer successful send's daily rate-limit slot.
+    if (failed.length === 0) await onceMore(() => env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, ok));
+    else await env.DIRECTORY.getByName("primary").mailFailed(workspace, failed, ok);
   } catch (error) {
     console.warn(`mailAdded: failed to record mail outcome for ${workspace}:`, error);
+    // Do not promise resend in `unmailed` when the retry record was not confirmed stored.
+    return [];
   }
   return failed;
+}
+
+/**
+ * Wraps `env` for `lockRequestPush` so post-delivery Directory cleanup (`dropPush` / `pushApps`) cannot erase the
+ * actual delivered push count (`sent` / `notified`).
+ */
+function lockPushEnv(env: Env): Env {
+  const cleanupDir = {
+    getByName(id: string) {
+      return {
+        dropPush: async (gone: Parameters<Directory["dropPush"]>[0]) => {
+          try {
+            await env.DIRECTORY.getByName(id).dropPush(gone);
+          } catch (error) {
+            console.warn(`lock request push dropPush: ${error}`);
+          }
+        },
+        pushApps: async (updates: Parameters<Directory["pushApps"]>[0]) => {
+          try {
+            await env.DIRECTORY.getByName(id).pushApps(updates);
+          } catch (error) {
+            console.warn(`lock request push pushApps: ${error}`);
+          }
+        },
+      };
+    },
+  };
+  return new Proxy(env, {
+    get(target, prop, receiver) {
+      if (prop === "DIRECTORY") return cleanupDir;
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
 }
 
 /** Whether an error from a Directory call is an application refusal rather than a lost Durable Object/connection. */
@@ -930,7 +969,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       try {
         const said = await dir.lockRequestNotify(sub, ws, made.base);
         cooled = said.cooled === true;
-        if (said.notify) notified = await lockRequestPush(env, said.notify.devices, ws, said.notify.title, "cloud.notice.approveAsk", said.notify.name, said.notify.tag);
+        if (said.notify) notified = await lockRequestPush(lockPushEnv(env), said.notify.devices, ws, said.notify.title, "cloud.notice.approveAsk", said.notify.name, said.notify.tag);
       } catch (error) {
         console.warn(`lock request push: ${error}`);
       }
@@ -942,7 +981,7 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
       let sent = 0;
       if (notify) {
         try {
-          sent = await lockRequestPush(env, notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag);
+          sent = await lockRequestPush(lockPushEnv(env), notify.devices, ws, notify.title, "cloud.notice.approveReady", notify.name, notify.tag);
         } catch (error) {
           console.warn(`lock ready push: ${error}`);
         }
