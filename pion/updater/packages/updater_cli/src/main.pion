@@ -3420,7 +3420,14 @@ fn cmd_recover(args : Array[String]) -> Int {
       let _ = updater_sys::lock_release(wlock)
       return 0
     }
-    match read_matching_health(state_dir, wst.trial_build, wst.trial_nonce, 0L) {
+    let live = read_matching_health(state_dir, wst.trial_build, wst.trial_nonce, 0L)
+    let running = updater_sys::pid_alive(watch_cold_pid)
+    let receipt = if live.is_none() && !running {
+      read_exited_trial_health(state_dir, wst.trial_build, wst.trial_nonce, watch_cold_pid)
+    } else {
+      live
+    }
+    match receipt {
       Some(r) => {
         let mut wrc = 0
         match confirm_health(wst, r, updater_sys::wall_unix()) {
@@ -3437,7 +3444,7 @@ fn cmd_recover(args : Array[String]) -> Int {
       }
       None => ()
     }
-    if updater_sys::pid_alive(watch_cold_pid) {
+    if running {
       if !updater_sys::terminate_pid(watch_cold_pid, 1500L) {
         log_msg(state_dir, "recover: cold-trial pid=" + watch_cold_pid.to_string() + " refused to exit; refusing rollback")
         let _ = updater_sys::lock_release(wlock)
@@ -3626,7 +3633,16 @@ fn cmd_recover(args : Array[String]) -> Int {
       }
     }
     updater::RecoveryAction::CommitOrRollbackTrial => {
-      match read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid) {
+      // The previous watcher may have stopped after commit-health wrote health.json but before it committed the trial.
+      // If the process exited during the live check, read again after observing its exit, as in launch-slot.
+      let live = read_matching_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+      let running = st.trial_pid > 0L && updater_sys::pid_alive(st.trial_pid)
+      let receipt = if live.is_none() && st.trial_pid > 0L && !running {
+        read_exited_trial_health(state_dir, st.trial_build, st.trial_nonce, st.trial_pid)
+      } else {
+        live
+      }
+      match receipt {
         Some(r) => {
           let pid_ok = if st.trial_pid <= 0L {
             st.target_path.length() == 0 || skip_bundle_check || pid_runs_from(r.pid, st.target_path)
@@ -3663,7 +3679,7 @@ fn cmd_recover(args : Array[String]) -> Int {
         None => {
           // NEVER blindly send SIGTERM/SIGKILL to an unverified numeric PID read from state.json.
           // If a watched trial PID (other than our own caller requesting recovery) is still alive, refuse premature rollback.
-          if st.trial_pid > 0L && st.trial_pid != caller_pid && updater_sys::pid_alive(st.trial_pid) {
+          if running && st.trial_pid != caller_pid {
             log_msg(state_dir, "recover: trial pid=" + st.trial_pid.to_string() + " is still alive; refusing premature rollback")
             updater_sys::write_stderr("recover: trial process is still alive\n")
             rc = 2
