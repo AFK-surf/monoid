@@ -59,6 +59,15 @@ function shapeFor(path: string): Ty | undefined {
 }
 
 const EVENTS: Record<string, Ty> = { overview: "Overview", session: "Session" };
+const eventTypeOf = (event: string | undefined): Ty | undefined =>
+  event !== undefined && Object.hasOwn(EVENTS, event) ? EVENTS[event] : undefined;
+function parseJson(raw: string): { ok: true; value: any } | { ok: false } {
+  try {
+    return { ok: true, value: JSON.parse(raw) };
+  } catch {
+    return { ok: false };
+  }
+}
 function overviewPatchView(value: unknown, supported: Set<string>, supportsServices: boolean): unknown {
   if (!object(value)) return value;
   const out: Record<string, unknown> = { ...value };
@@ -81,9 +90,11 @@ function projectPayload(
   supported: Set<string>,
   supportsServices: boolean,
 ): { omitSession: boolean; data: string } {
-  const type = event && EVENTS[event];
+  const type = eventTypeOf(event);
   const isOverviewPatch = event === "overview-patch";
-  const value = JSON.parse(rawData);
+  const parsed = parseJson(rawData);
+  if (!parsed.ok) return { omitSession: false, data: rawData };
+  const value = parsed.value;
   let view =
     event === "thread" ? entriesView(value, supported)
     : isOverviewPatch ? overviewPatchView(value, supported, supportsServices)
@@ -91,7 +102,7 @@ function projectPayload(
     : value;
   if (named && view !== OMIT) view = identitiesView(view, supported);
   if (view === OMIT && event === "session") {
-    return { omitSession: true, data: JSON.stringify({ key: value.key }) };
+    return { omitSession: true, data: JSON.stringify({ key: object(value) ? value.key : undefined }) };
   }
   return { omitSession: false, data: JSON.stringify(view === OMIT ? null : view) };
 }
@@ -105,15 +116,18 @@ function spliceFrame(lines: string[], evIdx: number, dataIdx: number, omitSessio
 
 function frame(text: string, supported: Set<string>, supportsServices: boolean): string {
   const lines = text.split("\n");
-  const evIdx = lines.findIndex(l => l.startsWith("event: "));
+  const dataIdx = lines.findIndex(l => l.startsWith("data: "));
+  if (dataIdx < 0) return text;
+  let evIdx = -1;
+  for (let i = 0; i < dataIdx; i++) if (lines[i]!.startsWith("event: ")) { evIdx = i; break; }
   const event = evIdx >= 0 ? lines[evIdx]!.slice(7) : undefined;
-  const i = lines.findIndex(l => l.startsWith("data: "));
-  const type = event && EVENTS[event];
+  const rawData = lines[dataIdx]!.slice(6);
+  const type = eventTypeOf(event);
   const isOverviewPatch = event === "overview-patch";
-  const named = text.includes(IDENTITY);
-  if (i < 0 || (!type && event !== "thread" && !isOverviewPatch && !named)) return text;
-  const res = projectPayload(event, lines[i]!.slice(6), named, supported, supportsServices);
-  return spliceFrame(lines, evIdx, i, res.omitSession, res.data);
+  const named = rawData.includes(IDENTITY);
+  if (!type && event !== "thread" && !isOverviewPatch && !named) return text;
+  const res = projectPayload(event, rawData, named, supported, supportsServices);
+  return spliceFrame(lines, evIdx, dataIdx, res.omitSession, res.data);
 }
 
 /// The event a frame names (`event: `), read from its head alone: none once its data begins.
@@ -184,17 +198,26 @@ function piece(vocabulary: string, text: string, supported: Set<string>, support
   return at < text.length ? out + frame(text.slice(at), supported, supportsServices) : out;
 }
 
-async function* events(body: AsyncIterable<Buffer>, vocabulary: string, supported: Set<string>, supportsServices: boolean) {
+async function* events(
+  body: AsyncIterable<Buffer>,
+  vocabulary: string,
+  supported: Set<string>,
+  supportsServices: boolean,
+  isClosed: () => boolean = () => false,
+) {
   const decoder = new StringDecoder("utf8");
   let pending = "";
   for await (const chunk of body) {
+    if (isClosed()) return;
     pending += decoder.write(chunk);
     let end;
     while ((end = pending.indexOf("\n\n")) >= 0) {
+      if (isClosed()) return;
       yield Buffer.from(frameOnce(vocabulary, pending.slice(0,end), supported, supportsServices));
       pending = pending.slice(end+2);
     }
   }
+  if (isClosed()) return;
   pending += decoder.end();
   if (pending) yield Buffer.from(frame(pending, supported, supportsServices));
 }
@@ -206,13 +229,51 @@ type Relayed = AsyncIterableIterator<Buffer> & { relay?: (send: (text: string) =
 /// it alike; ending the stream ends the one it reads.
 function compatStream(inner: Relayed, supported: Set<string>, supportsServices: boolean): Relayed {
   const vocabulary = `${[...supported].sort().join(",")}|${supportsServices ? 1 : 0}`;
-  const read = events(inner, vocabulary, supported, supportsServices);
+  let closed = false;
+  let innerIt: AsyncIterator<Buffer> | null = null;
+  let innerClose: Promise<unknown> | null = null;
+  const closeInner = () => {
+    if (innerClose === null) {
+      innerClose = Promise.resolve().then(() => (innerIt?.return ? innerIt.return() : inner.return?.()));
+    }
+    return innerClose;
+  };
+  const guarded: AsyncIterable<Buffer> = {
+    [Symbol.asyncIterator]() {
+      const it = inner[Symbol.asyncIterator]();
+      innerIt = it;
+      return {
+        next: () => (closed ? Promise.resolve({ done: true as const, value: undefined }) : it.next()),
+        return: async () => {
+          await closeInner().catch(() => {});
+          return { done: true as const, value: undefined };
+        },
+      };
+    },
+  };
+  const read = events(guarded, vocabulary, supported, supportsServices, () => closed);
   const body: Relayed = {
     [Symbol.asyncIterator]: () => body,
-    next: () => read.next(),
+    next: async () => {
+      if (closed) return { done: true as const, value: undefined };
+      const step = await read.next();
+      if (closed) return { done: true as const, value: undefined };
+      return step;
+    },
     return: async () => {
-      await inner.return?.();
-      return read.return(undefined);
+      closed = true;
+      let err: unknown;
+      let failed = false;
+      try {
+        await closeInner();
+      } catch (e) {
+        err = e;
+        failed = true;
+      } finally {
+        await read.return(undefined).catch(() => {});
+      }
+      if (failed) throw err;
+      return { done: true as const, value: undefined };
     },
   };
   const relay = inner.relay;
@@ -233,14 +294,19 @@ export function runtimeCompatible(r: Request, answer: Answer): Answer {
   // Project after idempotent response caching, including each answer in a batch. Reusing a write key from a
   // different client must neither repeat the write nor reuse the previous client's filtered view.
   if (path === "/batch") {
-    const gets = JSON.parse(r.body.toString("utf8"))?.gets;
-    const raw = JSON.parse(answer.body.toString("utf8"));
+    const reqParsed = parseJson(r.body.toString("utf8"));
+    const respParsed = parseJson(answer.body.toString("utf8"));
+    if (!reqParsed.ok || !respParsed.ok) return answer;
+    const gets = reqParsed.value?.gets;
+    const raw = respParsed.value;
     if (!Array.isArray(gets) || !Array.isArray(raw?.answers)) return answer;
     const answers = raw.answers.map((a: any, i: number) => {
-      if (typeof gets[i] !== "string") return a;
+      if (typeof gets[i] !== "string" || !object(a) || a.body === undefined) return a;
+      const status = typeof a.status === "number" ? a.status : 200;
       const projected = runtimeCompatible({ ...r, method: "GET", path: gets[i].split("?")[0] },
-        { status: a.status, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(a.body)) });
-      return { ...a, status: projected.status, body: JSON.parse(String(projected.body)) };
+        { status, headers: { "content-type": "application/json" }, body: Buffer.from(JSON.stringify(a.body)) });
+      const parsed = parseJson(String(projected.body));
+      return { ...a, status: projected.status, body: parsed.ok ? parsed.value : a.body };
     });
     const headers = { ...answer.headers }; delete headers["content-length"];
     return { ...answer, headers, body: Buffer.from(JSON.stringify({ ...raw, answers })) };
@@ -253,7 +319,9 @@ export function runtimeCompatible(r: Request, answer: Answer): Answer {
   const text = answer.body.toString("utf8");
   const named = text.includes(IDENTITY);
   if (!type && !account && !entries && !named) return answer;
-  const raw = JSON.parse(text);
+  const parsed = parseJson(text);
+  if (!parsed.ok) return answer;
+  const raw = parsed.value;
   let view: unknown;
   if (entries) view = entriesView(raw, supported);
   else if (account && object(raw)) {
