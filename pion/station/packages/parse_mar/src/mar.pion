@@ -142,7 +142,16 @@ fn valid_live(e : j::JValue) -> Bool {
 pub fn Session::line(self : Session, v : j::JValue, separate_receipts~ : Bool = false) -> (Array[j::JValue], Bool) {
   if self.closed { return ([], false) }
   if v.get("id").is_some() {
-    if v.get("result").is_some() == v.get("error").is_some() { return self.fault() }
+    let has_err = match v.get("error") {
+      None | Some(j::JValue::Null) => false
+      Some(_) => true
+    }
+    let has_res = match v.get("result") {
+      None => false
+      Some(j::JValue::Null) => !has_err && v.get("error").is_none()
+      Some(_) => true
+    }
+    if has_res == has_err { return self.fault() }
     let result = v.get("result").unwrap_or(j::JValue::Null)
     if result.get("protocol_version").is_some() {
       let id = word(result, "session_id")
@@ -157,19 +166,27 @@ pub fn Session::line(self : Session, v : j::JValue, separate_receipts~ : Bool = 
         let read = word(result, "last_consumed_input_id")
         let advanced = read != "" && read == word(receipt, "input_id") && read != self.consumed
         if advanced { self.consumed = read }
-        if result.get("active_turn") is Some(active) {
-          self.host = word(active, "host_turn_id")
-          if self.host == "" { return self.fault() }
-          self.busy = true
-          self.aborting = word(active, "phase") == "cancelling"
-          // The legacy actor uses requesting as a read receipt. A steer
-          // accepted after StepStarted belongs to a later request.
-          if advanced && !separate_receipts {
-            return ([w::live(w::obj([("kind", w::jstr("phase")), ("phase", w::jstr("requesting"))]))], true)
+        match result.get("active_turn") {
+          None | Some(j::JValue::Null) => {
+            match result.get("last_turn_outcome") {
+              None | Some(j::JValue::Null) => ()
+              Some(last) => {
+                if self.busy && self.host != "" && self.host == word(last, "host_turn_id") {
+                  return (self.end(outcome(last)), true)
+                }
+              }
+            }
           }
-        } else if result.get("last_turn_outcome") is Some(last) {
-          if self.busy && self.host != "" && self.host == word(last, "host_turn_id") {
-            return (self.end(outcome(last)), true)
+          Some(active) => {
+            self.host = word(active, "host_turn_id")
+            if self.host == "" { return self.fault() }
+            self.busy = true
+            self.aborting = word(active, "phase") == "cancelling"
+            // The legacy actor uses requesting as a read receipt. A steer
+            // accepted after StepStarted belongs to a later request.
+            if advanced && !separate_receipts {
+              return ([w::live(w::obj([("kind", w::jstr("phase")), ("phase", w::jstr("requesting"))]))], true)
+            }
           }
         }
       }
