@@ -1,7 +1,7 @@
 import "core_bus"
 
 // A chat's letters read typed (letters_typed.pion) as their JSON reads: each chat's fields, how many letters, and each
-// letter as its message, the same; none of them read into JSON till one is asked for (`letter_at`), that one alone.
+// letter as its message, the same; none of them read into JSON or decoded till one is asked for (`letter_at`).
 
 ///|
 fn lt_text() -> String {
@@ -40,15 +40,16 @@ test "a chat's letters read typed agree with JSON field for field, each letter r
     if a.letter_count() != b.letter_count() { panic("count of " + i.to_string()) }
     for k in 0..<a.letter_count() {
       let before = chat_typed_decoded.v
+      let m0 = messages_decoded.v
       guard a.letter_at(k) is Some(x) && b.letter_at(k) is Some(y) else { panic("letter") }
-      if chat_typed_decoded.v - before != 1 { panic("one letter read alone") }
-      if message_of(x) != message_of(y) { panic("letter " + i.to_string() + "/" + k.to_string()) }
+      if chat_typed_decoded.v != before { panic("decoded into JSON") }
+      if messages_decoded.v - m0 != 2 { panic("each letter decoded once") }
+      if x != y { panic("letter " + i.to_string() + "/" + k.to_string()) }
     }
     if a.letter_at(a.letter_count()) is Some(_) || b.letter_at(-1) is Some(_) { panic("past its letters") }
   }
   if typed[0].key != "k1" || typed[0].ago != "1m" || typed[0].letter_count() != 2 { panic("fields") }
-  guard typed[0].letter_at(0) is Some(m) else { panic("first") }
-  let msg = message_of(m)
+  guard typed[0].letter_at(0) is Some(msg) else { panic("first") }
   if msg.text != "first" || msg.seq != 1.0 { panic("its message") }
   // (the same view read again: the same chats, as a page's reading of it tells)
   if letters_chats_of(Some(head)) != typed || letters_chats_of(Some(head)) == plain { panic("same view") }

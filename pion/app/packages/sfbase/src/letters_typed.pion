@@ -5,10 +5,10 @@ import "settings"
 
 // A chat's letters (`chatLetters`) as its tab reads them (sfdesk's letters.pion): the chats it wrote with, each read of
 // the typed view the value came with (`core_bus::TypedChatLettersView`) where it came so, else of its JSON field for
-// field as before; a letter read into the app's JSON (`chat_msg_wire_text`) only as it shows (`LetterChat::letter_at`).
+// field as before; a letter decoded directly to `Message` only as it shows (`LetterChat::letter_at`).
 
 ///|
-/// A chat's letters: as they came typed (each read into JSON as it shows), or as JSON.
+/// A chat's letters: as they came typed (each read directly as a Message as it shows), or as JSON.
 pub enum LetterMessages {
   Typed(ImmArray[core_bus::TypedChatMessage])
   Json(Array[codec::Json])
@@ -49,14 +49,14 @@ pub fn LetterChat::letter_count(self : LetterChat) -> Int {
 }
 
 ///|
-/// Its letter `i` as JSON: one that came typed read into JSON now, that one alone (counted: chat_typed_decoded).
-pub fn LetterChat::letter_at(self : LetterChat, i : Int) -> Option[codec::Json] {
+/// Its letter `i` as a `Message`: decoded directly from the typed struct or JSON, that one alone.
+pub fn LetterChat::letter_at(self : LetterChat, i : Int) -> Option[Message] {
   match self.messages {
     Typed(xs) => {
       if i < 0 || i >= xs.length() { return Option::None }
-      Some(chat_typed_json(xs[i]))
+      Some(message_of_typed(xs[i], Option::None))
     }
-    Json(xs) => collections::arr_get(xs, i)
+    Json(xs) => collections::opt_map(collections::arr_get(xs, i), message_of)
   }
 }
 

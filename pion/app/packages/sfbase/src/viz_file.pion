@@ -494,7 +494,7 @@ fn opening_preview(r : ChatRef, raw : codec::Json, limit : Int) -> Option[(Strin
 }
 
 ///|
-/// opening_preview of a chat handed typed (`snap`): its posts in the same order, a post read into JSON
+/// opening_preview of a chat handed typed (`snap`): its posts in the same order, a post read directly
 /// only where it is an agent's with words and something placed that may be drawn (is_viz), the others never.
 fn opening_preview_typed(r : ChatRef, snap : core_bus::TypedChatView, limit : Int) -> Option[(String, String, Double, Option[String], String)] {
   let messages = snap.messages.items
@@ -530,7 +530,7 @@ fn opening_preview_typed(r : ChatRef, snap : core_bus::TypedChatView, limit : In
       }
     }
     guard has_viz else { continue }
-    match opening_preview_of_typed(r, snap, chat_typed_json(m)) {
+    match opening_preview_of_typed(r, snap, m) {
       Some(found) => return Some(found)
       None => ()
     }
@@ -539,9 +539,34 @@ fn opening_preview_typed(r : ChatRef, snap : core_bus::TypedChatView, limit : In
 }
 
 ///|
-fn opening_preview_of_typed(r : ChatRef, snap : core_bus::TypedChatView, msg : codec::Json) -> Option[(String, String, Double, Option[String], String)] {
+fn opening_preview_of_typed(r : ChatRef, snap : core_bus::TypedChatView, m : core_bus::TypedChatMessage) -> Option[(String, String, Double, Option[String], String)] {
+  if m.author_kind != "agent" || m.text == "" { return None }
+  guard m.placed is Some(ps) else { return None }
   let agent = if snap.agents.items.length() > 0 { Some(snap.agents.items[0].session.key) } else { Option::None }
-  opening_preview_msg(r, agent, chat_typed_has_preview_versions(snap), chat_previews_typed(snap), msg)
+  let has_pv = chat_typed_has_preview_versions(snap)
+  let previews = chat_previews_typed(snap)
+  let mut files : Option[Array[Attachment]] = None
+  for let mut j = ps.items.length() - 1; j >= 0; j = j - 1 {
+    let name = ps.items[j]
+    if !is_viz(name) { continue }
+    let candidates = match files {
+      Some(fs) => fs
+      None => {
+        let fs = files_beside_quotes(collections::arr_map(m.quotes.to_array(), ct_quote), collections::arr_map(m.attachments.to_array(), ct_att))
+        files = Some(fs)
+        fs
+      }
+    }
+    guard collections::arr_iter(candidates).find_first(fn(a) { a.name == name }) is Some(a) else { continue }
+    if a.path == "" || a.size > big_file { continue }
+    let key = attachment_owner(a, agent, r.session)
+    if key != "" {
+      let version = match collections::arr_iter(m.attachments.to_array()).find_first(fn(f) { f.name == name }) { Some(f) => f.pv.unwrap_or(""); _ => "" }
+      let carried = if version != "" || !has_pv { preview_text(previews, a) } else { None }
+      return Some((key, a.path, a.size, carried, version))
+    }
+  }
+  None
 }
 
 ///|

@@ -152,7 +152,7 @@ pub fn letters_tab_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRe
       LettersNone =>
       sf::empty_node(p, fn(e) { sf::words_node(e, fn() { sf::t("web-main.letters.none") }, fn() { letters_none }, loc="src/sfdesk/letters.pion@stillfail") |> ignore }, loc="src/sfdesk/letters.pion@stillfail")
       LettersShown => {
-        // (its chats read once a value: typed, no JSON made of them; a letter read into JSON only as it shows)
+        // (its chats read once a value: typed, no JSON made of them; a letter read directly as a Message only as it shows)
         let read = signals::computed(fn(_) { sfbase::letters_chats_of(value()) }, loc="src/sfdesk/letters.pion@stillfail")
         let chats = fn() { read.get() }
         let chat_of = fn(k : String) { collections::arr_iter(chats()).find_first(fn(ch) { ch.key == k }) }
@@ -185,7 +185,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
       Option::None => 0
     }
   }
-  // (its letter `i` as JSON as its row is made, that one alone read)
+  // (its letter `i` as a Message as its row is made, that one alone read)
   let letter_of = fn(i : Int) {
     match signals::untracked(fn() { chat_of(at) }) {
       Some(c) => c.letter_at(i)
@@ -236,7 +236,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
             Some(m) =>
             row.box(fn(s) {
               sf::style_node(s, fn() { letters_message_panel().then(sf::panel_words_in_node(s)) }, loc="src/sfdesk/letters.pion@stillfail")
-              sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), sfbase::message_of(m), opened, copied)
+              sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), m, opened, copied)
             }, loc="src/sfdesk/letters.pion@stillfail")
             |> ignore
             Option::None => ()
@@ -291,7 +291,7 @@ fn letters_list_node(q : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
           Some(m) =>
           row.box(fn(s) {
             sf::style_node(s, fn() { letters_message() }, loc="src/sfdesk/letters.pion@stillfail")
-            sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), sfbase::message_of(m), opened, copied)
+            sfpages::message_static_node(s, src, here, "letters/" + at + "/" + i.to_string(), m, opened, copied)
           }, loc="src/sfdesk/letters.pion@stillfail")
           |> ignore
           Option::None => ()

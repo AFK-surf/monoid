@@ -1907,28 +1907,48 @@ let chat_head_read : Derived[ChatHead] = Derived::new_by("chat", fn(v, was) {
 // origin-probes: mbt_val_set_probe=915:18
 let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
   chat_read_made.v += 1
-  let message_json = chat_message_jsons(v)
   let (head, json_head) = chat_head_raw_step(v, match was { Some(w) => Some(w.raw); _ => Option::None }, match was { Some(w) => w.json_head; _ => Option::None })
-  // (made from nothing, a source's first: from what was read of this chat as a page of it was left, where it is the
-  // same chat's, as from the read before: chat_read_seeds, Derived::seeded)
-  let (read, messages) = match was {
-    Some(w) if physical_equal(w.message_json, message_json) && same_chat_messages(message_json, w.read) =>
-    (w.read, w.view.messages)
-    _ => {
-      let again = match was {
-        Some(w) => chat_read_again(message_json, w)
-        Option::None => Option::None
-      }
-      match again {
-        Some(both) => both
-        Option::None => {
-          let read = made_again(message_json, match was {
-            Some(w) => w.read
-            Option::None => []
-          }, message_key, message_read)
-          (read, collections::arr_map(read, fn(p) { p.1 }))
+  let (message_json, read, typed_read, messages) = match chat_typed_of(v) {
+    Some(snap) => {
+      let msgs = snap.messages.items
+      let (tr, ms) = match was {
+        Some(w) if w.read.is_empty() && same_typed_messages(msgs, w.typed_read) => (w.typed_read, w.view.messages)
+        _ => {
+          let again = match was { Some(w) => chat_read_typed_again(msgs, w); Option::None => Option::None }
+          match again {
+            Some(both) => both
+            Option::None => {
+              let tr = made_typed_again(msgs, match was { Some(w) => w.typed_read; Option::None => [] })
+              (tr, collections::arr_map(tr, fn(p) { p.1 }))
+            }
+          }
         }
       }
+      ([], [], tr, ms)
+    }
+    Option::None => {
+      let message_json = settings::items(Some(v), "messages")
+      let (read, messages) = match was {
+        Some(w) if physical_equal(w.message_json, message_json) && same_chat_messages(message_json, w.read) =>
+        (w.read, w.view.messages)
+        _ => {
+          let again = match was {
+            Some(w) => chat_read_again(message_json, w)
+            Option::None => Option::None
+          }
+          match again {
+            Some(both) => both
+            Option::None => {
+              let read = made_again(message_json, match was {
+                Some(w) => w.read
+                Option::None => []
+              }, message_key, message_read)
+              (read, collections::arr_map(read, fn(p) { p.1 }))
+            }
+          }
+        }
+      }
+      (message_json, read, [], messages)
     }
   }
   let view = chat_view_from_head(head, messages, match was { Some(w) => Some((w.raw, w.view)); Option::None => Option::None })
@@ -1941,8 +1961,8 @@ let chat_read : Derived[ChatRead] = Derived::new_ref("chat", fn(v, was) {
     }
     Option::None => chat_entries(view)
   }
-  ChatRead::{ raw: head, json_head: json_head, message_json: message_json, view: view, list: list, message_end: message_end, read: read }
-}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, chat_message_jsons(v)) })
+  ChatRead::{ raw: head, json_head: json_head, message_json: message_json, typed_read: typed_read, view: view, list: list, message_end: message_end, read: read }
+}).seeded(fn(params, v) { chat_read_seed(chat_params_key(params), v, if chat_typed_of(v) is Some(_) { [] } else { settings::items(Some(v), "messages") }) })
 
 // origin: pick.mbt:59:1:30:42
 let pick_serial : signals::Ref[Int] = signals::ref_new(0)
@@ -2272,15 +2292,14 @@ pub let json_read_once : signals::Ref[(codec::Json, String, () -> Option[core_bu
 // monoid-process-global: installed once by the app host, for the one core every window reads
 pub let chat_typed_beside : signals::Ref[(signals::KeyedList[String, codec::Json]) -> Option[signals::KeyedList[String, core_bus::TypedChatMessage]]] = signals::ref_new(fn(_) { Option::None })
 
-/// How many messages of chats handed typed were read into JSON (chat_typed_json) in this run: what a test of the work
-/// a change costs counts, never its value.
+/// How many messages of chats handed typed were decoded back into JSON in this run (0 on the direct typed path):
+/// kept as a regression counter that tests read as the difference over what they do.
 // monoid-process-global: a count a test reads as the difference over what it does, kept across runs
 pub let chat_typed_decoded : signals::Ref[Int] = signals::ref_new(0)
 
-/// The view chat_message_jsons read last, its messages' JSON, and each message with its JSON: what the next view's
-/// messages that did not change are read as.
-// monoid-process-global: made of the core's messages, the same whichever window reads them; emptied as a run begins
-let chat_typed_jsons_last : signals::Ref[Option[(core_bus::TypedChatView, Array[codec::Json], Array[(core_bus::TypedChatMessage, codec::Json)])]] = signals::ref_new(Option::None)
+/// Cached top-level array split points for the last few streamed Markdown AST JSON strings.
+// monoid-process-global: derived purely from immutable raw strings; emptied as a run begins (chat_seeds_reset)
+let md_split_cache : Array[MdArraySplit] = []
 
 // origin: rows.mbt:507:5:37:49
 pub let open_titled : signals::Ref[String] = signals::ref_new("")
