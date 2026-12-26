@@ -363,12 +363,9 @@ fn auto_resume_turn_with(
   if owner.rooms.held(key) { owner.rooms.defer_recovery(key, turn, tid); return }
   // (what its process may still act on begins the turn that goes on, once that one is over: written_held.pion)
   if owner.failover.held_runners.contains(key) { return }
-  let srow = match db.first(
-    "SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL AND (ws IS NULL OR (ws NOT LIKE 'handed:%' AND ws NOT LIKE 'coming:%' AND ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=sessions.key)",
-    [base_codec::json_str(key)],
-  ) {
+  let srow = match resumable_session(db, key) {
     Ok(Some(r)) => r
-    Ok(None) => { let _ = crash_wait_over(db, key); wake_turn_waiters(owner, key); return }
+    Ok(None) => { let _ = crash_wait_over(db, key); return }
     Err(_) => return
   }
   // (switched to it since: it does not go on by itself)

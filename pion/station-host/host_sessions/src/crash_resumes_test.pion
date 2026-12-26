@@ -227,21 +227,49 @@ test "crash resumes: a move waits for one that has not begun as for a turn at wo
     let _ = r.tick(w, s)
     let order = r.owner.failover.crash_resumes.order
     let (stopped, goes) = (order[0], order[1])
-    let jobs = waiting_jobs(r.owner.data)
-    let ask = fn(key : String) -> HoldOutcome {
-      let ch : Channel[HoldOutcome] = Channel::new(1)
-      handle_hold_all_or_wait(r.db, jobs, r.owner, [key], ch)
-      match ch.recv() { Some(h) => h; None => panic("no answer") }
-    }
-    let waits = fn(key : String) -> Channel[Bool] { match ask(key) { WaitTurn(k, _, ch) if k == key => ch; _ => panic(key + " not waited for") } }
-    crs_must(hold_for_move(r.db, jobs, r.owner, goes) is MoveHoldResult::Busy, "not taken from under it")
-    let (first, second) = (waits(stopped), waits(goes))
+    crs_must(hold_for_move(r.db, waiting_jobs(r.owner.data), r.owner, goes) is MoveHoldResult::Busy, "not taken from under it")
+    let (first, second) = (r.move_waits(stopped), r.move_waits(goes))
     crs_must(stop_put_off_resume(r.owner, stopped) && first.try_recv() is Ok(Some(true)), "told as a person stopped it")
     r.clock.advance(CRASH_RESUME_OPENS_MS)
     let _ = r.tick(w, s)
     crs_must(r.owner.active.contains(goes) && !(second.try_recv() is Ok(_)), "begun, still waited for")
-    crs_must(!(waits(goes).try_recv() is Ok(_)), "as any turn at work")
+    crs_must(!(r.move_waits(goes).try_recv() is Ok(_)), "as any turn at work")
   })
+}
+
+test "crash resumes: a move that waits is told of one that comes up and does not begin, or is archived or deleted" (w : World) {
+  crs_run(w, "move-told", 7, fn(s, r) {
+    // (its account takes one at a time: the others wait for that, as any chat's turn may for hours)
+    let path = r.owner.data + "/config.json"
+    let cfg = read_text(path)
+    crs_must(station_sys::write_file_atomic(path, cfg.replace("\"enabled\":true", "\"enabled\":true,\"maxConcurrentSessions\":1").to_bytes()), "config.json written")
+    r.adopt()
+    let order = r.owner.failover.crash_resumes.order
+    let keys : Array[String] = []
+    for key in order { keys.push(key) }
+    let archived = keys[5]
+    let told = r.move_waits(archived)
+    crs_must(archive_chat_at(r.db, waiting_jobs(r.owner.data), r.owner, None, archived, r.clock.now_wall()).is_ok(), "archived")
+    crs_must(told.try_recv() is Ok(Some(true)) && !resume_put_off(r.owner, archived), "told as it is archived")
+    let gone = r.move_waits(keys[6])
+    crs_must(start_delete_local_session_at(None, r.clock.now_wall(), r.db, waiting_jobs(r.owner.data), r.owner, keys[6], None, None, None).is_ok(), "deleted")
+    crs_must(gone.try_recv() is Ok(Some(true)) && !resume_put_off(r.owner, keys[6]), "told as it is deleted")
+    let waiting : Array[Channel[Bool]] = []
+    for i in 0..<5 { waiting.push(r.move_waits(keys[i])) }
+    let _ = r.tick(w, s)
+    crs_must(r.owner.active.length() == 1, "one begun: " + r.owner.active.length().to_string())
+    for i in 0..<5 {
+      let begun = r.owner.active.contains(keys[i])
+      crs_must((waiting[i].try_recv() is Ok(Some(true))) == !begun, keys[i] + (if begun { " is at work" } else { " waits for its account: the move does not" }))
+    }
+  })
+}
+
+// A move of `key` that waits for its turn (`handle_hold_all_or_wait`): where it is told that it need no longer.
+fn CrsRig::move_waits(self : CrsRig, key : String) -> Channel[Bool] {
+  let ch : Channel[HoldOutcome] = Channel::new(1)
+  handle_hold_all_or_wait(self.db, waiting_jobs(self.owner.data), self.owner, [key], ch)
+  match ch.recv() { Some(HoldOutcome::WaitTurn(k, _, told)) if k == key => told; _ => panic(key + " not waited for") }
 }
 
 test "crash resumes: a station killed again before it began them all leaves those to the next, once each" (w : World) {

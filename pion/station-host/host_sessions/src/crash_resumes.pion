@@ -99,6 +99,9 @@ fn crash_resumes_tick(owner : TurnOwner, go : (String, String, Int64) -> Unit) -
     let (turn, tid) = match owner.failover.unbound_resumes.get(key) { Some(t) => t; None => continue }
     let _ = owner.failover.unbound_resumes.remove(key)
     go(key, turn, tid)
+    // (whatever kept it from beginning may be long: its account's room, a loan, its old process. A move that waited for it
+    // looks again, as one waits for none of these)
+    if !owner.active.contains(key) && !has_suspended_turn(owner, key) && !owner.rooms.recovery_put_off(key) && !crash_resume_waits(owner, key) { wake_turn_waiters(owner, key) }
     if crash_resume_opening(owner, key) { c.opening.set(key, now + CRASH_RESUME_OPENS_MS) }
   }
   if c.order.length() == 0 { return -1L }
