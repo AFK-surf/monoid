@@ -1116,7 +1116,7 @@ fn deliver_pending_with(
     match running {
       Some(r) => {
         cancel_waiting(owner, key)
-        if r.send_batch(prompt, now_ms) {
+        if r.send_batch(prompt, now_ms, mark=if r.queue.exact { written_mark(r.turn, Some(pending)) } else { "" }) {
           owner.failover.spans.sends.given(key, r.turn, rt, batch.deliveries, true)
           r.clear_steer_written()
           r.pending = Some(pending)
@@ -1289,7 +1289,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }
       let failure = [TurnFailKind::Other]
-      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~) }) {
+      match (match thawing { Some(why) => Err(why); None => start_runner(w, s, e, db, owner, row, key, turn, prompt, false, cmft_prepared=cmft_prep, login=looked.get(key), failure~, begins=Some(pending)) }) {
         Err(err) => {
           let tid_live = match batch.live_thread { Num(d, _) if d > 0.0 => d.to_int64(); _ => 0L }
           if thawing.is_none() {

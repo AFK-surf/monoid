@@ -33,6 +33,11 @@ struct RunnerSocket {
   // Its runner keeps nothing more of what the agent says (its error `RUNNER_KEEPS_NOTHING`): the agent goes on unheard,
   // and stops at its next write once its pipe is full.
   mut unheard : Bool
+  // What the next line written is named by (written_marks.pion), "" for nothing; whether the runner answered the attach,
+  // and what it said it was written before (a JSON array, "" for nothing).
+  mut mark : String
+  mut told : Bool
+  mut marks : String
   // How its connection last failed (None: it did not, or a line has gone since).
   mut broke : Option[RunnerBreak]
 }
@@ -128,7 +133,7 @@ struct RunnerLinked {
 fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
-  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,broke:None}
+  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",broke:None}
   if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(link)
 }
@@ -222,10 +227,12 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
   if frame.op == "exit" { self.queue.push(Exited(runner_exit_detail(raw_str))); return Ok(()) }
   // (where it hands stdout on from, and what the station before said it keeps: native/runner `push`)
   if frame.op == "attached" {
+    self.told = true
     match base_codec::json_parse(raw.to_string()) {
       Ok(j) => {
         match prop(j,"out") { Num(n,_) if n >= 0.0 && self.out_from < 0L => self.out_from = n.to_int64(); _ => () }
         match prop(j,"keep") { Num(n,_) if n >= 0.0 => self.kept = n.to_int64(); _ => () }
+        match prop(j,"marks") { Arr(said) if said.length() > 0 => self.marks = base_codec::json_stringify(prop(j,"marks")); _ => () }
       }
       Err(_) => ()
     }
@@ -256,22 +263,37 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
 
 fn RunnerSocket::read(self : RunnerSocket, w : World) -> Result[AgentOutput,String] {
   while self.queue.is_empty() {
-    for ev in self.reactor.wait(w,50)? {
-      match ev {
-        Cancelled => return Err("agent stopped")
-        Timeout => return Ok(Idle)
-        Source(_,_) => {
-          let buf = StringBuilder::new()
-          let n = tcp_read_nb(w,self.fd,buf,65536)
-          if n==net::IO_AGAIN { continue }
-          if n<=0 { self.broke = Some(RunnerBreak::{unsent:false,cut:false,late:false}); return Ok(Closed) }
-          for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(w,line)? }
-          if self.parts.size>1048576 { return Err("oversized runner frame") }
-        }
+    match self.take_in(w)? { Some(out) => return Ok(out); None => () }
+  }
+  match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
+}
+
+// Read till the runner answered the attach, `ms` at most: one that hands output on before says no more.
+fn RunnerSocket::attach_told(self : RunnerSocket, w : World, ms : Int64) -> Result[Unit,String] {
+  let until = clock_monotonic_us() / 1000L + ms
+  while !self.told && self.queue.is_empty() && clock_monotonic_us() / 1000L < until {
+    if self.take_in(w)? is Some(Closed) { break }
+  }
+  Ok(())
+}
+
+// What comes next from the runner put in `queue`. Idle or Closed where nothing came.
+fn RunnerSocket::take_in(self : RunnerSocket, w : World) -> Result[Option[AgentOutput],String] {
+  for ev in self.reactor.wait(w,50)? {
+    match ev {
+      Cancelled => return Err("agent stopped")
+      Timeout => return Ok(Some(Idle))
+      Source(_,_) => {
+        let buf = StringBuilder::new()
+        let n = tcp_read_nb(w,self.fd,buf,65536)
+        if n==net::IO_AGAIN { continue }
+        if n<=0 { self.broke = Some(RunnerBreak::{unsent:false,cut:false,late:false}); return Ok(Some(Closed)) }
+        for line in self.parts.lines(buf.to_string().to_bytes()) { self.frame(w,line)? }
+        if self.parts.size>1048576 { return Err("oversized runner frame") }
       }
     }
   }
-  match self.queue.pop() { Some(first) => Ok(first); None => Ok(Idle) }
+  Ok(None)
 }
 
 // Read on until `stop` is cancelled, in place of what it was opened with.

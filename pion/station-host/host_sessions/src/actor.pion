@@ -2275,6 +2275,10 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                 }
               }
+              Some(WrittenMarks(key,turn,marks,noted)) => {
+                if written_marks_told(db,owner,key,turn,marks,fn(why : String) -> Unit { io_eprintln(w,why) }) { remoting.notified = true }
+                let _ = noted.send(true)
+              }
               Some(Written(key,turn)) => {
                 let at_ms = clock_now_ms(w)
                 match handle_turn_written(db,owner,key,turn,at_ms) {

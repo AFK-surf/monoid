@@ -493,6 +493,33 @@ fn what_a_connection_had_sent_is_done_before_the_next_one_is_heard() {
 }
 
 #[test]
+fn a_write_taken_is_named_to_the_next_station() {
+    let runner = Runner::start("marks", "while read x; do echo \"got $x\"; done");
+    let mut old = runner.connect();
+    assert_eq!(attached(&mut old), json!({"op": "attached", "out": 0, "err": 0, "keep": null}), "none taken: said as before");
+    old.send(json!({"op": "write", "data": B64.encode("one\n"), "mark": "first \"中\""}));
+    old.write(b"no mark\n");
+    // Refused: the agent never has it.
+    old.send(json!({"op": "write", "data": "not base64!", "mark": "refused"}));
+    while old.recv().expect("connection ended")["op"] != "error" {}
+    // One the station had sent as it was ended, and one cut in the middle.
+    let mut new = runner.held(|| {
+        old.send(json!({"op": "write", "data": B64.encode("two\n"), "mark": "second"}));
+        old.writer.write_all(format!("{}", json!({"op": "write", "data": B64.encode("half\n"), "mark": "half"})).as_bytes()).unwrap();
+        drop(old);
+        runner.connect()
+    });
+    let said = attached(&mut new);
+    assert_eq!(said["marks"], json!(["first \"中\"", "second"]), "{said}");
+    // Said again to the one after, and a new runner has none of them.
+    let mut third = runner.connect();
+    assert_eq!(attached(&mut third)["marks"], said["marks"]);
+    third.send(json!({"op": "close_stdin"}));
+    let ([out, _], _) = third.until_exit([0, 0]);
+    assert_eq!(String::from_utf8(out).unwrap(), "got one\ngot no mark\ngot two\n");
+}
+
+#[test]
 fn a_connection_that_keeps_writing_does_not_hold_up_the_next_one() {
     let runner = Runner::start("writing", "read x; echo $x");
     let mut old = runner.connect();

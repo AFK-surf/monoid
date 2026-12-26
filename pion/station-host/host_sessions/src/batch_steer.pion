@@ -14,6 +14,8 @@ struct SteerQueue {
   // Its agent says as it reads a message (Claude Code): what it was given and has not read is kept (written_steers.pion).
   exact : Bool
   mut seq : Int
+  // Its turn was taken up and its runner has yet to say what it was written: nothing is sent till then (written_marks.pion).
+  mut asking : Bool
   // Whether a message was steered into the turn, on any runtime (sessions_actors `had_steered`); a notice alone is none.
   mut said : Bool
   mut read : Int
@@ -31,7 +33,7 @@ struct SteerQueue {
 fn steer_queue(runtime : String = "") -> SteerQueue {
   let enabled = runtime == "claude" || runtime == "codex" || runtime == "mar" || runtime == "vibe"
   let numbered = enabled || runtime == "devin" || runtime == "grok" || is_bridge_wire_runtime(runtime)
-  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
+  SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", seq: 0, asking: false, said: false, read: 0, declared_read: 0, echoes: Map::new(), text: "", written: [], calls: [], lost: "" }
 }
 
 fn Running::refresh_unread(self : Running) -> Unit {
@@ -113,15 +115,22 @@ fn fresh_notices(run : Option[Running], notes : Array[InboxNotice]) -> Array[Inb
   out
 }
 
-// The prefix is private to the station mailbox. Strip it before any wire encoding.
+// The prefix, `seq:N` and what the runner is to name the write by (written_marks.pion), is private to the station
+// mailbox. Strip it before any wire encoding.
 fn unpack_steer(raw : String) -> (Int, String) {
   if !raw.starts_with("seq:") { return (0, raw) }
   let end = raw.index_of("\n")
   if end < 5 { return (0, raw) }
-  (parse_pos_int(raw.slice(4, end)).unwrap_or(0), raw.slice(end + 1, raw.length()))
+  let gap = raw.index_of(" ")
+  (parse_pos_int(raw.slice(4, if gap > 4 && gap < end { gap } else { end })).unwrap_or(0), raw.slice(end + 1, raw.length()))
 }
 
-fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
+fn steer_mark(raw : String) -> String {
+  let (gap, end) = (raw.index_of(" "), raw.index_of("\n"))
+  if raw.starts_with("seq:") && gap > 4 && gap < end { raw.slice(gap + 1, end) } else { "" }
+}
+
+fn Running::send_batch(self : Running, prompt : String, now : Int64, mark~ : String = "") -> Bool {
   let q = self.queue
   if !q.numbered { return self.steer(prompt, now) }
   let line = inbound_timed_line(prompt, now)
@@ -130,7 +139,7 @@ fn Running::send_batch(self : Running, prompt : String, now : Int64) -> Bool {
     for b in q.written { if b.text == text { return false } }
   }
   let seq = q.seq + 1
-  if !self.input.send("seq:" + seq.to_string() + "\n" + line) { return false }
+  if !self.input.send("seq:" + seq.to_string() + (if mark == "" { "" } else { " " + mark }) + "\n" + line) { return false }
   q.seq = seq
   q.text = text
   true

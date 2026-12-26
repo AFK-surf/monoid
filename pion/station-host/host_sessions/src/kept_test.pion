@@ -117,6 +117,7 @@ test "acp live events redact AcpRun secrets in both session reports and live pub
   let cred_secret = "sk-acp-cred-sentinel-991"
   let env_secret = "wk-acp-env-sentinel-992"
   let input = RunnerInput::{
+    mark: "",
     compact: false,
     resume: "",
     mcp_url: "",

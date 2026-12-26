@@ -316,6 +316,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
     let req_r : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(64)
     let req_box = match req_r { Ok(m) => m; Err(e) => panic(e) }
     RunnerInput::{
+      mark: "",
       compact: false,
       data: dir, mid_turn_waits: None,
       profile_home: dir,

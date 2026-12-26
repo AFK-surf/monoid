@@ -13,6 +13,8 @@ import "crypto"
 import "station_sys"
 
 struct RunnerInput {
+  // What its runner is to name the turn's prompt by, "" for nothing (written_marks.pion).
+  mark : String
   compact : Bool
   resume : String
   mcp_url : String
@@ -293,22 +295,25 @@ fn claude_tools_lost(raw : String, kind : String, calls : Array[Array[Int]]) -> 
 // A turn's output read to its result. `prompt` "" for a turn already under way on a runner taken up (adopt_turn.pion):
 // nothing written, its output read on from where the process before acknowledged it. `consumed` is told how many bytes
 // of stdout were taken in, whole lines alone, through the result only. Later lines stay on the scanner.
-fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }) -> Result[Unit,String] {
-  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind, tasks=tasks, backgrounds=backgrounds)
+fn stream_turn(w : World, prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, marks : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Result[Unit,String] {
+  stream_turn_with(Some(w), prompt, input, credential, launched_id, write, read, scanner, consumed, fail_kind=fail_kind, tasks=tasks, backgrounds=backgrounds, marks=marks)
 }
 
 // How long a process that ended its reply may be silent before a message in its queue is taken as not read. It takes one
 // up in tens of milliseconds.
 let CARRIED_STEER_MS : Int64 = 30000L
 
-fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None, tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, now_ms : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L }) -> Result[Unit,String] {
+fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, credential : ActiveCredential, launched_id : String, write : (String) -> Result[Unit,String], read : () -> Result[AgentOutput,String], scanner : BoundedLineScanner, consumed : (Int64) -> Unit, fail_kind : Array[TurnFailKind] = [], oauth : Option[(String, Bool, String) -> Option[String]] = None, tasks : Option[ClaudeTasks] = None, backgrounds : () -> Bool = fn() -> Bool { false }, now_ms : () -> Int64 = fn() -> Int64 { clock_monotonic_us() / 1000L }, marks : (String) -> Unit = fn(_ : String) -> Unit { () }) -> Result[Unit,String] {
   if prompt != "" {
+    marks(input.mark)
     write(prompt)?
     if !input.report(Request::Written(input.key,input.turn)) { return Err("station stopped") }
   }
   // A requesting status also accompanies the initial prompt and tool results.
   // Only a successful steer write gives the next such status a Read to report.
   let mut awaiting_upto = -1
+  // It is what the turn began with, written by the station before: nothing else was under way, so any reply answers it.
+  let mut answered = false
   // When Claude Code was last heard since a reply that ended with such a steer not read yet: the message is in its own
   // queue by then, and it takes it up by itself at once, so the turn goes on with it. Ended here, the message would be
   // given again (read twice) and a state said on it wiped as the second copy is read.
@@ -346,10 +351,12 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
         Some(raw) => {
           let (seq, line) = unpack_steer(raw)
           // (written by the station before this one: written_steers.pion)
-          if line == "" { awaiting_upto = seq; continue }
+          if line == "" { awaiting_upto = seq; answered = steer_mark(raw) == STEER_FIRST; continue }
           moving = seq > 0 && backgrounds()
           if moving { moves += 1; write(background_request(input.turn, moves))? }
+          marks(steer_mark(raw))
           write(line)?
+          answered = false
           if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
           awaiting_upto = seq
           if carried_ms >= 0L { carried_ms = now_ms() }
@@ -472,7 +479,7 @@ fn stream_turn_with(w : Option[World], prompt : String, input : RunnerInput, cre
           if !input.report(Request::RuntimeId(input.key,input.turn,id)) { scanner.flush_ack(consumed); return Err("station stopped") }
           session_id = id
         }
-        if awaiting_upto >= 0 && kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting" {
+        if awaiting_upto >= 0 && ((kind == "system" && field(frame,"subtype") == "status" && field(frame,"status") == "requesting") || (answered && (kind == "assistant" || kind == "stream_event" || kind == "result"))) {
           let upto = awaiting_upto
           awaiting_upto = -1
           carried_ms = -1L

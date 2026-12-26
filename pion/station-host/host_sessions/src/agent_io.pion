@@ -88,7 +88,12 @@ fn heard(unheard : Bool, got : AgentOutput) -> Result[AgentOutput,String] {
 // The runner `link` serves: each line written through it, what it says read from what was acknowledged on.
 fn link_io(w : World, link : RunnerSocket) -> AgentIo {
   AgentIo::{
-    write: fn(line : String) -> Result[Unit,String] { link.send(RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json()+"\n") },
+    write: fn(line : String) -> Result[Unit,String] {
+      let write = RunnerWrite::{op:"write",data:base_codec::base64_encode(line.to_bytes())}.to_json_value()
+      if link.mark != "" { match write { Obj(fields) => base_codec::json_obj_set(fields,"mark",base_codec::json_str(link.mark)); _ => () } }
+      link.mark = ""
+      link.send(base_codec::json_stringify(write)+"\n")
+    },
     read: fn() -> Result[AgentOutput,String] { heard(link.unheard, link.read(w)?) },
     consumed: fn(n : Int64) -> Unit { link.consumed(n) },
     pid: link.pid,

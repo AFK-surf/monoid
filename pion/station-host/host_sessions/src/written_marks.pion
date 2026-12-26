@@ -1,0 +1,74 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+
+// What was written to a Claude Code just before the station went, the station not having noted it: its runner names the
+// writes it took (`attached`'s `marks`, pion/runner), each by the turn and the messages in it as said here, so the next
+// station neither writes them a second time nor takes them for read. They go among those its process holds unread
+// (written_steers.pion): delivered as it reads them, given again if it ends first. Where anything is unsure (a runner from
+// before, one that does not answer, a mark let go of) nothing is held back, and the messages are given again.
+
+// How long a runner taken up is waited on to say what it took, and then the sessions actor to note it.
+let MARKS_TOLD_MS : Int64 = 5000L
+
+let MARKS_NOTED_MS : Int64 = 10000L
+
+// What the write of `p` into `turn` is named: `{"turn","first","refs":[[kind,thread,n]…]}`, `first` where the turn begins
+// with it. "": nothing in it to give again.
+fn written_mark(turn : String, p : Option[PendingInput], first~ : Bool = false) -> String {
+  let refs = match p { Some(v) => written_refs(v); None => [] }
+  if refs.length() == 0 { return "" }
+  let items : Array[base_codec::Json] = []
+  for r in refs { items.push(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2])) }
+  base_codec::json_stringify(base_codec::json_obj([("turn", base_codec::json_str(turn)), ("first", base_codec::json_bool(first)), ("refs", base_codec::json_arr(items))]))
+}
+
+// What `marks` say `turn` was written, and whether it was no more than what the turn begins with.
+fn written_marked(marks : String, turn : String) -> (PendingInput, Bool) {
+  let deliveries : Array[InputMark] = []
+  let choices : Array[Map[String, base_codec::Json]] = []
+  let mut first = false
+  let said = match base_codec::json_parse(marks) { Ok(Arr(ms)) => ms; _ => [] }
+  for m in said {
+    let mark = match m { Str(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => continue }; _ => continue }
+    if field(mark, "turn") != turn { continue }
+    first = prop(mark, "first") is Bool(true)
+    let refs = match prop(mark, "refs") { Arr(xs) => xs; _ => [] }
+    for r in refs {
+      let at = match r { Arr(xs) if xs.length() == 3 => xs; _ => continue }
+      match at[0] {
+        Num(kind, _) if kind == 2.0 => { let c : Map[String, base_codec::Json] = Map::new(); c.set("thread", at[1]); c.set("n", at[2]); choices.push(c) }
+        Num(kind, _) if kind == 0.0 || kind == 1.0 => deliveries.push(InputMark::{ letter: kind == 1.0, thread: at[1], n: at[2] })
+        _ => ()
+      }
+    }
+  }
+  (PendingInput::{ deliveries, notices_upto: 0L, choices, widgets: [], moved: false, newest: "" }, first)
+}
+
+// Before a turn taken up is read on, on its thread: what its runner took, noted by the sessions actor first, so the read
+// of it is not missed. The actor writes the turn nothing till it was told (`SteerQueue::asking`).
+fn written_marks_ask(w : World, link : RunnerSocket, input : RunnerInput, stop : host_runtime::CancelToken, leave : host_runtime::CancelToken) -> Result[Unit, String] {
+  link.attach_told(w, MARKS_TOLD_MS)?
+  let noted : Channel[Bool] = Channel::new(1)
+  if !input.report(Request::WrittenMarks(input.key, input.turn, link.marks, noted)) { return Err("station stopped") }
+  if link.marks == "" { return Ok(()) }
+  let until = clock_monotonic_us() / 1000L + MARKS_NOTED_MS
+  while clock_monotonic_us() / 1000L < until && !host_runtime::cancelled(stop) && !host_runtime::cancelled(leave) {
+    if !(noted.recv_timeout(100L) is Ok(None)) { break }
+  }
+  Ok(())
+}
+
+// On the sessions actor: those of `marks` its turn has yet to be known to have read are in flight in it. Answers whether
+// something else waits to be given to it now.
+fn written_marks_told(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, marks : String, log_err : (String) -> Unit) -> Bool {
+  let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return false }
+  run.queue.asking = false
+  if run.queue.exact && !run.compact {
+    let (p, first) = written_marked(marks, turn)
+    let kept = match written_steers_keep(db, key, turn, p) { Ok(_) => written_steers_taken_up(db, key, run, run.input, first~); Err(e) => Err(e) }
+    if let Err(e) = kept { log_err("messages its runner took not noted: " + e.message) }
+  }
+  should_deliver_after_turn_ack(db, owner, key, run)
+}

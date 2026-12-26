@@ -169,6 +169,7 @@ fn rdl_make_input(
   let events_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(256)
   let events = match events_r { Ok(m) => m; Err(e) => panic(e) }
   let input = RunnerInput::{
+    mark: "",
     compact: compact,
     resume: resume,
     mcp_url: "http://127.0.0.1:9/mcp",

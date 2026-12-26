@@ -32,8 +32,15 @@ fn Stream::read(self : Stream, b : Bytes, n : Int) -> Bool {
   true
 }
 
+// The marks of the writes taken for the agent, as they are said (each a JSON string), at most this many and this long in
+// all, separators too. All of them go in the one frame that answers `attach`.
+let MARKS_MOST : Int = 64
+let MARKS_BYTES : Int = 65536
+
 struct State {
   streams : Array[Stream]
+  // What a station named its writes by, in the order they were taken (`mark`).
+  marks : Array[String]
   mut keep : Option[UInt64]
   mut conn_epoch : UInt64
   mut epoch : UInt64
@@ -54,11 +61,48 @@ struct State {
 
 fn state(c : Int, r : Int) -> State {
   State::{
-    streams: [stream("out", false), stream("err", c > 0)],
+    streams: [stream("out", false), stream("err", c > 0)], marks: [],
     keep: None, conn_epoch: 0UL, epoch: 0UL, attached: false, station: false, left: 0UL,
     done: false, exiting: false, settled: false, exit: "", sent: false,
     deadline: 0UL, first: 0, cols: c, rows: r
   }
+}
+
+// A write was taken for the agent, `mark` what its station named it by: a station that ends before it noted the write
+// leaves the next one to be told of it (`marked`). It says nothing of whether the agent read it. The oldest give way,
+// and one too long is not kept: a station not told of a write gives it again.
+fn State::mark(self : State, mark : String) -> Unit {
+  self.marks.push(quote(mark))
+  let mut size = 0
+  let mut from = self.marks.length()
+  while from > 0 && self.marks.length() - from < MARKS_MOST {
+    size = size + self.marks[from - 1].length() + 1
+    if size > MARKS_BYTES { break }
+    from = from - 1
+  }
+  for _ in 0..<from { let _ = self.marks.remove(0) }
+}
+
+// `,"marks":[…]` in the order they were taken, "" with none.
+fn State::marked(self : State) -> String {
+  if self.marks.length() == 0 { "" } else { ",\"marks\":[" + self.marks.join(",") + "]" }
+}
+
+test "marks in order, the oldest let go of" {
+  let s = state(0, 0)
+  debug_assert(s.marked() == "", "none")
+  s.mark("a")
+  s.mark("b\"\n")
+  debug_assert(s.marked() == ",\"marks\":[\"a\",\"b\\\"\\n\"]", s.marked())
+  for i in 0..<MARKS_MOST { s.mark(i.to_string()) }
+  debug_assert(s.marks.length() == MARKS_MOST && s.marks[0] == "\"0\"", "count")
+  let long = StringBuilder()
+  for _ in 0..<(MARKS_BYTES / 2) { long.write_string("x") }
+  s.mark(long.to_string())
+  s.mark(long.to_string())
+  debug_assert(s.marks.length() == 1, "size")
+  s.mark(long.to_string() + long.to_string())
+  debug_assert(s.marked() == "", "too long")
 }
 
 fn State::ack(self : State, m : Message) -> String {

@@ -415,7 +415,7 @@ test "stop window: what waits for a login, a loan or a check of its account is t
   owner.borrow.slot_capped.set("loan", SlotDenial::{ profile: "cc", at: 100L, answer: base_codec::json_null() })
   owner.failover.auth_recheck_waiters.set("cc", [SuspendedAuthTurn::{ key: "check", run: hr_mk_running("t-check", 3L, None, opening=false), error_msg: "401 revoked", fail_kind: TurnFailKind::Auth, login_gen: 1L, suspended_at_mono_ms: 1L }])
   owner.active["login"].opening = true
-  owner.failover.login_starts.set("login", LoginStart::{ row: Map::new(), key: "login", turn: "t-login", given: "", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: Map::new(), prompt: "", pending_long: false })
+  owner.failover.login_starts.set("login", LoginStart::{ row: Map::new(), key: "login", turn: "t-login", given: "", compact: false, prior: [], cmft_prepared: None, afresh_note: None, resume_id: "", plan_row: Map::new(), prompt: "", pending_long: false, mark: "" })
   owner.failover.login_starts["login"].row.set("profile", base_codec::json_str("cc"))
   let due = 100L + SLOT_CAPPED_TTL_MS + AUTH_RECHECK_WAIT_MAX_MS
   debug_assert(borrowed_cap_delay(owner, due) == 0L && auth_recheck_delay(owner, due) == 0L, "due")

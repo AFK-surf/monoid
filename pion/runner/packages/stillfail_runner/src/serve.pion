@@ -20,7 +20,10 @@ fn act(st : State, op : String, m : Message) -> String {
       let data = match m.str("data") { Some(s) => s; None => return "write: no data" }
       match decode(data) {
         None => return "write: data is not base64: " + decode_error(data)
-        Some(b) => if rr_feed(bytes_data_ptr(b), b.length()) != 0 { return "write: input queue full" }
+        Some(b) => {
+          if rr_feed(bytes_data_ptr(b), b.length()) != 0 { return "write: input queue full" }
+          match m.str("mark") { Some(mark) => st.mark(mark); None => () }
+        }
       }
     }
     "close_stdin" => { let _ = rr_feed(ptr_null(), -1) }
@@ -67,7 +70,7 @@ fn handle(st : State, m : Message) -> Int {
       st.attach()
       let k = match st.keep { Some(v) => v.to_string(); None => "null" }
       return send("{\"err\":" + st.streams[1].at.to_string() +
-        ",\"keep\":" + k +
+        ",\"keep\":" + k + st.marked() +
         ",\"op\":\"attached\",\"out\":" + st.streams[0].at.to_string() + "}\n")
     }
     "screen" => {

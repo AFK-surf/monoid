@@ -247,6 +247,9 @@ pub enum Request {
   LostEnded(String,String,String,Option[String],TurnFailKind)
   AccountClosed(String,Int)
   SteerReceipt(String, String, Int, BatchReceipt)
+  // What the runner of a turn taken up says it was written: its key, turn, the marks
+  // (a JSON array), told once noted (written_marks.pion).
+  WrittenMarks(String, String, String, Channel[Bool])
   Written(String,String)
   // Its words written and its agent gone before it answered them: given, perhaps to nobody (unread_words.pion).
   WordsOut(String,String)
