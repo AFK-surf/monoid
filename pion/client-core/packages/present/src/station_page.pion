@@ -370,9 +370,6 @@ pub fn station_entry_listable_id(s : base_codec::Json) -> Option[String] {
 pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::Json {
   let p = input.page
   let s = p.station
-  if !station_version_listable(Some(s.version)) {
-    return base_codec::Json::Null
-  }
   let lang = c.lang
   let last_seen = s.last_seen
   let row_overview = match input.row {
