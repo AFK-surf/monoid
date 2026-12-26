@@ -157,7 +157,7 @@ case "$target" in
   win32-*)
     hidden="$(dirname "$out")/stillfail-station-w.exe"
     [[ "$hidden" != "$out" ]] || fail "uses the wrapper's name"
-    "${cc[@]}" -std=c11 -Os "${cc_extra[@]}" -o "$hidden" "$LAUNCHER_DIR/launcher/csrc/win_hidden.c" -Wl,--subsystem,windows -Wl,--gc-sections -s -lshell32
+    "${cc[@]}" -std=c11 -Os "${cc_extra[@]}" -o "$hidden" "$LAUNCHER_DIR/launcher/csrc/win_hidden.c" -Wl,--subsystem,windows -Wl,--gc-sections -s -lshell32 -lole32 -loleaut32
     want="machine:8664"
     if [[ "$target" == win32-arm64 ]]; then want="machine:aa64"; fi
     for file in "$out" "$hidden"; do
@@ -166,6 +166,7 @@ case "$target" in
       while IFS= read -r dll; do
         case "$dll" in
           machine:*|api-ms-win-*.dll|kernel32.dll|ws2_32.dll|advapi32.dll|shell32.dll) ;;
+          ole32.dll|oleaut32.dll) [[ "$file" == "$hidden" ]] || fail "unexpected DLL $dll in $file" ;;
           *) fail "unexpected DLL $dll in $file" ;;
         esac
       done <<< "$imports"
