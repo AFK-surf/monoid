@@ -160,6 +160,7 @@ step() {
     echo "$? $(( $(date +%s) - start ))" > "$tmp/step.$n.part"
     mv "$tmp/step.$n.part" "$tmp/step.$n.done"
   ) &
+  echo "$!" > "$tmp/step.$n.pid"
 }
 # prep <name> <command…>: something steps wait for (`after <name>`), started now in the background, once.
 prep() {
@@ -228,7 +229,117 @@ open_tests() {
 }
 export STILLFAIL_TEST_HUNG="$tmp/hung"
 mkdir -p "$STILLFAIL_TEST_HUNG"
-trap 'echo "stopped; still running:"; running tail; open_tests; exit 1' INT TERM
+active_steps() {
+  _as_out=""
+  _as_k=0
+  while [ $_as_k -lt $n ]; do
+    _as_k=$((_as_k + 1))
+    [ -e "$tmp/step.$_as_k.start" ] && [ ! -e "$tmp/step.$_as_k.done" ] || continue
+    _as_out="${_as_out:+$_as_out }$_as_k"
+  done
+  printf '%s' "$_as_out"
+}
+tree_pids() {
+  _tp_mode=$1
+  ps -eo pid=,ppid=,args= 2>/dev/null | awk -v root="$$" -v mode="$_tp_mode" '
+    {
+      pid = $1; ppid = $2
+      if (pid ~ /^[0-9]+$/ && ppid ~ /^[0-9]+$/) {
+        children[ppid] = children[ppid] " " pid
+        $1 = ""; $2 = ""
+        sub(/^[ \t]+/, "")
+        args[pid] = $0
+      }
+    }
+    END {
+      q[1] = root; head = 1; tail = 1
+      while (head <= tail) {
+        cur = q[head++]
+        cnt = split(children[cur], arr, " ")
+        for (i = 1; i <= cnt; i++) {
+          c = arr[i]
+          if (c != "" && !(c in seen)) {
+            seen[c] = 1
+            q[++tail] = c
+            if (mode == "all") print c
+            else if (mode == "cloud" && args[c] !~ /^([^ ]*\/)?(sh|dash|bash|zsh) -c / && args[c] ~ /(^|[ \/])test\/run\.ts([ ]|$)/) print c
+          }
+        }
+      }
+    }
+  '
+}
+_ss_pre=""
+stop_cloud_runners() {
+  set +e
+  _sc_active=$1
+  _ss_pre=$(tree_pids all)
+  _sc_runners=$(tree_pids cloud)
+  [ -n "$_sc_runners" ] || return 0
+  _sc_sent=""
+  for _sc_p in $_sc_runners; do
+    case "$_sc_p" in ''|*[!0-9]*) continue ;; esac
+    [ "$_sc_p" -gt 0 ] || continue
+    kill -TERM "$_sc_p" 2>/dev/null && _sc_sent="$_sc_sent $_sc_p"
+  done
+  [ -n "$_sc_sent" ] || return 0
+  # Wait briefly for cloud/test/run.ts to flush its "Cloud tests:" summary line before open_tests/stop_steps run.
+  _sc_w=0
+  while [ $_sc_w -lt 15 ]; do
+    _sc_found=0
+    for _sc_k in $_sc_active; do
+      [ -f "$tmp/step.$_sc_k.log" ] && grep -q '^Cloud tests: ' "$tmp/step.$_sc_k.log" 2>/dev/null && _sc_found=1
+    done
+    [ "$_sc_found" = 1 ] && break
+    _sc_alive=0
+    for _sc_p in $_sc_sent; do
+      kill -0 "$_sc_p" 2>/dev/null && _sc_alive=1
+    done
+    [ "$_sc_alive" = 0 ] && break
+    sleep 0.1
+    _sc_w=$((_sc_w + 1))
+  done
+  for _sc_k in $_sc_active; do
+    [ -f "$tmp/step.$_sc_k.log" ] || continue
+    grep '^Cloud tests: ' "$tmp/step.$_sc_k.log" 2>/dev/null | tail -5 | sed 's/^/      /' || true
+  done
+}
+stop_steps() {
+  set +e
+  _ss_left="$_ss_pre $(tree_pids all)"
+  _ss_k=0
+  while [ $_ss_k -lt $n ]; do
+    _ss_k=$((_ss_k + 1))
+    [ ! -e "$tmp/step.$_ss_k.done" ] && [ -f "$tmp/step.$_ss_k.pid" ] && _ss_left="$_ss_left $(cat "$tmp/step.$_ss_k.pid" 2>/dev/null)"
+  done
+  _ss_targets=""
+  for _ss_p in $_ss_left; do
+    case "$_ss_p" in ''|*[!0-9]*) continue ;; esac
+    [ "$_ss_p" -gt 0 ] || continue
+    case " $_ss_targets " in *" $_ss_p "*) continue ;; esac
+    kill -0 "$_ss_p" 2>/dev/null || continue
+    _ss_targets="$_ss_targets $_ss_p"
+  done
+  for _ss_p in $_ss_targets; do
+    kill -TERM "$_ss_p" 2>/dev/null || true
+  done
+  if [ -n "$_ss_targets" ]; then
+    _ss_w=0
+    while [ $_ss_w -lt 10 ]; do
+      _ss_alive=0
+      for _ss_p in $_ss_targets; do
+        kill -0 "$_ss_p" 2>/dev/null && _ss_alive=1
+      done
+      [ "$_ss_alive" = 0 ] && break
+      sleep 0.1
+      _ss_w=$((_ss_w + 1))
+    done
+    for _ss_p in $_ss_targets; do
+      kill -0 "$_ss_p" 2>/dev/null && kill -KILL "$_ss_p" 2>/dev/null || true
+    done
+  fi
+}
+trap 'echo "stopped; still running:"; running tail; _ss_active=$(active_steps); stop_cloud_runners "$_ss_active"; open_tests; stop_steps; exit 1' INT TERM
 # Give test failures the available lines first. Ordinary errors can include expected refusals.
 failure_lines() {
   awk -v limit="$1" '
