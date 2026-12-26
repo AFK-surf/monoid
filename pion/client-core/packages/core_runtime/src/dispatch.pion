@@ -78,8 +78,8 @@ fn call_policy(call_name : String) -> CallPolicy {
     "decision.close" | "decision.dismiss" => CallPolicy::new(None, defer_marks_push=true, defer_overlay_push=true)
     "inbox.dismiss" | "inbox.snooze" | "inbox.clearRead" => CallPolicy::new(None, defer_marks_push=true)
     "chat.read" => CallPolicy::new(Some("chats"), defer_marks_push=true)
-    "chat.archive" => CallPolicy::new(Some("chats"), defer_marks_push=true, defer_secondary_refreshes=true, drain_mode=CallDrainMode::FrameAlone)
-    "chat.rename" | "chat.pin" | "chat.hide" | "chat.mute" | "chat.keep" | "chat.create" => CallPolicy::new(Some("chats"))
+    "chat.archive" | "chat.pin" => CallPolicy::new(Some("chats"), defer_marks_push=true, defer_secondary_refreshes=true, drain_mode=CallDrainMode::FrameAlone)
+    "chat.rename" | "chat.hide" | "chat.mute" | "chat.keep" | "chat.create" => CallPolicy::new(Some("chats"))
     "client.focus" => CallPolicy::new(None, defer_marks_push=true, drain_mode=CallDrainMode::FrameAlone)
     "inbox.keep" => CallPolicy::new(None, defer_marks_push=true, yield_first=true, drain_mode=CallDrainMode::OwnMarkYield)
     _ => DEFAULT_CALL_POLICY
@@ -434,7 +434,7 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
   } else {
     true
   }
-  let call_accepted = call_ok || (reply.is_none() && req is protocol::CoreRequest::Call(_, "chat.archive", _, _) && call is Some(c) && c.events > 0)
+  let call_accepted = call_ok || (reply.is_none() && (req is protocol::CoreRequest::Call(_, "chat.archive", _, _) || req is protocol::CoreRequest::Call(_, "chat.pin", _, _)) && call is Some(c) && c.events > 0)
   let defer_secondary = fast_enabled &&
   policy.defer_secondary_refreshes &&
   call_accepted &&
