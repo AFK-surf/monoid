@@ -289,3 +289,24 @@ fn s3_run_live_sync_pinned(
   s3_unpin_head_chunks(exports, closed, pending_unpins, ticket)
   r
 }
+
+fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> station_replica::S3TargetStatus {
+  let (error, reason) = match failure { Some(e) => (Some(e.why), Some(e.reason)); None => (None, None) }
+  station_replica::S3TargetStatus::{ to:to, at:at, error:error, reason:reason }
+}
+
+let S3_LEVEL_MIN_MS : Int64 = 60000L
+
+fn s3_due(last : Int64, now : Int64, closing : Bool) -> Int64 {
+  if closing || last < 0L || now < last || now - last >= S3_LEVEL_MIN_MS { -1L } else { last + S3_LEVEL_MIN_MS }
+}
+
+// When the S3 worker levels a slot next (copies.ts `#levelS3`): -1 at once, else the time it is due. A pending
+// retirement skips a healthy target's coalescing wait, never a failed one's backoff (each ordinary head would try a
+// failing target again at once); only an urgent ask or closing cuts that short.
+fn s3_level_at(tries : Int, again : Int64, last : Int64, now : Int64, closing : Bool, forced : Bool, retiring : Bool) -> Int64 {
+  let want_now = forced || retiring
+  let due = if tries > 0 { again } else { s3_due(last, now, closing || want_now) }
+  let bypass_wait = closing || (if tries > 0 { forced } else { want_now })
+  if due > now && !bypass_wait { due } else { -1L }
+}

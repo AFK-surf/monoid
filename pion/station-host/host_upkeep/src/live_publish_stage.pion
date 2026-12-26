@@ -581,6 +581,9 @@ fn live_commit_pass(
   allow_contended_retry : Bool = false,
 ) -> Result[LiveCommitOutcome, String] {
   let t_enter = clock_monotonic_us() / 1000L
+  let mut t_seg = t_enter
+  let mut seg_kind = 1
+  let mut sweep_acc = 0L
   let mut head_started = false
   let res = fn() -> Result[LiveCommitOutcome, String] {
     let gen = head.gen
@@ -603,29 +606,24 @@ fn live_commit_pass(
     }
     let mut prev_set : Map[String, Bool] = Map::new()
     if contended {
-      match live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)? {
-        Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }
-        None => return Ok(Retry(true))
-      }
+      seg_kind = 0
+      let rr = live_reopen_contended(level, head, seen, open_catalog, plan, prewrite, commit_stats, allow_contended_retry=allow_contended_retry)
+      t_seg = live_cs_lap(commit_stats, 0, t_seg); seg_kind = -1
+      let reopened = rr?
+      match reopened { Some((c, v, hs, sg, cur)) => { cat = c; view = v; heads = hs; single = sg; current = cur }; None => return Ok(Retry(true)) }
       prev_set = Map::new()
       for p in cat.previous { prev_set.set(p, true) }
-      match live_verify_contended_deps(cat, view, heads, head, originals, light, tf, plan, stager.meta, prev_set, proven)? {
-        Some((checked_inv, checked_meta)) => {
-          inv = checked_inv
-          meta = checked_meta
-        }
-        None => return Ok(Retry(true))
-      }
+      seg_kind = 1
+      let dr = live_verify_contended_deps(cat, view, heads, head, originals, light, tf, plan, stager.meta, prev_set, proven)
+      t_seg = live_cs_lap(commit_stats, 1, t_seg); seg_kind = -1
+      let deps = dr?
+      match deps { Some((checked_inv, checked_meta)) => { inv = checked_inv; meta = checked_meta }; None => return Ok(Retry(true)) }
     } else {
-      match prewrite {
-        Some(pw) => match pw.snap {
-          Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
-          None => ()
-        }
-        None => ()
-      }
+      match prewrite { Some(pw) => match pw.snap { Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }; None => () }; None => () }
       for p in cat.previous { prev_set.set(p, true) }
+      t_seg = live_cs_lap(commit_stats, 1, t_seg)
     }
+    seg_kind = 2
     if plan.hot && stager.missing > 0 {
       if stager.uploaded_paths.length() > 0 {
         // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
@@ -684,11 +682,11 @@ fn live_commit_pass(
       Some(old) if stager.stepped && !old.head.partial => {
         if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
           let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
-          let t_head0 = clock_monotonic_us() / 1000L
+          let t_head0 = live_cs_lap(commit_stats, 2, t_seg)
           head_started = true
           if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
           cat.unpublished = Some([])
-          let pub_res = s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt) })
+          let pub_res = s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true) })
           if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
           if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
           cat.unpublished = None
@@ -702,6 +700,8 @@ fn live_commit_pass(
       }
       _ => ()
     }
+    t_seg = live_cs_lap(commit_stats, 2, t_seg)
+    seg_kind = 3
     let transcripts : Map[String, Int64] = Map::new()
     for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
     let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
@@ -740,10 +740,11 @@ fn live_commit_pass(
         }
         match stager.logs_by_batch.get(batch) {
           Some(l) => {
-            if prev_set.contains(l.path) || !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)? {
-              let _ = carry.logs.remove(batch)
-              return Ok(Retry(false))
-            }
+            if prev_set.contains(l.path) { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
+            let t_sw = clock_monotonic_us() / 1000L
+            let sw_res = live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)
+            sweep_acc += clock_monotonic_us() / 1000L - t_sw
+            if !sw_res? { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             if prior_objects.contains(l.path) { return Err("Duplicate S3 log key") }
             logs.set(batch, l.path)
             continue
@@ -756,15 +757,12 @@ fn live_commit_pass(
         Some(k) => logs.set(batch, k)
         None => match stager.logs_by_batch.get(batch) {
           Some(l) => {
-            if prev_set.contains(l.path) {
-              let _ = carry.logs.remove(batch)
-              return Ok(Retry(false))
-            }
+            if prev_set.contains(l.path) { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             if obj_swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
-              if !live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)? {
-                let _ = carry.logs.remove(batch)
-                return Ok(Retry(false))
-              }
+              let t_sw = clock_monotonic_us() / 1000L
+              let sw_res = live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)
+              sweep_acc += clock_monotonic_us() / 1000L - t_sw
+              if !sw_res? { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             }
             logs.set(batch, l.path)
           }
@@ -772,11 +770,12 @@ fn live_commit_pass(
         }
       }
     }
+    live_cs_finish_logs(commit_stats, t_seg, sweep_acc); seg_kind = -1
     let t_head0 = clock_monotonic_us() / 1000L
     head_started = true
     if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
     cat.unpublished = Some([])
-    let pub_res = s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt) })
+    let pub_res = s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true) })
     if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
     if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
     cat.unpublished = None
@@ -788,8 +787,6 @@ fn live_commit_pass(
     }
     Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
   }()
-  if !head_started {
-    if let Some(cs) = commit_stats { cs.pre_head_ms = clock_monotonic_us() / 1000L - t_enter }
-  }
+  if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
   res
 }

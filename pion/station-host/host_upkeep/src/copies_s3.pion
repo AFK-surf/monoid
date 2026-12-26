@@ -48,6 +48,7 @@ struct S3Keeping {
   // Uncommitted uploaded log objects keyed by `gen + "\n" + batch` (cleared on commit or gen change).
   retained_logs : Map[String, LiveStagedLog]
   verified_packs : LiveVerifiedPacks
+  conditions_checked : Map[String, Bool]
 }
 
 fn S3Backup::start(w : World, loose : Scope, data : String, exports : host_runtime::BoundedChan[ExportAsk], history : CopyHistory, refresh : LiveRefresh, plane : Option[host_mesh::PlaneInbox] = None, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None) -> S3Backup {
@@ -164,7 +165,7 @@ fn S3Backup::leave_sampler(self : S3Backup) -> Unit {
 // the target as it is set now goes on where it was, turned from the wall clock it is kept by to the monotonic one the
 // worker waits by (at once where it is due).
 fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::NormalizedS3Target, identity : String, wall_ms : Int64, mono_ms : Int64) -> S3Keeping {
-  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,retained_logs:Map::new(),verified_packs:LiveVerifiedPacks::new()}
+  let s = S3Keeping::{live:None,identity:identity,known:None,done:"",tries:0,again:-1L,to:0L,at:None,reason:"",local_change_head:"",local_change_tries:0,local_change_streak:0,step_yields:0,retained_logs:Map::new(),verified_packs:LiveVerifiedPacks::new(),conditions_checked:Map::new()}
   match gate.get(ws + "\ns3:" + target.id, s3_retry_fingerprint(target), wall_ms) {
     Some((tries, next)) => {
       let left = next - wall_ms
@@ -174,11 +175,6 @@ fn s3_keeping_new(gate : RetryGate, ws : String, target : station_replica::Norma
     None => ()
   }
   s
-}
-
-fn s3_status(to : Int64, at : Option[Int64], failure : Option[S3Failure]) -> station_replica::S3TargetStatus {
-  let (error, reason) = match failure { Some(e) => (Some(e.why), Some(e.reason)); None => (None, None) }
-  station_replica::S3TargetStatus::{ to:to, at:at, error:error, reason:reason }
 }
 
 pub fn CopiesHandle::s3_settings(self : CopiesHandle, w : World, data : String, ws : String, names~ : Option[Map[String, String]] = None) -> base_codec::Json {
@@ -225,22 +221,6 @@ fn s3_settings_json(view : station_replica::BackupView,targets : Array[station_r
 fn S3Backup::record(self : S3Backup, slot : String, state : S3Keeping, failure : Option[S3Failure], overview~ : Option[CopiesOverviewBus] = None) -> Unit {
   self.status.with_lock(fn(status) { status.set(slot, s3_status(state.to, state.at, failure)) })
   if let Some(bus) = overview { bus.notify_change() }
-}
-
-let S3_LEVEL_MIN_MS : Int64 = 60000L
-
-fn s3_due(last : Int64, now : Int64, closing : Bool) -> Int64 {
-  if closing || last < 0L || now < last || now - last >= S3_LEVEL_MIN_MS { -1L } else { last + S3_LEVEL_MIN_MS }
-}
-
-// When the S3 worker levels a slot next (copies.ts `#levelS3`): -1 at once, else the time it is due. A pending
-// retirement skips a healthy target's coalescing wait, never a failed one's backoff (each ordinary head would try a
-// failing target again at once); only an urgent ask or closing cuts that short.
-fn s3_level_at(tries : Int, again : Int64, last : Int64, now : Int64, closing : Bool, forced : Bool, retiring : Bool) -> Int64 {
-  let want_now = forced || retiring
-  let due = if tries > 0 { again } else { s3_due(last, now, closing || want_now) }
-  let bypass_wait = closing || (if tries > 0 { forced } else { want_now })
-  if due > now && !bypass_wait { due } else { -1L }
 }
 
 fn S3Backup::run(self : S3Backup, w : World, data : String, real : String, exports : host_runtime::BoundedChan[ExportAsk], refresh : (Int64) -> Unit, traces~ : Option[host_runtime::BoundedChan[String]] = None, overview~ : Option[CopiesOverviewBus] = None, step_ms : Int64 = LIVE_STEP_MS, step_staged : Int64 = LIVE_STEP_STAGED) -> Unit {
@@ -478,7 +458,7 @@ fn S3Backup::retire_stale(self : S3Backup, w : World, data : String, real : Stri
   let gone = fn() -> Result[Unit,String] {
     if !cas_enter(target.id) { return Err("CAS publication in progress") }
     let made = fn() -> Result[Unit,String] {
-      let reach = self.reach(Some(w), stop, target, mbps, pace, fn() { Some(store) }, live_mbps=Some(fn() { upload_mbps_live(data, mbps) }))
+      let reach = self.reach(Some(w), stop, target, mbps, pace, fn() { Some(store) }, live_mbps=Some(fn() { upload_mbps_live(data, mbps) }), conditions_checked=Some(state.conditions_checked))
       let sink = (reach.sink)()?
       let db = match stale_store(real, store) { Some(d) => d; None => return Err("the station's store could not be opened") }
       let r = match retire_stale_live(db, data, reach.client, ws, owner, fn() { backup_config(w, data) },
@@ -524,7 +504,8 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
   mbps : Double, pace : UploadPace, store : () -> Option[CloudStoreStop],
   send : Option[(String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]] = None,
   // `backup.uploadMbps` as it stands now (none: `mbps` as the sync began).
-  live_mbps~ : Option[() -> Double] = None) -> S3Reach {
+  live_mbps~ : Option[() -> Double] = None,
+  conditions_checked~ : Option[Map[String, Bool]] = None) -> S3Reach {
   let now_ms = fn() -> Int64 { match w { Some(ww) => clock_now_ms(ww); None => clock_monotonic_us() / 1000L } }
   let send_fn = fn(method : String, url : String, headers : Map[String,String], body : Bytes) -> Result[station_replica::S3HttpResponse,String] {
     match send {
@@ -539,6 +520,7 @@ fn S3Backup::reach(self : S3Backup, w : Option[World], stop : host_runtime::Canc
     now_ms,
     send_fn,
     pace=Some(pace_cfg),
+    conditions_checked=conditions_checked,
     abort_send=Some(fn(method : String, url : String, headers : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       match send {
         Some(f) => f(method, url, headers, body)
@@ -590,7 +572,7 @@ fn S3Backup::sync(
   let base = station_replica::s3_known_base(target.prefix, key, head.workspace, head.origin)
   // (as long as the sync runs: what cuts what it does of the store, and its own cleanup, short)
   let mut stopper : Option[CloudStoreStop] = None
-  let reach = self.reach(w, stop, target, mbps, pace, fn() { stopper }, send=send, live_mbps=live_mbps)
+  let reach = self.reach(w, stop, target, mbps, pace, fn() { stopper }, send=send, live_mbps=live_mbps, conditions_checked=Some(state.conditions_checked))
   let client = reach.client
   let prior = state.live
   state.live = None
@@ -598,11 +580,14 @@ fn S3Backup::sync(
     let sink = match (reach.sink)() { Ok(s) => s; Err(e) => return Err(s3_failed(e)) }
     let level = S3Level::{client:client,key:key,base:base,stop:stop,sink:Some(sink)}
     match (w, stopper) {
-      (Some(world), Some(store)) => return s3_run_live_sync_pinned(world,real,level,head,stamp,exports,self.closed,self.pending_unpins,fn(to : Int64) -> Unit {
-        state.to = to
-        state.at = Some(now_ms())
-        self.record(slot,state,None,overview=overview)
-      },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,Some(state.retained_logs),fn() -> Bool { state.step_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said) },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err)
+      (Some(world), Some(store)) => {
+        if !host_runtime::cancelled(stop) { s3_probe_unlocked(sink, head.workspace, head.origin)? }
+        return s3_run_live_sync_pinned(world,real,level,head,stamp,exports,self.closed,self.pending_unpins,fn(to : Int64) -> Unit {
+          state.to = to
+          state.at = Some(now_ms())
+          self.record(slot,state,None,overview=overview)
+        },refresh,prior,fn(r : LiveReceipt) -> Unit { state.live = Some(r) },store,Some(state.retained_logs),fn() -> Bool { state.step_yields < S3_STEP_YIELD_LIMIT && self.has_newer_head_for(head.workspace, target, slot, said) },step_ms,step_staged,Some(state.verified_packs),now_mono_ms,log_err)
+      }
       _ => if target.kind == "broker" {
         return Err(s3_failed("Cloud Broker targets require live catalog sync"))
       }

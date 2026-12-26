@@ -232,7 +232,7 @@ fn live_publish_legacy_locked(
   match current {
     Some(old) if stepped && !old.head.partial => {
       let (claimed,claims) = live_claimed(old,head,tf,meta,inv.present)
-      s3_step("head",fn() { view.publish(heads,claimed,claims,false,logs=old.logs,keep_ledger=true,settled=settled) })?
+      s3_step("head",fn() { view.publish(heads,claimed,claims,false,logs=old.logs,keep_ledger=true,settled=settled,defer_delete=true) })?
       for hash in inv.present.keys() { proven.set(hash,true) }
       return Ok(None)
     }
@@ -244,7 +244,7 @@ fn live_publish_legacy_locked(
   let wire = station_replica::Head::{..head,transcript_files:Some(transcripts),transcript_manifest:None,partial:head.partial || partial || stepped}
   let retire_older = retire && !wire.partial && missing == 0
   let logs = view.publish_logs(level,data,wire,heads,base,retire_older,prefetched_logs=prefetched_logs)?
-  s3_step("head",fn() { view.publish(heads,wire,meta,retire_older,logs=logs,settled=settled) })?
+  s3_step("head",fn() { view.publish(heads,wire,meta,retire_older,logs=logs,settled=settled,defer_delete=true) })?
   for hash in inv.present.keys() { proven.set(hash,true) }
   if files_left { return Ok(None) }
   Ok(Some(LivePass::{cat:cat,heads:heads,missing:missing,partial:partial || stepped,single:single,wire_partial:wire.partial}))
