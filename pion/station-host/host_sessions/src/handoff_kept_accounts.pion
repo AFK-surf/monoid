@@ -49,7 +49,8 @@ fn handoff_kept_detail(error : String) -> Option[String] {
 }
 
 /// The account of `kept` a chat a person brings back waits on, where none can run it now: used up or out for a while, as
-/// if the chat had never left. Its own first. One turned off, signed out, gone or not running its model is none.
+/// if the chat had never left. Its own first. One turned off, signed out, failing its check, blocked, gone or not running
+/// its model is none: waiting mends none of these.
 fn handoff_kept_waits(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -68,7 +69,7 @@ fn handoff_kept_waits(
   let order = if kept.contains(own) { [own] } else { [] }
   for id in kept { if !order.contains(id) { order.push(id) } }
   for id in order {
-    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [id], [], true, allow_unhealthy_fallback=true, failed_too=true, uncapped=true, snap=Some(snap), speed~) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, runtime, model, Some(ws), [id], [], true, allow_unhealthy_fallback=true, uncapped=true, snap=Some(snap), speed~) {
       Ok(p) => {
         let runs = match model { Some(m) if m != "" => m; _ => p.model.unwrap_or("") }
         if !owner.failover.is_model_unsupported(snap.resolve_account_key(p), runs, snap.status(id).check, now_ms) { return Some(p) }

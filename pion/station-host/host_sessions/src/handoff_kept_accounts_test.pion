@@ -13,6 +13,8 @@ let HK_LIST : String = "UPDATE sessions SET profiles='[\"prof-1\",\"prof-2\"]' W
 
 let HK_SPENT : String = "UPDATE profile_status SET quota_json='{\"state\":\"ok\",\"windows\":[{\"label\":\"weekly\",\"minutes\":10080,\"usedPercent\":100,\"resetsAt\":9000000}]}', quota_at=15000 WHERE profile='prof-1' AND ?1<>''"
 
+let HK_FAILED : String = "UPDATE profile_status SET check_json='{\"state\":\"failed\"}' WHERE profile='prof-1' AND ?1<>''"
+
 /// The chat's account here, whether it is pinned, and its list.
 fn hk_kept(s : LrStation) -> String {
   lr_one(s, "SELECT profile || ' ' || profile_pinned || ' ' || COALESCE(profiles,'-') AS v FROM sessions WHERE key=?1")
@@ -80,7 +82,18 @@ test "handoff_kept_accounts: a chat a person brings back waits on its own accoun
   }
 }
 
-test "handoff_kept_accounts: a chat whose accounts are off, gone, signed out or without its model stays, told why" (w : World) {
+test "handoff_kept_accounts: a chat a person brings back passes its own account that fails its check, and waits on the next of its list" (w : World) {
+  station_sys::set_world(w)
+  let (a, b) = hk_away(w, "next", "UPDATE sessions SET profiles='[\"prof-1\",\"prof-0\"]' WHERE key=?1")
+  lr_run(a, HK_FAILED)
+  lr_run(a, HK_SPENT.replace("prof-1", "prof-0"))
+  lr_move(w, b, a, 20000L)
+  debug_assert(hk_kept(a) == "prof-0 0 [\"prof-1\",\"prof-0\"]", "on the one only used up: " + hk_kept(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_kept_accounts: a chat whose accounts are off, gone, signed out or without its model, or failing its check or blocked, stays, told why" (w : World) {
   station_sys::set_world(w)
   let no_model = base_codec::json_arr([base_codec::json_str("claude-sonnet-4-6")])
   for c in [
@@ -88,21 +101,25 @@ test "handoff_kept_accounts: a chat whose accounts are off, gone, signed out or 
     ("gone", [("id", base_codec::json_str("prof-9"))], ""),
     ("model", [("disabledModels", no_model)], ""),
     ("login", [], "UPDATE profile_status SET check_json='{\"state\":\"login\"}' WHERE profile='prof-1' AND ?1<>''"),
+    ("failed", [], HK_FAILED),
+    ("blocked", [], "UPDATE profile_status SET quota_json='{\"state\":\"blocked\",\"windows\":[]}', quota_at=15000 WHERE profile='prof-1' AND ?1<>''"),
   ] {
-    let (a, b) = hk_away(w, "stay-" + c.0, HK_LIST, own=c.1)
-    if c.2 != "" { lr_run(a, c.2) }
-    let left = hk_kept(a)
-    let out = lr_ask(w, b, [a], 20000L)
-    debug_assert(!out.ok, c.0 + ": not taken")
-    debug_assert(hk_kept(a) == left && hk_ws(a) == "handed:ws-1", c.0 + ": A as it was: " + hk_kept(a) + " " + hk_ws(a))
-    debug_assert(hk_ws(b) == "ws-1", c.0 + ": the chat works on B: " + hk_ws(b))
-    debug_assert(!may_have_run_handoff_error(out.error), c.0 + ": it is sure to have stayed: " + out.error)
-    debug_assert(unmoved_code(out.error) == Some("station.refused.chat.keptAccountsThere"), c.0 + ": " + out.error)
-    let lang = host_upkeep::config_lang(w, a.dir)
-    let said = unmoved_words(lang, out.error)
-    debug_assert(said.starts_with(lang.tr("station.refused.chat.keptAccountsThere", []).slice(0, 30)) && !said.contains(HANDOFF_KEPT_THERE) && !said.contains("prof-"), said)
-    a.db.close()
-    b.db.close()
+    for sql in [HK_ONE, HK_LIST] {
+      let (a, b) = hk_away(w, "stay-" + c.0, sql, own=c.1)
+      if c.2 != "" { lr_run(a, c.2) }
+      let left = hk_kept(a)
+      let out = lr_ask(w, b, [a], 20000L)
+      debug_assert(!out.ok, c.0 + ": not taken")
+      debug_assert(hk_kept(a) == left && hk_ws(a) == "handed:ws-1", c.0 + ": A as it was: " + hk_kept(a) + " " + hk_ws(a))
+      debug_assert(hk_ws(b) == "ws-1", c.0 + ": the chat works on B: " + hk_ws(b))
+      debug_assert(!may_have_run_handoff_error(out.error), c.0 + ": it is sure to have stayed: " + out.error)
+      debug_assert(unmoved_code(out.error) == Some("station.refused.chat.keptAccountsThere"), c.0 + ": " + out.error)
+      let lang = host_upkeep::config_lang(w, a.dir)
+      let said = unmoved_words(lang, out.error)
+      debug_assert(said.starts_with(lang.tr("station.refused.chat.keptAccountsThere", []).slice(0, 30)) && !said.contains(HANDOFF_KEPT_THERE) && !said.contains("prof-"), said)
+      a.db.close()
+      b.db.close()
+    }
   }
 }
 
