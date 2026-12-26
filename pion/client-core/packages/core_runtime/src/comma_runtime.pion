@@ -36,13 +36,17 @@ fn CommaProvider::new(options : CommaOptions) -> CommaProvider {
   CommaProvider::{ options: options, initializing: true, identifying: false, reading_me: false, account_loaded: false, identify_again: false, generation: 1L, me: None, reread: None, retry: 0, signouts: [], streams: Map::new(), opening: Map::new(), credentials: Map::new(), owed: Map::new() }
 }
 
-fn CommaProvider::stop(self : CommaProvider) -> Unit {
-  self.generation += 1L
-  self.reading_me = false
+fn CommaProvider::cancel_reread(self : CommaProvider) -> Unit {
   match self.reread {
     Some(timer) => { self.reread = None; timer.interrupt() }
     None => ()
   }
+}
+
+fn CommaProvider::stop(self : CommaProvider) -> Unit {
+  self.generation += 1L
+  self.reading_me = false
+  self.cancel_reread()
   for ws in self.streams.keys() {
     match self.streams.get(ws) {
       Some(stream) => { self.streams.remove(ws); stream.close() }
@@ -157,6 +161,7 @@ fn comma_counted_account(sess : RuntimeSession, comma : CommaProvider, me : sync
   for ws in comma.opening.keys() { if !kept.contains(ws) { removed = true } }
   for ws in comma.streams.keys() { if !kept.contains(ws) { removed = true } }
   if removed { comma.stop() }
+  comma.cancel_reread()
   comma.retry = 0
   comma.me = Some(me)
   emit_refresh_for(sess, sync::RefreshCause::CloudCommit)
@@ -175,6 +180,7 @@ fn comma_identify(sess : RuntimeSession, comma : CommaProvider) -> Unit {
     comma.identify_again = true
     return
   }
+  comma.cancel_reread()
   comma.identifying = true
   comma.reading_me = true
   let gen = comma.generation

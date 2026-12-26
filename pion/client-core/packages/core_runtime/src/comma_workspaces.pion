@@ -205,7 +205,11 @@ fn comma_watch_workspace(sess : RuntimeSession, comma : CommaProvider, ws : Stri
               }
               effect::Exit::Succeeded(stream) => {
                 (stream.close)()
-                if current() && stream.status == 401 { comma_identify(sess, comma) }
+                if current() && stream.status == 401 {
+                  comma_identify(sess, comma)
+                  fk(effect::Exit::Succeeded(()))
+                  return
+                }
               }
               _ => ()
             }
