@@ -73,19 +73,19 @@ pub fn quota_chip_node(parent : view::View, w : () -> Option[core_bus::TypedPick
 /// is left in it, filled as far as is used, its mark before it; 8 apart in a line; what it is (its name, how much of
 /// how much, a note) over it while it is pointed at, in `tips`.
 
-pub fn meter_chips_node(parent : view::View, meters : () -> Array[codec::Json], tips? : sf::TipLayer, loc~ : String = "") -> Unit {
+pub fn meter_chips_node(parent : view::View, meters : () -> Array[core_bus::TypedMeter], tips? : sf::TipLayer, loc~ : String = "") -> Unit {
   parent.box(made_for=loc, fn(r) {
     sf::style_node(r, fn() { meter_line_way() }, in_row=true, loc="src/sfbase/quota_node.pion@stillfail")
     r.shrink(.Is(0.0), loc="src/sfbase/quota_node.pion@stillfail") |> ignore
     r.each(fn() { collections::arr_makei(meters().length(), fn(i) { i }) }, fn(i) { i }, fn(c, i) {
       let k = i.untracked()
       let m = fn() { collections::arr_get(meters(), k) }
-      sf::fill_chip_node(c, fn() { 100 - sf::chip_left(m()) }, fn() { sf::chip_str(m(), "level") }, fn() { sf::chip_str(m(), "short") }, fn() { sf::chip_str(m(), "remaining") }, said=fn() {
-        let note = sf::chip_str(m(), "note")
-        match sf::chip_str(m(), "label") {
-          "" => ""
-          label => label + " " + sf::chip_str(m(), "value") + (if note != "" { " · " + note } else { "" })
-        }
+      let word = fn(of : (core_bus::TypedMeter) -> String) -> String { match m() { Some(x) => of(x); None => "" } }
+      sf::fill_chip_node(c, fn() { 100 - sf::chip_left_in(match m() { Some(x) => x.left.to_int(); None => 0 }) }, fn() { word(fn(x) { x.level }) }, fn() { word(fn(x) { x.short }) }, fn() { word(fn(x) { x.remaining }) }, said=fn() {
+        word(fn(x) {
+          let note = x.note.unwrap_or("")
+          if x.label == "" { "" } else { x.label + " " + x.value + (if note != "" { " · " + note } else { "" }) }
+        })
       }, tips?=tips, loc="src/sfbase/quota_node.pion@stillfail")
       |> ignore
     }, loc="src/sfbase/quota_node.pion@stillfail")

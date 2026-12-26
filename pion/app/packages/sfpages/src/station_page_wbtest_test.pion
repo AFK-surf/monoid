@@ -4448,7 +4448,8 @@ test "S3 on a legacy station offers history only and warns when it is disabled" 
   let t = setting_tester(.Backup, 390.0, platform=2, mode="settings-backup", h=1600.0)
   t.run_for(ui::move_most_ms)
   let core = sfbase::settings_core(sffixture::fixture("settings-backup"), rig_workspace)
-  copies_s3_form_dialog_t(core, "ws1/st1", Option::None, Option::None)
+  let legacy_backup = Some(core_bus::TypedCopyBackup::{ include_attachments: Option::None, include_transcripts: Option::None, mode: "", stations: core_bus::Rows::of([]), accept_others: false, upload_mbps: Option::None, evict_archived_after_days: Option::None, can_compact: Option::None, can_edit_s3: Option::None, s3_stopped: Option::None, s3_returning: Option::None, s3_version: Option::None, peers: core_bus::Rows::of([]), s3: core_bus::Rows::of([]), settings_summary: "" })
+  copies_s3_form_dialog_t(core, "ws1/st1", legacy_backup, Option::None)
   t.run_for(ui::move_most_ms)
   let warning = sf::t("web-pages.backup.archivePaused")
   if t.query(.Switch, label="备份原始图片与大附件") is Some(_) || t.find(warning) is Some(_) { panic("unsupported content switch") }

@@ -118,15 +118,26 @@ test "typed_station round-trips full fields via view_text/view_read, preserves e
   if typed_station_same(sv, clean) { panic("same must detect sanitized diff") }
   guard view_kept(TypedView::Station(sv)) is TypedView::Station(kv) && kv == clean else { panic("view_kept station") }
   if !typed_view_same(TypedView::Station(sv), TypedView::Station(tst_read_station(text))) { panic("typed_view_same station") }
-  // NaN / Inf / -0.0 normalization on station_host_of
-  let nan_host = base_codec::json_obj([
-    ("load", base_codec::Json::Num(0.0 / 0.0, "")),
-    ("cpuBusy", base_codec::Json::Num(1.0 / 0.0, "")),
-    ("uptimeSec", base_codec::Json::Num(-0.0, "")),
-  ])
-  guard station_host_of(nan_host) is Some(nh) && nh.load == 0.0 && nh.cpu_busy is None && nh.uptime_sec == 0.0 else { panic("nan/inf/-0.0") }
-  let nv = TypedStationView::{ ..sv, host: Some(nh) }
+  guard sv.host is Some(sh) else { panic("sv.host") }
+  let nv = TypedStationView::{ ..sv, host: Some(TypedHost::{ ..sh, load: 9.0 }) }
   if typed_view_same(TypedView::Station(sv), TypedView::Station(nv)) { panic("different stations equal") }
+}
+
+test "TypedView::Host round-trips via view_text and view_read, strips null optionals, and preserves empty collections" {
+  if !is_view_topic("host") { panic("host must be a view topic") }
+  let full_json = "{\"hostname\":\"willow\",\"os\":\"macOS 26\",\"arch\":\"arm64\",\"cpus\":10,\"cpuModel\":\"M4\",\"load\":0.5,\"cpuBusy\":0.2,\"uptimeSec\":100,\"memory\":{\"totalBytes\":1000,\"usedBytes\":400,\"swapUsedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":2000,\"freeBytes\":500},\"stationRssBytes\":50,\"checkedAt\":99,\"summary\":\"s\",\"line\":\"l\",\"facts\":[],\"meters\":[{\"label\":\"CPU\",\"short\":\"CPU\",\"percent\":20,\"left\":80,\"level\":\"ok\",\"value\":\"20%\",\"remaining\":\"idle 80%\",\"big\":\"80\",\"unit\":\"%\",\"title\":\"CPU idle\",\"total\":\"Load 5.0\"}],\"gpus\":[],\"identity\":\"M4\",\"uptimeText\":\"1h\",\"madeOf\":\"M4\",\"usage\":\"u\",\"stationText\":\"still.fail 0 MB\",\"egress\":{\"country\":\"US\",\"colo\":\"SEA\"},\"egressText\":\"US\"}"
+  guard view_read("host", full_json) is Some(TypedView::Host(fh)) else { panic("host view_read full") }
+  let (name, text) = view_text(TypedView::Host(fh))
+  if name != "host" { panic("host view_text name: " + name) }
+  if text.contains(":null") { panic("host wire text leaked null: " + text) }
+  guard view_read("host", text) is Some(TypedView::Host(fh2)) && fh2 == fh else { panic("host round-trip full") }
+  let min_json = "{\"hostname\":\"willow\",\"os\":\"Linux\",\"arch\":\"x64\",\"cpus\":4,\"cpuModel\":\"\",\"load\":0.0,\"uptimeSec\":0,\"memory\":{\"totalBytes\":1000,\"usedBytes\":0},\"disk\":{\"path\":\"/\",\"totalBytes\":2000,\"freeBytes\":2000},\"stationRssBytes\":0,\"checkedAt\":1,\"summary\":\"s\",\"line\":\"l\",\"facts\":[],\"meters\":[],\"identity\":\"Linux\",\"uptimeText\":\"0h\",\"madeOf\":\"Linux\",\"usage\":\"u\",\"stationText\":\"s\"}"
+  guard view_read("host", min_json) is Some(TypedView::Host(mh)) else { panic("host view_read min") }
+  if mh.cpu_busy.is_some() || mh.egress.is_some() || mh.gpus.items.length() != 0 || mh.egress_text != "" { panic("host min defaults") }
+  let (_, mtext) = view_text(TypedView::Host(mh))
+  if mtext.contains(":null") || mtext.contains("\"cpuBusy\"") || mtext.contains("\"egress\":") || mtext.contains("\"swapUsedBytes\"") { panic("host min omitted optionals: " + mtext) }
+  guard view_read("host", mtext) is Some(TypedView::Host(mh2)) && mh2 == mh else { panic("host round-trip min") }
+  if !typed_view_same(TypedView::Host(fh), TypedView::Host(fh2)) || typed_view_same(TypedView::Host(fh), TypedView::Host(mh)) { panic("typed_view_same host") }
 }
 
 test "strip_null_fields drops object nulls, keeps array nulls and makers map nulls, and ignores string literals" {

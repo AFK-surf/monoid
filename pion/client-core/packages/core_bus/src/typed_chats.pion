@@ -56,6 +56,7 @@ pub enum TypedView {
   AgentEnvForm(TypedAgentEnvForm)
   Station(TypedStationView)
   StationPart(TypedStationPart)
+  Host(TypedHost)
   Handover(TypedHandoverView)
   Tags(TypedTagsView)
   Workspaces(TypedWorkspacesView)
@@ -563,6 +564,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::AgentEnvForm(x), TypedView::AgentEnvForm(y)) => x == y
     (TypedView::Station(x), TypedView::Station(y)) => typed_station_same(x, y)
     (TypedView::StationPart(x), TypedView::StationPart(y)) => x == y
+    (TypedView::Host(x), TypedView::Host(y)) => x == y
     (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y

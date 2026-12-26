@@ -3,6 +3,7 @@
 // (`client/core-ts/src/format.ts` `fixed1`, `round`, `gb`, `gb1`), and `client/core-ts/src/looks.ts` `stationLine`.
 
 import "base_codec"
+import "core_bus"
 import "i18n"
 
 let GIB : Double = 1073741824.0
@@ -67,15 +68,39 @@ pub fn js_gb1(bytes : Double) -> String {
   }
 }
 
-/// `typeof v === "number" ? v : 0` of a path into a reading.
-fn ph_n(v : base_codec::Json, path : Array[String]) -> Double {
-  let mut at = v
-  for i in 0..<path.length() - 1 {
-    at = cj_at(at, path[i])
+fn ph_i64_fits(n : Double) -> Bool {
+  n == n.floor() && n >= -9223372036854775808.0 && n < 9223372036854775808.0
+}
+
+fn ph_i64(n : Double, repr : String) -> Int64 {
+  match base_codec::parse_int64_str(repr) {
+    Some(v) => v
+    None => if n == n && n - n == 0.0 { n.to_int64() } else { 0L }
   }
-  match cj_num(at, path[path.length() - 1]) {
-    Some(d) => d
-    None => 0.0
+}
+
+fn ph_fin(d : Double) -> Option[Double] {
+  if d == d && d - d == 0.0 { Some(if d == 0.0 { 0.0 } else { d }) } else { None }
+}
+
+fn ph_str(v : base_codec::Json, k : String, strict : Bool) -> Option[String] {
+  match cj_get(v, k) {
+    Some(base_codec::Json::Str(s)) => Some(s)
+    _ => if strict { None } else { Some("") }
+  }
+}
+
+fn ph_int(v : base_codec::Json, k : String, strict : Bool) -> Option[Int64] {
+  match cj_get(v, k) {
+    Some(base_codec::Json::Num(n, r)) if ph_i64_fits(n) || !strict => Some(ph_i64(n, r))
+    _ => if strict { None } else { Some(0L) }
+  }
+}
+
+fn ph_num(v : base_codec::Json, k : String, strict : Bool) -> Option[Double] {
+  match cj_get(v, k) {
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => if strict { None } else { Some(0.0) }
   }
 }
 
@@ -148,7 +173,7 @@ fn ph_room_level(p : Double, free_bytes : Double, amber_below : Double, red_belo
 }
 
 /// `host`'s `meter`: how much is left, its fill, and that in words.
-fn ph_meter(
+fn ph_meter_typed(
   label : String,
   short : String,
   percent : Double,
@@ -156,43 +181,23 @@ fn ph_meter(
   note : Option[String],
   room : PhRoom,
   level : Option[String] = None,
-) -> base_codec::Json {
+) -> core_bus::TypedMeter {
   let p = ph_clamped_percent(percent)
-  let level = match level {
+  let p_i = if p == p { p.to_int64() } else { 0L }
+  let lv = match level {
     Some(l) => l
     None => if p >= 90.0 { "red" } else if p >= 75.0 { "amber" } else { "ok" }
   }
-  let out : Array[(String, base_codec::Json)] = [
-    ("label", base_codec::json_str(label)),
-    ("short", base_codec::json_str(short)),
-    ("percent", base_codec::json_num(p)),
-    ("left", base_codec::json_num(100.0 - p)),
-    ("level", base_codec::json_str(level)),
-    ("value", base_codec::json_str(value)),
-    ("note", cj_opt_str(note)),
-    ("remaining", base_codec::json_str(room.remaining)),
-    ("big", base_codec::json_str(room.big)),
-    ("unit", base_codec::json_str(room.unit)),
-    ("title", base_codec::json_str(room.title)),
-  ]
-  match room.title_short {
-    Some(t) => out.push(("titleShort", base_codec::json_str(t)))
-    None => ()
+  core_bus::TypedMeter::{
+    label, short, percent: p_i, left: 100L - p_i, level: lv, value,
+    remaining: room.remaining, big: room.big, unit: room.unit, title: room.title,
+    title_short: room.title_short, total: room.total, total_short: room.total_short, note,
   }
-  out.push(("total", base_codec::json_str(room.total)))
-  match room.total_short {
-    Some(t) => out.push(("totalShort", base_codec::json_str(t)))
-    None => ()
-  }
-  base_codec::json_obj(out)
 }
 
 /// A GPU's dial (`host`'s `gpus` item) of its meter.
-fn ph_gpu_of(m : base_codec::Json, model : String) -> base_codec::Json {
-  let pick = fn(k : String) -> (String, base_codec::Json) {
-    (k, match cj_get(m, k) { Some(x) => x; None => base_codec::Json::Null })
-  }
-  base_codec::json_obj([pick("big"), pick("unit"), pick("left"), pick("level"), pick("title"), pick("titleShort"), pick("total"), ("model", base_codec::json_str(model))])
+fn ph_gpu_of(m : core_bus::TypedMeter, model : String) -> core_bus::TypedHostGpu {
+  core_bus::TypedHostGpu::{ big: m.big, unit: m.unit, left: m.left, level: m.level, title: m.title, title_short: m.title_short, total: m.total, model }
 }
 
 /// `size` of `host`'s GPUs: gigabytes, whole where they are, else one decimal.
@@ -202,7 +207,7 @@ fn ph_gpu_size(bytes : Double) -> String {
 }
 
 /// `host`'s `gpus`: each GPU an ordinary resource dial.
-fn ph_gpus(src : base_codec::Json, lang : String) -> base_codec::Json {
+fn ph_gpus(src : base_codec::Json, lang : String) -> core_bus::Rows[core_bus::TypedHostGpu] {
   let gpus : Array[base_codec::Json] = []
   let all = cj_arr(src, "gpus")
   for i in 0..<all.length() {
@@ -210,38 +215,24 @@ fn ph_gpus(src : base_codec::Json, lang : String) -> base_codec::Json {
       gpus.push(all[i])
     }
   }
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedHostGpu] = Array::with_capacity(gpus.length())
   for i in 0..<gpus.length() {
     let gpu = gpus[i]
     let label = if gpus.length() == 1 { "GPU" } else { "GPU " + (i + 1).to_string() }
     let name = match cj_string(gpu, "name") {
-      Some(s) => {
-        let t = ph_trim(s)
-        if t.length() > 0 { t } else { "GPU" }
-      }
+      Some(s) => { let t = ph_trim(s); if t.length() > 0 { t } else { "GPU" } }
       None => "GPU"
     }
     let model = if name == "GPU" { "" } else { name }
-    let busy = match ph_finite(gpu, "busy") {
-      Some(b) => if b >= 0.0 && b <= 1.0 { Some(b) } else { None }
-      None => None
-    }
-    let total = match ph_finite(gpu, "memoryTotalBytes") {
-      Some(t) => if t > 0.0 { Some(t) } else { None }
-      None => None
-    }
+    let busy = match ph_finite(gpu, "busy") { Some(b) if b >= 0.0 && b <= 1.0 => Some(b); _ => None }
+    let total = match ph_finite(gpu, "memoryTotalBytes") { Some(t) if t > 0.0 => Some(t); _ => None }
     let used = match ph_finite(gpu, "memoryUsedBytes") {
-      Some(u) =>
-      if u >= 0.0 && (match total { Some(t) => u <= t; None => true }) {
-        Some(u)
-      } else {
-        None
-      }
-      None => None
+      Some(u) if u >= 0.0 && (match total { Some(t) => u <= t; None => true }) => Some(u)
+      _ => None
     }
     let cores = match ph_finite(gpu, "cores") {
-      Some(c) => if c > 0.0 { i18n::tr(lang, "core-views.present.host.cores", args=[("n", ch_num_text(c))]) } else { "" }
-      None => ""
+      Some(c) if c > 0.0 => i18n::tr(lang, "core-views.present.host.cores", args=[("n", ch_num_text(c))])
+      _ => ""
     }
     let memory_note = match (used, total) {
       (Some(u), Some(t)) => i18n::tr(lang, "core-views.present.host.gpu_memory_free", args=[("free", ph_gpu_size(t - u)), ("total", ph_gpu_size(t))])
@@ -253,47 +244,25 @@ fn ph_gpus(src : base_codec::Json, lang : String) -> base_codec::Json {
     let title_short = i18n::tr(lang, "core-views.present.host.gpu_idle_short", args=[("gpu", label)])
     match busy {
       Some(b) => {
-        let m = ph_meter(label, label, b * 100.0, "", None, PhRoom::{
-          remaining: "",
-          big: ch_num_text(js_round(100.0 - b * 100.0)),
-          unit: "%",
-          title,
-          title_short: Some(title_short),
-          total: memory_note,
-          total_short: None,
-        })
-        out.push(ph_gpu_of(m, model))
+        out.push(ph_gpu_of(ph_meter_typed(label, label, b * 100.0, "", None, PhRoom::{
+          remaining: "", big: ch_num_text(js_round(100.0 - b * 100.0)), unit: "%", title, title_short: Some(title_short), total: memory_note, total_short: None,
+        }), model))
         continue
       }
       None => ()
     }
     match (total, used) {
-      (Some(t), Some(u)) => {
-        let m = ph_meter(label, label, u / t * 100.0, "", None, PhRoom::{
-          remaining: "",
-          big: ph_big(t - u),
-          unit: "GB",
-          title: i18n::tr(lang, "core-views.present.host.gpu_memory_left", args=[("gpu", label)]),
-          title_short: Some(i18n::tr(lang, "core-views.present.host.gpu_memory_left_short")),
-          total: i18n::tr(lang, "core-views.present.host.gpu_memory_all", args=[("size", js_gb(t))]),
-          total_short: None,
-        })
-        out.push(ph_gpu_of(m, model))
-      }
-      _ =>
-      out.push(base_codec::json_obj([
-        ("big", base_codec::json_str("—")),
-        ("unit", base_codec::json_str("")),
-        ("left", base_codec::json_int(100)),
-        ("level", base_codec::json_str("ok")),
-        ("title", base_codec::json_str(title)),
-        ("titleShort", base_codec::json_str(title_short)),
-        ("total", base_codec::json_str(memory_note)),
-        ("model", base_codec::json_str(model)),
-      ]))
+      (Some(t), Some(u)) => out.push(ph_gpu_of(ph_meter_typed(label, label, u / t * 100.0, "", None, PhRoom::{
+        remaining: "", big: ph_big(t - u), unit: "GB",
+        title: i18n::tr(lang, "core-views.present.host.gpu_memory_left", args=[("gpu", label)]),
+        title_short: Some(i18n::tr(lang, "core-views.present.host.gpu_memory_left_short")),
+        total: i18n::tr(lang, "core-views.present.host.gpu_memory_all", args=[("size", js_gb(t))]),
+        total_short: None,
+      }), model))
+      _ => out.push(core_bus::TypedHostGpu::{ big: "—", unit: "", left: 100L, level: "ok", title, title_short: Some(title_short), total: memory_note, model })
     }
   }
-  base_codec::json_arr(out)
+  core_bus::Rows::of(out)
 }
 
 /// What is left in gigabytes, large: one decimal below 100 (`host`'s `big`).
@@ -302,176 +271,193 @@ fn ph_big(bytes : Double) -> String {
   if s.ends_with(" GB") { s.slice(0, s.length() - 3) } else { s }
 }
 
-/// `present.ts` `host`: a machine as the clients show it, of its station's reading (a reading that is not an object
-/// as it is). `name` is the product's name (`brand.name()`).
-pub fn present_host(h : base_codec::Json, lang : String, name : String) -> base_codec::Json {
-  if !cj_is_obj(h) {
-    return h
+/// Single-source typed `Host` builder matching `present.ts` `host` and `shared/shapes/station.ts`'s `Host` contract.
+/// With `strict = true`, missing required fields, wrong types, non-i64 integers, or `NaN` entering `Meter.percent`
+/// return `None`.
+fn ph_build_typed_host(h : base_codec::Json, lang : String, name : String, strict : Bool) -> Option[core_bus::TypedHost] {
+  if !cj_is_obj(h) { return None }
+  let hostname = match ph_str(h, "hostname", strict) { Some(s) => s; None => return None }
+  let os = match ph_str(h, "os", strict) { Some(s) => s; None => return None }
+  let arch = match ph_str(h, "arch", strict) { Some(s) => s; None => return None }
+  let cpus_i = match ph_int(h, "cpus", strict) { Some(n) => n; None => return None }
+  let cpu_model = match ph_str(h, "cpuModel", strict) { Some(s) => s; None => return None }
+  let raw_load = match ph_num(h, "load", strict) { Some(d) => d; None => return None }
+  let raw_busy : Option[Double] = match cj_get(h, "cpuBusy") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Num(d, _)) => Some(d)
+    _ => if strict { return None } else { None }
   }
-  let src = h
-  let rss = match (cj_num(src, "stationRssBytes"), cj_num(src, "emberRssBytes")) {
-    (Some(r), _) => r
-    (None, Some(r)) => r
-    (None, None) => 0.0
+  let raw_uptime = match ph_num(h, "uptimeSec", strict) { Some(d) => d; None => return None }
+  let memory = match cj_get(h, "memory") {
+    Some(m) if cj_is_obj(m) => {
+      let total_bytes = match ph_int(m, "totalBytes", strict) { Some(n) => n; None => return None }
+      let used_bytes = match ph_int(m, "usedBytes", strict) { Some(n) => n; None => return None }
+      let swap_used_bytes : Option[Int64] = match cj_get(m, "swapUsedBytes") {
+        None | Some(base_codec::Json::Null) => None
+        Some(base_codec::Json::Num(n, r)) if ph_i64_fits(n) => Some(ph_i64(n, r))
+        _ => if strict { return None } else { None }
+      }
+      core_bus::TypedMemory::{ total_bytes, used_bytes, swap_used_bytes }
+    }
+    _ => if strict { return None } else { core_bus::TypedMemory::{ total_bytes: 0L, used_bytes: 0L, swap_used_bytes: None } }
   }
-  let mut o = cj_with(cj_without(src, "emberRssBytes"), "stationRssBytes", base_codec::json_num(rss))
-  let cpus = ph_n(src, ["cpus"])
-  let load = ph_n(src, ["load"])
-  let uptime = ph_n(src, ["uptimeSec"])
-  let mem_used = ph_n(src, ["memory", "usedBytes"])
-  let mem_total = ph_n(src, ["memory", "totalBytes"])
-  let disk_free = ph_n(src, ["disk", "freeBytes"])
-  let disk_total = ph_n(src, ["disk", "totalBytes"])
-  let os = match cj_string(src, "os") { Some(s) => s; None => "" }
+  let disk = match cj_get(h, "disk") {
+    Some(d) if cj_is_obj(d) => {
+      let path = match ph_str(d, "path", strict) { Some(s) => s; None => return None }
+      let total_bytes = match ph_int(d, "totalBytes", strict) { Some(n) => n; None => return None }
+      let free_bytes = match ph_int(d, "freeBytes", strict) { Some(n) => n; None => return None }
+      core_bus::TypedDisk::{ path, total_bytes, free_bytes }
+    }
+    _ => if strict { return None } else { core_bus::TypedDisk::{ path: "", total_bytes: 0L, free_bytes: 0L } }
+  }
+  let (rss_raw, rss_repr) = match (cj_get(h, "stationRssBytes"), cj_get(h, "emberRssBytes")) {
+    (Some(base_codec::Json::Num(r, repr)), _) => (r, repr)
+    (_, Some(base_codec::Json::Num(r, repr))) => (r, repr)
+    _ => (0.0, "")
+  }
+  if strict && !ph_i64_fits(rss_raw) { return None }
+  let station_rss_bytes = ph_i64(rss_raw, rss_repr)
+  let checked_at = match ph_int(h, "checkedAt", strict) { Some(n) => n; None => return None }
+  let egress : Option[core_bus::TypedHostEgress] = match cj_get(h, "egress") {
+    None | Some(base_codec::Json::Null) => None
+    Some(e) if cj_is_obj(e) => {
+      let country = match ph_str(e, "country", strict) { Some(s) => s; None => return None }
+      let colo : Option[String] = match cj_get(e, "colo") {
+        None | Some(base_codec::Json::Null) => None
+        Some(base_codec::Json::Str(s)) => Some(s)
+        _ => if strict { return None } else { None }
+      }
+      Some(core_bus::TypedHostEgress::{ country, colo })
+    }
+    _ => if strict { return None } else { None }
+  }
+  let cpu_percent = match raw_busy { Some(b) => b * 100.0; None => raw_load * 100.0 }
+  if strict && ph_clamped_percent(cpu_percent) != ph_clamped_percent(cpu_percent) { return None }
+  let cpus = cpus_i.to_double()
+  let mem_used = memory.used_bytes.to_double()
+  let mem_total = memory.total_bytes.to_double()
+  let disk_free = disk.free_bytes.to_double()
+  let disk_total = disk.total_bytes.to_double()
+  let swap = match memory.swap_used_bytes { Some(s) => s.to_double(); None => 0.0 }
   let cores = i18n::tr(lang, "core-views.present.host.cores", args=[("n", ch_num_text(cpus))])
   let summary = cores + " · " + js_gb(mem_total)
-  let days = (uptime / 86400.0).floor()
-  let hours = ((uptime % 86400.0) / 3600.0).floor()
-  o = cj_with(o, "summary", base_codec::json_str(summary))
-  o = cj_with(o, "line", base_codec::json_str(os + " · " + summary + " · " + i18n::tr(lang, "core-views.present.host.up_days", args=[("n", ch_num_text(days))])))
-  let arch = match cj_string(src, "arch") { Some(s) => s; None => "" }
-  let swap = ph_n(src, ["memory", "swapUsedBytes"])
-  let cpu_model : Option[String] = match cj_string(src, "cpuModel") {
-    Some(s) => if s.length() > 0 { Some(s) } else { None }
-    None => None
-  }
-  let busy = cj_num(src, "cpuBusy")
-  let cpu_percent = match busy { Some(b) => b * 100.0; None => load * 100.0 }
+  let days = (raw_uptime / 86400.0).floor()
+  let hours = ((raw_uptime % 86400.0) / 3600.0).floor()
+  let line = os + " · " + summary + " · " + i18n::tr(lang, "core-views.present.host.up_days", args=[("n", ch_num_text(days))])
+  let cpu_model_opt : Option[String] = if cpu_model.length() > 0 { Some(cpu_model) } else { None }
   let clamped = if cpu_percent < 0.0 { 0.0 } else if cpu_percent > 100.0 { 100.0 } else { cpu_percent }
   let idle = js_round(100.0 - clamped)
-  let load_text = i18n::tr(lang, "core-views.present.host.load", args=[("load", js_fixed1(load * cpus))])
+  let load_text = i18n::tr(lang, "core-views.present.host.load", args=[("load", js_fixed1(raw_load * cpus))])
   let cpu_room = PhRoom::{
     remaining: i18n::tr(lang, "core-views.present.host.idle", args=[("percent", ch_num_text(idle))]),
-    big: ch_num_text(idle),
-    unit: "%",
+    big: ch_num_text(idle), unit: "%",
     title: i18n::tr(lang, "core-views.present.host.cpu_idle"),
     title_short: Some(i18n::tr(lang, "core-views.present.host.cpu_idle_short")),
-    total: load_text,
-    total_short: None,
+    total: load_text, total_short: None,
   }
   let cpu_value = ch_num_text(js_round(cpu_percent)) + "%"
-  let cpu = match busy {
+  let cpu = match raw_busy {
     Some(_) => {
       let parts = [load_text]
-      match cpu_model {
-        Some(m) => parts.push(m)
-        None => ()
-      }
-      ph_meter("CPU", "CPU", cpu_percent, cpu_value, Some(ph_join(parts, " · ")), cpu_room)
+      match cpu_model_opt { Some(m) => parts.push(m); None => () }
+      ph_meter_typed("CPU", "CPU", cpu_percent, cpu_value, Some(ph_join(parts, " · ")), cpu_room)
     }
-    None => ph_meter(i18n::tr(lang, "core-views.present.host.cpu_load"), "CPU", cpu_percent, cpu_value, cpu_model, cpu_room)
+    None => ph_meter_typed(i18n::tr(lang, "core-views.present.host.cpu_load"), "CPU", cpu_percent, cpu_value, cpu_model_opt, cpu_room)
   }
   let uptime_text = if days > 0.0 {
     i18n::tr(lang, "core-views.present.host.up_days_hours", args=[("days", ch_num_text(days)), ("hours", ch_num_text(hours))])
   } else {
     i18n::tr(lang, "core-views.present.host.up_hours", args=[("hours", ch_num_text(hours))])
   }
-  let hostname = match cj_string(src, "hostname") { Some(s) => s; None => "" }
-  o = cj_with(o, "facts", ch_str_arr([hostname, os, arch + " · " + cores, uptime_text]))
   let remaining = fn(bytes : Double) -> String {
     i18n::tr(lang, "core-views.present.host.remaining", args=[("size", js_fixed1((if bytes < 0.0 { 0.0 } else { bytes }) / GIB))])
   }
   let mem_free = if mem_total > mem_used { mem_total - mem_used } else { 0.0 }
   let mem_percent = if mem_total > 0.0 { mem_used / mem_total * 100.0 } else { 0.0 }
-  let memory = ph_meter(
-    i18n::tr(lang, "core-views.present.host.memory"),
-    i18n::tr(lang, "core-views.present.host.memory_short"),
-    mem_percent,
-    js_gb1(mem_used) + " / " + js_gb1(mem_total),
+  let memory_meter = ph_meter_typed(
+    i18n::tr(lang, "core-views.present.host.memory"), i18n::tr(lang, "core-views.present.host.memory_short"),
+    mem_percent, js_gb1(mem_used) + " / " + js_gb1(mem_total),
     if swap > 0.0 { Some("swap " + js_gb1(swap)) } else { None },
     PhRoom::{
-      remaining: remaining(mem_total - mem_used),
-      big: ph_big(mem_total - mem_used),
-      unit: "GB",
-      title: i18n::tr(lang, "core-views.present.host.memory_left"),
-      title_short: None,
+      remaining: remaining(mem_total - mem_used), big: ph_big(mem_total - mem_used), unit: "GB",
+      title: i18n::tr(lang, "core-views.present.host.memory_left"), title_short: None,
       total: i18n::tr(lang, "core-views.present.host.memory_total", args=[("size", js_gb(mem_total))]),
       total_short: Some(i18n::tr(lang, "core-views.present.host.total_short", args=[("size", js_gb(mem_total))])),
     },
     level=Some(ph_room_level(ph_clamped_percent(mem_percent), mem_free, 16.0 * GIB, 8.0 * GIB)),
   )
   let disk_percent = if disk_total > 0.0 { (disk_total - disk_free) / disk_total * 100.0 } else { 0.0 }
-  let disk = ph_meter(
-    i18n::tr(lang, "core-views.present.host.disk"),
-    i18n::tr(lang, "core-views.present.host.disk_short"),
-    disk_percent,
-    i18n::tr(lang, "core-views.present.host.disk_value", args=[("free", js_gb1(disk_free)), ("total", js_gb1(disk_total))]),
-    None,
+  let disk_meter = ph_meter_typed(
+    i18n::tr(lang, "core-views.present.host.disk"), i18n::tr(lang, "core-views.present.host.disk_short"),
+    disk_percent, i18n::tr(lang, "core-views.present.host.disk_value", args=[("free", js_gb1(disk_free)), ("total", js_gb1(disk_total))]), None,
     PhRoom::{
-      remaining: remaining(disk_free),
-      big: ph_big(disk_free),
-      unit: "GB",
-      title: i18n::tr(lang, "core-views.present.host.disk_left"),
-      title_short: None,
+      remaining: remaining(disk_free), big: ph_big(disk_free), unit: "GB",
+      title: i18n::tr(lang, "core-views.present.host.disk_left"), title_short: None,
       total: i18n::tr(lang, "core-views.present.host.disk_total", args=[("size", js_gb(disk_total))]),
       total_short: Some(i18n::tr(lang, "core-views.present.host.total_short", args=[("size", js_gb(disk_total))])),
     },
     level=Some(ph_room_level(ph_clamped_percent(disk_percent), disk_free, 50.0 * GIB, 20.0 * GIB)),
   )
-  o = cj_with(o, "gpus", ph_gpus(src, lang))
-  let identity : Array[String] = []
-  match cpu_model {
-    Some(m) => identity.push(m)
-    None => ()
-  }
-  if mem_total > 0.0 {
-    identity.push(js_gb(mem_total))
-  }
-  if os.length() > 0 {
-    identity.push(os)
-  }
-  o = cj_with(o, "identity", base_codec::json_str(ph_join(identity, " · ")))
-  o = cj_with(o, "uptimeText", base_codec::json_str(uptime_text))
+  let identity_parts : Array[String] = []
+  match cpu_model_opt { Some(m) => identity_parts.push(m); None => () }
+  if mem_total > 0.0 { identity_parts.push(js_gb(mem_total)) }
+  if os.length() > 0 { identity_parts.push(os) }
   let chip : Array[String] = []
-  match cpu_model {
-    Some(m) => chip.push(m)
-    None => ()
-  }
-  if cpus > 0.0 {
-    chip.push(cores)
-  }
+  match cpu_model_opt { Some(m) => chip.push(m); None => () }
+  if cpus > 0.0 { chip.push(cores) }
   let made : Array[String] = []
-  let made_all = [ph_join(chip, " · "), arch, os, hostname]
-  for i in 0..<made_all.length() {
-    if made_all[i].length() > 0 {
-      made.push(made_all[i])
+  for part in [ph_join(chip, " · "), arch, os, hostname] { if part.length() > 0 { made.push(part) } }
+  let egress_text = match egress {
+    Some(e) => match country_name(e.country, lang) {
+      Some(p) => i18n::tr(lang, "core-views.present.host.egress", args=[("place", p)])
+      None => ""
     }
+    None => ""
   }
-  o = cj_with(o, "madeOf", base_codec::json_str(ph_join(made, " · ")))
-  o = cj_with(o, "meters", base_codec::json_arr([cpu, memory, disk]))
-  let label_value = fn(m : base_codec::Json) -> String {
-    (match cj_string(m, "label") { Some(s) => s; None => "" }) + " " + (match cj_string(m, "value") { Some(s) => s; None => "" })
-  }
-  o = cj_with(o, "usage", base_codec::json_str(label_value(memory) + " · " + label_value(disk)))
-  o = cj_with(o, "stationText", base_codec::json_str(name + " " + ch_num_text(js_round(rss / 1048576.0)) + " MB"))
-  let place = match cj_string(cj_at(src, "egress"), "country") {
-    Some(country) => country_name(country, lang)
-    None => None
-  }
-  o = cj_with(o, "egressText", base_codec::json_str(match place { Some(p) => i18n::tr(lang, "core-views.present.host.egress", args=[("place", p)]); None => "" }))
-  o
-}
-
-/// `present.ts` `hostFits`: whether this core can read a station's machine reading, as the `Host` shape takes it.
-pub fn host_fits(h : base_codec::Json, lang : String, name : String) -> Bool {
-  conform_ty(SchTy::Named("Host"), present_host(h, lang, name)).is_some()
+  Some(core_bus::TypedHost::{
+    hostname, os, arch, cpus: cpus_i, cpu_model,
+    load: ph_fin(raw_load).unwrap_or(0.0),
+    cpu_busy: match raw_busy { Some(b) => ph_fin(b); None => None },
+    uptime_sec: ph_fin(raw_uptime).unwrap_or(0.0),
+    memory: Some(memory), disk: Some(disk), station_rss_bytes, checked_at, summary, line,
+    facts: core_bus::Rows::of([hostname, os, arch + " · " + cores, uptime_text]),
+    meters: core_bus::Rows::of([cpu, memory_meter, disk_meter]),
+    gpus: ph_gpus(h, lang),
+    identity: ph_join(identity_parts, " · "), uptime_text, made_of: ph_join(made, " · "),
+    usage: memory_meter.label + " " + memory_meter.value + " · " + disk_meter.label + " " + disk_meter.value,
+    station_text: name + " " + ch_num_text(js_round(rss_raw / 1048576.0)) + " MB",
+    egress, egress_text,
+  })
 }
 
 /// A station's machine as its page and the `host` topic send it (`asShaped("Host", host(h))`): none where this core
 /// cannot read it.
-pub fn host_shaped(h : base_codec::Json, lang : String, name : String) -> base_codec::Json {
-  as_shaped("Host", present_host(h, lang, name))
+pub fn host_shaped_typed(h : base_codec::Json, lang : String, name : String) -> Option[core_bus::TypedHost] {
+  ph_build_typed_host(h, lang, name, true)
 }
 
 /// `#stationShownOf`'s `hostRow`: what a list's row shows of a machine (`HostRow`).
-pub fn host_row(shaped : base_codec::Json) -> base_codec::Json {
-  if cj_none(shaped) {
-    return base_codec::Json::Null
+pub fn host_row_of_typed(shaped : Option[core_bus::TypedHost]) -> base_codec::Json {
+  guard shaped is Some(h) else { return base_codec::Json::Null }
+  let meters : Array[base_codec::Json] = Array::with_capacity(h.meters.items.length())
+  for m in h.meters.items {
+    let out : Array[(String, base_codec::Json)] = [
+      ("label", base_codec::json_str(m.label)), ("short", base_codec::json_str(m.short)),
+      ("percent", base_codec::json_int64(m.percent)), ("left", base_codec::json_int64(m.left)),
+      ("level", base_codec::json_str(m.level)), ("value", base_codec::json_str(m.value)),
+      ("remaining", base_codec::json_str(m.remaining)), ("big", base_codec::json_str(m.big)),
+      ("unit", base_codec::json_str(m.unit)), ("title", base_codec::json_str(m.title)),
+    ]
+    match m.title_short { Some(t) => out.push(("titleShort", base_codec::json_str(t))); None => () }
+    out.push(("total", base_codec::json_str(m.total)))
+    match m.total_short { Some(t) => out.push(("totalShort", base_codec::json_str(t))); None => () }
+    match m.note { Some(t) => out.push(("note", base_codec::json_str(t))); None => () }
+    meters.push(base_codec::json_obj(out))
   }
-  let pick = fn(k : String) -> (String, base_codec::Json) {
-    (k, match cj_get(shaped, k) { Some(x) => x; None => base_codec::Json::Null })
-  }
-  as_shaped("HostRow", base_codec::json_obj([pick("identity"), pick("os"), pick("meters"), ("egressText", match cj_get(shaped, "egressText") { Some(x) => x; None => base_codec::json_str("") })]))
+  base_codec::json_obj([
+    ("identity", base_codec::json_str(h.identity)), ("os", base_codec::json_str(h.os)),
+    ("meters", base_codec::json_arr(meters)), ("egressText", base_codec::json_str(h.egress_text)),
+  ])
 }
 
 /// `present.ts` `rigHostRow`: a rig's machine as its card shows it (`RigRow.host`, a `HostRow` as a station's row's), of
@@ -525,15 +511,14 @@ pub fn rig_host_row(load : base_codec::Json, lang : String, name : String) -> ba
   fields.push(("load", or0(per_core)))
   fields.push(("memory", base_codec::json_obj([("totalBytes", or0(mem_total)), ("usedBytes", or0(mem_used))])))
   fields.push(("disk", base_codec::json_obj([("totalBytes", or0(disk_total)), ("freeBytes", or0(cj_num(disk, "freeBytes")))])))
-  let h = present_host(base_codec::json_obj(fields), lang, name)
-  host_row(h)
+  host_row_of_typed(ph_build_typed_host(base_codec::json_obj(fields), lang, name, false))
 }
 
 /// `looks.ts` `stationLine`: a station's line, its chip where its machine says one.
-pub fn station_line(online : Bool, host : base_codec::Json, lang : String) -> String {
-  match cj_string(host, "cpuModel") {
-    Some(m) => if m.length() > 0 { return m }
-    None => ()
+pub fn station_line(online : Bool, host : Option[core_bus::TypedHost], lang : String) -> String {
+  match host {
+    Some(h) if h.cpu_model.length() > 0 => return h.cpu_model
+    _ => ()
   }
   if online {
     i18n::tr(lang, "core-logic.looks.station.online")

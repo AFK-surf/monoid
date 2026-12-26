@@ -421,7 +421,7 @@ fn rd_at_or_null(r : base_codec::Json, k : String) -> base_codec::Json {
 }
 
 /// The `rigs` topic of a workspace (`value`), shaped as `RigsView`.
-/// `lang` and `name` (the product's, `brand.name()`) word each rig's machine (`present_host`).
+/// `lang` and `name` (the product's, `brand.name()`) word each rig's machine (`host_row_of_typed`).
 pub fn rigs_value(viewer : RigsViewer, view : base_codec::Json, said : Array[RigsSaid], own_device_count : Option[Int] = None, lang : String = "zh", name : String = "still.fail") -> base_codec::Json {
   let names = rd_station_names(view)
   let fields : Array[(String, base_codec::Json)] = [
