@@ -312,6 +312,8 @@ pub fn column_laid(chat : String, n : view::View) -> ColumnLaid {
 pub struct CoveredPark {
   pub left_gen : signals::Ref[Int]
   pub on_active_stack : () -> Bool
+  pub stack_active : signals::Signal[Bool]
+  pub on_stack_active : ((Bool) -> Unit) -> () -> Unit
 }
 
 pub let covered_park_lent : view::Lent[CoveredPark] = view::Lent::new()

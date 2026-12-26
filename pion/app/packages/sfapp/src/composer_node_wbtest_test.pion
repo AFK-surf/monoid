@@ -1865,6 +1865,63 @@ test "made as nodes: duplicate composer unmount or parked taker keeps draft_give
     panic("expected disposing taker (2) to restore taker (1), got \{calls.length()}")
   }
   off1()
+  // Covered park (narrow stack under Service): inner composer stays registered while outer stack_active stays true,
+  // and unregisters when outer exits active (kept_left/pop).
+  let r_cov : sfbase::ChatRef = sfbase::ChatRef::{ station: "ws1/st1", session: "s-cov", title: "覆盖对话", station_name: "Willow" }
+  let cov_key = "ws1/st1:s-cov"
+  let outer_active = signals::signal(true)
+  let cov_listeners : collections::OrderedMap[Int, (Bool) -> Unit] = collections::ordered_map_new()
+  let cov_seq = signals::ref_new(0)
+  let notify_cov = fn(on : Bool) {
+    outer_active.set(on)
+    let keys = cov_listeners.keys()
+    for k in keys {
+      match collections::ordered_map_get_mapkey(cov_listeners, k) {
+        Some(cb) => cb(on)
+        Option::None => ()
+      }
+    }
+  }
+  let on_cov = fn(cb : (Bool) -> Unit) -> () -> Unit {
+    cov_seq.v += 1
+    let id = cov_seq.v
+    cov_listeners.set(id, cb)
+    fn() { cov_listeners.remove(id) }
+  }
+  let show_cov = signals::signal(true)
+  let cov_src = sffixture::fixture("chat")
+  let t_cov = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.each(fn() { if show_cov.get() { [1] } else { [] } }, fn(k) { k }, fn(m, _) {
+      m.width(.Is(Some(390.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      m.height(.Is(Some(400.0)), loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail") |> ignore
+      m.lends(sfbase::covered_park_lent, sfbase::CoveredPark::{
+        left_gen: signals::ref_new(0),
+        on_active_stack: fn() { outer_active.untracked() },
+        stack_active: outer_active,
+        on_stack_active: on_cov,
+      })
+      |> ignore
+      sfpages::chat_composer_node(m, cov_src, r_cov, shows=fn() { true }, tips=sf::window_tips())
+    }, at_once=true, keeps=fn() { [1] }, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  }, w=390.0, h=844.0, platform=2, fanout_limit=0, unseen_press_held=false, untracked_read_held=false, unnamed_press_held=false, scroll_each_limit=0, effect_in_view_held=false, loc="src/sfapp/composer_node_wbtest.mbt:1:1-1:1@stillfail")
+  t_cov.draw()
+  let w_cov = sfbase::writing(cov_src, cov_key)
+  show_cov.set(false)
+  t_cov.draw()
+  sfbase::draft_give(cov_key, .Picked([hostapi::Picked::{ name: "while-covered.png", bytes: png, held: 0, size: png.length().to_double(), src: "" }]))
+  if !has_file(w_cov, "while-covered.png") || !sfbase::draft_waiting(cov_key).is_empty() {
+    panic("expected covered_park_lent composer to accept draft_give while outer stays active on stack")
+  }
+  notify_cov(false)
+  sfbase::draft_give(cov_key, .Picked([hostapi::Picked::{ name: "after-left.png", bytes: png, held: 0, size: png.length().to_double(), src: "" }]))
+  if sfbase::draft_waiting(cov_key).length() != 1 {
+    panic("expected covered_park_lent composer to unregister once outer leaves active stack")
+  }
+  notify_cov(true)
+  if !sfbase::draft_waiting(cov_key).is_empty() || !has_file(w_cov, "after-left.png") {
+    panic("expected covered_park_lent composer to drain waiting draft_give when outer re-enters active stack")
+  }
 }
 
 ///|
