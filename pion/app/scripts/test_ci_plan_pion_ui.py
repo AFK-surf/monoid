@@ -3082,8 +3082,32 @@ class WorkflowConditionsTest(unittest.TestCase):
                 self.assertIn("needs.plan.result == 'success' && needs.plan.outputs.ui_suites == 'true' && needs.plan.outputs.cold_ui_pin == 'true' && github.event_name != 'schedule'", cond)
                 continue
             self.assertIn(fallback, cond, name)
+            if name == "pion-ui-check":
+                self.assertIn("needs: [plan, pion-ui-cold-cas]", block)
+                self.assertIn("&& (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped')", cond)
             for line in re.findall(r"^        if: (.*needs\.plan\.outputs.*)$", block, re.M):
                 self.assertTrue(line.startswith("needs.plan.result != 'success' || "), f"{name}: {line}")
+
+    def test_pion_ui_check_reuses_cold_cas_and_keeps_save_budget_reachable(self) -> None:
+        block = self.blocks["pion-ui-check"]
+        self.assertIn("needs: [plan, pion-ui-cold-cas]", block)
+        self.assertIn("&& (needs.pion-ui-cold-cas.result == 'success' || needs.pion-ui-cold-cas.result == 'skipped')", block)
+        self.assertIn("id: cas-cache\n        if: needs.pion-ui-cold-cas.result != 'success'", block)
+        unpack = block.index('tar --zstd -xf "$RUNNER_TEMP/cold-cas/pion-ui-cold-cas.tar.zst" -C "$HOME/.cache/pion"')
+        marker = block.index(': > "$RUNNER_TEMP/pion-ui-cas-start"')
+        self.assertLess(unpack, marker)
+        budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
+        self.assertIn("(steps.cas-cache.outcome == 'success' || needs.pion-ui-cold-cas.result == 'success')", budget)
+        self.assertIn("COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}", budget)
+        self.assertIn('if [ "${COLD_CAS_PREWARMED:-}" != "true" ] && [ -z "$(find', budget)
+        # When ui_check is enabled without ui_suites, pion-ui-cold-cas skips and pion-ui-check still runs.
+        plan_res = plan_paths(["shared/ops.ts"], event="pull_request")
+        self.assertTrue(plan_res["ui_check"])
+        self.assertFalse(plan_res["ui_suites"])
+        # Bumping pion/app/TOOLCHAIN enables ui_suites so pion-ui-cold-cas runs for pion-ui-check.
+        tc_res = plan_paths(["pion/app/TOOLCHAIN"], event="merge_group")
+        self.assertTrue(tc_res["ui_check"])
+        self.assertTrue(tc_res["ui_suites"])
 
     def test_rules_sched_legacy_compat_in_workflow(self) -> None:
         plan_block = self.blocks["plan"]

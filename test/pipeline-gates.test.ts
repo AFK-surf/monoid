@@ -3742,6 +3742,30 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
     assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
   }
 
+  const uiCheck = jobBlock(pionUi, "pion-ui-check");
+  assert.match(uiCheck, /needs:\s*\[plan,\s*pion-ui-cold-cas\]/, "pion-ui-check must depend on pion-ui-cold-cas");
+  assert.match(
+    uiCheck,
+    /\(needs\.pion-ui-cold-cas\.result == 'success' \|\| needs\.pion-ui-cold-cas\.result == 'skipped'\)/,
+    "pion-ui-check must allow pion-ui-cold-cas success or skipped",
+  );
+  assert.match(uiCheck, /id:\s*cas-cache\n\s+if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, "pion-ui-check must skip CAS cache restore when prewarmed");
+  assert.match(
+    uiCheck,
+    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
+    "pion-ui-check must download and unpack pion-ui-cold-cas before marking pion-ui-cas-start",
+  );
+  assert.match(
+    uiCheck,
+    /id:\s*save-budget\n\s+if:[^\n]*\(steps\.cas-cache\.outcome == 'success' \|\| needs\.pion-ui-cold-cas\.result == 'success'\) && steps\.cas-cache\.outputs\.cache-hit != 'true'/,
+    "pion-ui-check save-budget must run when prewarmed cold CAS skipped cas-cache restore",
+  );
+  assert.match(
+    uiCheck,
+    /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}[\s\S]*\[ "\$\{COLD_CAS_PREWARMED:-\}" != "true" \] && \[ -z "\$\(find/,
+    "pion-ui-check must bypass find -newer early-exit when prewarmed",
+  );
+
   const gate = jobBlock(pionUi, "pion-ui-gate");
   assert.match(gate, /- pion-ui-cold-cas\b/);
   assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
