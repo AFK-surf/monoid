@@ -1355,7 +1355,6 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
         else { keep_checked_at(db,id,check,quota_text,borrowed,clock_now_ms(w)) }
       }
       self.tokens.models_asked_at.set(id, clock_now_ms(w))
-      self.release_agy(db,token,owner.wall_ms(w),None,read=quota_text != "")
       let prev_state = match prev_check { Some(c) => field(c,"state"); None => "" }
       match self.tokens.signed_in_at.get(id) {
         Some(at) => {
@@ -1389,6 +1388,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       answer_json(ask,check)
       for f in followers { answer_json(Some(f),check) }
       self.settle_lent_health_for(db, id, true, owner.wall_ms(w), w_opt=Some(w))
+      self.release_agy(db,token,owner.wall_ms(w),None,read=quota_text != "")
       let had_after = self.tokens.after_sign_in_quota.contains(id)
       if had_after { let _ = self.tokens.after_sign_in_quota.remove(id) }
       let follow_quota = then || had_after

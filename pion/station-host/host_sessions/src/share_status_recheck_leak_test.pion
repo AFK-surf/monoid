@@ -1,0 +1,445 @@
+// Regression tests for stale `local_recheck` tickets on host `share.status` rechecks (`share_status_host.pion`).
+
+import "base_codec"
+import "host_mesh"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn ssrl_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic(msg)
+  }
+}
+
+fn ssrl_take_check_ticket(pool : WaitPool, msg : String) -> Int64 {
+  let jobs = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs.length() == 1, msg + ": expected 1 CheckAny job, got " + jobs.length().to_string())
+  match jobs[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic(msg + ": expected CheckAny work")
+  }
+}
+
+test "share.status host recheck clears stale local_recheck tickets and never stalls later borrowers" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-leak")
+  let host_p = base_codec::json_obj([
+    ("id", base_codec::json_str("max")),
+    ("name", base_codec::json_str("max")),
+    ("runtime", base_codec::json_str("claude")),
+    ("home", base_codec::json_str("homes/max")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([host_p]))])
+  ssrl_expect(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let db = store.db
+  let (door, pool) = br_make_door(dir)
+  let words = failover_words_for(None, dir)
+  let home = dir + "/homes/max"
+
+  // 1. Concurrent check supersedes local_recheck (t1 -> t2); stale t1 completes first.
+  //    Stale t1 must clear local_recheck["max"] while keeping waiter p1 parked until t2 finishes.
+  let p1 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b1", "{}", p1), 1000L)
+  let t1 = ssrl_take_check_ticket(pool, "recheck t1")
+  ssrl_expect(door.tokens.borrowed.local_recheck.get("max") == Some(t1), "t1 recorded in local_recheck")
+  let (t2, _) = door.tokens.begin_check("max")
+
+  ssrl_expect(door.checked_stale_or_missing(db, "max", t1, home, false, 1100L).is_some(), "stale t1 returns early")
+  ssrl_expect(!door.tokens.borrowed.local_recheck.contains("max"), "stale t1 clears local_recheck")
+  ssrl_expect(ssr_take_answer(p1) is None, "waiter p1 stays parked while t2 is still in flight")
+
+  // t2 completes normally and settles p1; a subsequent borrower recheck must start a fresh CheckAny (t3).
+  let _ = door.tokens.finish_check("max", t2, 1200L)
+  let ok_chk = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("")),
+    ("checkedAt", sql_db::int64_to_json(1200L)),
+  ])
+  let (c2, skip2, _) = door.apply_checked_fb44(db, "max", base_codec::json_stringify(ok_chk), "", false, t2, None, ok_chk, Some(host_p), None, words, 1200L)
+  if !skip2 { keep_checked_at(db, "max", c2, "", false, 1200L) }
+  door.settle_lent_health_for(db, "max", true, 1200L)
+  ssrl_expect(ssr_take_answer(p1) is Some(Ok(_)), "t2 completion settles waiter p1")
+
+  let p2 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b2", "{}", p2), 1300L)
+  let t3 = ssrl_take_check_ticket(pool, "later borrower recheck t3")
+  let _ = door.tokens.finish_check("max", t3, 1400L)
+  let (c3, skip3, _) = door.apply_checked_fb44(db, "max", base_codec::json_stringify(ok_chk), "", false, t3, None, ok_chk, Some(host_p), None, words, 1400L)
+  if !skip3 { keep_checked_at(db, "max", c3, "", false, 1400L) }
+  door.settle_lent_health_for(db, "max", true, 1400L)
+  ssrl_expect(ssr_take_answer(p2) is Some(Ok(_)), "later borrower p2 settles")
+
+  // 2a. Out-of-order completion: concurrent t5 finishes BEFORE stale local_recheck t4 returns.
+  //     A borrower asking recheck=true before stale t4 arrives must NOT join dead t4; it must start fresh t6,
+  //     and late stale t4 must not disturb t6 or prematurely settle p4.
+  let p3 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b3", "{}", p3), 2000L)
+  let t4 = ssrl_take_check_ticket(pool, "recheck t4")
+  let (t5, _) = door.tokens.begin_check("max")
+  let _ = door.tokens.finish_check("max", t5, 2100L)
+  door.settle_lent_health_for(db, "max", true, 2100L)
+  ssrl_expect(ssr_take_answer(p3) is Some(Ok(_)), "t5 settles p3")
+
+  let p4 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b4", "{}", p4), 2200L)
+  let t6 = ssrl_take_check_ticket(pool, "fresh recheck t6 past dead t4")
+  ssrl_expect(door.tokens.borrowed.local_recheck.get("max") == Some(t6), "t6 replaces dead t4 in local_recheck")
+  ssrl_expect(door.checked_stale_or_missing(db, "max", t4, home, false, 2250L).is_some(), "late dead t4 exits early")
+  ssrl_expect(door.tokens.borrowed.local_recheck.get("max") == Some(t6), "late dead t4 preserves active t6")
+  ssrl_expect(ssr_take_answer(p4) is None, "late dead t4 does not settle active p4 early")
+  let _ = door.tokens.finish_check("max", t6, 2300L)
+  let _ = door.apply_checked_fb44(db, "max", base_codec::json_stringify(ok_chk), "", false, t6, None, ok_chk, Some(host_p), None, words, 2300L)
+  door.settle_lent_health_for(db, "max", true, 2300L)
+  ssrl_expect(ssr_take_answer(p4) is Some(Ok(_)), "t6 settles p4")
+
+  // 2b. Late stale local_recheck t7 arrives when no check is active (checks["max"] is None):
+  //     must clear local_recheck["max"] and settle any remaining recheck waiter.
+  let p5 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b5", "{}", p5), 2400L)
+  let t7 = ssrl_take_check_ticket(pool, "recheck t7")
+  let (t8, _) = door.tokens.begin_check("max")
+  let _ = door.tokens.finish_check("max", t8, 2450L)
+  ssrl_expect(door.checked_stale_or_missing(db, "max", t7, home, false, 2500L).is_some(), "stale t7 exits early with no active check")
+  ssrl_expect(!door.tokens.borrowed.local_recheck.contains("max"), "stale t7 clears local_recheck when no check active")
+  ssrl_expect(ssr_take_answer(p5) is Some(Ok(_)), "stale t7 settles remaining waiter when no check active")
+
+  // 3. Deleted profile (home == "") and stale login generation (gen_stale == true) clear local_recheck too.
+  let p6 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b6", "{}", p6), 3000L)
+  let t9 = ssrl_take_check_ticket(pool, "recheck t9")
+  ssrl_expect(door.checked_stale_or_missing(db, "max", t9, "", false, 3100L).is_some(), "missing home exits early")
+  let _ = door.tokens.finish_check("max", t9, 3100L)
+  ssrl_expect(!door.tokens.borrowed.local_recheck.contains("max"), "missing home clears local_recheck")
+  ssrl_expect(ssr_take_answer(p6) is Some(Ok(_)), "missing home settles waiter p6")
+
+  let p7 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "max", true, "", host_mesh::PeerRequest::local("ws1", "st-b7", "{}", p7), 3200L)
+  let t10 = ssrl_take_check_ticket(pool, "recheck t10")
+  ssrl_expect(door.checked_stale_or_missing(db, "max", t10, home, true, 3300L).is_some(), "gen_stale exits early")
+  let _ = door.tokens.finish_check("max", t10, 3300L)
+  ssrl_expect(!door.tokens.borrowed.local_recheck.contains("max"), "gen_stale clears local_recheck")
+  ssrl_expect(ssr_take_answer(p7) is Some(Ok(_)), "gen_stale settles waiter p7")
+
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "share.status recheck rollback on full pool preserves existing pending_outside_verify" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-rollback-pov")
+  let (db, door, pool, owner) = orv_make_host(dir)
+  let t0 : Int64 = 1000000L
+  orv_write_ok_status(db, "pool-cc", t0)
+
+  // Borrower A reports restricted (sets pending_outside_verify) under recheck T1.
+  let pa = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-a", "{}", pa), t0, owner_opt=Some(owner), verify_restricted=true)
+  let t1 = ssrl_take_check_ticket(pool, "borrower A recheck t1")
+  ssrl_expect(door.tokens.borrowed.local_recheck.get("pool-cc") == Some(t1), "t1 recorded in local_recheck")
+  ssrl_expect(door.tokens.borrowed.lent_gate.pending_outside_verify.contains("pool-cc"), "borrower A sets pending_outside_verify")
+
+  // Normal check T2 supersedes T1; WaitPool fills before borrower B sends a recheck ask.
+  let (t2, _) = door.tokens.begin_check("pool-cc")
+  pool.held.store(pool.most)
+  let pb = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-b", "{}", pb), t0 + 10L, owner_opt=Some(owner))
+  match ssr_take_answer(pb) {
+    Some(Ok(ans)) => ssrl_expect(prop(ans.json(), "quotaUnanswered") is Bool(true), "borrower B gets quotaUnanswered=true on full pool")
+    _ => panic("expected borrower B answered on full pool")
+  }
+  ssrl_expect(door.tokens.check_current("pool-cc", t2), "rollback restores t2 as current check")
+  ssrl_expect(door.tokens.borrowed.lent_gate.pending_outside_verify.contains("pool-cc"), "rollback must preserve borrower A pending_outside_verify")
+
+  // Another failed verify_restricted ask must also preserve borrower A's existing pending_outside_verify.
+  let pb2 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-b2", "{}", pb2), t0 + 20L, owner_opt=Some(owner), verify_restricted=true)
+  ssrl_expect(ssr_take_answer(pb2) is Some(Ok(_)), "borrower B2 answered on full pool")
+  ssrl_expect(door.tokens.borrowed.lent_gate.pending_outside_verify.contains("pool-cc"), "failed second verify_restricted preserves existing pending_outside_verify")
+
+  // When T2 finishes, borrower A still triggers VerifyOutsideRestricted rather than settling early.
+  pool.held.store(0)
+  let _ = door.tokens.finish_check("pool-cc", t2, t0 + 50L)
+  door.settle_lent_health_for(db, "pool-cc", true, t0 + 50L, w_opt=Some(w))
+  ssrl_expect(ssr_take_answer(pa) is None, "borrower A stays parked for VerifyOutsideRestricted after t2")
+  let vjobs = orv_drain_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(vjobs.length() == 1, "t2 completion still launches VerifyOutsideRestricted")
+  match vjobs[0].work {
+    VerifyOutsideRestricted(pid, _, _, lg) => {
+      ssrl_expect(pid == "pool-cc", "VerifyOutsideRestricted targets pool-cc")
+      let _ = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", lg, "silent", "", t0 + 100L)
+    }
+    _ => panic("expected VerifyOutsideRestricted job")
+  }
+  ssrl_expect(ssr_take_answer(pa) is Some(Ok(_)), "borrower A answered after VerifyOutsideRestricted finishes")
+
+  // When no prior pending_outside_verify existed, a failed verify_restricted submit still removes its own flag.
+  pool.held.store(pool.most)
+  let pc = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-c", "{}", pc), t0 + 200L, owner_opt=Some(owner), verify_restricted=true)
+  ssrl_expect(!door.tokens.borrowed.lent_gate.pending_outside_verify.contains("pool-cc"), "failed first verify_restricted removes its own pending_outside_verify")
+  ssrl_expect(ssr_take_answer(pc) is Some(Ok(_)), "borrower C answered on full pool")
+  pool.held.store(0)
+  rl_rm_tree(dir)
+}
+
+test "share.status stale gen_stale ticket does not settle a newer post-relogin check" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-gen-stale-newer")
+  let (db, door, pool, owner) = orv_make_host(dir)
+  let t0 : Int64 = 2000000L
+  orv_write_ok_status(db, "pool-cc", t0)
+  let home = dir + "/homes/pool-cc"
+
+  // Pre-relogin check T1 is superseded by a relogin and a newer post-relogin verify_restricted recheck T2.
+  let (t1, _) = door.tokens.begin_check("pool-cc")
+  let _ = door.tokens.bump_login_generation("pool-cc")
+  let p_new = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-new", "{}", p_new), t0 + 10L, owner_opt=Some(owner), verify_restricted=true)
+  let t2 = ssrl_take_check_ticket(pool, "post-relogin recheck t2")
+  ssrl_expect(door.tokens.check_current("pool-cc", t2), "t2 is active check")
+  ssrl_expect(door.tokens.borrowed.local_recheck.get("pool-cc") == Some(t2), "t2 recorded in local_recheck")
+  ssrl_expect(door.tokens.borrowed.lent_gate.pending_outside_verify.contains("pool-cc"), "t2 sets pending_outside_verify")
+
+  // Late pre-relogin T1 arriving with gen_stale=true must NOT wipe T2's pending_outside_verify or settle p_new early.
+  ssrl_expect(door.checked_stale_or_missing(db, "pool-cc", t1, home, true, t0 + 20L).is_some(), "stale pre-relogin t1 returns early")
+  ssrl_expect(door.tokens.borrowed.local_recheck.get("pool-cc") == Some(t2), "stale t1 preserves t2 in local_recheck")
+  ssrl_expect(door.tokens.borrowed.lent_gate.pending_outside_verify.contains("pool-cc"), "stale t1 preserves t2 pending_outside_verify")
+  ssrl_expect(ssr_take_answer(p_new) is None, "stale t1 does not settle post-relogin waiter early")
+
+  // Completing T2 launches VerifyOutsideRestricted and settles p_new after the probe completes.
+  let _ = door.tokens.finish_check("pool-cc", t2, t0 + 30L)
+  door.settle_lent_health_for(db, "pool-cc", true, t0 + 30L, w_opt=Some(w))
+  ssrl_expect(ssr_take_answer(p_new) is None, "t2 transitions waiter to VerifyOutsideRestricted")
+  let vjobs = orv_drain_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(vjobs.length() == 1, "t2 launches VerifyOutsideRestricted")
+  match vjobs[0].work {
+    VerifyOutsideRestricted(_, _, _, lg) => {
+      let _ = door.apply_outside_restricted_verified(Some(w), db, "pool-cc", lg, "silent", "", t0 + 50L)
+    }
+    _ => panic("expected VerifyOutsideRestricted job")
+  }
+  ssrl_expect(ssr_take_answer(p_new) is Some(Ok(_)), "post-relogin waiter settles after t2 + VerifyOutsideRestricted")
+
+  // When relogin cleared checks and no newer check started yet, gen_stale T3 still settles its waiter.
+  let p_old = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-old", "{}", p_old), t0 + 100L, owner_opt=Some(owner))
+  let t3 = ssrl_take_check_ticket(pool, "pre-relogin recheck t3")
+  let _ = door.tokens.bump_login_generation("pool-cc")
+  ssrl_expect(door.checked_stale_or_missing(db, "pool-cc", t3, home, true, t0 + 110L).is_some(), "stale t3 with no active check exits early")
+  ssrl_expect(ssr_take_answer(p_old) is Some(Ok(_)), "stale t3 settles waiter when no newer check is active")
+  rl_rm_tree(dir)
+}
+
+test "share.status agy dequeued superseding check 503 settles parked recheck waiters" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-agy-503")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let ps = pacing_profiles()
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr(ps))])
+  ssrl_expect(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+
+  // 1. Automatic CheckAny T2 replaces active agy recheck T1; T1 finishes stale, then release_agy hits 503 on T2.
+  let p1 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "a1", true, "", host_mesh::PeerRequest::local("ws1", "st-b1", "{}", p1), 1000L)
+  let jobs1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs1.length() == 1, "expected active agy recheck T1")
+  let t1 = match jobs1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("expected CheckAny for T1")
+  }
+  ssrl_expect(door.submit_check_any("a1", base_codec::json_stringify(ps[1]), false, "", ""), "queue superseding CheckAny T2")
+  ssrl_expect(door.checked_stale_or_missing(db, "a1", t1, dir + "/homes/a1", false, 1100L).is_some(), "stale T1 exits early")
+  ssrl_expect(ssr_take_answer(p1) is None, "waiter p1 stays parked while T2 is queued")
+  pool.held.store(pool.most)
+  door.release_agy(db, jobs1[0].ask, 1100L, None, read=false)
+  ssrl_expect(door.tokens.checks.is_empty(), "T2 503 clears active check")
+  ssrl_expect(!door.tokens.borrowed.local_recheck.contains("a1"), "a1 local_recheck empty after T2 503")
+  ssrl_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "no stranded recheck waiter after CheckAny T2 503")
+  match ssr_take_answer(p1) {
+    Some(Ok(ans)) => ssrl_expect(prop(ans.json(), "quotaUnanswered") is Bool(true), "p1 answered with quotaUnanswered=true on CheckAny T2 503")
+    _ => panic("expected p1 answered on CheckAny T2 503")
+  }
+
+  // 2. Manual CheckAnyByPerson T4 replaces active agy recheck T3, then hits 503 on dequeue.
+  pool.held.store(0)
+  let p2 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "a2", true, "", host_mesh::PeerRequest::local("ws1", "st-b2", "{}", p2), 1200L)
+  let jobs2 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs2.length() == 1, "expected active agy recheck T3")
+  let t3 = match jobs2[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("expected CheckAny for T3")
+  }
+  let (t4, _) = door.tokens.begin_check("a2")
+  ssrl_expect(door.submit(CheckAnyByPerson("a2", base_codec::json_stringify(ps[2]), false, t4, "", "", false), None), "queue superseding CheckAnyByPerson T4")
+  ssrl_expect(door.checked_stale_or_missing(db, "a2", t3, dir + "/homes/a2", false, 1300L).is_some(), "stale T3 exits early")
+  ssrl_expect(ssr_take_answer(p2) is None, "waiter p2 stays parked while T4 is queued")
+  pool.held.store(pool.most)
+  door.release_agy(db, jobs2[0].ask, 1300L, None, read=false)
+  ssrl_expect(door.tokens.checks.is_empty(), "T4 503 clears active check")
+  ssrl_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "no stranded recheck waiter after CheckAnyByPerson T4 503")
+  match ssr_take_answer(p2) {
+    Some(Ok(ans)) => ssrl_expect(prop(ans.json(), "quotaUnanswered") is Bool(true), "p2 answered with quotaUnanswered=true on CheckAnyByPerson T4 503")
+    _ => panic("expected p2 answered on CheckAnyByPerson T4 503")
+  }
+
+  // 3. Stale T5 failing with 503 while superseding T6 is still queued keeps p3 parked until T6 completes or fails.
+  pool.held.store(0)
+  let p3 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(None, db, "a3", true, "", host_mesh::PeerRequest::local("ws1", "st-b3", "{}", p3), 1400L)
+  let jobs3 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs3.length() == 1, "expected active agy recheck T5")
+  ssrl_expect(door.submit_check_any("a3", base_codec::json_stringify(ps[3]), false, "", ""), "queue superseding CheckAny T6")
+  door.release_agy(db, jobs3[0].ask, 1450L, Some((503, "busy")))
+  ssrl_expect(!door.tokens.borrowed.local_recheck.contains("a3"), "failed stale T5 clears local_recheck")
+  ssrl_expect(ssr_take_answer(p3) is None, "failed stale T5 keeps p3 parked while T6 runs")
+  let jobs4 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs4.length() == 1, "T6 submitted into pool")
+  door.release_agy(db, jobs4[0].ask, 1500L, Some((503, "busy")))
+  ssrl_expect(door.tokens.checks.is_empty(), "T6 503 clears active check")
+  ssrl_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "T6 503 settles p3")
+  match ssr_take_answer(p3) {
+    Some(Ok(ans)) => ssrl_expect(prop(ans.json(), "quotaUnanswered") is Bool(true), "p3 gets quotaUnanswered=true when T6 also fails")
+    _ => panic("expected p3 answered on T6 503")
+  }
+
+  pool.held.store(0)
+  rl_rm_tree(dir)
+}
+
+test "share.status ProfileDoor.done settles borrowers when un-generationed T2 returns after failed T3" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-done-failed-t3")
+  let (db, door, pool, owner) = orv_make_host(dir)
+  let t0 : Int64 = 3000000L
+  orv_write_ok_status(db, "pool-cc", t0)
+  let overview = fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("unexpected overview") }
+  let ok_chk = "{\"state\":\"ok\",\"detail\":\"signed in\",\"checkedAt\":3000100}"
+
+  // Two borrowers wait on recheck T1 (gen:1).
+  let p1 = host_mesh::PlaneInbox::new()
+  let p2 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-b1", "{}", p1), t0, owner_opt=Some(owner))
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-b2", "{}", p2), t0 + 1L, owner_opt=Some(owner))
+  let jobs1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs1.length() == 1, "expected 1 CheckAny job for T1")
+  let t1 = match jobs1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("expected CheckAny for T1")
+  }
+  ssrl_expect(door.tokens.borrowed.lent_gate.waiters.length() == 2, "two borrowers parked on T1")
+
+  // Login change #1 clears checks and starts un-generationed normal check T2.
+  let _ = door.tokens.bump_login_generation("pool-cc")
+  let (t2, _) = door.tokens.begin_check("pool-cc")
+
+  // Late pre-relogin T1 returns via real ProfileDoor.done: defers to active T2.
+  let _ = door.done(w, db, owner, Checked(jobs1[0].ask, "pool-cc", ok_chk, false, t1, "gen:1", ""), overview)
+  ssrl_expect(ssr_take_answer(p1) is None && ssr_take_answer(p2) is None, "late T1 defers to active T2")
+
+  // Login change #2 clears checks, then T3 fails to enqueue on a full pool so checks["pool-cc"] is None.
+  let _ = door.tokens.bump_login_generation("pool-cc")
+  pool.held.store(pool.most)
+  ssrl_expect(!door.submit_check_any("pool-cc", "", false, "", ""), "T3 fails to enqueue on full pool")
+  ssrl_expect(door.tokens.checks.get("pool-cc").is_none(), "no active check remains after failed T3")
+
+  // Un-generationed T2 returns last via ProfileDoor.done: must settle both parked borrowers.
+  let _ = door.done(w, db, owner, Checked(0L, "pool-cc", ok_chk, false, t2, "", ""), overview)
+  ssrl_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "no stranded recheck waiters after T2 returns")
+  ssrl_expect(ssr_take_answer(p1) is Some(Ok(_)), "borrower 1 settled after T2 returns")
+  ssrl_expect(ssr_take_answer(p2) is Some(Ok(_)), "borrower 2 settled after T2 returns")
+
+  // Isolation: an in-flight VerifyOutsideRestricted waiter stays untouched when a late stale check arrives with no active check.
+  pool.held.store(0)
+  let p_ov = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "pool-cc", true, "", host_mesh::PeerRequest::local("ws-pool", "st-ov", "{}", p_ov), t0 + 200L, owner_opt=Some(owner), verify_restricted=true)
+  let jobs_ov = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  let t_ov = match jobs_ov[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("expected CheckAny for verify_restricted")
+  }
+  let _ = door.done(w, db, owner, Checked(jobs_ov[0].ask, "pool-cc", ok_chk, false, t_ov, "gen:3", ""), overview)
+  ssrl_expect(door.tokens.borrowed.lent_gate.in_flight_outside_verify.contains("pool-cc"), "VerifyOutsideRestricted started")
+  ssrl_expect(ssr_take_answer(p_ov) is None, "outside verify waiter stays parked")
+  let _ = door.done(w, db, owner, Checked(0L, "pool-cc", ok_chk, false, t2, "", ""), overview)
+  ssrl_expect(door.tokens.borrowed.lent_gate.in_flight_outside_verify.contains("pool-cc"), "late stale check keeps in_flight_outside_verify")
+  ssrl_expect(ssr_take_answer(p_ov) is None, "late stale check does not settle outside verify waiter early")
+
+  rl_rm_tree(dir)
+}
+
+test "share.status ProfileDoor.done priority agy check success is not overwritten by stale queued 503" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-done-agy-priority")
+  let (door, pool) = br_make_door(dir)
+  let db = sched_db()
+  let owner = wt_test_owner(dir)
+  let ps = pacing_profiles()
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr(ps))])
+  ssrl_expect(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write config.json")
+  let overview = fn(_ : Option[host_mesh::Viewer]) -> OverviewBuild { panic("unexpected overview") }
+  let ok_chk = "{\"state\":\"ok\",\"detail\":\"signed in\",\"checkedAt\":4000100}"
+  let fresh_quota = "{\"state\":\"ok\",\"windows\":[],\"checkedAt\":4000100}"
+
+  // Borrower waits on AGY recheck T1.
+  let p1 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "a1", true, "", host_mesh::PeerRequest::local("ws1", "st-b1", "{}", p1), 4000000L, owner_opt=Some(owner))
+  let jobs1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  ssrl_expect(jobs1.length() == 1, "expected active AGY recheck T1")
+  let t1 = match jobs1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("expected CheckAny for T1")
+  }
+
+  // Background CheckAny T2 queues in waiting; manual priority CheckAnyByPerson T3 queues in urgent.
+  ssrl_expect(door.submit_check_any("a1", base_codec::json_stringify(ps[1]), false, "", ""), "queue background T2")
+  let person_inbox = host_mesh::PlaneInbox::new()
+  let person_ask = host_mesh::MemberAsk::new(pm_viewer("owner"), "POST", "/profiles/a1/check", "{}", "", 901L, person_inbox)
+  let (t3, _) = door.tokens.begin_check("a1")
+  ssrl_expect(door.submit(CheckAnyByPerson("a1", base_codec::json_stringify(ps[1]), false, t3, "", "", false), Some(person_ask)), "queue urgent priority T3")
+
+  // T1 returns stale via ProfileDoor.done: release_agy dequeues urgent T3 first while T2 remains queued.
+  let _ = door.done(w, db, owner, Checked(jobs1[0].ask, "a1", ok_chk, false, t1, "gen:1", ""), overview)
+  ssrl_expect(ssr_take_answer(p1) is None, "borrower stays parked while priority T3 runs")
+  let jobs3 = ajq_drain_pool_jobs(pool)
+  ssrl_expect(jobs3.length() == 1, "urgent priority T3 dequeued first")
+  match jobs3[0].work {
+    CheckAnyByPerson(_, _, _, ticket, _, _, _) => ssrl_expect(ticket == t3, "dequeued job is priority T3")
+    _ => panic("expected CheckAnyByPerson for T3")
+  }
+
+  // Pool fills before T3 succeeds so stale queued T2 hits 503 during release_agy.
+  pool.held.store(pool.most)
+  let _ = door.done(w, db, owner, Checked(jobs3[0].ask, "a1", ok_chk, false, t3, "", fresh_quota), overview)
+  ssrl_expect(door.tokens.borrowed.lent_gate.waiters.length() == 0, "borrower settled on priority T3 success")
+  ssrl_expect(!door.tokens.borrowed.lent_gate.recheck_unanswered.contains("a1"), "stale T2 503 must not set recheck_unanswered")
+  match ssr_take_answer(p1) {
+    Some(Ok(ans)) => {
+      let body = ans.json()
+      ssrl_expect(prop(body, "quotaUnanswered") is Null, "priority T3 success must not be stamped quotaUnanswered=true")
+      ssrl_expect(field(prop(body, "quota"), "state") == "ok", "borrower receives T3 fresh quota")
+    }
+    _ => panic("expected borrower answered on priority T3 success")
+  }
+
+  pool.held.store(0)
+  rl_rm_tree(dir)
+}
