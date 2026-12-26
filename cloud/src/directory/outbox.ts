@@ -56,12 +56,12 @@ export class DirectoryOutbox {
     this.#lastFlush = now;
     const ready = this.#fresh;
     this.#fresh = new Map();
-    if (!retries.length) return ready.keys();
-    // A retry can precede a fresh row for the same target. Dispatch by first due id, not by deadline.
+    // A retry or restored target can precede a fresh row. Dispatch by first due id, not insertion or deadline order.
     for (const row of retries) {
       const target = this.#targets.get(`${row.kind} ${row.key}`)!;
       ready.set(target, Math.min(ready.get(target) ?? Infinity, row.id as number));
     }
+    if (ready.size <= 1) return ready.keys();
     return [...ready.keys()].sort((a, b) => ready.get(a)! - ready.get(b)!);
   }
 
