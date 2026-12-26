@@ -66,6 +66,16 @@ fn rtn_things(title : String) -> core_bus::TypedView {
   })
 }
 
+fn rtn_chat_outline(day : String) -> core_bus::TypedView {
+  core_bus::TypedView::ChatOutline(core_bus::TypedChatOutlineView::{
+    days: core_bus::Rows::of([core_bus::TypedOutlineDay::{
+      date: "2026-01-05", day, seqs: core_bus::Rows::of([1L, 3L]),
+      elsewhere: Some(core_bus::Rows::of([core_bus::TypedOutlineElsewhere::{ key: "s/1/0", after: 1L, at: 1767605400000L }])),
+    }]),
+    count: 3, others: true, held: 5, of: 5, whole: true,
+  })
+}
+
 /// A topic whose views `of` makes crosses the bus as the struct it was made as, said again only as it changes, and as
 /// its text with the bus off (`wire_delta`: keyed off-bus topics normalize to plain `CoreEvent::Value` without `"view"`).
 fn rtn_whole_topic(topic : String, of : (String) -> core_bus::TypedView, named : String = "", wire_delta : Bool = false) -> Unit {
@@ -146,4 +156,8 @@ fn rtn_tags(name : String) -> core_bus::TypedView {
 
 test "runtime: tags cross the bus as the struct they were made as, said again only as they change" {
   rtn_whole_topic("tags", rtn_tags, wire_delta=true)
+}
+
+test "runtime: a chat's outline crosses the bus as the struct it was made as, said again only as they change" {
+  rtn_whole_topic("chatOutline", rtn_chat_outline, named=",\"station\":\"s\",\"thread\":1001", wire_delta=true)
 }

@@ -58,6 +58,7 @@ fn rtch_typed(frames : Array[core_bus::CoreBusFrame], id : Int64) -> (Array[core
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Notices(_)) => other.write_string("n")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::StationMove(_)) => other.write_string("m")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatThings(_)) => other.write_string("g")
+      core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatOutline(_)) => other.write_string("co")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::ChatLetters(_)) => other.write_string("t")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Tags(_)) => other.write_string("tg")
       core_bus::CoreFrameKind::Typed(_, core_bus::TypedView::Archive(_)) => other.write_string("t")

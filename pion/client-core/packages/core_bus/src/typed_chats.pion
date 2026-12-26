@@ -28,6 +28,7 @@ pub enum TypedView {
   Notices(TypedNoticesView)
   StationMove(TypedStationMoveView)
   ChatThings(TypedChatThingsView)
+  ChatOutline(TypedChatOutlineView)
   ChatLetters(TypedChatLettersView)
   Archive(TypedArchiveView)
   History(TypedHistoryView)
@@ -532,6 +533,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Notices(x), TypedView::Notices(y)) => x == y
     (TypedView::StationMove(x), TypedView::StationMove(y)) => x == y
     (TypedView::ChatThings(x), TypedView::ChatThings(y)) => x == y
+    (TypedView::ChatOutline(x), TypedView::ChatOutline(y)) => x == y
     (TypedView::ChatLetters(x), TypedView::ChatLetters(y)) => typed_chat_letters_same(x, y)
     (TypedView::Archive(x), TypedView::Archive(y)) => x == y
     (TypedView::History(x), TypedView::History(y)) => typed_history_same(x, y)

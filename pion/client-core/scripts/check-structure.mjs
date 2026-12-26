@@ -357,7 +357,7 @@ const R21_WIDE_WITHOUT_ROWID = new Set([
 // Rule 22: the topics that go on the core bus as untyped JSON, no `core_bus::TypedView` of theirs, which only fall.
 const R22_UNTYPED_TOPICS = new Set([
   "accounts", "adbCard", "adbShare", "agentCard", "agentRates",
-  "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatOutline", "chatPeek", "chatRow",
+  "boardDrafts", "chatFeedback", "chatGpus", "chatJobs", "chatPeek", "chatRow",
   "chatSubchats", "chatWatch", "composer",
   "connection", "devices", "draft", "driveBrowse", "drivePlace",
   "driveTransfers", "filePeek", "filesTabs", "folder", "folders", "fonts", "host",
@@ -373,7 +373,7 @@ const R22_UNTYPED_TOPICS = new Set([
   "vaultGrants", "vaults", "way", "workspace", "workspaceMarks", "workspaceWays",
 ]);
 // How many those are, held exactly: a topic added there fails, and one made typed lowers it.
-const R22_UNTYPED_MOST = 89;
+const R22_UNTYPED_MOST = 88;
 // How many functions of `core_bus` still read a view's struct back out of JSON (`typed_*_from_base`), held exactly.
 const R22_BRIDGE_MOST = 0;
 // Honest R3 drop-only ratchets (1:1 aligned with tools/r3-pr-gate.py's honest_r3_scoreboard()).

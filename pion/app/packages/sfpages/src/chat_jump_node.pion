@@ -1187,29 +1187,16 @@ fn chat_outline_item(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
 /// said three things or more (rail_least); none otherwise. `outline`: the chat's outline, read only then.
 fn chat_rail_said(src : sfbase::Source, outline : signals::Computed[sfbase::TopicState], view : () -> sfbase::ChatView, width : () -> Double) -> Option[(Array[Int], Array[Double], Array[String])] {
   guard (src.asks_outline)() && rail_fits(width()) && view().thread is Some(_) else { return Option::None }
-  let value = outline.get().value
-  let days = settings::items(value, "days")
+  guard sfbase::chat_outline_view_of(outline.get().value) is Some(o) else { return Option::None }
   let counts : Array[Int] = []
   let said : Array[Double] = []
   let labels : Array[String] = []
-  for d in days {
-    let seqs = settings::items(Some(d), "seqs")
-    let exts = settings::items(Some(d), "elsewhere")
-    counts.push(seqs.length() + exts.length())
-    for s in seqs {
-      match s {
-        codec::Json::Number(n, _) => said.push(n)
-        _ => ()
-      }
-    }
-    for ex in exts {
-      let after = settings::number(Some(ex), "after")
-      if after > 0.0 {
-        said.push(after)
-      }
-    }
-    let day = settings::text(Some(d), "day")
-    labels.push(if day != "" { day } else { settings::text(Some(d), "date") })
+  for d in o.days.items {
+    let ext_n = match d.elsewhere { Some(exts) => exts.items.length(); Option::None => 0 }
+    counts.push(d.seqs.items.length() + ext_n)
+    for s in d.seqs.items { said.push(s.to_double()) }
+    if d.elsewhere is Some(exts) { for ex in exts.items { if ex.after > 0L { said.push(ex.after.to_double()) } } }
+    labels.push(if d.day != "" { d.day } else { d.date })
   }
   let mut total = 0
   for c in counts {

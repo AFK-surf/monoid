@@ -22,7 +22,7 @@ pub fn is_view_topic(name : String) -> Bool {
   name == "profileFlow" || name == "slackTokens" || name == "agentEnvForm" ||
   name == "notices" || name == "archive" ||
   name == "changelog" || name == "linkRooms" || name == "vaultItems" || name == "vaultUses" ||
-  name == "drive" || name == "handover" || name == "chatThings" || name == "jobLog" || name == "stationPart" ||
+  name == "drive" || name == "handover" || name == "chatThings" || name == "chatOutline" || name == "jobLog" || name == "stationPart" ||
   name == "chats" || name == "search" || name == "chatSearch" || name == "station" || name == "history" || name == "chat" || name == "chatLetters" || name == "tags" || name == "workspaces"
 }
 
@@ -73,6 +73,7 @@ pub fn view_text(view : TypedView) -> (String, String) {
     TypedView::Drive(v) => ("drive", json::to_string(v))
     TypedView::Handover(v) => ("handover", json::to_string(v))
     TypedView::ChatThings(v) => ("chatThings", json::to_string(v))
+    TypedView::ChatOutline(v) => ("chatOutline", strip_null_fields(json::to_string(v)))
     TypedView::Chats(v) => ("chats", chats_view_to_json(v))
     TypedView::Search(v) => ("search", search_view_to_json(v))
     TypedView::ChatSearch(v) => ("chatSearch", chat_search_view_to_json(v))
@@ -132,6 +133,7 @@ pub fn view_read_or(name : String, text : String, unread : (String) -> Unit) -> 
     "drive" => read_as(text, fn(v : TypedDriveView) -> TypedView { TypedView::Drive(v) }, unread)
     "handover" => read_as(text, fn(v : TypedHandoverView) -> TypedView { TypedView::Handover(v) }, unread)
     "chatThings" => read_as(text, fn(v : TypedChatThingsView) -> TypedView { TypedView::ChatThings(v) }, unread)
+    "chatOutline" => read_as(text, fn(v : TypedChatOutlineView) -> TypedView { TypedView::ChatOutline(v) }, unread)
     "chats" => read_as(text, fn(v : TypedChatsView) -> TypedView { TypedView::Chats(v) }, unread)
     "search" => read_as(text, fn(v : TypedSearchView) -> TypedView { TypedView::Search(v) }, unread)
     "chatSearch" => read_as(text, fn(v : TypedChatSearchView) -> TypedView { TypedView::ChatSearch(v) }, unread)

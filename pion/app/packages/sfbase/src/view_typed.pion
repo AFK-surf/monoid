@@ -73,6 +73,11 @@ pub fn chat_things_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatThin
   match view_said("chatThings", v) { Some(core_bus::TypedView::ChatThings(x)) => Some(x); _ => Option::None }
 }
 
+/// A chat's outline (`chatOutline`), none while not answered.
+pub fn chat_outline_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatOutlineView] {
+  match view_said("chatOutline", v) { Some(core_bus::TypedView::ChatOutline(x)) => Some(x); _ => Option::None }
+}
+
 /// An account going on in monoid (`handover`), none while not answered. It holds a request's nonce: never in `last_said`.
 pub fn handover_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedHandoverView] {
   match view_said("handover", v) { Some(core_bus::TypedView::Handover(x)) => Some(x); _ => Option::None }
