@@ -94,7 +94,9 @@ fn alpha(major : Int64, pre : Int64) -> SurfaceApiSupport {
 pub fn api_supports_of(point : String) -> Array[SurfaceApiSupport] {
   match point {
     "sched" => [ga(SCHED_PROTOCOL, 1L)]
-    "tools" | "hooks" => [ga(1L, 0L)]
+    // (`v1.1` adds the calling chat's own store: `Effect::ChatKvGet` and its two others)
+    "tools" => [ga(1L, 1L)]
+    "hooks" => [ga(1L, 0L)]
     // (`v1alpha2` adds a view's own requests and its person's sign-in: `views_reach_out`)
     "views.sidebar_applet" | "views.main_page" => [alpha(1L, 1L), alpha(1L, 2L)]
     "connect" | "provider.credentials" | "provider.signal" | "provider.stt" => [alpha(1L, 1L)]

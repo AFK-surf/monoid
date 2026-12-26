@@ -130,6 +130,9 @@ pub struct Harness {
   mut default_ip : String
   secrets : Map[String, String]
   pub kv : Map[String, String]
+  /// Each chat's own store (`ChatKvGet`), and the chat whose tool calls run now (`in_chat`; "": none).
+  chat_kvs : Map[String, Map[String, String]]
+  mut chat : String
   ws_refused : Array[String]
   mut next_conn : Int64
   pub conns : Array[WsConn]
@@ -180,6 +183,8 @@ pub fn Harness::new(manifest : proto::Manifest, driver : (Int, String) -> String
     default_ip: "93.184.216.34",
     secrets: Map([]),
     kv: Map([]),
+    chat_kvs: Map([]),
+    chat: "chat-1",
     ws_refused: [],
     next_conn: 1L,
     conns: [],
@@ -726,13 +731,60 @@ fn Harness::perform_all(self : Harness, cls : proto::OpClass, op : Int, effects 
 }
 
 fn Harness::kv_bytes(self : Harness, skip : String) -> Int64 {
+  bytes_of(self.kv, skip)
+}
+
+fn bytes_of(kv : Map[String, String], skip : String) -> Int64 {
   let mut n = 0L
-  for k in self.kv.keys() {
+  for k in kv.keys() {
     if k != skip {
-      n = n + (k.length() + self.kv.get(k).unwrap_or("").length()).to_int64()
+      n = n + (k.length() + kv.get(k).unwrap_or("").length()).to_int64()
     }
   }
   n
+}
+
+/// The calls after this are chat `name`'s ("": no chat's, as a call from outside one is).
+pub fn Harness::in_chat(self : Harness, name : String) -> Unit {
+  self.chat = name
+}
+
+/// Chat `name`'s own store as the plugin keeps it.
+pub fn Harness::chat_kv(self : Harness, name : String) -> Map[String, String] {
+  match self.chat_kvs.get(name) {
+    Some(kv) => kv
+    None => {
+      let kv : Map[String, String] = Map([])
+      self.chat_kvs.set(name, kv)
+      kv
+    }
+  }
+}
+
+fn Harness::chat_kv_done(self : Harness, id : Int64, e : proto::Effect) -> proto::AsyncResult {
+  if self.chat == "" {
+    return proto::AsyncResult::Failed(id, "no_chat", "no chat calls")
+  }
+  let kv = self.chat_kv(self.chat)
+  match e {
+    proto::Effect::ChatKvGet(_, key) => proto::AsyncResult::KvValue(id, kv.get(key))
+    proto::Effect::ChatKvPut(_, key, value) =>
+    match proto::check_chat_kv_op(self.manifest, bytes_of(kv, key), key, value.length()) {
+      Err(pe) => {
+        self.violate(pe.code, pe.message)
+        fail(id, pe)
+      }
+      Ok(_) => {
+        kv.set(key, value)
+        proto::AsyncResult::Ack(id)
+      }
+    }
+    proto::Effect::ChatKvDel(_, key) => {
+      kv.remove(key)
+      proto::AsyncResult::Ack(id)
+    }
+    _ => proto::AsyncResult::Failed(id, "effect_forbidden", "not a chat's store")
+  }
 }
 
 fn fail(id : Int64, pe : proto::PolicyError) -> proto::AsyncResult {
@@ -967,6 +1019,7 @@ fn Harness::perform(self : Harness, e : proto::Effect) -> proto::AsyncResult {
       self.kv.remove(key)
       proto::AsyncResult::Ack(id)
     }
+    proto::Effect::ChatKvGet(id, _) | proto::Effect::ChatKvPut(id, _, _) | proto::Effect::ChatKvDel(id, _) => self.chat_kv_done(id, e)
     proto::Effect::EmitConnectMessage(id, uid, thread, text) =>
     match (proto::connect_author(self.manifest.id, uid), proto::connect_thread(self.manifest.id, thread)) {
       (Ok(author), Ok(t)) => {
