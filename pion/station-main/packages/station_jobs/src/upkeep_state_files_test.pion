@@ -1,0 +1,126 @@
+// `upkeep_files_with_ends` and `state/<id>.json`: gone once the store and the file itself both say the job ended more
+// than `JOB_ENDED_KEPT_MS` ago, so `relaunch` reads the last hour's files alone; its log and exit files stay their
+// `JOB_LOGS_KEPT_MS`, and with the state file gone the job is not looked up again meanwhile.
+
+fn usf_state(mfs : MemFs, j : JobRecord) -> Unit {
+  mfs.put_file("/data/jobs/state/" + j.id + ".json", job_state_persist_json(j))
+}
+
+fn usf_lookup(db : Map[String, (String, Option[Int64])], asked : Array[String]) -> ((Array[String]) -> Result[Map[String, (String, Option[Int64])], String]) {
+  fn(ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] {
+    let out : Map[String, (String, Option[Int64])] = Map::new()
+    for id in ids {
+      asked.push(id)
+      match db.get(id) { Some(v) => out.set(id, v); None => () }
+    }
+    Ok(out)
+  }
+}
+
+test "upkeep state files: only one the store and the file both say ended long ago goes, its log and exit file stay" {
+  let now = 100L * JOB_ENDED_KEPT_MS
+  let over = now - JOB_ENDED_KEPT_MS - 1L
+  let (mfs, fs) = ukt_fs(now)
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  // (id, what the store says, what the file says)
+  let row = fn(id : String, state : String, ended : Option[Int64], j : JobRecord) -> Unit {
+    db.set(id, (state, ended))
+    usf_state(mfs, j)
+    mfs.put_file("/data/jobs/logs/" + id + ".log", "x")
+    mfs.put_file("/data/jobs/exit/" + id, "0")
+  }
+  row("old", "exited", Some(over), fe_ended("old", over))
+  row("failed", "failed", Some(over), JobRecord::{ ..fe_ended("failed", over), state: JobState::Failed })
+  row("stopped", "stopped", Some(over), JobRecord::{ ..fe_ended("stopped", over), state: JobState::Stopped })
+  let gone = ["old", "failed", "stopped"]
+  row("edge", "exited", Some(now - JOB_ENDED_KEPT_MS), fe_ended("edge", now - JOB_ENDED_KEPT_MS))
+  row("store_later", "exited", Some(now - 1000L), fe_ended("store_later", over))
+  row("file_later", "exited", Some(over), fe_ended("file_later", now - 1000L))
+  row("store_up", "running", None, fe_ended("store_up", over))
+  row("store_no_end", "exited", None, fe_ended("store_no_end", over))
+  // (a service waiting to start again: `exited` in the store, `queued` in its file)
+  row("waiting", "exited", Some(over), JobRecord::{ ..fe_ended("waiting", over), state: JobState::Queued, port: Some(4000) })
+  row("file_running", "exited", Some(over), JobRecord::{ ..fe_ended("file_running", over), state: JobState::Running })
+  row("file_stopping", "exited", Some(over), JobRecord::{ ..fe_ended("file_stopping", over), state: JobState::Stopping })
+  row("file_no_end", "exited", Some(over), JobRecord::{ ..fe_ended("file_no_end", over), ended_at: None })
+  row("file_other", "exited", Some(over), fe_ended("another", over))
+  mfs.put_file("/data/jobs/state/file_other.json", job_state_persist_json(fe_ended("another", over)))
+  row("file_broken", "exited", Some(over), fe_ended("file_broken", over))
+  mfs.put_file("/data/jobs/state/file_broken.json", "{\"id\":\"file_bro")
+  row("up", "exited", Some(over), fe_ended("up", over))
+  mfs.put_file("/data/jobs/state/old.json.tmp", "{")
+
+  let r = upkeep_files_with_ends(fs, "/data/jobs", ["up"], [], now, usf_lookup(db, []))
+  for id in db.keys() {
+    expect((fs.lstat)("/data/jobs/state/" + id + ".json").is_none() == gone.contains(id), "state file of " + id)
+    expect((fs.lstat)("/data/jobs/logs/" + id + ".log").is_some() && (fs.lstat)("/data/jobs/exit/" + id).is_some(), "log and exit file of " + id)
+  }
+  expect((fs.lstat)("/data/jobs/state/old.json.tmp").is_some(), "a half-written one waits its own time")
+  expect(r.collected.length() == 0, "no job's time was up")
+  // A lookup that fails removes nothing.
+  usf_state(mfs, fe_ended("old", over))
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], now, fn(_ids : Array[String]) -> Result[Map[String, (String, Option[Int64])], String] { Err("database is locked") })
+  expect((fs.lstat)("/data/jobs/state/old.json").is_some(), "kept while the store cannot be read")
+  // Past the window everything of the job goes on the store's word, one that does not read too.
+  let late = upkeep_files_with_ends(fs, "/data/jobs", [], [], over + JOB_LOGS_KEPT_MS, usf_lookup(db, []))
+  expect(late.collected.contains("old") && late.collected.contains("file_broken"), "collected at the window")
+  expect((fs.lstat)("/data/jobs/state/file_broken.json").is_none() && (fs.lstat)("/data/jobs/logs/old.log").is_none(), "all of it")
+}
+
+test "upkeep state files: a cached job is looked up again once its state file is due, then not until its window" {
+  let now = 1000L * JOB_ENDED_KEPT_MS
+  let (mfs, fs) = ukt_fs(now)
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  for id in ["job", "odd"] {
+    db.set(id, ("exited", Some(now)))
+    mfs.put_file("/data/jobs/logs/" + id + ".log", "x")
+  }
+  usf_state(mfs, fe_ended("job", now))
+  mfs.put_file("/data/jobs/state/odd.json", "{")
+  let asked : Array[String] = []
+  let kt : Map[String, Int64] = Map::new()
+  let pass = fn(at : Int64) -> Array[String] {
+    asked.clear()
+    let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], at, usf_lookup(db, asked), known_terminal=Some(kt))
+    let out : Array[String] = []
+    for id in asked { out.push(id) }
+    out
+  }
+  let has = fn(id : String) -> Bool { (fs.lstat)("/data/jobs/state/" + id + ".json").is_some() }
+  expect(pass(now + 1L) == ["job", "odd"] && kt.length() == 2, "both looked up and cached")
+  expect(pass(now + JOB_ENDED_KEPT_MS).length() == 0 && has("job"), "kept on the cache's word to the hour's end")
+  let due = now + JOB_ENDED_KEPT_MS + 1L
+  expect(pass(due) == ["job", "odd"], "both looked up again as their state files are due")
+  expect(!has("job") && kt.contains("job"), "removed, its end cached for the rest of the window")
+  expect(has("odd") && !kt.contains("odd"), "one that does not read kept, and not cached")
+  expect(pass(due + 1L) == ["odd"] && pass(now + JOB_LOGS_KEPT_MS - 1L) == ["odd"], "only the odd one looked up from then on")
+  expect(pass(now + JOB_LOGS_KEPT_MS) == ["job", "odd"], "both looked up at the window")
+  expect((fs.lstat)("/data/jobs/logs/job.log").is_none() && !has("odd") && kt.length() == 0, "all their files gone")
+}
+
+test "upkeep state files: relaunch takes up the same jobs with them gone" {
+  let now = 100L * JOB_ENDED_KEPT_MS
+  let mfs = MemFs::new(now)
+  let fs = mfs.to_port()
+  let over = now - JOB_ENDED_KEPT_MS - 1L
+  let db : Map[String, (String, Option[Int64])] = Map::new()
+  for i in 0..<20 {
+    let id = "old" + i.to_string()
+    db.set(id, ("exited", Some(over)))
+    usf_state(mfs, fe_ended(id, over))
+  }
+  db.set("recent", ("exited", Some(now - 1000L)))
+  usf_state(mfs, fe_ended("recent", now - 1000L))
+  let (backend, _, _, _) = make_test_backend()
+  let taken = fn() -> Array[String] {
+    let jm = activity_manager(mfs, backend)
+    let _ = jm.relaunch(now)
+    let ids : Array[String] = []
+    for j in jm.list() { ids.push(j.id) }
+    ids
+  }
+  let before = taken()
+  let _ = upkeep_files_with_ends(fs, "/data/jobs", [], [], now, usf_lookup(db, []))
+  expect((fs.read_dir)("/data/jobs/state").unwrap_or([]) == ["recent.json"], "the last hour's file alone is left to read")
+  expect(before == ["recent"] && taken() == before, "the same jobs taken up")
+}
