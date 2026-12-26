@@ -11,6 +11,9 @@ import "base_codec"
 /// steady-state dial.
 pub let wake_hedge_dial_ms : Int = 1000
 pub let hedge_dial_ms : Int = 3000
+/// How long a dial on the main endpoint waits while still not connected to any relay before launching
+/// a purely additive supplemental hedge onto up to two other relays (relaxed on high-RTT networks).
+pub let onto_hedge_dial_ms : Int = 1000
 /// How long after a wake fresh dials are hedged as a wake-triggered dial is.
 pub let wake_hedge_window_ms : Int = 10000
 /// How long a link asked as the UI comes back from a short while away has to answer: twice its last answer's time,
@@ -574,7 +577,7 @@ fn Mesh::dial_hedge_way_k(
             effect::Exit::Failed(_) => dk(effect::Exit::Succeeded(None))
           }
         },
-        traceparent=traceparent, round=round, count_online_fail=count_online_fail,
+        traceparent=traceparent, round=round, count_online_fail=count_online_fail, count_onto_fail=count_online_fail,
       )
     },
     fn(dk : (effect::Exit[Option[Link]]) -> Unit) -> Unit {
@@ -596,8 +599,9 @@ fn Mesh::dial_hedge_way_k(
         effect::Exit::Succeeded(Some(link)) => {
           st.active.remove(rk)
           st.owed.remove(rk)
-          if self.way_off(place, link) {
+          if st.settled || self.way_off(place, link) {
             link.close()
+            self.release_pinned()
           } else {
             take(link)
           }
@@ -619,13 +623,31 @@ fn Mesh::dial_hedge_way_k(
   )
 }
 
-/// A dial of the main endpoint, hedged onto pinned relays after its grace unless it came through by then: the first through is the link,
-/// any other through after it a way to it as well. When the main endpoint's relays sustain TLS resets, up to two
-/// untried non-resetting relays are launched in parallel once (purely additive: never cuts the main dial or the
-/// original grace hedges). A hedge waits for nothing once the main dial ended, a wake came since or its wait overshot
-/// (the process frozen meanwhile); the main dial's failure is the dial's. Its caller interrupted (a race let go, an
-/// opening ended), every dial under way is interrupted with it and any link that still comes through is closed
-/// (`DialControl.cancelled`).
+/// Adaptive delay before hedging when the main endpoint is still not connected to any relay:
+/// `onto_hedge_dial_ms` (1 s) on normal networks, relaxed to `3 * rtt` on high-RTT networks (> 500 ms
+/// observed on healthy links or via `rtt_hint_ms`) so normal 3-RTT relay handshakes do not over-hedge,
+/// and never later than `grace_ms`.
+fn Mesh::effective_onto_hedge_ms(self : Mesh, grace_ms : Int) -> Int {
+  let obs = self.observed_high_rtt_ms()
+  let hint = if self.rtt_hint_ms > 500 { self.rtt_hint_ms } else { 0 }
+  let rtt = if obs > hint { obs } else { hint }
+  let base = if rtt > 0 {
+    let scaled = rtt * 3
+    if scaled > onto_hedge_dial_ms { scaled } else { onto_hedge_dial_ms }
+  } else {
+    onto_hedge_dial_ms
+  }
+  if base > grace_ms { grace_ms } else { base }
+}
+
+/// A dial of the main endpoint, hedged onto pinned relays after its grace unless it came through by then: the first
+/// through is the link. Once settled, any late hedged pinned dial is closed immediately rather than kept as a backup
+/// way (if a hedge won before the main dial finished, the late main link may still be adopted beside it). If the main
+/// endpoint is still not connected to any relay after `effective_onto_hedge_ms`, up to two untried other relays are
+/// launched in parallel once (purely additive: never cuts the main dial or the original grace hedges). A hedge waits
+/// for nothing once the main dial ended, a wake came since or its wait overshot (the process frozen meanwhile); the
+/// main dial's failure is the dial's. Its caller interrupted (a race let go, an opening ended), every dial under way
+/// is interrupted with it and any link that still comes through is closed (`DialControl.cancelled`).
 fn Mesh::dial_hedged_k(
   self : Mesh,
   place : Place,
@@ -688,21 +710,44 @@ fn Mesh::dial_hedged_k(
       }
     }
   }
-  // (the main endpoint's relays reset at TLS: up to two others not reset and not yet tried, once, beside whatever else is dialled)
-  let supplement = fn() -> Unit {
-    let reset = self.endpoint_tls_reset_relays(self.endpoint)
-    if reset.length() == 0 || st.supplemented || st.main_done || st.settled || st.cancelled || self.closed ||
-    self.woke.gen != gen || self.network_generation != network_gen {
+  // (main endpoint still not on any relay: launch up to `limit` untried relays, once, purely additive;
+  // prefer relays outside main's disconnected set first, then top up from remaining candidates — preferring
+  // `hedges` so the 3 s grace hedge reuses them via `st.owed` rather than multiplying concurrent dials — so
+  // a main endpoint holding all official relays still hedges at 1 s)
+  let supplement_not_onto = fn(limit : Int, allow_down_fallback : Bool) -> Unit {
+    if limit <= 0 || st.supplemented || st.main_done || st.settled || st.cancelled || self.closed ||
+    self.woke.gen != gen || self.network_generation != network_gen || self.on_a_relay(self.endpoint) {
       return
     }
     st.supplemented = true
+    let down = self.disconnected_official()
+    let sus = if down.length() > 0 { Some(Suspect::{ host: Some(relay_hostname(down[0])), relay: Some(down[0]) }) } else { None }
     let exclude = str_array_copy(st.tried)
-    for r in reset {
+    for r in down {
       exclude.push(r)
     }
-    let extra = self.pick_hedge_relays(place, 2, Some(Suspect::{ host: Some(relay_hostname(reset[0])), relay: Some(reset[0]) }), exclude=exclude)
+    let extra = self.pick_hedge_relays(place, limit, sus, exclude=exclude)
+    if allow_down_fallback && extra.length() < limit {
+      let tried_or_picked = str_array_copy(st.tried)
+      for r in extra {
+        tried_or_picked.push(r)
+      }
+      for r in hedges {
+        if extra.length() >= limit { break }
+        if !self.is_off(place, r) && !relay_in(tried_or_picked, r) {
+          extra.push(r)
+          tried_or_picked.push(r)
+        }
+      }
+      if extra.length() < limit {
+        let more = self.pick_hedge_relays(place, limit - extra.length(), sus, exclude=tried_or_picked)
+        for r in more {
+          extra.push(r)
+        }
+      }
+    }
     if extra.length() > 0 {
-      self.record("conn hedge", fn() -> String { peer_tag(place) + " main tls_reset: hedged onto " + str_join(extra, " ") })
+      self.record("conn hedge", fn() -> String { peer_tag(place) + " main not onto relay: hedged onto " + str_join(extra, " ") })
       launch(extra, true)
     }
   }
@@ -732,10 +777,63 @@ fn Mesh::dial_hedged_k(
         }
         fk(effect::Exit::Succeeded(()))
       },
-      traceparent=traceparent, round=round, dial_started=Some(ready), on_tls_reset=Some(fn(_kind : String) -> Unit { supplement() }),
+      traceparent=traceparent, round=round, dial_started=Some(ready),
     )
   })
   st.fibers.push(main)
+  let onto_ms = self.effective_onto_hedge_ms(grace_ms)
+  if grace_ms > onto_ms {
+    let onto_started = [0L]
+    let onto_started_wall = [0L]
+    let onto_hedge = self.fork_place_dial(place, "mesh onto hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+      effect::race_first_k(
+        // timer: early hedge when the main endpoint is still not connected to any relay
+        fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+          ready.wait_k(fn(pre : effect::Exit[Unit]) -> Unit {
+            match pre {
+              effect::Exit::Interrupted => { rk(effect::Exit::Interrupted); return }
+              effect::Exit::Failed(e) => { rk(effect::Exit::Failed(e)); return }
+              _ => ()
+            }
+            onto_started[0] = self.now_ms()
+            onto_started_wall[0] = (self.clock.now_ms)()
+            effect::sleep_k(onto_ms, fn(sex : effect::Exit[Unit]) -> Unit {
+              match sex {
+                effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+                _ => rk(effect::Exit::Succeeded(false))
+              }
+            })
+          })
+        },
+        fn(rk : (effect::Exit[Bool]) -> Unit) -> Unit {
+          abort.wait_k(fn(aex : effect::Exit[Unit]) -> Unit {
+            match aex {
+              effect::Exit::Interrupted => rk(effect::Exit::Interrupted)
+              _ => rk(effect::Exit::Succeeded(true))
+            }
+          })
+        },
+        fn(ex : effect::Exit[Bool]) -> Unit {
+          let aborted = match ex {
+            effect::Exit::Succeeded(b) => b
+            effect::Exit::Interrupted => {
+              fk(effect::Exit::Interrupted)
+              return
+            }
+            effect::Exit::Failed(_) => true
+          }
+          let limit = (onto_ms + wake_hedge_frozen_ms).to_int64()
+          let frozen = self.now_ms() - onto_started[0] > limit ||
+          (self.clock.now_ms)() - onto_started_wall[0] > limit
+          if !aborted && !frozen {
+            supplement_not_onto(2, true)
+          }
+          fk(effect::Exit::Succeeded(()))
+        },
+      )
+    })
+    st.fibers.push(onto_hedge)
+  }
   let started = [0L]
   let hedge = self.fork_place_dial(place, "mesh wake hedge", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     effect::race_first_k(
@@ -782,7 +880,14 @@ fn Mesh::dial_hedged_k(
           peer_tag(place) + " main dial slow " + grace_ms.to_string() + "ms: hedged onto " + str_join(hedges, " ")
         })
         launch(hedges, false)
-        supplement()
+        let down = self.disconnected_official()
+        let mut healthy_launched = 0
+        for r in hedges {
+          if !self.is_off(place, r) && !relay_in(down, r) {
+            healthy_launched += 1
+          }
+        }
+        supplement_not_onto(2 - healthy_launched, false)
         fk(effect::Exit::Succeeded(()))
       },
     )

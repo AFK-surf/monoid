@@ -266,6 +266,7 @@ fn Mesh::dial_pinned_k(
   round : Option[DialRound] = None,
   on_relay_ready : Option[() -> Unit] = None,
   count_online_fail : Bool = true,
+  count_onto_fail : Bool = true,
   keep_timeout : Bool = false,
 ) -> Unit {
   let generation = self.network_generation
@@ -312,7 +313,7 @@ fn Mesh::dial_pinned_k(
               effect::Exit::Failed(e) => match opening_timeout_info(e) {
                 Some((false, false)) =>
                 if !self.on_a_relay(endpoint) {
-                  self.mark_relay_dead(key)
+                  if count_onto_fail { self.mark_relay_dead(key) }
                 } else if count_online_fail {
                   let failures = self.relay_timeouts.get(key).unwrap_or(0) + 1
                   if failures >= 2 {
@@ -437,6 +438,9 @@ fn Mesh::release_pinned(self : Mesh) -> Unit {
   }
   for i in 0..<self.retiring.length() {
     note(self.retiring[i])
+  }
+  for i in 0..<self.live.length() {
+    note(self.live[i])
   }
   let pks = self.pinned.keys()
   for i in 0..<pks.length() {

@@ -1,0 +1,563 @@
+// Deterministic tests for outcome-based onto-relay hedging (`woke.pion`: `onto_hedge_dial_ms`).
+// When the main endpoint is still not connected to any relay after `effective_onto_hedge_ms` (1 s on normal
+// networks, relaxed to 3*rtt on high-RTT networks), up to two other relays are hedged in parallel (purely
+// additive: main keeps waiting, original grace hedges keep their full window via `owed`, and no extra
+// blacklisting is added).
+
+import "effect"
+import "base_codec"
+import "shell"
+
+let oh_r3 : String = "https://r3.sim/"
+let oh_r4 : String = "https://r4.sim/"
+
+fn oh_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("onto_hedge: " + msg)
+  }
+}
+
+fn oh_close(net : SimNet, client : Mesh, server : Mesh) -> Unit {
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { client.close_k(k) })
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit { server.close_k(k) })
+  net.rt.advance(200)
+}
+
+fn oh_dial_link(
+  net : SimNet,
+  client : Mesh,
+  peer : String,
+  tag : String,
+  theirs : Option[Array[String]] = None,
+) -> (Array[Option[Link]], Array[Option[String]], Array[Int64]) {
+  let ok : Array[Option[Link]] = [None]
+  let err : Array[Option[String]] = [None]
+  let at : Array[Int64] = [-1L]
+  let _ = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(
+      peer,
+      sim_creds(tag),
+      fn(ex : effect::Exit[Link]) -> Unit {
+        at[0] = net.rt.now()
+        match ex {
+          effect::Exit::Succeeded(l) => ok[0] = Some(l)
+          effect::Exit::Failed(e) => err[0] = Some(text_of(e))
+          effect::Exit::Interrupted => err[0] = Some("interrupted")
+        }
+        k(effect::Exit::Succeeded(()))
+      },
+      theirs=theirs,
+    )
+  })
+  (ok, err, at)
+}
+
+fn oh_pair_with_wall(
+  net : SimNet,
+  client_relays : Array[String],
+  server_relays : Array[String],
+  wall : Array[Int64],
+) -> (Mesh, Mesh) {
+  let (c_store, _) = make_mem_store()
+  let (s_store, _) = make_mem_store()
+  let s_bind = Binding::{ lookup: false, takes: [sim_alpn], entries: [] }
+  let server = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[1], s_store, Options::new(sim_alpn, server_relays), k, binding=s_bind)
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("onto_hedge: server make failed")
+  }
+  let rt = net.rt
+  let clock = WallClock::{ now_ms: fn() -> Int64 { rt.now() + wall[0] }, utc_offset_min: fn(_ : Int64) -> Int { 0 } }
+  let client = match run_sync(net.rt, fn(k : (effect::Exit[Mesh]) -> Unit) -> Unit {
+    Mesh::make_k(net.shells[0], c_store, Options::new(sim_alpn, client_relays), k, clock=Some(clock))
+  }) {
+    effect::Exit::Succeeded(m) => m
+    _ => panic("onto_hedge: client make failed")
+  }
+  let _ = net.rt.run_ready()
+  (client, server)
+}
+
+/// Helper verifying that whenever the main relay fails to reach connected (whether via TLS reset,
+/// TLS handshake stall, or TCP timeout), the supplemental hedge triggers at `onto_hedge_dial_ms` (1 s)
+/// and connects through the healthy backup relay well before the 3 s grace timer.
+fn oh_verify_unconnected_hedges(label : String, main_delay_ms : Int) -> Unit {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, main_delay_ms)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let t0 = net.rt.now()
+  let (ok, err, at) = oh_dial_link(net, client, peer, label, theirs=Some([sim_r2]))
+  // Before 1 s: not hedged yet.
+  net.rt.advance(onto_hedge_dial_ms - 50)
+  oh_must(client.pinned.length() == 0, label + ": must not hedge before onto_hedge_dial_ms")
+  oh_must(ok[0].is_none(), label + ": not connected yet before 1 s")
+  // Shortly after 1 s: supplemental hedge fires and connects via r2, well before 3 s grace.
+  net.rt.advance(500)
+  match ok[0] {
+    Some(l) => {
+      let elapsed = at[0] - t0
+      oh_must(l.usable() && opt_str_is(l.via(), sim_r2), label + ": expected link via r2")
+      oh_must(elapsed >= onto_hedge_dial_ms.to_int64() && elapsed < 1600L, label + ": expected connect in [1000, 1600) ms, got " + elapsed.to_string())
+    }
+    None => panic("onto_hedge (" + label + "): did not connect via r2, err=" + err[0].unwrap_or("none"))
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: TLS reset on main relay triggers supplemental hedge at 1s and connects before 3s" {
+  oh_verify_unconnected_hedges("tls-reset", 20)
+}
+
+test "onto_hedge: TLS handshake stall on main relay triggers supplemental hedge at 1s and connects before 3s" {
+  oh_verify_unconnected_hedges("tls-stall", 5000)
+}
+
+test "onto_hedge: TCP timeout on main relay triggers supplemental hedge at 1s and connects before 3s" {
+  oh_verify_unconnected_hedges("tcp-timeout", 30000)
+}
+
+test "onto_hedge: main endpoint reaching a relay within 1s does NOT trigger supplemental hedge" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let (ok, _, _) = oh_dial_link(net, client, peer, "fast-onto", theirs=Some([sim_r2]))
+  // Relay comes up at 600 ms (< 1000 ms), while peer answers slowly at 1600 ms.
+  net.rt.advance(600)
+  r1.down = false
+  // Raise r1 latency so QUIC handshake completes after 1000 ms (past onto_hedge_dial_ms) but before 3 s grace.
+  r1.ms = 400
+  net.wake_dials()
+  net.rt.advance(600)
+  // At t = 1200 ms: main is already on r1, so no supplemental pinned hedge was launched.
+  oh_must(client.pinned.length() == 0, "no pinned endpoint bound when main came onto relay before 1s")
+  oh_must(client.dialing == 0, "no pinned dial started when main came onto relay before 1s")
+  net.rt.advance(1500)
+  match ok[0] {
+    Some(l) => oh_must(l.usable() && l.pin.is_none() && opt_str_is(l.via(), sim_r1), "connected on main r1")
+    None => panic("onto_hedge: main did not connect after relay came up at 600ms")
+  }
+  oh_must(client.pinned.length() == 0, "still zero pinned endpoints after main succeeded")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: when main wins first after supplemental hedge starts, extra pinned dial is closed immediately" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 400)
+  let _ = net.relay(oh_r3, 400)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2, oh_r3])
+  let peer = server.device_id()
+  let (ok, _, _) = oh_dial_link(net, client, peer, "main-wins", theirs=Some([sim_r2, oh_r3]))
+  // Past 1 s: supplemental hedges onto slow r2 and r3 are in flight.
+  net.rt.advance(onto_hedge_dial_ms + 50)
+  oh_must(client.dialing == 2, "expected 2 supplemental dials in flight, got " + client.dialing.to_string())
+  oh_must(client.pinned.length() == 2, "expected 2 pinned endpoints bound, got " + client.pinned.length().to_string())
+  // Main relay recovers now (fast 20 ms); main completes before slow 400 ms r2/r3 handshakes finish.
+  r1.down = false
+  net.wake_dials()
+  net.rt.advance(350)
+  match ok[0] {
+    Some(l) => oh_must(l.usable() && l.pin.is_none() && opt_str_is(l.via(), sim_r1), "main link won")
+    None => panic("onto_hedge: main did not win after r1 recovered")
+  }
+  // Extra pinned dials must be aborted and their pinned endpoints closed immediately.
+  oh_must(client.dialing == 0, "all supplemental dials aborted when main won: dialing=" + client.dialing.to_string())
+  oh_must(client.pinned.length() == 0, "all extra pinned endpoints closed when main won: pinned=" + client.pinned.length().to_string())
+  // Advance past slow backup RTTs to ensure no late backup link opens or re-adds a pinned endpoint.
+  net.rt.advance(2000)
+  oh_must(client.pinned.length() == 0, "no late pinned endpoints after main won")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: network switch during the 1s window suppresses false supplemental hedge" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let _ = oh_dial_link(net, client, peer, "net-switch", theirs=Some([sim_r2]))
+  // At 500 ms: network switches while dial is waiting for main relay.
+  // `wake(network=true)` cancels the old dial's onto_hedge (at 1000 ms) and starts a fresh wake dial
+  // whose own grace is at 500 + 1000 = 1500 ms; at 1100 ms (past old 1000 ms, before new 1500 ms),
+  // zero pinned dials must have launched.
+  net.rt.advance(500)
+  client.wake(network=true)
+  net.rt.advance(600)
+  oh_must(client.dialing == 0, "network switch suppressed old dial onto_hedge at 1100ms: dialing=" + client.dialing.to_string())
+  oh_must(client.pinned.length() == 0, "network switch left zero pinned endpoints at 1100ms")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: screen lock / process freeze (wall-clock jump) suppresses false supplemental hedge" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let wall : Array[Int64] = [0L]
+  let (client, server) = oh_pair_with_wall(net, [sim_r1], [sim_r1, sim_r2], wall)
+  let peer = server.device_id()
+  let _ = oh_dial_link(net, client, peer, "frozen-lock", theirs=Some([sim_r2]))
+  // At 500 ms: device locks and freezes for 10 s (wall clock jumps while sleep_k(1000) finishes late).
+  net.rt.advance(500)
+  wall[0] = wall[0] + 10000L
+  net.rt.advance(600)
+  oh_must(client.dialing == 0, "process freeze suppressed onto_hedge: dialing=" + client.dialing.to_string())
+  oh_must(client.pinned.length() == 0, "process freeze left zero pinned endpoints")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: short wake during the 1s window suppresses stale dial's supplemental hedge" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let _ = oh_dial_link(net, client, peer, "wake-lock", theirs=Some([sim_r2]))
+  // At 500 ms: short wake bumps woke.gen; past old dial's 1000 ms (at 1100 ms), stale onto_hedge must NOT fire.
+  net.rt.advance(500)
+  client.wake(away_ms=5000L)
+  net.rt.advance(600)
+  oh_must(client.dialing == 0, "wake bumped gen and suppressed stale onto_hedge: dialing=" + client.dialing.to_string())
+  oh_must(client.pinned.length() == 0, "wake left zero pinned endpoints on stale dial")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: high-RTT hint relaxes threshold past 1s and still hedges before 3s when 3*rtt < 3s" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 350)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  // 700 ms RTT hint => effective_onto_hedge_ms = 3 * 700 = 2100 ms (< 3000 ms grace).
+  client.note_rtt_hint(700)
+  let t0 = net.rt.now()
+  let (ok, _, at) = oh_dial_link(net, client, peer, "high-rtt-700", theirs=Some([sim_r2]))
+  // Past 1 s and 1.9 s: must NOT have hedged yet.
+  net.rt.advance(1900)
+  oh_must(client.pinned.length() == 0, "700ms RTT hint must defer onto_hedge past 1.9s")
+  // Past 2.1 s (still well before 3 s grace): supplemental hedge triggers and connects via r2.
+  net.rt.advance(500)
+  match ok[0] {
+    Some(l) => {
+      let elapsed = at[0] - t0
+      oh_must(l.usable() && opt_str_is(l.via(), sim_r2), "connected via r2 after relaxed 2100ms threshold")
+      oh_must(elapsed >= 2100L && elapsed < 2700L, "expected connect in [2100, 2700) ms, got " + elapsed.to_string())
+    }
+    None => panic("onto_hedge: high-RTT 700ms dial did not connect after 2100ms")
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: single-relay setup behaves identically to main with no early pinned bind" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let (ok, _, _) = oh_dial_link(net, client, peer, "single-relay")
+  net.rt.advance(2500)
+  oh_must(client.pinned.length() == 0, "single relay must not bind pinned endpoint at 1s")
+  // Relay recovers at 2.5 s -> main connects cleanly.
+  r1.down = false
+  net.wake_dials()
+  net.rt.advance(500)
+  match ok[0] {
+    Some(l) => oh_must(l.usable() && l.pin.is_none(), "single relay recovered on main")
+    None => panic("onto_hedge: single relay did not recover on main")
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: purely additive — main still recovers after all backup hedges fail, and supplemental fails do not double-blacklist" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  // Server is ONLY on r1, so pinned hedge onto r2 reaches r2 (connected) then times out on QUIC dial.
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let (ok, _, _) = oh_dial_link(net, client, peer, "additive-no-bl", theirs=Some([sim_r2]))
+  // Supplemental hedge onto r2 starts at 1 s, times out at 11 s; owed grace hedge runs 11 s..21 s and also times out.
+  // Because supplemental uses count_online_fail=false, r2 counts only 1 timeout (not 2) and is NOT blacklisted.
+  net.rt.advance(22000)
+  oh_must(ok[0].is_none(), "still waiting on main while r1 is down")
+  oh_must(!client.dead_relays.contains(relay_key(sim_r2)), "r2 must not be blacklisted in one dial round")
+  // r1 recovers at 22 s (still within 30 s onto_max_ms): main connects!
+  r1.down = false
+  net.wake_dials()
+  net.rt.advance(500)
+  match ok[0] {
+    Some(l) => oh_must(l.usable() && l.pin.is_none() && opt_str_is(l.via(), sim_r1), "main recovered at 22s")
+    None => panic("onto_hedge: main did not recover after backups failed")
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: owed grace hedge preserves full 3s..13s window when peer arrives on backup at 12s" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let (ok, _, at) = oh_dial_link(net, client, peer, "owed-window", theirs=Some([sim_r2]))
+  // Supplemental hedge on r2 runs 1 s..11 s; at 3 s grace hedge sees r2 active and marks it owed;
+  // at 11 s the owed grace hedge starts in the same fiber (11 s..21 s).
+  net.rt.advance(11800)
+  oh_must(ok[0].is_none(), "not connected before server joins r2")
+  oh_must(client.dialing >= 1, "owed grace hedge must still be dialing at 11.8s: dialing=" + client.dialing.to_string())
+  // Server joins r2 at 11.8 s: owed grace hedge connects cleanly instead of timing out at 30 s!
+  match net.handles[1].get(sim_handle_id(base_codec::json_obj([("id", server.endpoint)]))) {
+    Some(SimHandle::End(ep)) => ep.relays.push(relay_key(sim_r2))
+    _ => panic("onto_hedge: missing server endpoint handle")
+  }
+  net.wake_dials()
+  net.rt.advance(1000)
+  match ok[0] {
+    Some(l) => {
+      oh_must(l.usable() && opt_str_is(l.via(), sim_r2), "owed grace hedge connected via r2 at ~12s")
+      oh_must(at[0] < 13500L, "expected owed hedge connect < 13.5s, got " + at[0].to_string())
+    }
+    None => panic("onto_hedge: owed grace hedge did not connect after server joined r2 at 11.8s")
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: wake dial with broken grace hedges supplements onto healthy untried relay, while healthy grace hedges do not over-hedge" {
+  // Case A: wake dial (grace_ms=1000) where main has [r1, r2] (both down) and hedges=[r1, r2], plus healthy r3 -> supplements r3.
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  let _ = net.relay(oh_r3, 20)
+  r1.down = true
+  r2.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2, oh_r3])
+  let peer = server.device_id()
+  client.wake(away_ms=60000L)
+  let (ok, _, _) = oh_dial_link(net, client, peer, "wake-broken-hedges", theirs=Some([sim_r1, sim_r2, oh_r3]))
+  net.rt.advance(1600)
+  match ok[0] {
+    Some(l) => oh_must(l.usable() && opt_str_is(l.via(), oh_r3), "wake dial supplemented onto healthy r3")
+    None => panic("onto_hedge: wake dial did not supplement onto healthy r3")
+  }
+  oh_close(net, client, server)
+
+  // Case B: wake dial where main has [r1] (down) and grace hedges=[r2, r3] (both healthy), plus r4 -> does NOT launch 4 hedges.
+  let net2 = SimNet::new()
+  let r1b = net2.relay(sim_r1, 20)
+  let _ = net2.relay(sim_r2, 300)
+  let _ = net2.relay(oh_r3, 300)
+  let _ = net2.relay(oh_r4, 300)
+  r1b.down = true
+  let (client2, server2, _, _) = sim_make_pair(net2, [sim_r1], [sim_r1, sim_r2, oh_r3, oh_r4])
+  let peer2 = server2.device_id()
+  client2.wake(away_ms=60000L)
+  let _ = oh_dial_link(net2, client2, peer2, "wake-healthy-hedges", theirs=Some([sim_r2, oh_r3, oh_r4]))
+  net2.rt.advance(wake_hedge_dial_ms + 50)
+  oh_must(client2.dialing == 2, "wake dial with 2 healthy grace hedges must not over-hedge: dialing=" + client2.dialing.to_string())
+  oh_close(net2, client2, server2)
+}
+
+test "onto_hedge: caller cancellation during supplemental hedge leaves zero dialing and zero pinned endpoints" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 400)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2])
+  let peer = server.device_id()
+  let fib = net.rt.fork_quiet(fn(k : (effect::Exit[Unit]) -> Unit) -> Unit {
+    client.link_k(peer, sim_creds("cancel-oh"), fn(_ex : effect::Exit[Link]) -> Unit {
+      k(effect::Exit::Succeeded(()))
+    }, theirs=Some([sim_r2]))
+  })
+  net.rt.advance(onto_hedge_dial_ms + 50)
+  oh_must(client.dialing == 1 && client.pinned.length() == 1, "supplemental hedge in flight before cancel")
+  fib.interrupt()
+  net.rt.advance(50)
+  oh_must(client.dialing == 0, "cancel cleared dialing: " + client.dialing.to_string())
+  oh_must(client.pinned.length() == 0, "cancel closed pinned endpoints: " + client.pinned.length().to_string())
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: old-shell extra relayStatus fields are ignored cleanly by new core" {
+  let net = SimNet::new()
+  let _ = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let original = net.shells[0]
+  net.shells[0] = shell::Shell::stood_in(
+    net.rt,
+    fn(id, op, args, bytes) { net.call(0, id, op, args, bytes) },
+    fn(op, args) {
+      if op == "iroh.relayStatus" {
+        return shell::AskResult::Ok(base_codec::json_arr([
+          base_codec::json_obj([
+            ("url", base_codec::json_str(sim_r1)),
+            ("connected", base_codec::json_bool(false)),
+            ("lastErrorKind", base_codec::json_str("tls_reset")),
+            ("tlsResetCount", base_codec::json_int64(7L)),
+            ("otherEventSeq", base_codec::json_int64(2L)),
+          ]),
+          base_codec::json_obj([
+            ("url", base_codec::json_str(sim_r2)),
+            ("connected", base_codec::json_bool(true)),
+          ]),
+        ]))
+      }
+      net.ask(0, op, args)
+    },
+    fn(n) { original.random(n) },
+  )
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2])
+  oh_must(client.on_a_relay(client.endpoint), "on_a_relay sees connected=true despite extra legacy fields")
+  let down = client.disconnected_official()
+  oh_must(down.length() == 1 && relay_key(down[0]) == relay_key(sim_r1), "disconnected_official sees only disconnected r1")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: wall-clock jump suppresses 1s supplemental hedge while 3s original grace hedge still connects" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  let wall : Array[Int64] = [0L]
+  let (client, server) = oh_pair_with_wall(net, [sim_r1], [sim_r1, sim_r2], wall)
+  let peer = server.device_id()
+  let t0 = net.rt.now()
+  let (ok, err, at) = oh_dial_link(net, client, peer, "wall-jump-grace", theirs=Some([sim_r2]))
+  // Wall clock jumps +10 s at 500 ms (e.g. NTP step without wake):
+  // 1 s onto_hedge must be suppressed, but original 3 s grace hedge (monotonic-only, matching main) must still fire!
+  net.rt.advance(500)
+  wall[0] = wall[0] + 10000L
+  net.rt.advance(600)
+  oh_must(client.dialing == 0 && client.pinned.length() == 0, "wall jump suppressed 1s onto_hedge at 1.1s")
+  net.rt.advance(2500)
+  match ok[0] {
+    Some(l) => {
+      let elapsed = at[0] - t0
+      oh_must(l.usable() && opt_str_is(l.via(), sim_r2), "3s grace hedge connected via r2 after wall jump")
+      oh_must(elapsed >= hedge_dial_ms.to_int64() && elapsed < 3600L, "expected grace connect at ~3.05s, got " + elapsed.to_string())
+    }
+    None => panic("onto_hedge: 3s grace hedge did not fire after wall jump, err=" + err[0].unwrap_or("none"))
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: main endpoint holding all 3 official relays still hedges at 1s onto fresh pinned endpoint and covers stuck relay" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let _ = net.relay(oh_r3, 20)
+  // r1 is globally down (stuck); r2 and r3 are reachable on fresh pinned endpoints,
+  // while main endpoint has all 3 official relays listed and currently disconnected.
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2, oh_r3], [sim_r1, sim_r2, oh_r3])
+  match net.handles[0].get(sim_handle_id(base_codec::json_obj([("id", client.endpoint)]))) {
+    Some(SimHandle::End(ep)) => {
+      ep.blocked_relays.set(relay_key(sim_r2), true)
+      ep.blocked_relays.set(relay_key(oh_r3), true)
+    }
+    _ => panic("onto_hedge: missing client main endpoint")
+  }
+  let peer = server.device_id()
+  let t0 = net.rt.now()
+  let (ok, err, at) = oh_dial_link(net, client, peer, "all-official-on-main")
+  net.rt.advance(onto_hedge_dial_ms - 50)
+  oh_must(ok[0].is_none() && client.pinned.length() == 0, "must not hedge before 1s")
+  net.rt.advance(500)
+  match ok[0] {
+    Some(l) => {
+      let elapsed = at[0] - t0
+      oh_must(l.usable() && (opt_str_is(l.via(), sim_r2) || opt_str_is(l.via(), oh_r3)), "connected via healthy r2 or r3 on fresh pinned endpoint")
+      oh_must(elapsed >= onto_hedge_dial_ms.to_int64() && elapsed < 1600L, "expected 1s hedge connect in [1000, 1600)ms, got " + elapsed.to_string())
+    }
+    None => panic("onto_hedge: main holding all 3 official relays failed to hedge at 1s, err=" + err[0].unwrap_or("none"))
+  }
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: active supplemental dial prevents duplicate concurrent dial at 3s grace" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  r1.down = true
+  // Server only on r1 -> r2 pinned dial starts at 1s and stays in flight past 3s grace.
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1])
+  let peer = server.device_id()
+  let _ = oh_dial_link(net, client, peer, "no-dup-active", theirs=Some([sim_r2]))
+  net.rt.advance(onto_hedge_dial_ms + 100)
+  oh_must(client.dialing == 1, "1 supplemental dial in flight at 1.1s, got " + client.dialing.to_string())
+  // Past 3 s grace: grace sees r2 active and marks it owed instead of starting a second parallel dial.
+  net.rt.advance(2100)
+  oh_must(client.dialing == 1, "still exactly 1 dial in flight at 3.2s (no duplicate), got " + client.dialing.to_string())
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: supplemental hedge prefers relays outside main disconnected set over disconnected relays" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  let _ = net.relay(oh_r3, 400)
+  let _ = net.relay(oh_r4, 400)
+  r1.down = true
+  r2.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1, sim_r2], [sim_r1, sim_r2, oh_r3, oh_r4])
+  let peer = server.device_id()
+  let _ = oh_dial_link(net, client, peer, "prefer-outside-down", theirs=Some([sim_r1, sim_r2, oh_r3, oh_r4]))
+  net.rt.advance(onto_hedge_dial_ms + 50)
+  oh_must(client.pinned.length() == 2, "expected 2 pinned hedges, got " + client.pinned.length().to_string())
+  oh_must(!client.pinned.contains(relay_key(sim_r1)) && !client.pinned.contains(relay_key(sim_r2)), "disconnected main relays r1/r2 must not be picked when r3/r4 are available")
+  oh_must(client.pinned.contains(relay_key(oh_r3)) && client.pinned.contains(relay_key(oh_r4)), "external relays r3/r4 must be picked first")
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: late simultaneous hedge closes immediately when settled instead of being adopted as backup" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let _ = net.relay(sim_r2, 20)
+  let _ = net.relay(oh_r3, 20)
+  r1.down = true
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r1, sim_r2, oh_r3])
+  let peer = server.device_id()
+  let (ok, _, _) = oh_dial_link(net, client, peer, "settled-closes-loser", theirs=Some([sim_r2, oh_r3]))
+  // Both r2 and r3 have identical 20 ms latency and complete in the same tick after 1 s:
+  // winner is kept and losing hedge must be closed immediately (not adopted beside winner).
+  net.rt.advance(onto_hedge_dial_ms + 500)
+  oh_must(ok[0].is_some(), "connected via one of r2/r3")
+  let place = Place::{ link_scope: "", peer }
+  oh_must(client.live_ways(place).length() == 1, "losing hedge must not be adopted as a second live way, got " + client.live_ways(place).length().to_string())
+  oh_must(client.pinned.length() == 1, "only winning pinned endpoint kept, got " + client.pinned.length().to_string())
+  oh_close(net, client, server)
+}
+
+test "onto_hedge: supplemental onto timeout while main connects late does not blacklist relays beyond main" {
+  let net = SimNet::new()
+  let r1 = net.relay(sim_r1, 20)
+  let r2 = net.relay(sim_r2, 20)
+  r1.down = true
+  r2.down = true
+  // Client dials with r1 on main, r2 as backup; both down for 25 s.
+  // At 1 s supplemental hedge starts on r2; at 25 s r1 recovers (client gets onto r1, server not on r1 so main dials until 35 s).
+  // At 31 s supplemental hedge on r2 hits onto_max_ms timeout BEFORE main's 35 s deadline:
+  // because supplemental sets count_onto_fail=false, r2 must NOT be blacklisted!
+  let (client, server, _, _) = sim_make_pair(net, [sim_r1], [sim_r2])
+  let peer = server.device_id()
+  let _ = oh_dial_link(net, client, peer, "no-extra-bl-onto", theirs=Some([sim_r2]))
+  net.rt.advance(25000)
+  r1.down = false
+  net.wake_dials()
+  // Advance to 32 s (past 1s + 30s = 31s supplemental onto timeout, before 25s + 10s = 35s main deadline).
+  net.rt.advance(7000)
+  oh_must(!client.dead_relays.contains(relay_key(sim_r2)), "supplemental onto timeout at 31s must not blacklist r2")
+  oh_close(net, client, server)
+}
