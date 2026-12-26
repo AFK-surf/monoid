@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "hostapi"
 import "settings"
 import "sf"
@@ -224,7 +225,7 @@ test "two agents whose names part only at their ends: each row says its own whol
   let alike = "Antigravity CLI · Gemini 4 Hydrogen Preview · 超高 · Fast"
   let names = [alike + " #1", alike + " #2"]
   let first = nt_msg(words="模型满载了", failed=true, state="retry", at=42000.0, retry=true, again=true, detail=nt_failed_said, reportable=true)
-  let second = sfbase::Message::{ ..first, notice_retry_session: "s-c2", notice_again_session: "s-c2", notice_standing: Some(sfbase::NoticeStanding::{ session: "s-c2", state: "retry", at: Some(42000.0), goes: "", failure: "", dismissed: false }) }
+  let second = sfbase::Message::{ ..first, notice_retry_session: "s-c2", notice_again_session: "s-c2", notice_standing: Some(core_bus::TypedNoticeStanding::{ session: "s-c2", state: "retry", at: Some(42000L), then: Option::None, failure: Option::None, dismissed: Option::None }) }
   for room in nt_rooms() {
     let (w, scale, comma) = room
     for i, m in [first, second] {

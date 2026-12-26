@@ -113,7 +113,7 @@ fn chat_link_title_of(m : sfbase::Message, href : String) -> String {
 fn linked_agents_of(m : sfbase::Message) -> (String) -> Array[(String, String)] {
   fn(href) {
     match m.linked(href) {
-      Some(l) => l.agents
+      Some(l) => sfbase::linked_chat_agents(l)
       Option::None => if m.outgoing != "" { sfbase::refs_known_agents(href) } else { [] }
     }
   }
