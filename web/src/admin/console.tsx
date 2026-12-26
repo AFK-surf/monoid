@@ -7,7 +7,7 @@
 import { Boxes, Chart, ChevronRight, Copy, Key, List as ListIcon, LogOut, Monitor, Plus, Said, Server, Signal, Ticket, Users } from "@stillfail/ui/icons.tsx";
 import type { ComponentType } from "preact";
 import { useAdminEnterprise, type AdminEnterprisePlugin } from "./enterprise.ts";
-import { Component, lazy, Suspense, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "preact/compat";
+import { Component, createContext, lazy, Suspense, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "preact/compat";
 import { Link, Redirect, Route, Switch as Routes, useLocation, useRoute, useRouter } from "wouter-preact";
 import { detailId, useDetailId } from "./route.ts";
 import { ConsoleActive } from "./action-core.ts";
@@ -69,6 +69,35 @@ class PageFailed extends Component<{ path: string; retry(): void; children: Reac
   }
 }
 
+// A pending email can be closed and opened again while a write is still running. Keep each switch's
+// requested value (including false) and the removal separately for the lifetime of this sign-in.
+function usePendingWrites() {
+  const [writes, setWrites] = useState(() => new Map<string, boolean>());
+  function mark(key: string, value: boolean | undefined) {
+    setWrites((current) => {
+      const next = new Map(current);
+      if (value === undefined) next.delete(key);
+      else next.set(key, value);
+      return next;
+    });
+  }
+  return { writes, mark };
+}
+const PendingWrites = createContext<ReturnType<typeof usePendingWrites> | null>(null);
+
+function useUserAction<A extends boolean | void = void>(email: string | null, field: "mayCreate" | "beta" | "remove",
+  write: (arg: A) => Promise<unknown>, done: (result: unknown, arg: A) => void) {
+  const pending = useContext(PendingWrites);
+  const key = email === null ? null : `${field}:${email.trim().toLowerCase()}`;
+  const action = useAction<A>(!pending || key === null ? write : async (arg) => {
+    pending.mark(key, typeof arg === "boolean" ? arg : true);
+    try { return await write(arg); }
+    finally { pending.mark(key, undefined); }
+  }, done, { outlive: field === "remove" });
+  const value = key === null ? undefined : pending?.writes.get(key);
+  return value === undefined ? action : { ...action, busy: true, arg: value };
+}
+
 export function Console({ account }: { account: Account }) {
   const [location] = useLocation();
   const atIndex = location === "/";
@@ -77,6 +106,7 @@ export function Console({ account }: { account: Account }) {
   const { navItem: item, route } = useAdminEnterprise();
   const { EnterprisePage, RelaysPage, HubPage, MetricsPage } = useMemo(() => pagesOf(round, route), [round, route]);
   const signOut = useSignOut();
+  const pending = usePendingWrites();
   // Keep the last results while searching the same list, never as rows and links of another list.
   const listPage = (list: List) => <ListPage key={list} account={account} list={list} />;
   // (this console, one sign-in's: what was asked of it and outlives its page is done only while it is the one shown)
@@ -87,6 +117,7 @@ export function Console({ account }: { account: Account }) {
   }, []);
   return (
     <ConsoleActive.Provider value={active}>
+    <PendingWrites.Provider value={pending}>
     <div className={shellCss.shell} data-admin data-detail={!atIndex}>
       <nav className={nav.sidebar} aria-label={t("web-pages.admin.title")}>
         <ResizeHandle variable="--sidebar-w" edge="right" min={180} max={480} label={t("web-pages.workspace.resizeSidebar")} />
@@ -130,6 +161,7 @@ export function Console({ account }: { account: Account }) {
         </Routes></Suspense></PageFailed>
       </main>
     </div>
+    </PendingWrites.Provider>
     </ConsoleActive.Provider>
   );
 }
@@ -455,15 +487,15 @@ function UserShown({ account, id, close, search, u, bones = false }: { account: 
   const toast = useToast();
   const [, navigate] = useLocation();
   const email = id.startsWith(PENDING) ? id.slice(PENDING.length) : null;
-  const mayCreate = useAction<boolean, unknown>((on) => email !== null ? admin.setPending(account.sub, email, { may_create: on }) : admin.setMayCreate(account.sub, id, on),
+  const mayCreate = useUserAction<boolean>(email, "mayCreate", (on) => email !== null ? admin.setPending(account.sub, email, { may_create: on }) : admin.setMayCreate(account.sub, id, on),
     (_, on) => toast(on ? t("web-pages.admin.user.mayCreateOn") : t("web-pages.admin.user.mayCreateOff")));
-  const beta = useAction<boolean, unknown>((on) => email !== null ? admin.setPending(account.sub, email, { beta: on }) : admin.setBeta(account.sub, id, on),
+  const beta = useUserAction<boolean>(email, "beta", (on) => email !== null ? admin.setPending(account.sub, email, { beta: on }) : admin.setBeta(account.sub, id, on),
     (_, on) => toast(on ? t("web-pages.admin.user.betaOn") : t("web-pages.admin.user.betaOff")));
   // (its page gone with it as its list is read again: back to the list, unless another page was opened meanwhile)
-  const remove = useAction(() => admin.removePending(account.sub, email ?? ""), () => {
+  const remove = useUserAction(email, "remove", () => admin.removePending(account.sub, email ?? ""), () => {
     toast(t("web-pages.admin.pending.removed"));
     if (detailId(window.location.pathname, PATH.users) === id) navigate(close);
-  }, { outlive: true });
+  });
   const [blocking, setBlocking] = useState(false);
   const block = useAction((on: boolean) => admin.block(account.sub, id, on), (_, on) => toast(on ? t("web-pages.admin.user.blocked") : t("web-pages.admin.user.unblocked")));
   return (
