@@ -266,16 +266,14 @@ pub fn project_borrow_overview(raw : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// Cached decorated profiled overview shared by `stationPart(profiles)` and `stationPart(machineLogins)`.
-/// Temporary boundary: both parts reuse `present_profile_core` / `logins_offered_inner` decorated JSON
-/// until `present_profile_core` emits structs directly alongside `station` and `profiles`.
+/// Cached typed profiled overview shared by `stationPart(profiles)` and `stationPart(machineLogins)`.
 struct OverviewProfiledShown {
   raw : base_codec::Json
+  clock : present::PresentClock
   minute : Int64
   offset_min : Int
   lang : String
   origin : String
-  shown : base_codec::Json
   parts : Map[String, core_bus::TypedStationPart]
   mut used : Int64
 }
@@ -1038,8 +1036,6 @@ fn ClientCore::overview_connects_of(self : ClientCore, station : String) -> Arra
 }
 
 /// Only a request for profiles needs the model catalog. Both fields can use it once it exists.
-/// Temporary boundary: `profiles` and `machineLogins` reuse `present_profile_core` / `logins_offered_inner`
-/// decorated JSON until `present_profile_core` emits structs directly alongside `station` and `profiles`.
 fn ClientCore::profiled_overview_part_view(self : ClientCore, station : String, raw : base_codec::Json, part : String, c : present::PresentClock) -> Option[core_bus::TypedStationPart] {
   let minute = c.now / 60000L
   let cache = self.overview_cache
@@ -1049,7 +1045,7 @@ fn ClientCore::profiled_overview_part_view(self : ClientCore, station : String, 
       if physical_equal(entry.raw, raw) || present::cj_eq(entry.raw, raw) {
         cache.full_shown_tick += 1L
         entry.used = cache.full_shown_tick
-        return entry.part_view(part, c)
+        return entry.part_view(part)
       }
     }
     _ => ()
@@ -1071,17 +1067,16 @@ fn ClientCore::profiled_overview_part_view(self : ClientCore, station : String, 
   }
   cache.profiled_parts_decorated += 1
   cache.full_shown_tick += 1L
-  let shown = present::decorate_overview(raw, c, Some(station))
-  let entry = OverviewProfiledShown::{ raw, minute, offset_min: c.offset_min, lang: c.lang, origin: c.origin, shown, parts: Map::new(), used: cache.full_shown_tick }
+  let entry = OverviewProfiledShown::{ raw, clock: c, minute, offset_min: c.offset_min, lang: c.lang, origin: c.origin, parts: Map::new(), used: cache.full_shown_tick }
   kept.set(station, entry)
-  entry.part_view(part, c)
+  entry.part_view(part)
 }
 
-fn OverviewProfiledShown::part_view(self : OverviewProfiledShown, part : String, c : present::PresentClock) -> Option[core_bus::TypedStationPart] {
+fn OverviewProfiledShown::part_view(self : OverviewProfiledShown, part : String) -> Option[core_bus::TypedStationPart] {
   match self.parts.get(part) {
     Some(v) => Some(v)
     None => {
-      let v = present::station_part_from_shown_view(self.shown, part, c, conform=true)
+      let v = present::readable_station_part_view(self.raw, part, self.clock)
       if v is Some(sp) && (part == "profiles" || part == "machineLogins") { self.parts.set(part, sp) }
       v
     }

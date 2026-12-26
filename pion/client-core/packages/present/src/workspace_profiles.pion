@@ -677,13 +677,13 @@ fn wp_picked(v : base_codec::Json, keys : Array[String]) -> Array[(String, base_
 /// The accounts list stores only the fields it reads, in the same order as profile_kept.
 pub fn profile_listed_kept(p : base_codec::Json, lang : String) -> base_codec::Json {
   guard p is base_codec::Json::Obj(_) else { return base_codec::json_obj([("listed", base_codec::json_obj([]))]) }
-  present_profile_core(p, lang, false, listed_only=true)
+  present_profile_overlay(p, lang, false, listed_only=true).0
 }
 
-/// Keep the profile and its `listed` account row together. The false flag in `present_profile_core`
+/// Keep the profile and its `listed` account row together. The false flag in `present_profile_overlay`
 /// omits the model catalog fields that only the detail page uses.
 pub fn profile_kept(p : base_codec::Json, lang : String) -> base_codec::Json {
-  let shown = present_profile_core(p, lang, false)
+  let shown = present_profile_overlay(p, lang, false).0
   cj_with(shown, "listed", profile_listed_row(shown, lang))
 }
 

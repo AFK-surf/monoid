@@ -178,7 +178,21 @@ test "typed_station_part round-trips all 6 known parts, rejects unknown/null/wro
   rt_check("archiving", av)
 
   let prof_raw = "[{\"id\":\"p1\",\"name\":\"One\",\"login\":{\"profile\":\"p1\",\"state\":\"verifying\",\"startedAt\":1,\"expiresAt\":2},\"access\":{\"kind\":\"env\",\"key\":\"\"},\"home\":\"/h\",\"homeExists\":true,\"runtimes\":[\"claude\"]}]"
-  let pv = TypedStationPart::Profiles(profiles_of(tst_parse(prof_raw)))
+  let pv = TypedStationPart::Profiles(Rows::of([TypedProfile::{
+    labels: None, id: "p1", name: "One", email: None, account: None, runtime: None, service: None,
+    runtimes: Rows::of(["claude"]), access: Some(TypedAccess::{ kind: "env", key: "", provider: None, service: None, endpoint: None, protocol: None, login: false }),
+    acp: None, home: "/h", home_exists: true, model: None, models: Rows::of([]), named: Rows::of([]), disabled_models: Rows::of([]),
+    models_saving: None, env: Rows::of([]), used_by: Rows::of([]), login_command: "", machine: false, background_on_message: None,
+    claude_artifacts: None, max_concurrent_sessions: None, context_default: None, new_account_protection: None, priority: None,
+    direct_quota: None, enabled: None, fast: None, check: None,
+    login: Some(TypedLoginJob::{ profile: "p1", runtime: None, service: None, provider: None, state: "verifying", url: None, user_code: None, error: None, started_at: 1L, expires_at: 2L, browser: None, screen: None }),
+    quota: None, team_limit: None, check_text: "", check_tone: "", trouble: None, group: "", group_title: "",
+    makers: Fields::of([]), names: Fields::of([]), series: Rows::of([]), models_text: "", available: Rows::of([]),
+    added: Rows::of([]), models_reading: false, uses: Rows::of([]), uses_text: "", provider_name: None, provider_mark: None,
+    can_add_model: false, decision_only: false, decision_models: Rows::of([]), decision_text: None, share: None, shareable: None,
+    workspaces: Rows::of([]), withheld: Rows::of([]), serves: None, kind_text: "", plan_text: "", sign_in_provider: "",
+    sign_in_kind: "", check_line: "", reauth_at: None, reauth_text: None, reauth_short: None,
+  }]))
   guard pv is TypedStationPart::Profiles(ps) && ps.length() == 1 else { panic("profiles") }
   rt_check("profiles", pv)
   if !typed_station_part_needs_sanitize(pv) || typed_station_part_is_sensitive(pv) { panic("profiles flags") }
@@ -228,15 +242,29 @@ test "a station saying its accounts' states empty is not one that says none of t
 
 test "a window of an allowance that does not say what is left is not read as one with none left" {
   let quota = "{\"state\": \"ok\", \"windows\": [{\"mark\": \"5H\", \"level\": \"ok\"}, {\"mark\": \"D\", \"left\": null}, {\"mark\": \"M\", \"left\": \"12\"}, {\"mark\": \"W\", \"left\": 0, \"level\": \"red\"}]}"
-  match station_overview_of(tst_parse("{\"profiles\": [{\"id\": \"p\", \"quota\": " + quota + "}]}")) {
-    Some(ov) if ov.profiles.items[0].quota is Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's overview") }
-    _ => panic("no allowance in the overview")
+  match tp_quota_of(Some(tst_parse(quota))) {
+    Some(q) => {
+      if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("tp_quota_of") }
+      let pq = profile_quota_of_quota(q)
+      if pq.windows.items.length() != 1 || pq.windows.items[0].mark != "W" || pq.windows.items[0].left != 0L { panic("profile_quota_of_quota") }
+    }
+    None => panic("no allowance in tp_quota_of")
   }
-  let ps = profiles_of(tst_parse("[{\"id\": \"p\", \"quota\": " + quota + "}]"))
-  match ps.items[0].quota {
-    Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles") }
-    None => panic("no allowance in the profiles")
-  }
+  let q_opt = tp_quota_of(Some(tst_parse(quota)))
+  let ps = Rows::of([TypedProfile::{
+    labels: None, id: "p", name: "", email: None, account: None, runtime: None, service: None,
+    runtimes: Rows::of([]), access: None, acp: None, home: "", home_exists: false, model: None,
+    models: Rows::of([]), named: Rows::of([]), disabled_models: Rows::of([]), models_saving: None,
+    env: Rows::of([]), used_by: Rows::of([]), login_command: "", machine: false, background_on_message: None,
+    claude_artifacts: None, max_concurrent_sessions: None, context_default: None, new_account_protection: None,
+    priority: None, direct_quota: None, enabled: None, fast: None, check: None, login: None, quota: q_opt,
+    team_limit: None, check_text: "", check_tone: "", trouble: None, group: "", group_title: "",
+    makers: Fields::of([]), names: Fields::of([]), series: Rows::of([]), models_text: "", available: Rows::of([]),
+    added: Rows::of([]), models_reading: false, uses: Rows::of([]), uses_text: "", provider_name: None, provider_mark: None,
+    can_add_model: false, decision_only: false, decision_models: Rows::of([]), decision_text: None, share: None, shareable: None,
+    workspaces: Rows::of([]), withheld: Rows::of([]), serves: None, kind_text: "", plan_text: "", sign_in_provider: "",
+    sign_in_kind: "", check_line: "", reauth_at: None, reauth_text: None, reauth_short: None,
+  }])
   let (_, wire) = view_text(TypedView::StationPart(TypedStationPart::Profiles(ps)))
   match view_read("stationPart profiles", wire) {
     Some(TypedView::StationPart(TypedStationPart::Profiles(again))) if again.items[0].quota is Some(q) => if q.windows.items.length() != 1 || q.windows.items[0].mark != "W" || q.windows.items[0].left != 0L { panic("a station's profiles round-trip") }

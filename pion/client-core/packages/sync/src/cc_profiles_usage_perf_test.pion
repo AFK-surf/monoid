@@ -55,6 +55,85 @@ fn pup_time(name : String, read : () -> base_codec::Json, times : Int = 1) -> Un
   cw_say("profiles-usage step=" + name + " us=" + (elapsed / times.to_int64()).to_string() + " bytes=" + bytes.length().to_string() + " sha256=" + crypto::sha256_hex(bytes))
 }
 
+fn pup_station_overview(i : Int, per : Int, used : Int) -> String {
+  let rows : Array[base_codec::Json] = []
+  for k in 0..<per {
+    let rt = if k % 2 == 0 { "claude" } else { "codex" }
+    let base_p = pow_profile(i, k, if k == 1 { used } else { 30 }, 1000L)
+    let q = present::cj_at(base_p, "quota")
+    let scoped : Array[base_codec::Json] = []
+    let models : Array[base_codec::Json] = []
+    for j in 0..<6 {
+      let service = "service-" + j.to_string()
+      scoped.push(present::cj_with(present::cj_arr(q, "windows")[j % 2], "scope", base_codec::json_str(service)))
+      for m in 0..<3 { models.push(base_codec::json_str(service + "-" + m.to_string())) }
+    }
+    let credits = base_codec::json_obj([("hasCredits", base_codec::json_bool(true)), ("unlimited", base_codec::json_bool(false)), ("balance", base_codec::json_str("24"))])
+    let p_obj = base_codec::json_obj([
+      ("id", present::cj_at(base_p, "id")),
+      ("name", present::cj_at(base_p, "name")),
+      ("email", present::cj_at(base_p, "email")),
+      ("runtime", base_codec::json_str(rt)),
+      ("runtimes", base_codec::json_arr([base_codec::json_str(rt)])),
+      ("planText", present::cj_at(base_p, "planText")),
+      ("enabled", base_codec::json_bool(true)),
+      ("serves", base_codec::json_bool(true)),
+      ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription")), ("key", base_codec::json_str(""))])),
+      ("home", base_codec::json_str("/h/" + i.to_string() + "-" + k.to_string())),
+      ("homeExists", base_codec::json_bool(true)),
+      ("models", base_codec::json_arr(models)),
+      ("env", base_codec::json_arr([])),
+      ("usedBy", base_codec::json_arr([])),
+      ("loginCommand", base_codec::json_str(rt)),
+      ("check", present::cj_with(present::cj_at(base_p, "check"), "detail", base_codec::json_str(""))),
+      ("quota", present::cj_with(present::cj_with(q, "scoped", base_codec::json_arr(scoped)), "credits", credits)),
+    ])
+    rows.push(p_obj)
+  }
+  base_codec::json_stringify(base_codec::json_obj([
+    ("viewer", base_codec::json_obj([("via", base_codec::json_str("local"))])),
+    ("processes", base_codec::json_arr([])),
+    ("counts", base_codec::json_obj([("sessions", base_codec::json_int(1)), ("running", base_codec::json_int(0)), ("warm", base_codec::json_int(0))])),
+    ("slackUsers", base_codec::json_arr([])),
+    ("slackTeams", base_codec::json_arr([])),
+    ("sharing", base_codec::json_bool(true)),
+    ("profiles", base_codec::json_arr(rows)),
+    ("connects", base_codec::json_arr([])),
+    ("machineLogins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("ml-claude")), ("runtime", base_codec::json_str("claude")), ("installed", base_codec::json_bool(true)), ("loggedIn", base_codec::json_bool(true)), ("usable", base_codec::json_bool(true)), ("kinds", base_codec::json_arr([base_codec::json_str("subscription")])),
+        ("quota", base_codec::json_obj([("state", base_codec::json_str("ok")), ("checkedAt", base_codec::json_int(1000)), ("windows", base_codec::json_arr([base_codec::json_obj([("label", base_codec::json_str("5H")), ("usedPercent", base_codec::json_int(28)), ("resetsAt", base_codec::json_int64(3L * 3600000L))])]))])),
+      ]),
+      base_codec::json_obj([("id", base_codec::json_str("ml-codex")), ("runtime", base_codec::json_str("codex")), ("installed", base_codec::json_bool(true)), ("loggedIn", base_codec::json_bool(true)), ("usable", base_codec::json_bool(true))]),
+      base_codec::json_obj([("id", base_codec::json_str("ml-grok")), ("runtime", base_codec::json_str("grok")), ("installed", base_codec::json_bool(false)), ("loggedIn", base_codec::json_bool(false)), ("usable", base_codec::json_bool(false))]),
+    ])),
+    ("logins", base_codec::json_arr([
+      base_codec::json_obj([
+        ("id", base_codec::json_str("l-" + i.to_string())), ("runtime", base_codec::json_str("claude")),
+        ("job", base_codec::json_obj([("profile", base_codec::json_str("p1")), ("runtime", base_codec::json_str("claude")), ("state", base_codec::json_str("waiting")), ("startedAt", base_codec::json_int(1000)), ("expiresAt", base_codec::json_int(2000))])),
+      ]),
+    ])),
+  ]))
+}
+
+fn pup_time_view_all(core : ClientCore, name : String, make_topic : (Int) -> protocol::Topic) -> Unit {
+  core.overview_cache.clear_entries()
+  let start = clock_monotonic_us()
+  let sb = StringBuilder::new()
+  for i in 1..<16 {
+    let text = match core.evaluate_view_topic(0L, make_topic(i)) {
+      Some(protocol::CoreEvent::View(_, v)) => core_bus::view_text(v).1
+      _ => "null"
+    }
+    sb.write_string(text)
+    sb.write_string("\n")
+  }
+  let elapsed = clock_monotonic_us() - start
+  let bytes = sb.to_string().to_bytes()
+  if bytes.length() <= 100 { panic("bench returned empty/null payload for " + name + ": " + sb.to_string()) }
+  cw_say("profiles-usage step=" + name + " us=" + elapsed.to_string() + " bytes=" + bytes.length().to_string() + " sha256=" + crypto::sha256_hex(bytes))
+}
+
 test "profiles usage bench on SQLite" {
   let flag = cw_getenv(str_data_ptr("W159B_BENCH\u{0}"))
   if ptr_is_null(flag) || cstr_to_str(flag) != "1" { return }
@@ -92,6 +171,20 @@ test "profiles usage bench on SQLite" {
   pow_write(core, 2, pup_overview(2, 20, 30))
   pup_time("overview.dirty", overview)
   pup_time("usage.after_overview", usage)
+  for i in 1..<16 { pow_write(core, i, pup_station_overview(i, 20, 30)) }
+  let _ = core.keep_missing_overview_fits(OPS_WS)
+  pup_time_view_all(core, "stationPart.profiles.cold", fn(i) {
+    protocol::Topic::{ name: "stationPart", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(pow_address(i))), ("part", base_codec::json_str("profiles"))] }
+  })
+  pup_time_view_all(core, "stationPart.machineLogins.cold", fn(i) {
+    protocol::Topic::{ name: "stationPart", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(pow_address(i))), ("part", base_codec::json_str("machineLogins"))] }
+  })
+  pup_time_view_all(core, "stationPart.logins.cold", fn(i) {
+    protocol::Topic::{ name: "stationPart", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(pow_address(i))), ("part", base_codec::json_str("logins"))] }
+  })
+  pup_time_view_all(core, "station.cold", fn(i) {
+    protocol::Topic::{ name: "station", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(pow_address(i)))] }
+  })
   core.stop()
 }
 

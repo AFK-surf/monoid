@@ -625,49 +625,59 @@ fn tst_move_offer_of(v : Option[base_codec::Json]) -> Option[TypedStationMoveOff
   Some(TypedStationMoveOffer::{ offered: bflag(v, "offered") })
 }
 
-fn tst_profiles_of(v : Option[base_codec::Json], prev : Option[TypedStationOverview], was : Option[base_codec::Json]) -> Rows[TypedStationProfile] {
-  match (prev, v, bfield(was, "profiles")) {
-    (Some(p), Some(n), Some(s)) if physical_equal(n, s) => p.profiles
-    (Some(p), _, s) => Rows::{ items: kept_items_beside(arr_of(v), arr_of(s), p.profiles.items, "id", tp_station_profile_of, tp_station_profile_beside) }
-    _ => Rows::{ items: kept_items(arr_of(v), [], [].take_imm(), "id", tp_station_profile_of) }
-  }
-}
-
 /// Overview `p` with its fields `keys` read of `v`, `p` read of `was`: None where one of them is not told apart here
 /// (`tst_overview_of` then).
-fn tst_overview_beside(p : TypedStationOverview, v : Option[base_codec::Json], was : Option[base_codec::Json], keys : Array[String]) -> Option[TypedStationOverview] {
+fn tst_overview_beside(p : TypedStationOverview, v : Option[base_codec::Json], was : Option[base_codec::Json], keys : Array[String], profiles : Rows[TypedStationProfile], machine_logins : Rows[TypedMachineLogin]) -> Option[TypedStationOverview] {
   let mut out = p
   for key in keys {
     out = match key {
-      "profiles" => TypedStationOverview::{ ..out, profiles: tst_profiles_of(bfield(v, "profiles"), Some(p), was) }
       "counts" => TypedStationOverview::{ ..out, counts: tst_counts_of(bfield(v, "counts")) }
       "processes" => TypedStationOverview::{ ..out, processes: tst_processes_of(bfield(v, "processes")) }
       "processesText" => TypedStationOverview::{ ..out, processes_text: btext(v, "processesText") }
       _ => return None
     }
   }
-  Some(out)
+  let same_profiles = physical_equal(p.profiles.items, profiles.items) || p.profiles == profiles
+  let same_logins = physical_equal(p.machine_logins.items, machine_logins.items) || p.machine_logins == machine_logins
+  Some(TypedStationOverview::{
+    ..out,
+    profiles: if same_profiles { p.profiles } else { profiles },
+    machine_logins: if same_logins { p.machine_logins } else { machine_logins },
+  })
 }
 
-fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverview], was : Option[base_codec::Json]) -> Option[TypedStationOverview] {
+fn tst_overview_of(
+  v : Option[base_codec::Json],
+  prev : Option[TypedStationOverview],
+  was : Option[base_codec::Json],
+  profiles~ : Rows[TypedStationProfile] = Rows::of([]),
+  machine_logins~ : Rows[TypedMachineLogin] = Rows::of([]),
+) -> Option[TypedStationOverview] {
   if !bis_obj(v) { return None }
   match (prev, kept_changed(v, was)) {
-    (Some(p), Some(keys)) => match tst_overview_beside(p, v, was, keys) { Some(o) => return Some(o); None => () }
+    (Some(p), Some(keys)) => match tst_overview_beside(p, v, was, keys, profiles, machine_logins) { Some(o) => return Some(o); None => () }
     _ => ()
   }
   let connects = kept_list(v, was, "connects", prev, fn(p) { p.connects.items }, "id", tst_connect_of)
-  let machine_logins = kept_list(v, was, "machineLogins", prev, fn(p) { p.machine_logins.items }, "runtime", machine_login_of)
   let updates = kept_list(v, was, "updates", prev, fn(p) { p.updates.items }, "id", software_version_of)
+  let kept_profiles = match prev {
+    Some(p) if physical_equal(p.profiles.items, profiles.items) || p.profiles == profiles => p.profiles
+    _ => profiles
+  }
+  let kept_logins = match prev {
+    Some(p) if physical_equal(p.machine_logins.items, machine_logins.items) || p.machine_logins == machine_logins => p.machine_logins
+    _ => machine_logins
+  }
   Some(TypedStationOverview::{
     scheduling: kept_field(v, was, "scheduling", prev, fn(p) { p.scheduling }, tst_scheduling_of),
     archiving: kept_object(v, was, "archiving", prev, fn(p) { p.archiving }, tsp_archiving_of),
     auto_chats: kept_field(v, was, "autoChats", prev, fn(p) { p.auto_chats }, tst_auto_chats_of),
     disabled_runtimes: kept_field(v, was, "disabledRuntimes", prev, fn(p) { p.disabled_runtimes }, fn(_) { opt_rows(tc_opt_strings(v, "disabledRuntimes")) }),
     connects: match prev { Some(p) => same_rows(p.connects, connects); None => Rows::{ items: connects } },
-    profiles: tst_profiles_of(bfield(v, "profiles"), prev, was),
+    profiles: kept_profiles,
     processes: kept_field(v, was, "processes", prev, fn(p) { p.processes }, tst_processes_of),
     counts: kept_field(v, was, "counts", prev, fn(p) { p.counts }, tst_counts_of),
-    machine_logins: match prev { Some(p) => same_rows(p.machine_logins, machine_logins); None => Rows::{ items: machine_logins } },
+    machine_logins: kept_logins,
     sharing: bflag(v, "sharing"),
     share_allow_auto: bflag(v, "shareAllowAuto"),
     share_selector: tc_opt_bool(v, "shareSelector"),
@@ -697,8 +707,13 @@ fn tst_overview_of(v : Option[base_codec::Json], prev : Option[TypedStationOverv
 }
 
 /// A station's decorated overview (`StationOverview`) read typed, None where `j` is no object.
-pub fn station_overview_of(j : base_codec::Json) -> Option[TypedStationOverview] {
-  tst_overview_of(Some(j), None, None)
+/// `profiles` and `machine_logins` are built typed directly in `present`.
+pub fn station_overview_of(
+  j : base_codec::Json,
+  profiles~ : Rows[TypedStationProfile],
+  machine_logins~ : Rows[TypedMachineLogin],
+) -> Option[TypedStationOverview] {
+  tst_overview_of(Some(j), None, None, profiles~, machine_logins~)
 }
 
 fn tst_memory_of(v : Option[base_codec::Json]) -> Option[TypedMemory] {

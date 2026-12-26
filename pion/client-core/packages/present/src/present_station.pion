@@ -245,9 +245,63 @@ fn overview_updates(us : Array[base_codec::Json], c : PresentClock) -> base_code
   base_codec::json_arr(out)
 }
 
-/// Typed `stationPart` from a validated overview (or a settings-only projection for `archiving`).
-/// `archiving`, `updates`, `copies` and `logins` construct structs directly; `machineLogins` temporarily
-/// reuses `logins_offered_inner` JSON until `present_profile_core` emits structs directly.
+fn ps_cmp_typed(ap : Double, a : core_bus::TypedProfile, bp : Double, b : core_bus::TypedProfile) -> Int {
+  let by_kind = profile_group_rank(Some(a.group)) - profile_group_rank(Some(b.group))
+  if by_kind != 0 { return by_kind }
+  if a.group == "key" {
+    if ap != bp { return if ap < bp { -1 } else { 1 } }
+    if ap > 1.0e308 {
+      let bt = (if a.trouble is None { 1 } else { 0 }) - (if b.trouble is None { 1 } else { 0 })
+      if bt != 0 { return bt }
+    }
+    return if a.name < b.name { -1 } else if a.name > b.name { 1 } else { 0 }
+  }
+  (if a.trouble is None { 1 } else { 0 }) - (if b.trouble is None { 1 } else { 0 })
+}
+
+/// Build sorted `TypedProfile` rows directly from a raw overview object without building overlay JSON
+/// or walking unrelated overview fields in `present_times`.
+pub fn present_profiles_typed(raw : base_codec::Json, c : PresentClock) -> core_bus::Rows[core_bus::TypedProfile] {
+  match cj_get(raw, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      let catalogs = if ps.length() >= 2 {
+        Some(ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() })
+      } else { None }
+      let pairs : Array[(Double, core_bus::TypedProfile)] = Array::with_capacity(ps.length())
+      for p in ps {
+        pairs.push((ps_key_prio(p), present_profile_typed(p, c, catalogs~)))
+      }
+      let sorted = ps_stable_sort(pairs, fn(a, b) { ps_cmp_typed(a.0, a.1, b.0, b.1) })
+      let out : Array[core_bus::TypedProfile] = Array::with_capacity(sorted.length())
+      for pair in sorted { out.push(pair.1) }
+      core_bus::Rows::of(out)
+    }
+    _ => core_bus::Rows::of([])
+  }
+}
+
+pub fn station_profiles_of_profiles(ps : core_bus::Rows[core_bus::TypedProfile]) -> core_bus::Rows[core_bus::TypedStationProfile] {
+  let out : Array[core_bus::TypedStationProfile] = Array::with_capacity(ps.items.length())
+  for p in ps.items { out.push(core_bus::station_profile_of_profile(p)) }
+  core_bus::Rows::of(out)
+}
+
+fn pending_logins_typed(ls : Array[base_codec::Json]) -> core_bus::Rows[core_bus::TypedPendingLogin] {
+  let out : Array[core_bus::TypedPendingLogin] = Array::with_capacity(ls.length())
+  for l in ls {
+    out.push(core_bus::TypedPendingLogin::{
+      id: cj_string(l, "id").unwrap_or(""),
+      runtime: cj_string(l, "runtime"),
+      service: cj_string(l, "service"),
+      job: pp_login_job(cj_at(l, "job")),
+      created: cj_string(l, "created"),
+      error: cj_string(l, "error"),
+    })
+  }
+  core_bus::Rows::of(out)
+}
+
+/// Typed `stationPart` constructed directly from a validated raw overview (or a settings-only projection for `archiving`).
 pub fn readable_station_part_view(raw : base_codec::Json, part : String, c : PresentClock) -> Option[core_bus::TypedStationPart] {
   if !cj_is_obj(raw) { return None }
   match part {
@@ -266,16 +320,16 @@ pub fn readable_station_part_view(raw : base_codec::Json, part : String, c : Pre
       None => None
     }
     "logins" => match cj_get(raw, "logins") {
-      Some(base_codec::Json::Arr(_)) => Some(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(cj_at(raw, "logins"))))
+      Some(base_codec::Json::Arr(ls)) => Some(core_bus::TypedStationPart::Logins(pending_logins_typed(ls)))
       _ => None
     }
-    // Temporary boundary: reuses logins_offered_inner JSON until present_profile_core emits structs directly.
+    "profiles" => match cj_get(raw, "profiles") {
+      Some(base_codec::Json::Arr(_)) => Some(core_bus::TypedStationPart::Profiles(present_profiles_typed(raw, c)))
+      _ => None
+    }
     "machineLogins" => match cj_get(raw, "machineLogins") {
-      Some(base_codec::Json::Arr(ls)) if ls.length() > 0 => {
-        let profiles = cj_arr(raw, "profiles")
-        let timed = present_times(base_codec::json_obj([("machineLogins", base_codec::json_arr(logins_offered_inner(ls, profiles, true)))]), c)
-        Some(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(cj_at(timed, "machineLogins"))))
-      }
+      Some(base_codec::Json::Arr(ls)) if ls.length() > 0 =>
+      Some(core_bus::TypedStationPart::MachineLogins(logins_offered_typed(ls, cj_arr(raw, "profiles"), c)))
       Some(base_codec::Json::Arr(_)) => Some(core_bus::TypedStationPart::MachineLogins(core_bus::Rows::of([])))
       None => Some(core_bus::TypedStationPart::MachineLogins(core_bus::Rows::of([])))
       _ => None
@@ -284,15 +338,14 @@ pub fn readable_station_part_view(raw : base_codec::Json, part : String, c : Pre
   }
 }
 
-/// Typed `stationPart` extracted from an already-decorated and shaped overview.
-/// Temporary boundary: `profiles` and `machineLogins` read `present_profile_core` / `logins_offered_inner`
-/// decorated JSON until `present_profile_core` emits structs directly alongside `station` and `profiles`.
+/// Typed `stationPart` extracted from an already-decorated and shaped overview (`archiving`, `updates`, `copies`).
+/// `profiles`, `machineLogins` and `logins` are built directly from raw overviews via `readable_station_part_view`.
 pub fn station_part_from_shown_view(shown : base_codec::Json, part : String, c : PresentClock, conform : Bool = false) -> Option[core_bus::TypedStationPart] {
   if !cj_is_obj(shown) { return None }
   let read = fn() -> base_codec::Json { if conform { station_part_from_shown(shown, part, c) } else {
     match cj_get(shown, part) {
       Some(v) => v
-      None => if part == "machineLogins" || part == "updates" { base_codec::json_arr([]) } else { base_codec::Json::Null }
+      None => if part == "updates" { base_codec::json_arr([]) } else { base_codec::Json::Null }
     }
   } }
   let v = read()
@@ -309,18 +362,6 @@ pub fn station_part_from_shown_view(shown : base_codec::Json, part : String, c :
       Some(cp) => Some(core_bus::TypedStationPart::Copies(cp))
       None => None
     }
-    "logins" => match v {
-      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::Logins(core_bus::pending_logins_of(v)))
-      _ => None
-    }
-    "profiles" => match v {
-      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::Profiles(core_bus::profiles_of(v)))
-      _ => None
-    }
-    "machineLogins" => match v {
-      base_codec::Json::Arr(_) => Some(core_bus::TypedStationPart::MachineLogins(core_bus::machine_logins_of(v)))
-      _ => None
-    }
     _ => None
   }
 }
@@ -329,6 +370,10 @@ pub fn station_part_from_shown_view(shown : base_codec::Json, part : String, c :
 pub fn station_part_view(overview : Option[base_codec::Json], station : String, part : String, c : PresentClock, settings_only : Bool = false) -> Option[core_bus::TypedStationPart] {
   match overview {
     Some(o) if settings_only && part == "archiving" => readable_station_part_view(o, "archiving", c)
+    Some(o) if part == "profiles" || part == "machineLogins" || part == "logins" => {
+      if !settings_only && !overview_fits(o, c, station) { return None }
+      readable_station_part_view(o, part, c)
+    }
     Some(o) => {
       let shown = if settings_only { decorate_overview(o, c, Some(station)) } else { overview_shown(o, c, station) }
       station_part_from_shown_view(shown, part, c, conform=settings_only)
@@ -406,7 +451,7 @@ fn present_overview_inner(value : base_codec::Json, c : PresentClock, station : 
       } else { None }
       let shown : Array[base_codec::Json] = Array::with_capacity(ps.length())
       for i in 0..<ps.length() {
-        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile_core(ps[i], c.lang, true, catalogs~) })
+        shown.push(if fit_only { present_profile_for_fit(ps[i], c.lang) } else { present_profile_overlay(ps[i], c.lang, true, catalogs~).0 })
       }
       let final_ps = if fit_only { shown } else { ps_stable_sort(shown, ps_profile_order) }
       v = cj_with(v, "profiles", base_codec::json_arr(final_ps))
@@ -446,6 +491,55 @@ pub fn decorate_overview(value : base_codec::Json, c : PresentClock, station : O
 /// read it: `unreadable`).
 pub fn overview_shown(value : base_codec::Json, c : PresentClock, station : String) -> base_codec::Json {
   as_shaped("Overview", decorate_overview(value, c, Some(station)))
+}
+
+/// Build the full conformed `Overview` JSON together with `TypedProfile` and `TypedMachineLogin` rows in a single pass
+/// (no duplicate `pp_eval`, `profile_catalog`, `present_times`, or `overview_fits` walk).
+pub fn overview_shown_with_typed(value : base_codec::Json, c : PresentClock, station : String) -> (base_codec::Json, core_bus::Rows[core_bus::TypedProfile], core_bus::Rows[core_bus::TypedMachineLogin]) {
+  if !cj_is_obj(value) {
+    return (base_codec::Json::Null, core_bus::Rows::of([]), core_bus::Rows::of([]))
+  }
+  let empty = base_codec::json_arr([])
+  let mut shell = cj_with(cj_with(value, "profiles", empty), "machineLogins", empty)
+  shell = decorate_overview(shell, c, Some(station))
+  let (ps_json, ps_typed) = match cj_get(value, "profiles") {
+    Some(base_codec::Json::Arr(ps)) => {
+      let catalogs = if ps.length() >= 2 {
+        Some(ProfileCatalogs::{ entries: Map::new(), makers: Map::new(), names: Map::new() })
+      } else { None }
+      let pairs : Array[(Double, base_codec::Json, core_bus::TypedProfile)] = Array::with_capacity(ps.length())
+      for p in ps {
+        let (pj, pt) = present_profile_overlay(p, c.lang, true, catalogs~, clock=Some(c))
+        if pt is Some(t) { pairs.push((ps_key_prio(p), pj, t)) }
+      }
+      let sorted = ps_stable_sort(pairs, fn(a, b) { ps_cmp_typed(a.0, a.2, b.0, b.2) })
+      let js : Array[base_codec::Json] = Array::with_capacity(sorted.length())
+      let ts : Array[core_bus::TypedProfile] = Array::with_capacity(sorted.length())
+      for pair in sorted { js.push(pair.1); ts.push(pair.2) }
+      (js, core_bus::Rows::of(ts))
+    }
+    _ => ([], core_bus::Rows::of([]))
+  }
+  let (mls_json, mls_typed) = match cj_get(value, "machineLogins") {
+    Some(base_codec::Json::Arr(ls)) => logins_offered_inner(ls, ps_json, Some(c))
+    _ => ([], core_bus::Rows::of([]))
+  }
+  let mut pre = shell
+  match cj_get(value, "profiles") {
+    Some(base_codec::Json::Arr(_)) => pre = cj_with(pre, "profiles", base_codec::json_arr(ps_json))
+    Some(other) => pre = cj_with(pre, "profiles", other)
+    None => ()
+  }
+  match cj_get(value, "machineLogins") {
+    Some(base_codec::Json::Arr(_)) => pre = cj_with(pre, "machineLogins", base_codec::json_arr(mls_json))
+    Some(other) => pre = cj_with(pre, "machineLogins", other)
+    None => ()
+  }
+  let shown = as_shaped("Overview", pre)
+  if !cj_is_obj(shown) {
+    return (base_codec::Json::Null, core_bus::Rows::of([]), core_bus::Rows::of([]))
+  }
+  (shown, ps_typed, mls_typed)
 }
 
 /// Fast, zero-conformed-clone shape-fit check equivalent to `cj_is_obj(overview_shown(value, c, station))`:
@@ -546,100 +640,6 @@ pub fn unlisted_station_told(id : String, lang : String) -> String {
   if id == "" { "" } else { unlisted_station_name(id, lang) + " (" + (if id.length() > 6 { id.slice(0, 6) } else { id }) + ")" }
 }
 
-/// The station a copy's host is, by name, else as another station, never by its id ("": not a copy).
-fn ps_copy_host(p : base_codec::Json, by_id : Array[StationInfo], lang : String) -> String {
-  let host = match cj_string(cj_at(p, "share"), "host") { Some(h) => h; None => return "" }
-  if host == "" { return "" }
-  for s in by_id {
-    if s.id == host { return s.name }
-  }
-  unlisted_station_name(host, lang)
-}
-
-fn ps_availability(s : StationInfo, p : base_codec::Json, by_id : Array[StationInfo], lang : String) -> (Bool, String) {
-  let share = if cj_is_obj(cj_at(p, "share")) { cj_at(p, "share") } else { base_codec::Json::Null }
-  let borrowed = cj_string(share, "role") == Some("user") && cj_string(cj_at(p, "access"), "kind") == Some("subscription")
-  // (a pool's copy: its station's word on its host, which is in no station list here)
-  if borrowed && ps_pooled(share) {
-    return (s.online && !cj_false(share, "reachable"), if s.online { ps_pool_name(share) } else { s.name })
-  }
-  let host_id = match cj_get(share, "host") {
-    Some(base_codec::Json::Str(h)) => h
-    Some(x) => base_codec::json_stringify(x)
-    None => "undefined"
-  }
-  let find = fn(id : String) -> Option[StationInfo] {
-    let mut found : Option[StationInfo] = None
-    for i in 0..<by_id.length() {
-      if by_id[i].id == id {
-        found = Some(by_id[i])
-      }
-    }
-    found
-  }
-  let host_up = !borrowed || (match find(host_id) { Some(h) => h.online; None => false } && !cj_false(share, "reachable"))
-  let away = if s.online && borrowed { host_id } else { s.id }
-  let away_name = match find(away) {
-    Some(h) => h.name
-    None => unlisted_station_name(away, lang)
-  }
-  (s.online && host_up, away_name)
-}
-
-/// `stateOf`: how an account is, where that is not simply fine, and whether it needs a look.
-/// `copy_host` names a copy's host station ("" when not known); the rest is `WpCtx::state_of`'s.
-fn ps_state_of(usable : Bool, host_name : String, copy_host : String, p : base_codec::Json, serves : Bool, lang : String) -> (base_codec::Json, Bool) {
-  let state = fn(text : String, tone : String) -> base_codec::Json {
-    base_codec::json_obj([("text", base_codec::json_str(text)), ("tone", base_codec::json_str(tone))])
-  }
-  if profile_host_disabled(p) && !usable {
-    return (wp_state_kind(profile_host_disabled_text(p, copy_host, lang), "amber", "host"), false)
-  }
-  if cj_false(p, "enabled") && !usable {
-    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral", "manual"), false)
-  }
-  if !serves && !usable {
-    return (wp_state_kind(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral", "manual"), false)
-  }
-  if !usable {
-    return (state(i18n::tr(lang, "core-views.profiles.away", args=[("station", host_name)]), "red"), true)
-  }
-  let green = cj_string(p, "checkTone") == Some("green")
-  let check_text = ps_string_of(cj_get(p, "checkText"), "")
-  let check_tone = ps_string_of(cj_get(p, "checkTone"), "undefined")
-  if cj_is_obj(cj_at(p, "trouble")) {
-    return if green {
-      (wp_trouble_kind(state(ps_string_of(cj_get(cj_at(p, "trouble"), "title"), ""), "amber"), p), true)
-    } else {
-      (wp_trouble_kind(state(check_text, check_tone), p), true)
-    }
-  }
-  let has_text = match cj_get(p, "checkText") {
-    Some(base_codec::Json::Str(s)) => s.length() > 0
-    Some(base_codec::Json::Null) | None => false
-    Some(base_codec::Json::Bool(b)) => b
-    Some(base_codec::Json::Num(n, _)) => n != 0.0
-    _ => true
-  }
-  if green || !has_text {
-    (base_codec::Json::Null, false)
-  } else {
-    (state(check_text, ps_string_of(cj_get(p, "checkTone"), "neutral")), false)
-  }
-}
-
-/// `String(x ?? fallback)`.
-fn ps_string_of(v : Option[base_codec::Json], fallback : String) -> String {
-  match v {
-    Some(base_codec::Json::Str(s)) => s
-    Some(base_codec::Json::Null) | None => fallback
-    Some(base_codec::Json::Bool(b)) => if b { "true" } else { "false" }
-    Some(base_codec::Json::Num(n, _)) => ch_num_text(n)
-    Some(base_codec::Json::Arr(_)) => ""
-    Some(base_codec::Json::Obj(_)) => "[object Object]"
-  }
-}
-
 /// All `station_profile_summary` reads beyond the overview, written out: two keys alike make the same summary of the
 /// same overview.
 pub fn station_profile_summary_key(s : StationInfo, by_id : Array[StationInfo], lang : String) -> String {
@@ -655,83 +655,144 @@ pub fn station_profile_summary_key(s : StationInfo, by_id : Array[StationInfo], 
   )
 }
 
-/// `stationProfileSummary`: a station's profiles by account kind (keys in their order, the others those needing a
-/// look first) and each one's state; `shown` its overview as its page shows it.
-pub fn station_profile_summary(shown : base_codec::Json, s : StationInfo, by_id : Array[StationInfo], lang : String) -> (base_codec::Json, base_codec::Json) {
-  let ws = match s.address.index_of("/") {
-    -1 => s.address
-    at => s.address.slice(0, at)
+fn profile_host_disabled_typed(p : core_bus::TypedProfile) -> Bool {
+  p.enabled == Some(false) && match p.share {
+    Some(sh) => sh.role == "user" && (sh.host_off == Some(true) || sh.pausable != Some(true))
+    None => false
   }
-  let states = ObjBuilder::new()
+}
+
+fn profile_serves_typed(p : core_bus::TypedProfile, workspace : String, joined : Bool) -> Bool {
+  match p.serves {
+    Some(serves) => return serves
+    None => ()
+  }
+  if !joined { return true }
+  for id in p.workspaces.items {
+    if id == workspace { return true }
+  }
+  false
+}
+
+fn ps_pool_name_typed(sh : core_bus::TypedProfileShare) -> String {
+  match sh.pool_name { Some(n) if n != "" => n; _ => "AFK Pool" }
+}
+
+fn ps_copy_host_typed(p : core_bus::TypedProfile, by_id : Array[StationInfo], lang : String) -> String {
+  let host = match p.share { Some(sh) => sh.host; None => "" }
+  if host == "" { return "" }
+  for s in by_id { if s.id == host { return s.name } }
+  unlisted_station_name(host, lang)
+}
+
+fn ps_availability_typed(s : StationInfo, p : core_bus::TypedProfile, by_id : Array[StationInfo], lang : String) -> (Bool, String) {
+  let is_user = match p.share { Some(sh) => sh.role == "user"; None => false }
+  let borrowed = is_user && match p.access { Some(a) => a.kind == "subscription"; None => false }
+  match p.share {
+    Some(sh) if borrowed && sh.origin == Some("pool") =>
+    return (s.online && sh.reachable != Some(false), if s.online { ps_pool_name_typed(sh) } else { s.name })
+    _ => ()
+  }
+  let host_id = match p.share { Some(sh) => sh.host; None => "undefined" }
+  let mut host_info : Option[StationInfo] = None
+  let mut away_name = ""
+  let away = if s.online && borrowed { host_id } else { s.id }
+  for st in by_id {
+    if st.id == host_id { host_info = Some(st) }
+    if st.id == away { away_name = st.name }
+  }
+  if away_name == "" { away_name = unlisted_station_name(away, lang) }
+  let reachable_ok = match p.share { Some(sh) => sh.reachable != Some(false); None => true }
+  let host_up = !borrowed || (match host_info { Some(h) => h.online; None => false } && reachable_ok)
+  (s.online && host_up, away_name)
+}
+
+fn ps_state_of_typed(usable : Bool, host_name : String, copy_host : String, p : core_bus::TypedProfile, serves : Bool, lang : String) -> (Option[core_bus::TypedProfileState], Bool) {
+  let st = fn(text : String, tone : String, kind : Option[String]) -> Option[core_bus::TypedProfileState] {
+    Some(core_bus::TypedProfileState::{ text, tone, kind })
+  }
+  if profile_host_disabled_typed(p) && !usable {
+    let pool = match p.share { Some(sh) if sh.origin == Some("pool") => Some(ps_pool_name_typed(sh)); _ => None }
+    return (st(host_disabled_words(pool, copy_host, lang), "amber", Some("host")), false)
+  }
+  if p.enabled == Some(false) && !usable {
+    return (st(i18n::tr(lang, "core-views.present.profile.disabled"), "neutral", Some("manual")), false)
+  }
+  if !serves && !usable {
+    return (st(i18n::tr(lang, "core-views.present.profile.disabledHere"), "neutral", Some("manual")), false)
+  }
+  if !usable {
+    return (st(i18n::tr(lang, "core-views.profiles.away", args=[("station", host_name)]), "red", None), true)
+  }
+  let green = p.check_tone == "green"
+  let provider_kind = match p.quota { Some(q) if q.state == "blocked" => Some("provider"); _ => None }
+  match p.trouble {
+    Some(t) => return (if green { st(t.title, "amber", provider_kind) } else { st(p.check_text, p.check_tone, provider_kind) }, true)
+    None => ()
+  }
+  if green || p.check_text.length() == 0 { (None, false) } else { (st(p.check_text, p.check_tone, None), false) }
+}
+
+/// `stationProfileSummary`: a station's profiles by account kind (keys in their order, the others those needing a
+/// look first) and each one's state, computed directly from `TypedProfile` rows.
+pub fn station_profile_summary(
+  profiles : core_bus::Rows[core_bus::TypedProfile],
+  s : StationInfo,
+  by_id : Array[StationInfo],
+  lang : String,
+) -> (core_bus::Rows[core_bus::TypedStationProfileGroup], core_bus::Fields[core_bus::TypedProfileStateEntry]) {
+  let ws = match s.address.index_of("/") { -1 => s.address; at => s.address.slice(0, at) }
+  let states : Array[core_bus::TypedProfileStateEntry] = []
+  let state_at : Map[String, Int] = Map::new()
   let kinds : Array[String] = []
   let kind_at : Map[String, Int] = Map::new()
   let troubled : Array[Array[String]] = []
   let fine : Array[Array[String]] = []
   let attention : Array[Int] = []
-  let profiles = cj_arr(shown, "profiles")
-  for i in 0..<profiles.length() {
-    let p = profiles[i]
-    // (`listedProfiles`: none of another station's this workspace may not run on)
-    if cj_is_obj(cj_at(p, "share")) && cj_string(cj_at(p, "share"), "role") == Some("user") && !profile_serves(p, ws, s.joined) {
-      continue
-    }
-    if !cj_is_obj(p) {
-      continue
-    }
-    let id = match cj_string(p, "id") {
-      Some(x) => x
-      None => continue
-    }
-    let kind = profile_group(p)
+  for p in profiles.items {
+    let serves = profile_serves_typed(p, ws, s.joined)
+    if (match p.share { Some(sh) => sh.role == "user"; None => false }) && !serves { continue }
+    let kind = p.group
     let at = match kind_at.get(kind) {
       Some(j) => j
       None => {
         let j = kinds.length()
-        kinds.push(kind)
-        kind_at.set(kind, j)
-        troubled.push([])
-        fine.push([])
-        attention.push(0)
+        kinds.push(kind); kind_at.set(kind, j); troubled.push([]); fine.push([]); attention.push(0)
         j
       }
     }
-    let serves = profile_serves(p, ws, s.joined)
-    let (reachable, away) = ps_availability(s, p, by_id, lang)
-    let (state, look) = ps_state_of(reachable && !cj_false(p, "enabled") && serves, away, ps_copy_host(p, by_id, lang), p, serves, lang)
+    let (reachable, away) = ps_availability_typed(s, p, by_id, lang)
+    let (state, look) = ps_state_of_typed(reachable && p.enabled != Some(false) && serves, away, ps_copy_host_typed(p, by_id, lang), p, serves, lang)
     match state {
-      base_codec::Json::Null => ()
-      _ => states.set(id, state)
+      Some(st) => {
+        let entry = core_bus::TypedProfileStateEntry::{ id: p.id, state: st }
+        match state_at.get(p.id) {
+          Some(i) => states[i] = entry
+          None => { state_at.set(p.id, states.length()); states.push(entry) }
+        }
+      }
+      None => ()
     }
-    if look {
-      attention[at] = attention[at] + 1
-    }
-    if kind == "key" || !look {
-      fine[at].push(id)
-    } else {
-      troubled[at].push(id)
-    }
+    if look { attention[at] = attention[at] + 1 }
+    if kind == "key" || !look { fine[at].push(p.id) } else { troubled[at].push(p.id) }
   }
-  let groups : Array[base_codec::Json] = []
-  for g in 0..<PP_GROUPS.length() {
+  let groups : Array[core_bus::TypedStationProfileGroup] = []
+  for g in PP_GROUPS {
     for j in 0..<kinds.length() {
-      if kinds[j] == PP_GROUPS[g] {
+      if kinds[j] == g {
         let ids : Array[String] = []
-        for k in 0..<troubled[j].length() {
-          ids.push(troubled[j][k])
-        }
-        for k in 0..<fine[j].length() {
-          ids.push(fine[j][k])
-        }
-        groups.push(base_codec::json_obj([
-          ("group", base_codec::json_str(kinds[j])),
-          ("title", base_codec::json_str(profile_group_title(kinds[j], lang))),
-          ("profiles", ch_str_arr(ids)),
-          ("attention", base_codec::json_int(attention[j])),
-        ]))
+        for id in troubled[j] { ids.push(id) }
+        for id in fine[j] { ids.push(id) }
+        groups.push(core_bus::TypedStationProfileGroup::{
+          group: kinds[j],
+          title: profile_group_title(kinds[j], lang),
+          profiles: core_bus::Rows::of(ids),
+          attention: attention[j].to_int64(),
+        })
       }
     }
   }
-  (base_codec::json_arr(groups), states.build())
+  (core_bus::Rows::of(groups), core_bus::Fields::of(states))
 }
 
 /// `stationState`: how a station is in a few words, and whether its agents are at work.

@@ -27,9 +27,8 @@ test "all 6 stationPart views round-trip via view_text/view_read and conform to 
     "\"machineLogins\":[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"plan\":\"max_20x\",\"email\":\"lin@example.com\"}]}"
   )
   let parts = ["archiving", "updates", "copies", "logins", "profiles", "machineLogins"]
-  let shown = overview_shown(raw, c, "ws1/st1")
   for part in parts {
-    let sp = match station_part_from_shown_view(shown, part, c, conform=true) {
+    let sp = match station_part_view(Some(raw), "ws1/st1", part, c) {
       Some(p) => p
       None => panic("missing part " + part)
     }
@@ -60,16 +59,12 @@ test "all 6 stationPart views round-trip via view_text/view_read and conform to 
   }
   // Empty lists, null, unknown part, wrong shape
   let empty_raw = spv_parse("{\"updates\":[],\"logins\":[],\"profiles\":[],\"machineLogins\":[]}")
-  for part in ["updates", "logins", "machineLogins"] {
+  for part in ["updates", "logins", "machineLogins", "profiles"] {
     guard readable_station_part_view(empty_raw, part, c) is Some(sp) else { panic("empty " + part) }
     let (vname, text) = core_bus::view_text(core_bus::TypedView::StationPart(sp))
     spv_must(text == "[]", "empty wire " + part + ": " + text)
     spv_must(match core_bus::view_read(vname, text) { Some(core_bus::TypedView::StationPart(again)) => again == sp; _ => false }, "empty round-trip " + part)
   }
-  guard station_part_from_shown_view(empty_raw, "profiles", c) is Some(empty_profs) else { panic("empty profiles") }
-  let (ep_name, ep_text) = core_bus::view_text(core_bus::TypedView::StationPart(empty_profs))
-  spv_must(ep_text == "[]", "empty wire profiles: " + ep_text)
-  spv_must(match core_bus::view_read(ep_name, ep_text) { Some(core_bus::TypedView::StationPart(again)) => again == empty_profs; _ => false }, "empty round-trip profiles")
   spv_must(readable_station_part_view(spv_parse("{}"), "__unknown__", c) is None, "unknown part rejected")
   spv_must(station_part_from_shown_view(spv_parse("{}"), "__unknown__", c) is None, "unknown shown rejected")
   spv_must(station_part_from_shown_view(base_codec::Json::Null, "archiving", c) is None, "null overview rejected")
@@ -136,4 +131,16 @@ test "copies and archiving guard non-finite, fractional, and out-of-range number
   spv_must(cb.s3.items[0].to == 0L, "fractional s3.to falls back to 0")
   spv_must(cb.s3.items[0].at is None, "fractional s3.at dropped")
   spv_must(cb.s3.items[0].others_held is None, "huge s3.othersHeld dropped")
+}
+
+test "present_profiles_typed and logins_offered_typed preserve missing-left quota window filtering" {
+  let c = PresentClock::{ now: 1795442400000L, offset_min: 0, lang: "en", origin: "" }
+  let quota = "{\"state\":\"ok\",\"windows\":[{\"mark\":\"5H\",\"level\":\"ok\"},{\"mark\":\"D\",\"left\":null},{\"mark\":\"M\",\"left\":\"12\"},{\"mark\":\"W\",\"left\":0,\"level\":\"red\"}]}"
+  let raw = spv_parse("{\"profiles\":[{\"id\":\"p1\",\"quota\":" + quota + "}],\"machineLogins\":[{\"runtime\":\"claude\",\"installed\":true,\"loggedIn\":true,\"usable\":true,\"quota\":" + quota + "}]}")
+  let ps = present_profiles_typed(raw, c)
+  guard ps.items.length() == 1 && ps.items[0].quota is Some(pq) else { panic("profile quota") }
+  spv_must(pq.windows.items.length() == 1 && pq.windows.items[0].mark == "W", "profile quota dropped missing-left windows")
+  let mls = logins_offered_typed(cj_arr(raw, "machineLogins"), cj_arr(raw, "profiles"), c)
+  guard mls.items.length() == 1 && mls.items[0].quota is Some(mq) else { panic("login quota") }
+  spv_must(mq.windows.items.length() == 1 && mq.windows.items[0].mark == "W", "machine login quota dropped missing-left windows")
 }

@@ -336,7 +336,7 @@ test "Qoder shows one title per name and uses only the selected account on a but
     let selected = selected_option(opt, v, overview)
     acp_must(cj_text(selected,"name") == Some(name) && cj_text(selected,"model") == Some(model), "closed picker " + name)
     acp_must(cj_text(opt,"name") == Some(title), "search label unchanged")
-    let shown = present_profile_core(p, "en", true, catalogs=Some(catalogs))
+    let shown = present_profile_overlay(p, "en", true, catalogs=Some(catalogs)).0
     acp_must(cj_text(cj_at(shown,"names"),model) == Some(name), "profile " + name)
     let preset = preset_meta(base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
     acp_must(preset.summary == Some(name + " Extra high"), "preset " + name)
