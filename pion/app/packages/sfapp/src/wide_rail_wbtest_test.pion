@@ -1920,7 +1920,7 @@ test "wide: the update card's mark stands bare on its title's line, coming, fail
 ///|
 test "QCC rail button is mounted only on macOS and Windows desktops when enabled" {
   let check_qcc_absent = fn(t : ui::Tester, platform : Int, ctx : String, check_rule : Bool) {
-    for forbidden in ["QCC", "QCC · \u{2325}Space", "QCC · Alt+Space"] {
+    for forbidden in ["QCC", "Quick control computer", "Quick control computer · \u{2325}Space", "Quick control computer · Alt+Space"] {
       if t.query(.Button, label=forbidden) is Some(_) {
         panic("platform " + platform.to_string() + " " + ctx + ": QCC rail button must be absent")
       }
@@ -1973,8 +1973,8 @@ test "QCC rail button is mounted only on macOS and Windows desktops when enabled
     }
   }
   let cases = [
-    (0, Some("QCC · \u{2325}Space")),
-    (3, Some("QCC · Alt+Space")),
+    (0, Some("Quick control computer · \u{2325}Space")),
+    (3, Some("Quick control computer · Alt+Space")),
     (1, Option::None),
     (2, Option::None),
     (4, Option::None),
@@ -2016,7 +2016,7 @@ test "QCC rail button is mounted only on macOS and Windows desktops when enabled
   let t_short = wide_tester([], platform=0, h=380.0, before=fn(_src) {
     settings::skydive_set_hotkey_mode(true)
   })
-  let qcc_short = collections::opt_unwrap(t_short.query(.Button, label="QCC · \u{2325}Space"))
+  let qcc_short = collections::opt_unwrap(t_short.query(.Button, label="Quick control computer · \u{2325}Space"))
   let ws_short = collections::opt_unwrap(t_short.query(.Button, label="星火工作室"))
   let files_short = collections::opt_unwrap(t_short.query(.Button, label="文件"))
   let before_qcc_y = qcc_short.rect.1
@@ -2028,7 +2028,7 @@ test "QCC rail button is mounted only on macOS and Windows desktops when enabled
   }
   t_short.wheel(files_short.rect.0 + files_short.rect.2 / 2.0, files_short.rect.1 + files_short.rect.3 / 2.0, 200.0)
   t_short.run_for(ui::move_most_ms)
-  let qcc_after = collections::opt_unwrap(t_short.query(.Button, label="QCC · \u{2325}Space"))
+  let qcc_after = collections::opt_unwrap(t_short.query(.Button, label="Quick control computer · \u{2325}Space"))
   if !((qcc_after.rect.1 - before_qcc_y).abs() <= 0.5) {
     panic("short window: QCC must not scroll with places")
   }
@@ -2056,7 +2056,7 @@ test "QCC rail button navigates to Route::Skydive when signed out and toggles ca
       toggle_capsule: fn() { toggles.v += 1 },
     })
   })
-  t_out.click(.Button, label="QCC · \u{2325}Space")
+  t_out.click(.Button, label="Quick control computer · \u{2325}Space")
   t_out.draw()
   match sfbase::app.nav.top() {
     sfbase::Page::Setting(.Skydive) => ()
@@ -2085,7 +2085,7 @@ test "QCC rail button navigates to Route::Skydive when signed out and toggles ca
       toggle_capsule: fn() { toggles.v += 1 },
     })
   })
-  t_in.click(.Button, label="QCC · \u{2303}\u{21E7}K")
+  t_in.click(.Button, label="Quick control computer · \u{2303}\u{21E7}K")
   t_in.draw()
   if toggles.v != 1 {
     panic("signed-in QCC rail click must invoke toggle_capsule once, got " + toggles.v.to_string())
@@ -2196,7 +2196,7 @@ test "QCC's rail button and account are there as the app is started again" {
     },
   }
   let t = wsw_tester(src, 60.0, platform=0)
-  if t.query(.Button, label="QCC · \u{2325}Space") is Option::None {
+  if t.query(.Button, label="Quick control computer · \u{2325}Space") is Option::None {
     panic("QCC kept on must be on the rail as the app starts")
   }
   if !settings::skydive_has_ready_account(settings::skydive_state_untracked()) {

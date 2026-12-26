@@ -80,8 +80,8 @@ test "skydive_capsule_window_spec sets non-activating panel and platform capture
       if !flag(Some(v), "excludeFromOwnCapture") {
         panic("macOS capsule spec must set excludeFromOwnCapture")
       }
-      if text(Some(v), "title") != "QCC" {
-        panic("capsule spec title must be QCC")
+      if text(Some(v), "title") != "Quick control computer" {
+        panic("capsule spec must use the full display name")
       }
       if text(Some(v), "level") != "status" {
         panic("macOS capsule spec must use status window level")
