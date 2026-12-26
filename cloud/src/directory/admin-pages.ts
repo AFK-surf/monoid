@@ -23,6 +23,12 @@ const splitWhitespace = (s: string) => s.split(/\p{White_Space}+/u).filter((w) =
 /** The most rows a page holds. */
 export const PAGE_MOST = 200;
 
+function validLimit(limit: unknown): number {
+  return typeof limit === "number" && Number.isInteger(limit) && limit >= 1 && limit <= PAGE_MOST ? limit : fail(400, "invalid_limit");
+}
+
+const negCreated = (v: unknown) => (typeof v === "number" && v > 0 ? -v : 0);
+
 /** A page asked for: its size, where the one before ended (`cursor`), the words looked for, its filter and sort. */
 export type PageAsk = { limit: number; cursor: string | null; q: string; filter: string | null; sort: string | null };
 
@@ -286,7 +292,7 @@ function userWhere(filter: string, now: number, admins: string): { users: Query 
  * the same second and made then after its id, then those of the same second made before, then those seen before, each
  * a range of the index read in its order.
  */
-export function usersBySeen(where: Query, since: number, before: number | null, at: [number, number, string] | null, limit: number): Query[] {
+export function usersBySeen(where: Query, since: number, before: number | null, at: [number, number, string] | [number, number] | null, limit: number): Query[] {
   // (seen after `since`, the one lower bound of the index's range: 0, or a week ago for those active; and before
   // `before`, its one upper bound, for those dormant: a month ago)
   const read = (seek: string, args: SqlStorageValue[]): Query => [`SELECT 0 AS p, u.sub AS t, u.sub, u.email, u.created_at AS created, u.last_seen AS seen FROM users u INDEXED BY users_by_seen
@@ -295,7 +301,7 @@ export function usersBySeen(where: Query, since: number, before: number | null, 
   // (a cursor at or past the upper bound: from the bound on; one within it, its ranges all within it)
   if (before !== null && at[0] >= before) return [read(" AND u.last_seen < ?", [before])];
   return [
-    read(" AND u.last_seen = ? AND u.created_at = ? AND u.sub > ?", [at[0], at[1], at[2]]),
+    ...(at.length === 3 ? [read(" AND u.last_seen = ? AND u.created_at = ? AND u.sub > ?", [at[0], at[1], at[2]])] : []),
     read(" AND u.last_seen = ? AND u.created_at < ?", [at[0], at[1]]),
     read(" AND u.last_seen < ?", [at[0]]),
   ];
@@ -477,6 +483,7 @@ export class DirectoryAdminPages {
    */
   #page(kind: Kind, rows: string, args: SqlStorageValue[], ask: PageAsk, text: (r: Row) => string, name: (r: Row) => string, tail: (r: Row) => Key,
     indexed?: (filter: string, sort: string, from: Key | null, limit: number) => { row: Row; key: Key }[] | null): Paged<Row> {
+    const limit = validLimit(ask.limit);
     const filter = kind.filters.includes(ask.filter ?? "") ? ask.filter! : kind.filters[0]!;
     const sorts = Object.keys(kind.sorts);
     const sort = sorts.includes(ask.sort ?? "") ? ask.sort! : sorts[0]!;
@@ -486,21 +493,21 @@ export class DirectoryAdminPages {
       const c = this.#db.one(`SELECT COUNT(*) AS c_n, ${flagCols(kind.filters)} FROM (${rows})`, ...args)!;
       const counts = Object.fromEntries(kind.filters.map((f) => [f, c[`c_${f}`] as number]));
       const from = keyOfCursor(ask.cursor, kind.shapes[sort]!);
-      const seeked = indexed?.(filter, sort, from, ask.limit + 1);
+      const seeked = indexed?.(filter, sort, from, limit + 1);
       if (seeked) {
-        const shown = seeked.slice(0, ask.limit);
+        const shown = seeked.slice(0, limit);
         return {
           rows: shown.map((r) => r.row), all: c.c_n as number, total: counts[filter]!, counts, filter, sort,
-          next: seeked.length > ask.limit && shown.length > 0 ? cursorOf(shown.at(-1)!.key) : null,
+          next: seeked.length > limit && shown.length > 0 ? cursorOf(shown.at(-1)!.key) : null,
         };
       }
       const page = this.#db.rows(`SELECT *, ${keyed.map((k, i) => `${k} AS k${i}`).join(", ")} FROM (${rows}) WHERE f_${filter}
-        ${from === null ? "" : `AND ${seek(keyed.length)}`} ORDER BY ${keyCols(keyed.length)} LIMIT ?`, ...args, ...(from ?? []), ask.limit + 1);
-      const shown = page.slice(0, ask.limit);
+        ${from === null ? "" : `AND ${seek(keyed.length)}`} ORDER BY ${keyCols(keyed.length)} LIMIT ?`, ...args, ...(from ?? []), limit + 1);
+      const shown = page.slice(0, limit);
       const last = shown.at(-1);
       return {
         rows: shown, all: c.c_n as number, total: counts[filter]!, counts, filter, sort,
-        next: page.length > ask.limit && last ? cursorOf(keyed.map((_, i) => last[`k${i}`] as number | string)) : null,
+        next: page.length > limit && last ? cursorOf(keyed.map((_, i) => last[`k${i}`] as number | string)) : null,
       };
     }
     // By words, or by name: one row an entity, its words and key here.
@@ -508,7 +515,7 @@ export class DirectoryAdminPages {
     const matched = words.length === 0 ? all : all.filter((r) => { const t = text(r); return words.every((w) => t.includes(w)); });
     const counts = Object.fromEntries(kind.filters.map((f) => [f, matched.filter((r) => Boolean(r[`f_${f}`])).length]));
     const keyOf = (r: Row): Key => (keyed === null ? [name(r), ...tail(r)] : keyed.map((_, i) => r[`k${i}`] as number | string));
-    const { page, more } = after(matched.filter((r) => Boolean(r[`f_${filter}`])).map((r) => ({ key: keyOf(r), row: r })), keyOfCursor(ask.cursor, kind.shapes[sort]!), ask.limit);
+    const { page, more } = after(matched.filter((r) => Boolean(r[`f_${filter}`])).map((r) => ({ key: keyOf(r), row: r })), keyOfCursor(ask.cursor, kind.shapes[sort]!), limit);
     return { rows: page.map((p) => p.row), all: all.length, total: counts[filter]!, counts, filter, sort, next: more && page.length > 0 ? cursorOf(page.at(-1)!.key) : null };
   }
 
@@ -520,12 +527,15 @@ export class DirectoryAdminPages {
   #usersIndexed(filter: string, sort: string, from: Key | null, limit: number, now: number, admins: string): { row: Row; key: Key }[] {
     const where = userWhere(filter, now, admins);
     const out: { row: Row; key: Key }[] = [];
-    const made = (r: Row): Key => [-(r.created as number), r.p as number, r.t as number | string];
+    const made = (r: Row): Key => [negCreated(r.created), r.p as number, r.t as number | string];
     let after: [number, number, number | string] | null = from === null ? null : [-(from[sort === "seen" ? 1 : 0] as number), from[sort === "seen" ? 2 : 1] as number, from[sort === "seen" ? 3 : 2] as number | string];
     if (sort === "seen") {
+      if (from !== null && (from[0] as number) > 0) return [];
       const seen = from === null || (from[0] as number) < 0;
       if (seen && where.users) {
-        const at: [number, number, string] | null = from === null ? null : [-(from[0] as number), -(from[1] as number), from[3] as string];
+        const at: [number, number, string] | [number, number] | null = from === null ? null
+          : from[2] === 0 ? [-(from[0] as number), -(from[1] as number), from[3] as string]
+          : [-(from[0] as number), -(from[1] as number)];
         // (active: seen this week, said as the range's lower bound, not as a condition besides)
         // (and dormant: seen before a month ago, its upper bound; never seen, it is among those after)
         const [active, dormant] = [filter === "active", filter === "dormant"];
@@ -552,19 +562,20 @@ export class DirectoryAdminPages {
    * its id). Bare ones have no machine seen; stale ones were seen before a week ago, said as the range's upper bound.
    */
   #workspacesActive(filter: string, from: Key | null, limit: number, now: number, admins: string, older: string): { row: Row; key: Key }[] {
+    if (from !== null && (from[0] as number) > 0) return [];
     const out: { row: Row; key: Key }[] = [];
     const seen = from === null || (from[0] as number) < 0;
     const stale = filter === "stale";
     if (seen && filter !== "bare") {
       const at: [number, number, string] | null = from === null ? null : [-(from[0] as number), -(from[1] as number), from[2] as string];
       const where: Query = stale ? ["1", []] : workspaceWhere(filter, now, admins, older);
-      for (const row of this.#query(workspacesByActive(where, 0, stale ? now - DAYS(7) : null, at, limit))) out.push({ row, key: [-(row.latest as number), -(row.created as number), row.t as string] });
+      for (const row of this.#query(workspacesByActive(where, 0, stale ? now - DAYS(7) : null, at, limit))) out.push({ row, key: [-(row.latest as number), negCreated(row.created), row.t as string] });
       if (out.length >= limit) return out;
     }
     const at: [number, string] | null = seen ? null : [-(from![1] as number), from![2] as string];
     // (none seen: stale where it has a machine at all)
     const where: Query = stale ? [`EXISTS (${MACHINE})`, []] : workspaceWhere(filter, now, admins, older);
-    for (const row of this.#query(workspacesUnseenByMade(where, at, limit - out.length))) out.push({ row, key: [0, -(row.created as number), row.t as string] });
+    for (const row of this.#query(workspacesUnseenByMade(where, at, limit - out.length))) out.push({ row, key: [0, negCreated(row.created), row.t as string] });
     return out;
   }
 
@@ -625,7 +636,7 @@ export class DirectoryAdminPages {
         if (sort === "active") return this.#workspacesActive(filter, from, limit, now, admins, older);
         if (sort !== "created") return null;
         const rows = this.#query(workspacesByMade(workspaceWhere(filter, now, admins, older), from === null ? null : [-(from[0] as number), from[1] as string], limit));
-        return rows.map((row) => ({ row, key: [-(row.created as number), row.t as string] }));
+        return rows.map((row) => ({ row, key: [negCreated(row.created), row.t as string] }));
       });
     const ids = page.rows.map((r) => r.t as string);
     const whole = new Map(this.#admin.adminWorkspaces(ids).map((w) => [w.id, w]));
@@ -643,13 +654,18 @@ export class DirectoryAdminPages {
    * gone, the next page begins after its second).
    */
   adminInviteCodesPage(ask: PageAsk, redact: boolean): PageOf<"codes", InviteCodeView> & { next_expiry: number | null } {
+    const limit = validLimit(ask.limit);
     const now = nowSeconds();
     const rows = codeRows(now);
     const words = splitWhitespace(ask.q.toLowerCase());
     const from = keyOfCursor(ask.cursor, CODES.shapes.created!);
     let at: Key | null = null;
     if (from !== null) {
-      const code = this.#db.one("SELECT code FROM invite_codes WHERE rowid = ?", from[1]!)?.code;
+      const code = this.#db.one(
+        "SELECT code FROM invite_codes WHERE rowid = ? AND (CASE WHEN created_at > 0 THEN created_at ELSE 0 END) = ?",
+        from[1]!,
+        -(from[0] as number),
+      )?.code;
       at = typeof code === "string" ? [from[0]!, code] : [from[0]!];
     }
     const filter = CODES.filters.includes(ask.filter ?? "") ? ask.filter! : "all";
@@ -663,9 +679,9 @@ export class DirectoryAdminPages {
       counts = Object.fromEntries(CODES.filters.map((f) => [f, c[`c_${f}`] as number]));
       all = c.c_n as number;
       nextExpiry = (c.next_expiry as number | null) ?? null;
-      const page = this.#query(codesByMade(codeWhere(filter, now), at === null ? null : at.length === 2 ? [-(at[0] as number), at[1] as string] : [-(at[0] as number)], ask.limit + 1));
-      more = page.length > ask.limit;
-      found = page.slice(0, ask.limit);
+      const page = this.#query(codesByMade(codeWhere(filter, now), at === null ? null : at.length === 2 ? [-(at[0] as number), at[1] as string] : [-(at[0] as number)], limit + 1));
+      more = page.length > limit;
+      found = page.slice(0, limit);
     } else {
       const shown = (code: string) => (redact ? redactInviteCode(code) : code);
       const every = this.#db.rows(rows);
@@ -676,8 +692,7 @@ export class DirectoryAdminPages {
         return words.every((w) => t.includes(w));
       });
       counts = Object.fromEntries(CODES.filters.map((f) => [f, matched.filter((r) => Boolean(r[`f_${f}`])).length]));
-      const created = (r: Row) => -((r.created as number) > 0 ? (r.created as number) : 0);
-      const page = after(matched.filter((r) => Boolean(r[`f_${filter}`])).map((r) => ({ key: [created(r), r.code as string], row: r })), at, ask.limit);
+      const page = after(matched.filter((r) => Boolean(r[`f_${filter}`])).map((r) => ({ key: [negCreated(r.created), r.code as string], row: r })), at, limit);
       found = page.page.map((p) => p.row);
       more = page.more;
     }
@@ -686,7 +701,7 @@ export class DirectoryAdminPages {
     return {
       codes: found.map((r) => whole.get(r.code as string)).filter((c): c is InviteCodeView => c !== undefined).map((c) => (redact ? { ...c, code: redactInviteCode(c.code) } : c)),
       now, all, total: counts[filter]!, counts, filter, sort: "created", next_expiry: nextExpiry,
-      next_cursor: more && last ? cursorOf([-((last.created as number) > 0 ? (last.created as number) : 0), last.r as number]) : null,
+      next_cursor: more && last ? cursorOf([negCreated(last.created), last.r as number]) : null,
       has_more: more && last !== undefined,
     };
   }
@@ -699,7 +714,8 @@ export class DirectoryAdminPages {
    */
   adminUser(id: string): { user: AdminUser; workspaces: AdminWorkspace[]; codes: InviteCodeView[] } | { pending: AdminPending } {
     if (id.startsWith("email:")) {
-      const r = this.#db.one("SELECT email, beta, may_create, added_at FROM pending WHERE email = ?", id.slice("email:".length));
+      const email = id.slice("email:".length).trim().toLowerCase();
+      const r = email ? this.#db.one("SELECT email, beta, may_create, added_at FROM pending WHERE email = ?", email) : undefined;
       if (!r || r.email === "") fail(404, "user_not_found");
       return { pending: { email: r!.email as string, beta: Boolean(r!.beta), may_create: Boolean(r!.may_create), added_at: r!.added_at as number } };
     }
@@ -729,7 +745,7 @@ export class DirectoryAdminPages {
     workspaceLatestSeen(this.#db);
     const u = this.#db.one(`SELECT COUNT(*) AS total, COALESCE(SUM(f_active), 0) AS active, COALESCE(SUM(f_new), 0) AS made, COALESCE(SUM(f_stuck), 0) AS stuck,
       MIN(CASE WHEN f_active THEN seen END) AS active_from, MIN(CASE WHEN f_new THEN created END) AS new_from,
-      MIN(CASE WHEN created > ${now - 12 * 7 * DAY} AND created <= ${now} THEN created + ((${now} - created) / ${7 * DAY} + 1) * ${7 * DAY} END) AS weeks_turn,
+      MIN(CASE WHEN created > ${now - 12 * 7 * DAY} AND created <= ${now} THEN created + ((${now} - created) / ${7 * DAY} + 1) * ${7 * DAY} WHEN created > ${now} THEN created END) AS weeks_turn,
       ${ends.map((end, i) => `COALESCE(SUM(created > 0 AND created > ${end - 7 * DAY} AND created <= ${end}), 0) AS w${i}`).join(", ")}
       FROM (${userRows(now, false)}) WHERE p = 0`, this.#admins())!;
     const { newest, older } = this.#versions();
