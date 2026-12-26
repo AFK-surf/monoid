@@ -514,19 +514,16 @@ test "离页、A->B->A 快速连点与未呈现帧取消并省略 first_frame_ms
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     sfbase::place_pick.put(pk, settings::Route::ProfilesManage(""))
     sfbase::show_chosen()
-    sfbase::profiles_interaction_open("Setting ProfilesManage", "sidebar", true)
   })
   t.advance(4.0)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
     sfbase::show_chosen()
-    sfbase::profiles_interaction_open("Setting ProfilesOverview", "sidebar", true)
   })
   t.advance(4.0)
   collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
     sfbase::place_pick.put(pk, settings::Route::ProfilesManage(""))
     sfbase::show_chosen()
-    sfbase::profiles_interaction_open("Setting ProfilesManage", "sidebar", true)
   })
   t.advance(4.0)
   t.draw()

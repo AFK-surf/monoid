@@ -639,7 +639,9 @@ fn profiles_cache_observe(v : view::View, core : settings::Core, here : () -> se
     active.v = Some(obs)
     obs.due = v.at_moment(cause + 3000.0, fn() {
       if !obs.done {
-        finish(obs, true, false)
+        // (its page left meanwhile, by another put over it too: left, never a wait that ran out)
+        let left = !still_active(obs)
+        finish(obs, !left, left)
       }
     }, loc="src/sfpages/profiles_cache.pion@stillfail")
     if warm {
