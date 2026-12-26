@@ -526,10 +526,11 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
 
 /// The notice a turn names, while its agent still stands where it left it: how it stands there (`TypedNoticeStanding`), and
 /// what it offers: to cancel a retry, to try it again, go on, compact its context or move it to another account; a failure
-/// clearly another's never offering 上报. `agents` are the chat's sessions as its row lists them; `compacted_at`: the seq
-/// its station last said a context was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing
-/// they waited for before goes on by itself. The seqs of the notices a turn names that its agent stands at no more, for
-/// `settle_notices` (`left`).
+/// clearly another's never offering 上报. `agents` are the chat's sessions as its row lists them; `retries_waiting`: their
+/// station takes a try of one that waits for its own (`store::station_retries_waiting`); `compacted_at`: the seq it last
+/// said a context was compacted at; `held`: those a move holds back (`mark_stopped_chat`), which nothing they waited for
+/// before goes on by itself. The seqs of the notices a turn names that its agent stands at no more, for `settle_notices`
+/// (`left`).
 pub fn mark_turn_notices(
   messages : Array[core_bus::TypedChatMessage],
   agents : Array[session_state::RawSession],
@@ -538,6 +539,7 @@ pub fn mark_turn_notices(
   cancel_refill~ : Bool = false,
   cap_choices : Array[Int64] = [],
   borrow_choices : Array[Int64] = [],
+  retries_waiting~ : Bool = false,
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
   held : Array[Int] = [],
@@ -587,7 +589,14 @@ pub fn mark_turn_notices(
     } else {
       let compacted = failed && any_of(["context"]) && context_compacted_since(session, nv_int(turn, "endedAt"), agents.length() == 1 && compacted_at > about_seq)
       let marks : Array[String] = match state {
-        "retry" => if any_of(["overloaded", "network"]) { ["retrySession"] } else { [] }
+        "retry" => if !any_of(["overloaded", "network"]) {
+          []
+        } else if retries_waiting {
+          ["againSession", "retrySession"]
+        } else {
+          ["retrySession"]
+        }
+        // (it is tried as the station that lends its account is back: no sooner by a press)
         "host" => if borrow_choices.contains(about_seq) { ["retrySession", "reassignSession"] } else { ["retrySession"] }
         "slot" => if cap_choices.contains(about_seq) { ["againSession", "reassignSession"] } else { ["againSession"] }
         _ => if !failed {

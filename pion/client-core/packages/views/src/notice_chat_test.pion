@@ -203,6 +203,30 @@ test "the notice a turn names says how its agent stands: when it goes on by itse
   }
 }
 
+test "what waits for its station's own retry may be tried at once only where the station takes it, a lender waited for never" {
+  let host = "{\"host\":\"office-mac-01\"}"
+  let takes = "{\"features\":[\"authActions\",\"retryWaiting\"]}"
+  let held = ",\"process\":\"cold\",\"startFailed\":true,\"pending\":1"
+  for case in [
+    (nc_code("station.notice.networkRetrying"), "network: reset", "", "retry"),
+    (nc_code("station.notice.silentRetrying"), "network: silent", "", "retry"),
+    (nc_code("station.notice.overloaded"), "overloaded: 529", "", "retry"),
+    (nc_code("station.notice.networkRetrying"), "network: reset", held, "retry"),
+    (nc_code("station.notice.borrowHostOfflineRetrying", args=host), "borrow_not_lent: offline", "", "host"),
+  ] {
+    let (code, detail, more, state) = case
+    for told in [(takes, state == "retry"), ("{\"features\":[\"authActions\"]}", false), ("{}", false), ("null", false)] {
+      let (overview, now) = told
+      let (n, st) = nc_standing_of(code, nc_waiting(detail, 30), more~, overview~)
+      let again = j_opt_str(n, "againSession")
+      nc_must(j_str(st, "state") == state && j_str(n, "retrySession") == "k" && again == (if now { Some("k") } else { None }), detail + " of " + overview + ": " + base_codec::json_stringify(n))
+    }
+  }
+  // (what it waited for is over, whatever the station takes)
+  let (busy, _) = nc_standing_of(nc_code("station.notice.networkRetrying"), nc_waiting("network: reset", 30), more=",\"process\":\"running\"", overview=takes)
+  nc_must(j_opt_str(busy, "againSession").is_none() && j_opt_str(busy, "retrySession").is_none(), "at work: nothing to try")
+}
+
 test "a wait a person stopped promises nothing more, whatever it waited for" {
   let host = "{\"host\":\"office-mac-01\"}"
   for code in [

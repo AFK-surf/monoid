@@ -69,6 +69,7 @@ fn st_table() -> Array[(sfbase::Message, Option[sfbase::ChatSwitchStation], Stri
   [
     // (it goes on by itself: how soon, else what it waits for)
     (nt_msg(words="连不上模型服务", failed=true, state="retry", at=42000.0, retry=true), Option::None, "waits: 连不上模型服务 (retries 42000) 停止重试"),
+    (nt_msg(words="连不上模型服务", failed=true, state="retry", at=42000.0, retry=true, again=true), Option::None, "waits: 连不上模型服务 (retries 42000) 立即重试 停止重试"),
     (nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true, again=true), Option::None, "waits: 连不上模型服务, 连上后自动重试 立即重试 停止重试"),
     (nt_msg(words="Willow 离线了", failed=true, state="host", then="连上后接着做", retry=true, reassign=true), Option::None, "waits: Willow 离线了, 连上后接着做 换账号 停止等待"),
     (quota("refill", 7200000.0, ""), Option::None, "waits: 额度用完了 (goes on 7200000) 立即重试 停止等待"),

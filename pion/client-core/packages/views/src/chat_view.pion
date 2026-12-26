@@ -1325,7 +1325,7 @@ pub fn project_chat(
   if has_any_card { cards_in_messages(messages, pending, sending, lang, pending_system=row_system, sending_raw~) }
   let under = if has_any_install { blocked_under(messages) } else { messages }
   let held = mark_stopped_chat(under, chat_agents_raw, stops, notice_ctx)
-  let left = mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, compacted_at=compacted_at, agents_out=chat_agents_out, held~)
+  let left = mark_turn_notices(under, chat_agents_raw, thread, j_bool(notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(notice_ctx.overview, "cancelRefill"), cap_choices=cap_choices, borrow_choices=borrow_choices, retries_waiting=store::station_retries_waiting(notice_ctx.overview), compacted_at=compacted_at, agents_out=chat_agents_out, held~)
   let own_thread = match thread_rec {
     Some(_) => Some(j_str(thread_json, "channel") + "/" + j_str(thread_json, "threadTs"))
     None => Some("/")
