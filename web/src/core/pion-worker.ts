@@ -68,6 +68,7 @@ export type LoadPionCoreArtifactsOptions = {
 
 const CORE_PROGRESS_BYTES = 64 * 1024;
 const CORE_PROGRESS_MS = 150;
+const MAX_WAKE_TIMEOUT_MS = 0x7fffffff;
 
 /** Fetch and compile `core.wasm` plus the Pion runtime module with stall timeouts and transient retries. */
 export async function loadPionCoreArtifacts(
@@ -78,14 +79,17 @@ export async function loadPionCoreArtifacts(
   const compile = opts.compile ?? WebAssembly.compile;
   const importModule = opts.importModule ?? ((url: string) => import(/* @vite-ignore */ url) as Promise<PionRuntimeModule>);
 
+  let hasSent = false;
   let lastSentBytes = 0;
   let lastSentAt = 0;
   const reportProgress = opts.onProgress
     ? (loaded: number, total?: number) => {
         const now = Date.now();
-        const reset = loaded < lastSentBytes;
+        const reset = hasSent && loaded < lastSentBytes;
         const done = total !== undefined && loaded >= total;
-        if (lastSentBytes === 0 || reset || done || loaded - lastSentBytes >= CORE_PROGRESS_BYTES || now - lastSentAt >= CORE_PROGRESS_MS) {
+        const elapsed = now < lastSentAt || now - lastSentAt >= CORE_PROGRESS_MS;
+        if (!hasSent || reset || done || loaded - lastSentBytes >= CORE_PROGRESS_BYTES || elapsed) {
+          hasSent = true;
           lastSentBytes = loaded;
           lastSentAt = now;
           opts.onProgress!(loaded, total);
@@ -175,11 +179,19 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
   function scheduleWake(delayMs: bigint) {
     clearWakeTimer();
     if (closed || delayMs < 0n) return;
-    const ms = Number(delayMs);
-    wakeTimer = setTimeout(() => {
-      wakeTimer = undefined;
-      runWake();
-    }, Number.isFinite(ms) && ms > 0 ? ms : 0);
+    // Browser timers clamp values above 2^31-1 ms to 1 ms; chunk long waits so idle cores do not spin.
+    const arm = (left: bigint) => {
+      if (closed) return;
+      const delay = left > BigInt(MAX_WAKE_TIMEOUT_MS) ? MAX_WAKE_TIMEOUT_MS : Number(left);
+      wakeTimer = setTimeout(() => {
+        wakeTimer = undefined;
+        if (closed) return;
+        const remaining = left - BigInt(delay);
+        if (remaining > 0n) arm(remaining);
+        else runWake();
+      }, delay > 0 ? delay : 0);
+    };
+    arm(delayMs);
   }
 
   // A core that threw out of Wasm is never entered again (pion-host.ts): its worker must let the Web Lock go.
@@ -229,7 +241,34 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     for (const client of connected) emit(client, frame);
   }
 
-  core = await loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, (view, mem: PionMemory, pendingStorage) => {
+  let held: Awaited<ReturnType<typeof owner.startHeld>> | undefined;
+  let stopPromise: Promise<void> | undefined;
+
+  function stop(): Promise<void> {
+    if (stopPromise) return stopPromise;
+    closed = true;
+    clearWakeTimer();
+    connected.clear();
+    pendingRejoin.clear();
+    authDelivered.clear();
+    lastAuth = null;
+    subMux.clear();
+    focusMux.clear();
+    pickedBlobs.clear();
+    clientPicked.clear();
+    stopPromise = (async () => {
+      try {
+        if (held) await held.close();
+        else shellShutdown?.();
+      } finally {
+        await storage.close().catch(() => {});
+      }
+    })();
+    return stopPromise;
+  }
+
+  try {
+    core = await loadAsyncPionCore(module, rtMod.createPionRuntime, handleEmit, (view, mem: PionMemory, pendingStorage) => {
     const shell = pionShell(mem, dir, storage, name => owner.open(name), meter, runWake, pendingStorage, {
       ...(loadIroh ? { loadIroh } : {}),
       deleteDatabase: owner.deleteDatabase,
@@ -369,26 +408,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
     };
   }, error => queueMicrotask(() => fatal(error)));
 
-  owner.bind(() => core.stop(), () => shellShutdown?.());
-  const held = await owner.startHeld();
+    owner.bind(() => core.stop(), () => shellShutdown?.());
+    held = await owner.startHeld();
 
-  async function stop(): Promise<void> {
-    if (closed) return;
-    closed = true;
-    clearWakeTimer();
-    connected.clear();
-    subMux.clear();
-    focusMux.clear();
-    pickedBlobs.clear();
-    clientPicked.clear();
-    try {
-      await held.close();
-    } finally {
-      await storage.close().catch(() => {});
-    }
-  }
-
-  try {
     const started = await core.start(dir, origin, testChannel);
     if (!started) throw new Error("Pion core failed to start");
     const deviceParams: Record<string, unknown> = { app: "web" };
@@ -440,13 +462,14 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
 
   function rewritePickedHostFiles(client: number, msg: Record<string, unknown>, addedIds: number[]): { msg: Record<string, unknown>; composerPickedIds?: number[] } {
     const call = msg.call;
+    const composerMeta = call === "composer.add" && addedIds.length > 0 ? { composerPickedIds: addedIds } : {};
     const params = msg.params;
-    if (typeof params !== "object" || params === null) return { msg };
+    if (typeof params !== "object" || params === null) return { msg, ...composerMeta };
     const byClient = clientPicked.get(client);
 
     if (call === "composer.add") {
       const files = (params as { files?: unknown }).files;
-      if (!Array.isArray(files)) return { msg };
+      if (!Array.isArray(files)) return { msg, ...composerMeta };
       let nextFiles: unknown[] | null = null;
       for (let i = 0; i < files.length; i++) {
         const file = files[i] as { blob?: { hostBytes?: unknown; hostFile?: unknown } } | null;
@@ -456,10 +479,10 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         nextFiles ??= files.slice();
         nextFiles[i] = { ...file, blob: { ...blob, hostFile: workerId } };
       }
-      if (!nextFiles) return { msg, ...(addedIds.length > 0 ? { composerPickedIds: addedIds } : {}) };
+      if (!nextFiles) return { msg, ...composerMeta };
       return {
         msg: { ...msg, params: { ...(params as Record<string, unknown>), files: nextFiles } },
-        ...(addedIds.length > 0 ? { composerPickedIds: addedIds } : {}),
+        ...composerMeta,
       };
     }
 
@@ -511,8 +534,12 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
       }
       const rawMsg = message as Record<string, unknown>;
       const call = rawMsg.call;
-      const addedIds = (call === "composer.add" || call === "drive.upload.part")
-        ? registerPicked(client, call === "composer.add", pickedFiles)
+      const canTrackComposer = call === "composer.add"
+        && typeof rawMsg.id === "number"
+        && !("unsubscribe" in rawMsg)
+        && !("shown" in rawMsg);
+      const addedIds = (canTrackComposer || call === "drive.upload.part")
+        ? registerPicked(client, canTrackComposer, pickedFiles)
         : [];
       const rewritten = rewritePickedHostFiles(client, rawMsg, addedIds);
       const msg = focusMux.rewrite(client, rewritten.msg);
@@ -521,6 +548,9 @@ export async function startPionWeb(options: StartPionWebOptions): Promise<PionWe
         return;
       }
       const out = subMux.inbound(client, msg, rewritten.composerPickedIds);
+      if (out.length === 0 && rewritten.composerPickedIds) {
+        for (const pid of rewritten.composerPickedIds) releasePicked(pid);
+      }
       // Only the final request carries the bytes and timestamp. Count any prior unsubscribe in its wait.
       out.forEach((payload, i) => i === out.length - 1 ? sendToCore(payload, bytes, sentAt) : sendToCore(payload));
     },
