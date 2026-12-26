@@ -262,9 +262,9 @@ fn Plane::bind_anew(self : Plane, secs : Int64) -> Unit {
   self.ways_sync.relay_retry = 0L
   self.ways_sync.relay.binding = self.ways_sync.relay.token
   self.ways_sync.relay.giving = ""
-  self.ways_sync.peer_relays.reset()
   self.leaf_reset_endpoint()
   self.pool_detach_all()
+  self.reset_peer_relays("mesh endpoint ended", secs=secs)
 }
 
 fn relay_entries_key(entries : Array[(String, String)]) -> String {

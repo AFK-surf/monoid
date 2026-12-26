@@ -1,6 +1,7 @@
 import "base_codec"
 import "host_connects"
 import "host_mesh"
+import "host_runtime"
 import "host_sessions"
 import "station_common"
 import "station_ops"
@@ -49,5 +50,6 @@ fn serve_member_screen(w : World, data : String, assets : String, connects : hos
       }
     })
     let _ = open.pump_socket(w,mesh,prefix_to_app=open.carry,close_on_app_eof=true)
+    host_runtime::cancel(stop)
   })
 }

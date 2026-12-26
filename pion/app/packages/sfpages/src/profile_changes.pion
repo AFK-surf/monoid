@@ -62,11 +62,14 @@ fn pb_workspace(edit : ProfileEdit, r : ProfileRow, d : Option[codec::Json], on 
   if !settings::flag(o, "profileWithheld") { return .Unsupported }
   let ws = edit.here.workspace
   let memberships = (edit.core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(r.station))])).get()
-  if memberships.version < 0 || memberships.error is Some(_) || settings::flag(memberships.value, "loading") { return .Unconfirmed }
-  let ids = collections::arr_map(profile_full_workspaces(edit.core, r.station, o, p), fn(w) { settings::text(Some(w), "workspace") })
-  if !settings::flag(memberships.value, "manages") { return .Unsupported }
+  let mv = match sfbase::memberships_of(memberships.value) {
+    Some(x) if memberships.version >= 0 && memberships.error is Option::None && !x.loading => x
+    _ => return .Unconfirmed
+  }
+  let ids = collections::arr_map(profile_full_workspaces(edit.core, r.station, o, p), fn(w) { w.workspace })
+  if !mv.manages { return .Unsupported }
   if !ids.contains(ws) {
-    if settings::field(memberships.value, "stationWorkspaces") is Some(codec::Json::Array(_)) { return .Unsupported }
+    if mv.station_workspaces is Some(_) { return .Unsupported }
     return .Unconfirmed
   }
   if settings::strings(d, "cut").contains("withheld") { return .Unconfirmed }

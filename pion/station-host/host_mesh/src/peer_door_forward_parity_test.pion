@@ -373,3 +373,269 @@ test "peer-http parity: gateway timeout produces 504 Gateway Timeout with offlin
   let reply_502 = gateway_error_reply(refused_line)
   debug_assert(reply_502.starts_with("HTTP/1.1 502 Bad Gateway\r\n"), "502 status: " + reply_502)
 }
+
+fn pdf_has_shell_op(ops : Array[String], prefix : String, needle : String) -> Bool {
+  for entry in ops {
+    if entry.starts_with(prefix) && entry.contains(needle) {
+      return true
+    }
+  }
+  false
+}
+
+fn pdf_recv_reply(rq : ReplyQueue) -> PeerReply {
+  match rq.recv_timeout(0L) {
+    Ok(Some(rep)) => rep
+    _ => panic("expected PeerReply in ReplyQueue")
+  }
+}
+
+test "peer-forward parity: finish_pending_listening refuses duplicate port and device targets without stranding listeners or overwriting indexes" {
+  let fwds = Forwards::new()
+
+  // 1. Two pending port forwards for the same (session, ws, station, port, job): second must refuse registration.
+  let p1 = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8080,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let p2 = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8080,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let pid1 = fwds.track_pending(p1)
+  let pid2 = fwds.track_pending(p2)
+  debug_assert(fwds.finish_pending_listening(pid1, p1, 10L, 18080), "first port forward registers")
+  debug_assert(!fwds.finish_pending_listening(pid2, p2, 11L, 18081), "duplicate auto port forward must refuse registration")
+  debug_assert(fwds.by_local.length() == 1 && fwds.by_local.contains(18080) && !fwds.by_local.contains(18081), "no stranded duplicate port listener")
+  debug_assert(fwds.by_session["s1"].length() == 1, "by_session keeps only winner")
+  debug_assert(fwds.by_target.get(forward_target_key("s1", "w1", "st-b", 8080, "")) == Some(18080), "by_target points to winner")
+  debug_assert(!fwds.pending.contains(pid2), "duplicate pending entry untracked")
+
+  // 1b. A distinct explicit local_port for the same remote target registers cleanly alongside the first;
+  // repeating the same explicit local_port refuses; removing the first repoints by_target to the survivor.
+  let p_exp = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8080,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let p_exp_dup = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8080,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let pid_exp = fwds.track_pending(p_exp)
+  let pid_exp_dup = fwds.track_pending(p_exp_dup)
+  debug_assert(fwds.finish_pending_listening(pid_exp, p_exp, 12L, 18082, explicit_local=18082), "distinct explicit local_port registers alongside 18080")
+  debug_assert(!fwds.finish_pending_listening(pid_exp_dup, p_exp_dup, 13L, 18082, explicit_local=18082), "duplicate explicit local_port refuses registration")
+  debug_assert(fwds.by_local.contains(18080) && fwds.by_local.contains(18082), "both 18080 and 18082 live")
+  let _ = fwds.remove_forward(18080)
+  debug_assert(fwds.by_target.get(forward_target_key("s1", "w1", "st-b", 8080, "")) == Some(18082), "removing 18080 repoints by_target to surviving 18082")
+  debug_assert(fwds.by_session["s1"].length() == 1, "by_session retains surviving 18082")
+
+  // 2. Two pending device forwards for the same device: second must refuse and must NOT overwrite device_by_target.
+  let d1 = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "Lab TV", port: 0,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let d2 = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "Lab TV", port: 0,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let dpid1 = fwds.track_pending(d1)
+  fwds.pending_device.set(dpid1, "dev-tv-1")
+  let dpid2 = fwds.track_pending(d2)
+  fwds.pending_device.set(dpid2, "dev-tv-1")
+  let dtk1 = forward_device_target_key("s1", "w1", "st-b", "dev-tv-1")
+  debug_assert(fwds.finish_pending_listening(dpid1, d1, 20L, 19001), "first device forward registers")
+  debug_assert(!fwds.finish_pending_listening(dpid2, d2, 21L, 19002), "duplicate device forward must refuse registration")
+  debug_assert(fwds.device_by_target.get(dtk1) == Some(19001), "device_by_target must keep first listener, not overwrite")
+  debug_assert(fwds.device_by_local.length() == 1 && !fwds.by_local.contains(19002), "no stranded duplicate device listener")
+  debug_assert(fwds.by_session["s1"].length() == 2, "by_session has one port + one device")
+  debug_assert(!fwds.pending.contains(dpid2) && !fwds.pending_device.contains(dpid2), "duplicate pending device untracked")
+
+  // 3. A distinct device on the same session and station still registers cleanly (port 0 must not collide in by_target).
+  let d3 = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "Lab Phone", port: 0,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let dpid3 = fwds.track_pending(d3)
+  fwds.pending_device.set(dpid3, "dev-phone-2")
+  debug_assert(fwds.finish_pending_listening(dpid3, d3, 22L, 19003), "distinct device on same station registers")
+  debug_assert(fwds.device_by_target.get(forward_device_target_key("s1", "w1", "st-b", "dev-phone-2")) == Some(19003), "distinct device indexed")
+}
+
+test "peer-forward parity: concurrent Plane::forward opens coalesce and close redundant listeners without stranding" {
+  let (p, _front) = pr_make_plane()
+  p.client.store.reached = true
+  let rq = ReplyQueue::new(32)
+  let ops : Array[String] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, _ : Option[Bytes]) -> Unit {
+    ops.push(op + ":" + args)
+  })
+  let drive_probe_ok = fn(probe_id : Int64, now : Int64) -> Unit {
+    let step = fn(step_id : Int64, json : String, bytes : Option[Bytes]) -> Int64 {
+      debug_assert(p.forward_completed(host_shim::ShellDone::{ id: step_id, error: "", json: json, bytes: bytes }, now, WR_SECS), "probe step")
+      for cid in p.forwards.calls.keys() {
+        match p.forwards.calls[cid] {
+          Tunneling(t) if t.tcp < 0L => return cid
+          _ => ()
+        }
+      }
+      0L
+    }
+    let s1 = step(probe_id, "{\"id\":601}", None)
+    let s2 = step(s1, "{\"id\":602}", None)
+    let s3 = step(s2, "{}", None)
+    let s4 = step(s3, "{}", None)
+    let _ = step(s4, "{}", Some("{\"status\":200}\n".to_bytes()))
+  }
+
+  // 1. Concurrent identical port opens coalesce onto one probe and one listener.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8080}", Reply::{ queue: rq, token: 10L, wake: 0L }, 1000L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8080}", Reply::{ queue: rq, token: 11L, wake: 0L }, 1000L, WR_SECS)
+  pdf_flush_relays(p, "st-b")
+  let mut port_probes = 0
+  let mut port_probe_id = 0L
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Tunneling(t) if t.tcp < 0L => {
+        port_probes += 1
+        port_probe_id = cid
+      }
+      _ => ()
+    }
+  }
+  debug_assert(port_probes == 1 && port_probe_id != 0L, "concurrent port opens must coalesce into one probe, got " + port_probes.to_string())
+  drive_probe_ok(port_probe_id, 1100L)
+  let mut listen_id = 0L
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Listening(_, _, _, _, _) => listen_id = cid
+      _ => ()
+    }
+  }
+  debug_assert(listen_id != 0L, "single tcp.listen issued for coalesced port open")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: listen_id, error: "", json: "{\"id\":301,\"port\":8080}", bytes: None }, 1200L, WR_SECS), "listen completed")
+  let r10 = pdf_recv_reply(rq)
+  let r11 = pdf_recv_reply(rq)
+  debug_assert(r10.token == 10L && r11.token == 11L, "both port callers replied")
+  match (r10.result, r11.result) {
+    (Ok(a1), Ok(a2)) => {
+      debug_assert(a1.result.contains("127.0.0.1:8080") && !a1.result.contains("already forwarded") && !a1.result.contains("taken here"), "primary port reply: " + a1.result)
+      debug_assert(a2.result.contains("127.0.0.1:8080") && a2.result.contains("already forwarded"), "coalesced port reply: " + a2.result)
+    }
+    _ => panic("both concurrent port opens must succeed")
+  }
+  debug_assert(p.forwards.by_local.length() == 1 && p.forwards.by_session["s1"].length() == 1, "one port listener registered")
+
+  // 2. Concurrent identical device opens coalesce onto one probe and one listener.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"device\":\"dev-tv-1\"}", Reply::{ queue: rq, token: 20L, wake: 0L }, 1300L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"device\":\"dev-tv-1\"}", Reply::{ queue: rq, token: 21L, wake: 0L }, 1300L, WR_SECS)
+  let mut dev_probes = 0
+  let mut dev_probe_id = 0L
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Tunneling(t) if t.tcp < 0L && t.device == "dev-tv-1" => {
+        dev_probes += 1
+        dev_probe_id = cid
+      }
+      _ => ()
+    }
+  }
+  debug_assert(dev_probes == 1 && dev_probe_id != 0L, "concurrent device opens must coalesce into one probe, got " + dev_probes.to_string())
+  drive_probe_ok(dev_probe_id, 1400L)
+  let mut dev_listen_id = 0L
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Listening(_, _, _, _, _) => dev_listen_id = cid
+      _ => ()
+    }
+  }
+  debug_assert(dev_listen_id != 0L, "single tcp.listen issued for coalesced device open")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: dev_listen_id, error: "", json: "{\"id\":302,\"port\":19010}", bytes: None }, 1500L, WR_SECS), "device listen completed")
+  let r20 = pdf_recv_reply(rq)
+  let r21 = pdf_recv_reply(rq)
+  debug_assert(r20.token == 20L && r21.token == 21L, "both device callers replied")
+  match (r20.result, r21.result) {
+    (Ok(a1), Ok(a2)) => {
+      debug_assert(a1.result.contains("127.0.0.1:19010") && a1.result.contains("\"device\":\"dev-tv-1\"") && !a1.result.contains("already forwarded"), "primary device reply: " + a1.result)
+      debug_assert(a2.result.contains("127.0.0.1:19010") && a2.result.contains("\"device\":\"dev-tv-1\"") && a2.result.contains("\"local_port\":19010") && a2.result.contains("already forwarded"), "coalesced device reply: " + a2.result)
+    }
+    _ => panic("both concurrent device opens must succeed")
+  }
+  debug_assert(p.forwards.device_by_target.get(forward_device_target_key("s1", "w1", "st-b", "dev-tv-1")) == Some(19010), "device_by_target keeps winner")
+
+  // 3. Defense-in-depth: racing Listening completions (e.g. different local_port) close redundant listener and return winner.
+  let race_p1 = Forward::{ session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8081, job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 1600L, failed: "", down_until: 0L, cancelled: false, controlled: false }
+  let race_p2 = Forward::{ session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8081, job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 1600L, failed: "", down_until: 0L, cancelled: false, controlled: false }
+  let race_p3 = Forward::{ session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8081, job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 1600L, failed: "", down_until: 0L, cancelled: false, controlled: false }
+  let rpid1 = p.forwards.track_pending(race_p1)
+  let rpid2 = p.forwards.track_pending(race_p2)
+  let rpid3 = p.forwards.track_pending(race_p3)
+  p.inbox.listener_starting()
+  p.inbox.listener_starting()
+  p.inbox.listener_starting()
+  p.forwards.calls.set(9101L, Listening(rpid1, race_p1, Reply::{ queue: rq, token: 30L, wake: 0L }, "", 18081))
+  p.forwards.calls.set(9102L, Listening(rpid2, race_p2, Reply::{ queue: rq, token: 31L, wake: 0L }, "", 0))
+  p.forwards.calls.set(9103L, Listening(rpid3, race_p3, Reply::{ queue: rq, token: 32L, wake: 0L }, "", 0))
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: 9101L, error: "", json: "{\"id\":401,\"port\":18081}", bytes: None }, 1600L, WR_SECS), "race port 1 completed")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: 9102L, error: "", json: "{\"id\":402,\"port\":18082}", bytes: None }, 1601L, WR_SECS), "race port 2 completed")
+  let ops_before_err = ops.length()
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: 9103L, error: "EADDRINUSE", json: "{}", bytes: None }, 1602L, WR_SECS), "race port 3 EADDRINUSE handled")
+  debug_assert(pdf_has_shell_op(ops, "listen.close:", "\"id\":402"), "redundant port listener closed via listen.close")
+  debug_assert(!p.forwards.by_local.contains(18082), "redundant port listener not registered")
+  debug_assert(ops.length() == ops_before_err, "racing EADDRINUSE must not issue fallback tcp.listen(0)")
+  let r30 = pdf_recv_reply(rq)
+  let r31 = pdf_recv_reply(rq)
+  let r32 = pdf_recv_reply(rq)
+  match (r30.result, r31.result, r32.result) {
+    (Ok(a1), Ok(a2), Ok(a3)) => {
+      debug_assert(a1.result.contains("127.0.0.1:18081"), "winner port reply: " + a1.result)
+      debug_assert(a2.result.contains("127.0.0.1:18081") && a2.result.contains("already forwarded"), "loser port reply points to winner: " + a2.result)
+      debug_assert(a3.result.contains("127.0.0.1:18081") && a3.result.contains("already forwarded"), "EADDRINUSE loser reply points to winner: " + a3.result)
+    }
+    _ => panic("racing port opens must all resolve cleanly to winner")
+  }
+
+  // Same defense-in-depth for racing device Listening completions.
+  let race_d1 = Forward::{ session: "s1", workspace: "w1", station: "st-b", name: "Race TV", port: 0, job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 1700L, failed: "", down_until: 0L, cancelled: false, controlled: false }
+  let race_d2 = Forward::{ session: "s1", workspace: "w1", station: "st-b", name: "Race TV", port: 0, job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 1700L, failed: "", down_until: 0L, cancelled: false, controlled: false }
+  let rdpid1 = p.forwards.track_pending(race_d1)
+  p.forwards.pending_device.set(rdpid1, "dev-race")
+  let rdpid2 = p.forwards.track_pending(race_d2)
+  p.forwards.pending_device.set(rdpid2, "dev-race")
+  p.inbox.listener_starting()
+  p.inbox.listener_starting()
+  p.forwards.calls.set(9201L, Listening(rdpid1, race_d1, Reply::{ queue: rq, token: 40L, wake: 0L }, "", 0))
+  p.forwards.calls.set(9202L, Listening(rdpid2, race_d2, Reply::{ queue: rq, token: 41L, wake: 0L }, "", 0))
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: 9201L, error: "", json: "{\"id\":501,\"port\":19021}", bytes: None }, 1700L, WR_SECS), "race device 1 completed")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: 9202L, error: "", json: "{\"id\":502,\"port\":19022}", bytes: None }, 1701L, WR_SECS), "race device 2 completed")
+  debug_assert(pdf_has_shell_op(ops, "listen.close:", "\"id\":502"), "redundant device listener closed via listen.close")
+  debug_assert(!p.forwards.by_local.contains(19022) && !p.forwards.device_by_local.contains(19022), "redundant device listener not registered")
+  debug_assert(p.forwards.device_by_target.get(forward_device_target_key("s1", "w1", "st-b", "dev-race")) == Some(19021), "device_by_target keeps winner")
+  let r40 = pdf_recv_reply(rq)
+  let r41 = pdf_recv_reply(rq)
+  match (r40.result, r41.result) {
+    (Ok(a1), Ok(a2)) => {
+      debug_assert(a1.result.contains("127.0.0.1:19021"), "winner device reply: " + a1.result)
+      debug_assert(a2.result.contains("127.0.0.1:19021") && a2.result.contains("\"device\":\"dev-race\"") && a2.result.contains("\"local_port\":19021") && a2.result.contains("already forwarded"), "loser device reply points to winner: " + a2.result)
+    }
+    _ => panic("racing device opens must resolve cleanly to winner")
+  }
+
+  // 4. Coalesced probe failure notifies every waiter and clears pending state.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8082}", Reply::{ queue: rq, token: 50L, wake: 0L }, 1800L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8082}", Reply::{ queue: rq, token: 51L, wake: 0L }, 1800L, WR_SECS)
+  let mut fail_probe_id = 0L
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Tunneling(t) if t.tcp < 0L && t.port == 8082 => fail_probe_id = cid
+      _ => ()
+    }
+  }
+  debug_assert(fail_probe_id != 0L, "single probe for 8082")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: fail_probe_id, error: "refused", json: "{}", bytes: None }, 1850L, WR_SECS), "probe failure handled")
+  let r50 = pdf_recv_reply(rq)
+  let r51 = pdf_recv_reply(rq)
+  debug_assert(r50.token == 50L && r50.result.is_err(), "primary waiter receives probe error")
+  debug_assert(r51.token == 51L && r51.result.is_err(), "coalesced waiter receives probe error")
+  debug_assert(p.forwards.pending.length() == 0, "pending cleared after probe failure")
+}

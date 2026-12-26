@@ -118,6 +118,39 @@ fn Workbench::rows(self : Workbench) -> Array[codec::Json] {
   rows
 }
 
+let sidebar_state_min_height : Int = 14
+
+fn Workbench::sidebar_group(self : Workbench, row : codec::Json) -> String {
+  match self.grouping {
+    Grouping::Time => ""
+    Grouping::Projects => first(words(row, "project"), tui_words::tr("tui.ui.sidebar.noProject"))
+    Grouping::Stations => first(words(row, "stationName"), words(row, "station"))
+  }
+}
+
+fn Workbench::sidebar_start(self : Workbench, rows : Array[codec::Json], height : Int) -> Int {
+  if height <= 1 || self.list_at == 0 { return self.list_at }
+  let centered = widgets::clamp(self.list_at - height / 2 + 1, 0, rows.length())
+  // With at most two lines per chat the centered start already fits.
+  if height < sidebar_state_min_height || self.grouping is Grouping::Time { return centered }
+
+  // Keep the same start when Enter moves focus to the chat. The wheel still moves list_at.
+  // Reserve the title and its header. Earlier chats in the same group share that header.
+  let mut start = self.list_at
+  let mut group = self.sidebar_group(rows[start])
+  let mut remaining = height - (if group == "" { 1 } else { 2 })
+  while start > centered {
+    let row = rows[start - 1]
+    let name = self.sidebar_group(row)
+    remaining = remaining - 1
+    if name != "" && name != group { remaining = remaining - 1; group = name }
+    if words(row, "stateText") != "" { remaining = remaining - 1 }
+    if remaining < 0 { break }
+    start = start - 1
+  }
+  start
+}
+
 fn Workbench::draw_tabs(self : Workbench, screen : cellbuf::ScreenBuf, area : cellbuf::Rect) -> Unit {
   let tabs = ["Monoid"]
   let mut active = 0
@@ -150,7 +183,7 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
   let rows = self.rows()
   self.sidebar_rows = rows
   self.list_at = widgets::clamp(self.list_at, 0, widgets::clamp(rows.length() - 1, 0, rows.length()))
-  let mut start = widgets::clamp(self.list_at - rows_area.h / 2 + 1, 0, rows.length())
+  let mut start = self.sidebar_start(rows, rows_area.h)
   if rows.length() == 0 {
     widgets::label(screen, rows_area, 0, first(words(field(self.chats, "note"), "text"), tui_words::tr("tui.ui.sidebar.empty")), widgets::style(theme.muted, theme.panel, 0))
   }
@@ -158,12 +191,9 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
   let mut group = ""
   while start < rows.length() && y < rows_area.h {
     let row = rows[start]
-    let name = match self.grouping {
-      Grouping::Time => ""
-      Grouping::Projects => first(words(row, "project"), tui_words::tr("tui.ui.sidebar.noProject"))
-      Grouping::Stations => first(words(row, "stationName"), words(row, "station"))
-    }
-    if name != "" && name != group && y + 1 < rows_area.h {
+    let name = self.sidebar_group(row)
+    if name != "" && name != group && rows_area.h > 1 {
+      if y + 1 >= rows_area.h { break }
       widgets::label(screen, rows_area, y, name, widgets::style(theme.muted, theme.panel, 1))
       group = name
       y = y + 1
@@ -179,7 +209,7 @@ fn Workbench::draw_sidebar(self : Workbench, screen : cellbuf::ScreenBuf, area :
     let _ = screen.draw(x, hit.y, hit.right(), title, widgets::style(theme.text, bg, if chosen { 1 } else { 0 }))
     self.remember_hit(hit, HitTarget::Chat(row))
     y = y + 1
-    if y < rows_area.h && rows_area.h >= 14 && words(row, "stateText") != "" {
+    if y < rows_area.h && rows_area.h >= sidebar_state_min_height && words(row, "stateText") != "" {
       widgets::label(screen, rows_area, y, widgets::truncate("  " + words(row, "stateText"), rows_area.w), widgets::style(theme.muted, theme.panel, 0))
       self.remember_hit(cellbuf::Rect::new(rows_area.x, rows_area.y + y, rows_area.w, 1), HitTarget::Chat(row))
       y = y + 1

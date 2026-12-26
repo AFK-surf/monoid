@@ -1,0 +1,63 @@
+import "base_codec"
+import "core_bus"
+
+fn atp_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("attention parity failed: " + msg) }
+}
+
+fn atp_quota(a : core_bus::TypedAttention) -> core_bus::TypedQuotaAttention {
+  match a.quota {
+    Some(q) => q
+    None => panic("expected quota attention")
+  }
+}
+
+test "typed agent_attention covers account, quota levels, resetsAt edges and disk thresholds" {
+  let now = 1800000000000L
+  let c = PresentClock::{ now, offset_min: 0, lang: "en", origin: "" }
+  let ov = pst_parse(
+    "{\"profiles\":[" +
+    "{\"id\":\"p-login\",\"name\":\"LoginAcc\",\"check\":{\"state\":\"login\"}}," +
+    "{\"id\":\"p-fail\",\"name\":\"FailAcc\",\"check\":{\"state\":\"failed\",\"detail\":\"net down\"}}," +
+    "{\"id\":\"p-ws\",\"name\":\"WsAcc\",\"check\":{\"state\":\"failed\",\"detail\":\"  \"}}," +
+    "{\"id\":\"p-q\",\"name\":\"QuotaAcc\",\"check\":{\"state\":\"ok\"},\"quota\":{\"state\":\"ok\",\"windows\":[" +
+    "{\"label\":\"w0\",\"usedPercent\":105,\"resetsAt\":" + (now + 3600000L).to_string() + "}," +
+    "{\"label\":\"w10\",\"usedPercent\":90,\"resetsAt\":" + (now + 3600000L).to_string() + "}," +
+    "{\"label\":\"w11\",\"usedPercent\":89,\"resetsAt\":" + (now + 3600000L + 1L).to_string() + "}," +
+    "{\"label\":\"w20\",\"usedPercent\":80,\"resetsAt\":123.5}," +
+    "{\"label\":\"w21\",\"usedPercent\":79}," +
+    "{\"label\":\"wbad\",\"usedPercent\":95,\"resetsAt\":9007199254740992}," +
+    "{\"label\":\"wmiss\",\"usedPercent\":92}" +
+    "]}}]," +
+    "\"disk\":{\"freeBytes\":5368709120,\"totalBytes\":107374182400}}",
+  )
+  let login = agent_attention(ov, pst_parse("{\"profile\":\"p-login\"}"), c).items
+  atp_must(login.length() == 2 && login[0].kind == "account" && login[0].more is None && login[1].kind == "disk", "login + disk")
+  let fail = agent_attention(ov, pst_parse("{\"profile\":\"p-fail\"}"), c).items
+  atp_must(fail.length() == 2 && fail[0].more == Some("net down"), "failed keeps detail")
+  let ws = agent_attention(ov, pst_parse("{\"profile\":\"p-ws\"}"), c).items
+  atp_must(ws.length() == 2 && ws[0].more is None, "whitespace detail omitted")
+  let q = agent_attention(ov, pst_parse("{\"profile\":\"p-q\"}"), c).items
+  atp_must(q.length() == 7, "6 quota warnings + 1 disk, got " + q.length().to_string())
+  let q0 = atp_quota(q[0])
+  atp_must(q0.left == 0L && q0.level == "red" && q0.refill_short == Some("1h") && q0.until == Some(now + 3600000L) && q[0].more is Some(_), "left 0 clamped + refillShort")
+  let q1 = atp_quota(q[1])
+  atp_must(q1.left == 10L && q1.level == "red" && q1.refill_short is None && q1.until == Some(now + 3600000L), "left 10 is red without refillShort")
+  let q2 = atp_quota(q[2])
+  atp_must(q2.left == 11L && q2.level == "amber" && q2.until == Some(now + 3600001L), "left 11 is amber")
+  let q3 = atp_quota(q[3])
+  atp_must(q3.left == 20L && q3.level == "amber" && q3.until is None && q3.refill_short is None && q[3].more is None, "left 20 fractional resetsAt drops until/more")
+  let q4 = atp_quota(q[4])
+  atp_must(q4.left == 5L && q4.until is None && q[4].more is None, "resetsAt > safe int dropped")
+  let q5 = atp_quota(q[5])
+  atp_must(q5.left == 8L && q5.until is None && q[5].more is None, "missing resetsAt")
+  atp_must(q[6].kind == "disk", "disk appended last")
+  // Verify card_agent consumes typed attention directly while omitting quota notes.
+  let raw = session_state::raw_session(pst_parse("{\"key\":\"k\",\"profile\":\"p-q\"}"))
+  let card = agent_card(card_agent(ov, raw, c), base_codec::json_obj([]), [], "en", now.to_double())
+  let notes = cj_arr(card, "attention")
+  atp_must(notes.length() == 1 && cj_string(notes[0], "kind") == Some("disk") && cj_string(notes[0], "level") == Some("amber"), "card omits quota, keeps disk amber")
+  let fcard = agent_card(card_agent(ov, session_state::raw_session(pst_parse("{\"key\":\"k\",\"profile\":\"p-fail\"}")), c), base_codec::json_obj([]), [], "en", now.to_double())
+  let fnotes = cj_arr(fcard, "attention")
+  atp_must(fnotes.length() == 2 && cj_string(fnotes[0], "kind") == Some("account") && cj_string(fnotes[0], "level") == Some("red") && cj_string(fnotes[0], "more") == Some("net down"), "card keeps account red + more")
+}

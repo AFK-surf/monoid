@@ -64,7 +64,7 @@ pub fn parse_schedule(w : World, expr : String, tz : String, mode : String, now_
     return Ok(ScheduleSpec::{ kind: "interval", expr: "", every_sec: every, at_ms: now_ms, tz: zone_name, mode })
   }
   let b = text.to_bytes()
-  if b.length() >= 10 && digit_at(b, 0) && digit_at(b, 3) && (b[4].to_int() & 0xFF) == 45 {
+  if b.length() >= 10 && digit_at(b, 0) && digit_at(b, 1) && digit_at(b, 2) && digit_at(b, 3) && (b[4].to_int() & 0xFF) == 45 {
     let at = parse_local_time(text, zone)?
     if at <= now_ms {
       return Err("that time has passed: give one still to come")

@@ -1,0 +1,147 @@
+import "host_runtime"
+import "net"
+import "station_common"
+import "station_sys"
+
+fn pbwd_extract_ws_key(req : String) -> String {
+  for line in req.split("\r\n") {
+    let lower = station_common::ascii_lower(line)
+    if lower.starts_with("sec-websocket-key:") {
+      return line.slice(18, line.length()).trim()
+    }
+  }
+  ""
+}
+
+fn pbwd_accept_ws(w : World, listener : Int) -> Int {
+  debug_assert(hc_watch_wait_readable(listener, 5000) == 1, "pbwd: listener readable")
+  let peer = tcp_accept(w, listener)
+  debug_assert(peer >= 0, "pbwd: accept failed")
+  let mut req = ""
+  while !req.contains("\r\n\r\n") {
+    debug_assert(hc_watch_wait_readable(peer, 5000) == 1, "pbwd: peer readable")
+    let chunk = tcp_read(w, peer, 4096)
+    debug_assert(chunk != "", "pbwd: unexpected EOF during upgrade")
+    req = req + chunk
+  }
+  let key = pbwd_extract_ws_key(req)
+  debug_assert(key != "", "pbwd: missing Sec-WebSocket-Key")
+  let reply = match chrome_upgrade(key) {
+    Ok(head) => head
+    Err(e) => panic("pbwd: chrome_upgrade failed: " + e)
+  }
+  let _ = tcp_write(w, peer, reply)
+  peer
+}
+
+test "ws_read_once distinguishes cancel_fd wakeup (-2) from abrupt peer disconnect (-3) and clean close (8)" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen failed")
+  let url = "ws://127.0.0.1:" + tcp_local_port(w, listener).to_string() + "/devtools/browser"
+  let browser = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic(e) }
+  let drop_now : Channel[Bool] = Channel::new(1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = pbwd_accept_ws(w, listener)
+      let _ = drop_now.recv()
+      // Close TCP abruptly without an RFC 6455 Close frame (Chrome crash / SIGKILL).
+      tcp_close(w, peer)
+    })
+    let sock = hc_ws_connect(url.as_cstr(), 3000)
+    let _ = url.length()
+    debug_assert(sock != 0L, "connect failed")
+    debug_assert(browser.commands.try_send(PoolBrowserCommand::Leave(99)), "enqueue command")
+    let (wake_op, _) = ws_read_once(sock, browser.commands.fd, 5000)
+    debug_assert(wake_op == -2, "expected cancel_fd wakeup (-2), got " + wake_op.to_string())
+    debug_assert(browser.commands.receive().is_some(), "drain command")
+    let _ = drop_now.send(true)
+    let (drop_op, _) = ws_read_once(sock, browser.commands.fd, 5000)
+    debug_assert(drop_op == -3, "expected abrupt disconnect (-3), got " + drop_op.to_string())
+    hc_ws_close(sock)
+  })
+  // Also verify a normal RFC 6455 Close frame still reports opcode 8.
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = pbwd_accept_ws(w, listener)
+      let close_frame = Bytes::new(4)
+      close_frame[0] = 0x88.to_byte()
+      close_frame[1] = 0x02.to_byte()
+      close_frame[2] = 0x03.to_byte()
+      close_frame[3] = 0xe8.to_byte()
+      let _ = tcp_write(w, peer, close_frame.to_string())
+      tcp_close(w, peer)
+    })
+    let sock = hc_ws_connect(url.as_cstr(), 3000)
+    let _ = url.length()
+    debug_assert(sock != 0L, "clean close connect failed")
+    let (close_op, _) = ws_read_once(sock, browser.commands.fd, 5000)
+    debug_assert(close_op == 8, "expected clean close (8), got " + close_op.to_string())
+    hc_ws_close(sock)
+  })
+  browser.commands.stop()
+  browser.commands.release(w)
+  tcp_close(w, listener)
+}
+
+test "PoolChrome::run exits immediately when DevTools TCP closes without a Close frame" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(listener >= 0, "listen failed")
+  let url = "ws://127.0.0.1:" + tcp_local_port(w, listener).to_string() + "/devtools/browser"
+  let browser = match PoolBrowserHandle::new() { Ok(b) => b; Err(e) => panic(e) }
+  let done_res : Result[host_runtime::Mailbox[Bool], String] = host_runtime::Mailbox::new(1)
+  let done_box = match done_res {
+    Ok(m) => m
+    Err(e) => panic(e)
+  }
+  let watch_stop = host_runtime::CancelToken::new()
+  let open_res : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, watch_stop)
+  let reactor = match open_res {
+    Ok(r) => r
+    Err(e) => panic(e)
+  }
+  debug_assert(reactor.add(w, done_box.fd, 1, net::EV_READ), "watch done_box")
+  let mut exited_cleanly = false
+  let mut sock = 0L
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let peer = pbwd_accept_ws(w, listener)
+      // Simulate Chrome crashing / dying without sending a WebSocket Close frame.
+      tcp_close(w, peer)
+    })
+    let ws_sock = hc_ws_connect(url.as_cstr(), 3000)
+    sock = ws_sock
+    let _ = url.length()
+    debug_assert(ws_sock != 0L, "connect failed")
+    let life = LoginPageLife::new()
+    spawn(s, fn() -> Unit {
+      let chrome = PoolChrome::new(ws_sock, -1, browser, life, None)
+      chrome.run()
+      let _ = done_box.try_send(true)
+    })
+    match reactor.wait(w, 1000) {
+      Ok(evs) => {
+        for ev in evs {
+          match ev {
+            host_runtime::Ready::Source(1, _) => { exited_cleanly = true }
+            _ => ()
+          }
+        }
+      }
+      Err(_) => ()
+    }
+    if !exited_cleanly {
+      // Unblock a spinning PoolChrome::run so the scope can join cleanly before asserting failure.
+      browser.end("test_timeout")
+    }
+  })
+  if sock != 0L { hc_ws_close(sock) }
+  reactor.close(w)
+  done_box.stop()
+  done_box.release(w)
+  browser.commands.stop()
+  browser.commands.release(w)
+  tcp_close(w, listener)
+  debug_assert(exited_cleanly, "PoolChrome::run must exit on abrupt DevTools disconnect instead of spinning on -2")
+}

@@ -78,22 +78,15 @@ pub fn stations_overview_summary(stations : Array[codec::Json], rigs : Array[cod
 ///|
 /// Formats the note line for one workspace membership row: role/mode line, optional "当前" badge when in multiple
 /// workspaces, workspace owner(s), and station name there when it differs from `current_station_name`.
-pub fn station_workspace_note(w : Option[codec::Json], current_station_name : String, total_workspaces : Int) -> String {
+pub fn station_workspace_note(w : core_bus::TypedStationMembership, current_station_name : String, total_workspaces : Int) -> String {
   let parts : Array[String] = []
-  let line = settings::text(w, "line")
-  if line != "" {
-    parts.push(line)
-  }
-  if settings::flag(w, "here") && total_workspaces >= 2 {
-    parts.push(sf::t("web-pages.stations.workspaceCurrent"))
-  }
-  let owners = settings::text(w, "ownersText")
-  if owners != "" {
+  if w.line != "" { parts.push(w.line) }
+  if w.here && total_workspaces >= 2 { parts.push(sf::t("web-pages.stations.workspaceCurrent")) }
+  if w.owners_text is Some(owners) && owners != "" {
     parts.push(sf::t("web-pages.stations.workspaceOwner", args=[("owner", owners)]))
   }
-  let ws_station_name = settings::text(w, "stationName")
-  if ws_station_name != "" && current_station_name != "" && ws_station_name != current_station_name {
-    parts.push(sf::t("web-pages.stations.workspaceStationName", args=[("name", ws_station_name)]))
+  if w.station_name != "" && current_station_name != "" && w.station_name != current_station_name {
+    parts.push(sf::t("web-pages.stations.workspaceStationName", args=[("name", w.station_name)]))
   }
   settings::join(parts, " · ")
 }
@@ -1219,7 +1212,10 @@ pub fn stations_overview_node(v : view::View, core : settings::Core, here : () -
       return ""
     }
     match collections::arr_get(machines.get(), 0) {
-      Some(m) => settings::text(station_part_read(core, m.1.address, station_memberships_ask(m.1.address)).value, "unavailable")
+      Some(m) => match sfbase::memberships_of(station_part_read(core, m.1.address, station_memberships_ask(m.1.address)).value) {
+        Some(mv) => mv.unavailable.unwrap_or("")
+        None => ""
+      }
       Option::None => ""
     }
   }, loc="src/sfpages/stations_overview.pion@stillfail")
@@ -2380,15 +2376,15 @@ fn so_cross_row_node(b : view::View, core : settings::Core, piece : () -> sf::Ca
     if is_rig || !manager() || !(core.workspaces_on)() {
       return ""
     }
-    let ws = settings::items(station_part_read(core, m().address, station_memberships_ask(m().address)).value, "workspaces")
+    let ws = match sfbase::memberships_of(station_part_read(core, m().address, station_memberships_ask(m().address)).value) {
+      Some(mv) => mv.workspaces.items.to_array()
+      None => []
+    }
     // (that workspace by its name and owners: another of the same name, another's owners, is not it)
-    let there = fn(w : codec::Json) { settings::text(Some(w), "name") == name() && !settings::flag(Some(w), "here") }
-    let same_owners = fn(w : codec::Json) { owners() == "" || settings::text(Some(w), "ownersText") == owners() }
+    let there = fn(w : core_bus::TypedStationMembership) { w.name == name() && !w.here }
+    let same_owners = fn(w : core_bus::TypedStationMembership) { owners() == "" || w.owners_text.unwrap_or("") == owners() }
     match collections::arr_iter(ws).find_first(fn(w) { there(w) && same_owners(w) }) {
-      Some(w) => {
-        let there = settings::text(Some(w), "stationName")
-        if there != "" && there != m().name { there } else { "" }
-      }
+      Some(w) => if w.station_name != "" && w.station_name != m().name { w.station_name } else { "" }
       Option::None => ""
     }
   }

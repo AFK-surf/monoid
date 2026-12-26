@@ -65,3 +65,19 @@ test "every topic made whole keeps its struct as it is let go of: a station's ne
   if net.path != "直连" || rtt.text != "24 ms" { panic("another's") }
   if station_net_of(Some(mark)) is Some(_) || station_net_of(Some(codec::Json::Null)) is Some(_) { panic("shown with none") }
 }
+
+test "memberships_of reads native mark and off-bus JSON fixtures and rejects incomplete payloads" {
+  let raw = "{\"manages\":true,\"loading\":false,\"canJoin\":true,\"workspaces\":[{\"workspace\":\"ws1\",\"name\":\"Studio\",\"stationName\":\"Mac\",\"home\":true,\"here\":true,\"mode\":\"full\",\"line\":\"Home\"}]}"
+  guard core_bus::view_read("memberships", raw) is Some(view) else { panic("memberships view_read") }
+  let mark = codec::Json::String("view 9")
+  let was = chats_typed_lookup.v
+  chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(view) } else { Option::None } }
+  let from_mark = memberships_of(Some(mark))
+  chats_typed_lookup.v = was
+  let from_json = memberships_of(Some(tt_codec(raw)))
+  guard from_mark is Some(a) && from_json is Some(b) && a == b else { panic("mark vs json mismatch") }
+  if !a.manages || !a.can_join || a.workspaces.items.length() != 1 || a.station_workspaces is Some(_) { panic("fields") }
+  if memberships_of(Some(mark)) is Some(_) { panic("stale mark resolved") }
+  if memberships_of(Some(tt_codec("{\"manages\":true,\"workspaces\":[]}"))) is Some(_) { panic("incomplete payload accepted") }
+  if memberships_of(Option::None) is Some(_) || memberships_of(Some(codec::Json::Null)) is Some(_) { panic("none expected") }
+}

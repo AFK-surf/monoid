@@ -770,6 +770,7 @@ fn Plane::mesh_tick(self : Plane,w : World,now : Int64) -> Unit {
   self.active_tick(now, secs=clock_now_ms(w)/1000L)
   self.pool_tick(now)
   self.forwards_tick(now)
+  self.peer_relays_tick(now, secs=clock_now_ms(w)/1000L)
   self.members_tick(now,clock_now_ms(w)/1000L)
   self.front_tick(now)
   self.waiting_tick(now)

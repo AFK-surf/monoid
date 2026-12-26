@@ -2169,10 +2169,11 @@ fn station_network_node(b : view::View, core : settings::Core, address : String,
 fn station_workspaces_node(b : view::View, core : settings::Core, address : String, station_name? : () -> String) -> Unit {
   let station_name = match station_name { Some(v) => v, None => fn() { "" } }
 
-  let m = fn() { station_part_read(core, address, station_memberships_ask(address)).value }
-  let ws = fn() { settings::items(m(), "workspaces") }
-  let unavail = fn() { settings::text(m(), "unavailable") }
-  b.show(fn() { settings::flag(m(), "manages") && (unavail() != "" || ws().length() >= 1) }, fn(p) {
+  let m = fn() { sfbase::memberships_of(station_part_read(core, address, station_memberships_ask(address)).value) }
+  let ws = fn() { match m() { Some(mv) => mv.workspaces.items.to_array(); None => [] } }
+  let unavail = fn() { match m() { Some(mv) => mv.unavailable.unwrap_or(""); None => "" } }
+  let manages = fn() { match m() { Some(mv) => mv.manages; None => false } }
+  b.show(fn() { manages() && (unavail() != "" || ws().length() >= 1) }, fn(p) {
     p.pick(fn() { unavail() != "" }, fn(q, is_unavail) {
       if is_unavail {
         st_section_node(q, fn() { sf::t("android-settings.workspace.title") }, fn(sec) {
@@ -2182,7 +2183,7 @@ fn station_workspaces_node(b : view::View, core : settings::Core, address : Stri
         })
         return
       }
-      let has_tasks = fn() { collections::arr_iter(ws()).any(fn(w) { settings::text(Some(w), "mode") == "tasks" }) }
+      let has_tasks = fn() { collections::arr_iter(ws()).any(fn(w) { w.mode == Some("tasks") }) }
       st_section_node(q, fn() { sf::t("android-settings.workspace.title") }, count=fn() { ws().length() }, note=fn() {
         if ws().length() <= 1 {
           sf::t("web-pages.stations.workspacesLeadSingle")
@@ -2194,10 +2195,12 @@ fn station_workspaces_node(b : view::View, core : settings::Core, address : Stri
       }, fn(sec) {
         sf::group_node(sec, fn(g) {
           g.each(fn() { collections::arr_mapi(ws(), fn(i, w) { (i, w) }) }, fn(x) { x.0 }, fn(row, x) {
-            let wv = fn() { Some(x.get().1) }
-            row.pick(fn() { sf::has_station_mark(settings::text(wv(), "emoji"), settings::text(wv(), "icon")) }, fn(r, marked) {
-              said_row_node(r, fn() { settings::text(wv(), "name") }, note=fn() { station_workspace_note(wv(), station_name(), ws().length()) }, lead=if marked {
-                .LeadLine(fn(l) { sf::station_mark_node(l, fn() { settings::text(wv(), "emoji") }, fn() { settings::text(wv(), "icon") }, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/station_node.pion@stillfail") })
+            let wv = fn() { x.get().1 }
+            let emoji = fn() { wv().emoji.unwrap_or("") }
+            let icon = fn() { wv().icon.unwrap_or("") }
+            row.pick(fn() { sf::has_station_mark(emoji(), icon()) }, fn(r, marked) {
+              said_row_node(r, fn() { wv().name }, note=fn() { station_workspace_note(wv(), station_name(), ws().length()) }, lead=if marked {
+                .LeadLine(fn(l) { sf::station_mark_node(l, emoji, icon, st_ws_mark, fn() { sf::theme().p.text }, fn() { 0 }, loc="src/sfpages/station_node.pion@stillfail") })
               } else {
                 .NoLead
               })

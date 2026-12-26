@@ -2,6 +2,9 @@
 // signing in without Google: with an email alone, and through an OpenID provider of the operator's.
 import assert from "node:assert/strict";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { build } from "esbuild";
+import { convertV4MiniflareOptions, Miniflare } from "miniflare";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { routes, workerdConfig } from "../selfhost/config.ts";
 import router, { routeOf, type RouterEnv } from "../selfhost/router.ts";
@@ -162,6 +165,106 @@ test("selfhost static worker returns 400 on malformed percent-encoding and keeps
   assert.equal(encodedDot.status, 404);
   const encodedTraversal = await router.fetch(new Request("https://preview.cloud.example/%2e%2e%2fsecret.txt"), routerEnv);
   assert.equal(encodedTraversal.status, 404);
+});
+
+test("selfhost static serveFiles returns empty bodies on HEAD 404 and transient upstream errors", async () => {
+  const missingEnv: StaticEnv = {
+    FILES: {
+      fetch: async (r: Request) => new URL(r.url).pathname === "/err" ? new Response("down", { status: 503 }) : new Response("missing", { status: 404 }),
+    } as unknown as Fetcher,
+    SITE: "preview",
+    HANDLING: { html: "none", notFound: "none" },
+    PUBLIC_ORIGIN: "https://cloud.example",
+  };
+  const head404 = await serveFiles(new Request("https://preview.cloud.example/missing", { method: "HEAD" }), missingEnv);
+  assert.equal(head404.status, 404);
+  assert.equal(await head404.text(), "", "HEAD 404 must not carry a body");
+
+  const head503 = await serveFiles(new Request("https://preview.cloud.example/err", { method: "HEAD" }), missingEnv);
+  assert.equal(head503.status, 503);
+  assert.equal(await head503.text(), "", "HEAD transient upstream error must not carry a body");
+});
+
+test("selfhost static worker omits stale Content-Length and ETag on preview-rewritten HTML GET and HEAD", async (t) => {
+
+  const html = "<!doctype html><html><head><title>App</title></head><body>hi</body></html>";
+  const js = "console.log(1);";
+  const workerSource = [
+    'import staticWorker from "./selfhost/static.ts";',
+    `const html = ${JSON.stringify(html)};`,
+    `const js = ${JSON.stringify(js)};`,
+    "const files = {",
+    "  async fetch(req: Request) {",
+    "    const path = new URL(req.url).pathname;",
+    '    if (path === "/index.html") {',
+    '      return new Response(req.method === "HEAD" ? null : html, {',
+    '        status: 200, headers: { "content-type": "text/html", "content-length": String(html.length) },',
+    "      });",
+    "    }",
+    '    if (path === "/app.js") {',
+    '      return new Response(req.method === "HEAD" ? null : js, {',
+    '        status: 200, headers: { "content-type": "text/javascript", "content-length": String(js.length) },',
+    "      });",
+    "    }",
+    '    if (path === "/_headers") return new Response("/*\\n  ETag: \\"rule-v1\\"\\n", { status: 200 });',
+    '    return new Response("missing", { status: 404 });',
+    "  },",
+    "};",
+    "export default {",
+    "  fetch(request: Request) {",
+    "    return staticWorker.fetch(request, {",
+    "      FILES: files as unknown as Fetcher,",
+    '      SITE: "web",',
+    '      HANDLING: { html: "auto-trailing-slash", notFound: "single-page-application" },',
+    '      PUBLIC_ORIGIN: "https://cloud.example",',
+    '      PREVIEW_ORIGIN: "https://preview.cloud.example",',
+    "    });",
+    "  },",
+    "};",
+  ].join("\n");
+  const script = (await build({
+    stdin: { contents: workerSource, resolveDir: fileURLToPath(new URL("..", import.meta.url)), loader: "ts" },
+    bundle: true,
+    write: false,
+    format: "esm",
+    platform: "node",
+    external: ["node:*"],
+    conditions: ["workerd", "worker", "browser"],
+  })).outputFiles[0].text;
+  const mf = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    script,
+    compatibilityDate: "2026-09-08",
+    compatibilityFlags: ["nodejs_compat"],
+  }));
+  t.after(async () => {
+    await mf.dispose();
+  });
+
+  const getHtml = await mf.dispatchFetch("https://cloud.example/");
+  assert.equal(getHtml.status, 200);
+  assert.equal(getHtml.headers.get("content-length"), null);
+  assert.equal(getHtml.headers.get("etag"), null, "rewritten HTML must not keep pre-rewrite ETag");
+  const body = await getHtml.text();
+  assert.equal(body, '<!doctype html><html><head><meta name="stillfail-preview" content="https://preview.cloud.example"><title>App</title></head><body>hi</body></html>');
+  assert.ok(body.length > html.length);
+
+  const headHtml = await mf.dispatchFetch("https://cloud.example/", { method: "HEAD" });
+  assert.equal(headHtml.status, 200);
+  assert.equal(headHtml.headers.get("content-length"), null, "HEAD HTML must not report pre-injection Content-Length");
+  assert.equal(headHtml.headers.get("etag"), null, "HEAD HTML must not keep pre-rewrite ETag");
+  assert.equal(await headHtml.text(), "");
+
+  const getJs = await mf.dispatchFetch("https://cloud.example/app.js");
+  assert.equal(getJs.status, 200);
+  assert.equal(getJs.headers.get("etag"), '"rule-v1"');
+  assert.equal(await getJs.text(), js);
+
+  const headJs = await mf.dispatchFetch("https://cloud.example/app.js", { method: "HEAD" });
+  assert.equal(headJs.status, 200);
+  assert.equal(headJs.headers.get("content-length"), String(js.length));
+  assert.equal(headJs.headers.get("etag"), '"rule-v1"');
+  assert.equal(await headJs.text(), "");
 });
 
 /** The cloud's sign-in page for a browser, from its start. */

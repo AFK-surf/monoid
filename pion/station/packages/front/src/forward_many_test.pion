@@ -1,0 +1,79 @@
+// Many connections forwarded at once (station/side/mb-forward.test.ts), each to an end of its own.
+
+import "base_codec"
+import "builders_core"
+
+fn fm_calls(env : MockEnv, op : String) -> Array[MockCall] {
+  let out : Array[MockCall] = []
+  for c in env.async_calls {
+    if c.op == op {
+      out.push(c)
+    }
+  }
+  out
+}
+
+test "forward: many connections at once are each piped to their own end, whichever is dialed or done first" {
+  let env = MockEnv::new()
+  let mux = builders_core::ShellMux::new(env.transport(), start_stdin=false)
+  let runner = ForwardRunner::new(mux, None, 0, 9001, fn(m : String) -> Unit { env.notes.push(m) })
+  runner.start()
+  env.push_done(env.async_calls[0].id, "{\"id\":100,\"port\":12345}")
+  drain_fwd(runner)
+  // 24 come before the first is dialed: the next is taken without waiting on any dial.
+  for i in 0..<24 {
+    let accepts = fm_calls(env, "tcp.accept")
+    assert(accepts.length() == i + 1)
+    env.push_done(accepts[i].id, "{\"id\":" + (200 + i).to_string() + "}")
+    drain_fwd(runner)
+  }
+  let opens = fm_calls(env, "tcp.open")
+  assert(opens.length() == 24 && runner.opening_len() == 24)
+  for o in opens {
+    assert(o.json == "{\"port\":9001}")
+  }
+  // Dialed last to first, every fifth refused: that one alone closed.
+  for k in 0..<24 {
+    let i = 23 - k
+    if i % 5 == 4 {
+      env.push_done(opens[i].id, "", error="connection refused")
+    } else {
+      env.push_done(opens[i].id, "{\"id\":" + (300 + i).to_string() + "}")
+    }
+    drain_fwd(runner)
+  }
+  assert(runner.opening_len() == 0)
+  let pipes = fm_calls(env, "tcp.pipe")
+  assert(pipes.length() == 20)
+  let mut at = 0
+  for k in 0..<24 {
+    let i = 23 - k
+    if i % 5 != 4 {
+      assert(pipes[at].json.contains("[" + (200 + i).to_string() + "," + (300 + i).to_string() + "]"))
+      at = at + 1
+    }
+  }
+  let closed : Array[String] = []
+  for c in fm_calls(env, "tcp.close") {
+    closed.push(c.json)
+  }
+  assert(closed.length() == 4)
+  for i in [4, 9, 14, 19] {
+    let mut said = false
+    for c in closed {
+      if c.contains((200 + i).to_string()) {
+        said = true
+      }
+    }
+    assert(said)
+  }
+  // One carried to its end, and one cut: the rest and the listener go on.
+  env.push_done(pipes[3].id, "{}")
+  env.push_done(pipes[0].id, "", error="connection reset")
+  drain_fwd(runner)
+  assert(runner.is_running())
+  let accepts = fm_calls(env, "tcp.accept")
+  env.push_done(accepts[24].id, "{\"id\":240}")
+  drain_fwd(runner)
+  assert(fm_calls(env, "tcp.open").length() == 25 && fm_calls(env, "tcp.accept").length() == 26)
+}

@@ -72,6 +72,102 @@ test "preview host_fd_pump exits within 1s when CancelToken fires on stalled soc
   ptr_free(ca_fds)
 }
 
+fn preview_test_loopback_pair(w : World) -> (Int, Int) {
+  let lfd = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(lfd >= 0, "loopback listener")
+  let port = tcp_local_port(w, lfd)
+  let cli = tcp_connect(w, "127.0.0.1", port)
+  debug_assert(cli >= 0, "loopback client connected")
+  let srv = tcp_accept(w, lfd)
+  debug_assert(srv >= 0, "loopback server accepted")
+  let _ = tcp_close(w, lfd)
+  (cli, srv)
+}
+
+test "preview host_fd_pump drains pipelined client bytes and observes subsequent FIN" (w : World) {
+  let (up_cli, up_srv) = preview_test_loopback_pair(w)
+  let (cl_cli, cl_srv) = preview_test_loopback_pair(w)
+  let _ = host_fd_set_nonblocking(up_srv)
+  let _ = host_fd_set_nonblocking(cl_srv)
+  // Client pipelines extra request bytes then half-closes while upstream stays quiet.
+  let pipelined = "GET /next HTTP/1.1\r\n\r\n"
+  debug_assert(tcp_write(w, cl_cli, pipelined) == pipelined.length(), "write pipelined bytes")
+  debug_assert(host_fd_shutdown_write(cl_cli) == 0, "client half-close")
+  let stop = host_runtime::CancelToken::new()
+  let cfd = host_runtime::subscribe(stop)
+  let done : Channel[Bool] = Channel::new(1)
+  let timed_out = AtomicInt::new(0)
+  let pump_rc = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      match done.recv_timeout(500L) {
+        Ok(Some(_)) => ()
+        _ => {
+          timed_out.store(1)
+          host_runtime::cancel(stop)
+        }
+      }
+    })
+    pump_rc.store(host_fd_pump(up_srv, cl_srv, cfd))
+    let _ = done.send(true)
+  })
+  if cfd >= 0 { host_runtime::unsubscribe(w, stop, cfd) }
+  let _ = tcp_close(w, up_cli)
+  let _ = tcp_close(w, up_srv)
+  let _ = tcp_close(w, cl_cli)
+  let _ = tcp_close(w, cl_srv)
+  debug_assert(pump_rc.load() == 0, "host_fd_pump returns 0 on client FIN")
+  debug_assert(timed_out.load() == 0, "host_fd_pump must drain pipelined bytes and exit on client FIN without waiting for cancel")
+}
+
+test "preview host_fd_pump drains pipelined client bytes while streaming upstream data" (w : World) {
+  let (up_cli, up_srv) = preview_test_loopback_pair(w)
+  let (cl_cli, cl_srv) = preview_test_loopback_pair(w)
+  let _ = host_fd_set_nonblocking(up_srv)
+  let _ = host_fd_set_nonblocking(cl_srv)
+  let pipelined = "GET /pipelined HTTP/1.1\r\n\r\n"
+  debug_assert(tcp_write(w, cl_cli, pipelined) == pipelined.length(), "write pipelined bytes")
+  let got_first : Channel[Bool] = Channel::new(1)
+  let client_body : Channel[String] = Channel::new(1)
+  let pump_rc = AtomicInt::new(-1)
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      debug_assert(tcp_write(w, up_cli, "chunk-1") == 7, "write chunk-1")
+      let _ = got_first.recv()
+      debug_assert(tcp_write(w, up_cli, "chunk-2") == 7, "write chunk-2")
+      let _ = tcp_close(w, up_cli)
+    })
+    spawn(s, fn() -> Unit {
+      let sb = StringBuilder()
+      let mut got_len = 0
+      while got_len < 7 {
+        let piece = tcp_read(w, cl_cli, 64)
+        if piece == "" { break }
+        sb.write_string(piece)
+        got_len += piece.length()
+      }
+      let _ = got_first.send(true)
+      while got_len < 14 {
+        let piece = tcp_read(w, cl_cli, 64)
+        if piece == "" { break }
+        sb.write_string(piece)
+        got_len += piece.length()
+      }
+      let _ = client_body.send(sb.to_string())
+    })
+    pump_rc.store(host_fd_pump(up_srv, cl_srv, -1))
+  })
+  let probe = ptr_alloc(1L)
+  let rem = host_fd_read_cancellable(cl_srv, probe, 1, -1, 0)
+  ptr_free(probe)
+  let _ = tcp_close(w, up_srv)
+  let _ = tcp_close(w, cl_cli)
+  let _ = tcp_close(w, cl_srv)
+  debug_assert(pump_rc.load() == 0, "host_fd_pump completes cleanly on upstream EOF")
+  debug_assert(client_body.recv() == Some("chunk-1chunk-2"), "upstream chunks streamed intact")
+  debug_assert(rem == -2, "pipelined client bytes must be drained instead of left unread by MSG_PEEK, got: " + rem.to_string())
+}
+
 test "preview host_tcp_connect_cancellable aborts immediately on CancelToken and rejects invalid port" {
   let ca_fds = ptr_alloc(8L)
   debug_assert(pipe(ca_fds) == 0, "cancel pipe opened")

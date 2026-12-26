@@ -513,6 +513,18 @@ fn Plane::front_give_up_dial(self : Plane, serial : Int64) -> Unit {
   }
 }
 
+fn FrontLink::drop_ask(self : FrontLink, serial : Int64) -> Unit {
+  let mut found = -1L
+  for id in self.asks.keys() {
+    if self.asks[id].serial == serial { found = id; break }
+  }
+  if found >= 0L { let _ = self.asks.remove(found) }
+}
+
+fn Plane::front_drop_ask(self : Plane, serial : Int64) -> Unit {
+  match self.front { Some(f) => f.drop_ask(serial); None => () }
+}
+
 // Frames read off a stream's socket.
 fn Sock::frames(self : Sock, data : Bytes) -> Unit {
   let mut d=data

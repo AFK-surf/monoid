@@ -247,6 +247,10 @@ export async function harness(
     /** An OpenID provider in Google's place (OIDC_ISSUER; its client a public one, without a secret),
      * its discovery, keys and token endpoint answered here; `codes` hold what it gave, as Google's do (their `sub` its). */
     oidc?: true;
+    /** Status or failure mode for OIDC discovery (`/.well-known/openid-configuration`). */
+    oidcDiscovery?: () => number | "wrong-issuer";
+    /** Distinct origin for `authorization_endpoint` in OIDC discovery (defaults to `OIDC_ISSUER`). */
+    oidcAuthorizeOrigin?: string;
     /** OIDC_ROLE_CLAIM: the provider's claim of someone's role (given by a code's `claims`). */
     oidcRoleClaim?: string;
     /** Cloudflare Access in front of the console's host (ACCESS_TEAM_DOMAIN, ACCESS_AUD): `accessToken` makes its tokens.
@@ -426,7 +430,13 @@ export async function harness(
           }
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/.well-known/openid-configuration`) {
-          return MFResponse.json({ issuer: OIDC_ISSUER, authorization_endpoint: `${OIDC_ISSUER}/authorize`, token_endpoint: `${OIDC_ISSUER}/token`, jwks_uri: `${OIDC_ISSUER}/keys` });
+          const status = options.oidcDiscovery?.() ?? 200;
+          const issuer = status === "wrong-issuer" ? "https://other.example.test" : OIDC_ISSUER;
+          const authOrigin = options.oidcAuthorizeOrigin ?? OIDC_ISSUER;
+          return MFResponse.json(
+            { issuer, authorization_endpoint: `${authOrigin}/authorize`, token_endpoint: `${OIDC_ISSUER}/token`, jwks_uri: `${OIDC_ISSUER}/keys` },
+            { status: typeof status === "number" ? status : 200 },
+          );
         }
         if (options.oidc && url.href === `${OIDC_ISSUER}/keys`) return MFResponse.json({ keys: [publicJwk] });
         if (options.oidc && url.href === `${OIDC_ISSUER}/token`) {
@@ -600,6 +610,8 @@ export async function harness(
     oldAdminOrigin === DEFAULT_OLD_ADMIN_ORIGIN &&
     oldPreviewOrigin === DEFAULT_OLD_PREVIEW_ORIGIN &&
     !options.afkDiscovery &&
+    !options.oidcDiscovery &&
+    !options.oidcAuthorizeOrigin &&
     options.telemetry !== "real" &&
     !options.fcm &&
     !options.fcmMore &&

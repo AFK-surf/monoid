@@ -127,7 +127,15 @@
       const series = (d.series ?? [{ name: d.name ?? "", values: d.values ?? [], tone: d.tone }]).map((sr, i) => ({ ...sr, color: sr.tone ? ink(sr.tone) : ink(null, i) }));
       const stacked = this.hasAttribute("stacked") && type === "bar";
       const height = num(this.getAttribute("height")) || 200;
-      const all = stacked ? labels.map((_, i) => series.reduce((a, sr) => a + (num(sr.values[i]) || 0), 0)) : series.flatMap((sr) => sr.values.map(num).filter(Number.isFinite));
+      const all = stacked ? labels.flatMap((_, i) => {
+        let positive = 0, negative = 0;
+        for (const sr of series) {
+          const v = num(sr.values[i]) || 0;
+          if (v < 0) negative += v;
+          else positive += v;
+        }
+        return [negative, positive];
+      }) : series.flatMap((sr) => sr.values.map(num).filter(Number.isFinite));
       const lo = Math.min(0, ...all);
       const hi = Math.max(0, ...all);
       const ys = ticks(lo, hi);
@@ -155,12 +163,13 @@
         const each = stacked ? inner : inner / series.length;
         const r = Math.min(4, each / 4);
         labels.forEach((_, i) => {
-          let acc = 0;
+          let positive = 0, negative = 0;
           series.forEach((sr, k) => {
             const v = num(sr.values[i]) || 0;
             const x = left + band * i + (band - inner) / 2 + (stacked ? 0 : each * k);
-            const from = stacked ? acc : 0;
-            acc += v;
+            const from = !stacked ? 0 : v < 0 ? negative : positive;
+            if (v < 0) negative += v;
+            else positive += v;
             const ya = Y(Math.max(from, from + v)), yb = Y(Math.min(from, from + v));
             const w = Math.max(1, each - (stacked || series.length === 1 ? 0 : 2));
             const hgt = Math.max(v === 0 ? 0 : 1, yb - ya);
@@ -182,9 +191,24 @@
           sr.values.forEach((v, i) => {
             if (!Number.isFinite(num(v))) return;
             svg.append(s("circle", { cx: X(i), cy: Y(num(v)), r: pts.length > 24 ? 0 : 3, fill: sr.color }));
-            svg.append(s("rect", { x: X(i) - Math.max(6, plotW / n / 2), y: top, width: Math.max(12, plotW / n), height: plotH, fill: "transparent", "data-tooltip": tip(i, sr, num(v)) }));
           });
         });
+        const cols = Math.max(labels.length, ...series.map((sr) => sr.values.length));
+        const step = n > 1 ? plotW / (n - 1) : plotW;
+        const edgeHalf = Math.max(6, step / 2);
+        const hitY = Math.max(0, top - 4);
+        const hitH = Math.min(height - hitY, plotH + 8);
+        for (let i = 0; i < cols; i++) {
+          const entries = series.map((sr) => [sr, num(sr.values[i])]).filter(([, v]) => Number.isFinite(v));
+          if (!entries.length) continue;
+          const text = series.length === 1
+            ? tip(i, entries[0][0], entries[0][1])
+            : [...(labels[i] != null && String(labels[i]) !== "" ? [String(labels[i])] : []), ...entries.map(([sr, v]) => `${sr.name ? `${sr.name}: ` : ""}${fmt(v)}${unit}`)].join("\n");
+          const cx = X(i);
+          const x0 = i === 0 ? Math.max(0, Math.max(left - 6, cx - edgeHalf)) : (X(i - 1) + cx) / 2;
+          const x1 = i === cols - 1 ? Math.min(width, cx + edgeHalf) : (cx + X(i + 1)) / 2;
+          svg.append(s("rect", { x: x0, y: hitY, width: Math.max(0, x1 - x0), height: hitH, fill: "transparent", "data-tooltip": text }));
+        }
       }
       const legend = series.length > 1 && h("div.viz-chart-legend", {}, series.map((sr) => h("span", {}, h("i", { style: `background:${sr.color}` }), sr.name)));
       put(this, this.title_(), svg, legend);

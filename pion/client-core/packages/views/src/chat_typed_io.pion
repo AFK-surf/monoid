@@ -110,8 +110,10 @@ pub fn tv_said_at_map(v : Option[base_codec::Json]) -> Option[core_bus::Fields[c
     Some(base_codec::Json::Obj(fs)) => {
       let out : Array[core_bus::TypedSaidAtEntry] = []
       for f in fs {
-        let at : Option[core_bus::TypedSaidAt] = tv_decode(f.1)
-        match at { Some(a) => out.push(core_bus::TypedSaidAtEntry::{ key: f.0, at: a }); None => return None }
+        match (tv_str(f.1, "ago"), tv_str(f.1, "full")) {
+          (Some(ago), Some(full)) => out.push(core_bus::TypedSaidAtEntry::{ key: f.0, at: core_bus::TypedSaidAt::{ ago, full } })
+          _ => return None
+        }
       }
       Some(core_bus::Fields::of(out))
     }
@@ -215,16 +217,21 @@ pub fn tv_quota(v : Option[base_codec::Json]) -> Option[core_bus::TypedQuota] {
   core_bus::tp_quota_of(v)
 }
 
-pub fn tv_attention(j : base_codec::Json) -> Option[core_bus::TypedAttention] {
-  tv_decode(j)
-}
-
 pub fn tv_runnable_profile(j : base_codec::Json) -> Option[core_bus::TypedRunnableProfile] {
   tv_decode(j)
 }
 
 pub fn tv_job(j : base_codec::Json) -> Option[core_bus::TypedJob] {
   tv_decode(j)
+}
+
+pub fn tv_has_job(xs : Array[base_codec::Json]) -> Bool {
+  for x in xs {
+    if tv_str(x, "id").is_some() && tv_str(x, "name").is_some() && tv_str(x, "state").is_some() && tv_job(x).is_some() {
+      return true
+    }
+  }
+  false
 }
 
 pub fn tv_jobs(xs : Array[base_codec::Json]) -> core_bus::Rows[core_bus::TypedJob] {

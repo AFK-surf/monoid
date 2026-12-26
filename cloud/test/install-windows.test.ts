@@ -553,7 +553,7 @@ test("the monoid Windows installer keeps still.fail's command for ~/.stillfail",
 });
 
 /** Where the script takes back the word that one before it left for it. */
-const takenBack = (script: string) => script.match(/^\$revAsked = ServiceTemplateRev\n.*$/m)![0];
+const takenBack = (script: string) => script.match(/^\$revAsked = ServiceTemplateRev\n.*\n.*$/m)![0];
 
 test("a launcher handed over is given this release's task program, and nothing else is stopped for it", { skip: powershell ? false : "no PowerShell here" }, async () => {
   const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
@@ -562,26 +562,29 @@ test("a launcher handed over is given this release's task program, and nothing e
   const given = ["stop", "end 11", "end 12", "start"];
   // `goes`: how often the task still says it runs once stopped; `comes`: which start brings a program that stays.
   const cases: { name: string; before?: string; did: string[]; rev: string; said?: string }[] = [
-    { name: "a program from before", did: given, rev: "3" },
-    { name: "still under way for a while once stopped", before: "$goes = 6", did: given, rev: "3" },
-    { name: "renamed: its program is the old task's", before: "$rev = '3'; $state = 'Ready'", did: given, rev: "3" },
-    { name: "has it", before: "$rev = '3'", did: [], rev: "3" },
-    { name: "turned off", before: "$on = $false", did: [], rev: "3" },
-    { name: "no task", before: "$there = $false", did: [], rev: "3" },
-    { name: "the rename still to do", before: "$rename.left = $true", did: [], rev: "3 again" },
-    { name: "the rename refused", before: "$rename.refused = $true", did: given, rev: "3 again" },
-    { name: "and refused again", before: "$rename.refused = $true; $rev = '3 again'", did: given, rev: "3" },
-    { name: "still to do the second time", before: "$rename.left = $true; $rev = '3 again'", did: given, rev: "3" },
-    { name: "asked for again", before: "$rev = '3 again'", did: given, rev: "3" },
-    { name: "asked for again, kept by one without the rights", before: "$rev = '3 again kept'", did: given, rev: "3" },
-    { name: "and refused once more", before: "$rename.refused = $true; $rev = '3 again kept'", did: given, rev: "3" },
-    { name: "it comes the second time", before: "$comes = 2", did: [...given, "stop", "start"], rev: "3" },
+    { name: "a program from before", did: given, rev: "4" },
+    { name: "still under way for a while once stopped", before: "$goes = 6", did: given, rev: "4" },
+    { name: "renamed: its program is the old task's", before: "$rev = '3'; $state = 'Ready'", did: given, rev: "4" },
+    { name: "has it", before: "$rev = '4'", did: [], rev: "4" },
+    { name: "has it since the revision before, whose program is the same", before: "$rev = '3'", did: [], rev: "4" },
+    { name: "turned off", before: "$on = $false", did: [], rev: "4" },
+    { name: "no task", before: "$there = $false", did: [], rev: "4" },
+    { name: "the rename still to do", before: "$rename.left = $true", did: [], rev: "4 again" },
+    { name: "the rename refused", before: "$rename.refused = $true", did: given, rev: "4 again" },
+    // (the rename is asked for until it is done)
+    { name: "and refused again", before: "$rename.refused = $true; $rev = '4 again'", did: given, rev: "4 again" },
+    { name: "still to do the second time", before: "$rename.left = $true; $rev = '4 again'", did: given, rev: "4 again" },
+    { name: "asked for again", before: "$rev = '4 again'", did: given, rev: "4" },
+    { name: "asked for again, kept by one without the rights", before: "$rev = '4 again kept'", did: given, rev: "4" },
+    { name: "asked for again by the revision before", before: "$rev = '3 again'", did: given, rev: "4" },
+    { name: "and refused once more", before: "$rename.refused = $true; $rev = '4 again kept'", did: given, rev: "4 again" },
+    { name: "it comes the second time", before: "$comes = 2", did: [...given, "stop", "start"], rev: "4" },
     // (the next update by this script once more, and no reason to keep every one after going by it)
-    { name: "it never stays", before: "$comes = 9", did: [...given, "stop", "start", "stop", "start"], rev: "3 again", said: "it did not stay" },
-    { name: "refused", before: "$refuse = $true", did: [...given.slice(0, 3), "stop", "stop"], rev: "3 again", said: "the task could not be run" },
-    { name: "one with more rights stays", before: "$goes = 999; $ends = $false", did: given.slice(0, 3), rev: "3 again", said: "the one before could not be ended" },
-    { name: "and stays again", before: "$rev = '3 again'; $goes = 999; $ends = $false", did: given.slice(0, 3), rev: "3", said: "the one before could not be ended" },
-    { name: "turned off meanwhile", before: "$comes = 9; $off = 1", did: given, rev: "3" },
+    { name: "it never stays", before: "$comes = 9", did: [...given, "stop", "start", "stop", "start"], rev: "4 again", said: "it did not stay" },
+    { name: "refused", before: "$refuse = $true", did: [...given.slice(0, 3), "stop", "stop"], rev: "4 again", said: "the task could not be run" },
+    { name: "one with more rights stays", before: "$goes = 999; $ends = $false", did: given.slice(0, 3), rev: "4 again", said: "the one before could not be ended" },
+    { name: "and stays again", before: "$rev = '4 again'; $goes = 999; $ends = $false", did: given.slice(0, 3), rev: "4", said: "the one before could not be ended" },
+    { name: "turned off meanwhile", before: "$comes = 9; $off = 1", did: given, rev: "4" },
   ];
   try {
     const file = join(dir, "watch.ps1");
@@ -602,13 +605,13 @@ test("a launcher handed over is given this release's task program, and nothing e
           script.match(/^function ServiceTemplateRev .*$/m)![0], fn("WatchLauncher"), fn("WriteServiceTemplateRev"),
           ...cases.flatMap(({ before }, i) => [
             "& {",
-            `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null; $task = 'monoid station'; $watch.failed = $false; $watch.again = $false; $watch.kept = $false`,
+            `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null; $task = 'monoid station'; $watch.failed = $false; $watch.again = $false`,
             "$rename = @{ left = $false; refused = $false }; $log = New-Object Collections.ArrayList; $state = 'Running'; $rev = '2'; $on = $true; $there = $true; $refuse = $false; $goes = 0; $comes = 1; $ends = $true; $off = 0",
             before ?? "",
             "$now = @{ state = $state; stopped = $false; goes = 0; starts = 0; pids = @(11, 12) }; $file = Join-Path $run 'service-template-rev'; Set-Content $file $rev",
-            // (however this one ends: the next goes the station's own way)
+            // Should this one end before it is through, one more by this script comes, and then the station's own way.
             // Nothing of the rename is known yet where this stands
-            "$then = $rename; $rename = @{ left = $false; refused = $false }", takenBack(script), "if ((ServiceTemplateRev) -like '*again*') { throw 'not taken back' }; $rename = $then",
+            "$then = $rename; $rename = @{ left = $false; refused = $false }", takenBack(script), "if ((ServiceTemplateRev) -ne $(if ($rev -eq '4 again') { '4 again kept' } else { $rev -replace '^4 again kept$', '4' })) { throw 'not taken back' }; $rename = $then",
             "WatchLauncher",
             "WriteServiceTemplateRev",
             "$said = Join-Path $data 'stillfail.log'",
@@ -651,7 +654,7 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
       { name: "another station's", before: "$tasks['still.fail station'].Arguments = 'run --data elsewhere'", after: kept, task: "still.fail station", left: false },
       { name: "the name taken", before: "Put 'monoid station' 'theirs' ''", after: { ...kept, "monoid station": xml("monoid station") }, task: "still.fail station", left: false },
       { name: "refused", before: "$refuse = 'register:monoid station'", after: kept, task: "still.fail station", left: false },
-      // (made as administrator, by an update without those rights: not two of each, nor every update after by this script)
+      // (made as administrator, by an update without those rights: not two of each)
       { name: "the old an administrator's", before: "$refuse = 'register:still.fail station'", after: kept, task: "still.fail station", left: false },
       { name: "rescue's old an administrator's", before: "$refuse = 'register:still.fail station rescue'", after: kept, task: "still.fail station", left: false },
       { name: "rescue's refused", before: "$refuse = 'register:monoid station rescue'", after: kept, task: "still.fail station", left: false },
@@ -678,12 +681,12 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
           // (what it runs is the XML's, which here says none: that of the task it was exported from)
           "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if ($refuse -eq ('register:' + $TaskName)) { throw 'Access is denied.' }; $from = $TaskName.Replace('monoid', 'still.fail'); $tasks[$TaskName] = @{ Execute = $tasks[$from].Execute; Arguments = $tasks[$from].Arguments; Xml = $Xml }; [void]$log.Add('+' + $TaskName); return 'registered' }",
           "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) if ($refuse -eq ('unregister:' + $TaskName)) { return }; $tasks.Remove($TaskName); [void]$log.Add('-' + $TaskName) }",
-          fn("KeepApart"), fn("TaskRuns"), fn("RenameTasks"), fn("WriteServiceTemplateRev"),
+          fn("KeepApart"), fn("TaskRuns"), fn("TasksToRename"), fn("RenameTasks"), fn("WriteServiceTemplateRev"),
           ...cases.flatMap(({ before }, i) => [
             "& {",
             `$data = '${q(join(dir, String(i)))}'; $run = Join-Path $data 'run'; New-Item -ItemType Directory -Force $run | Out-Null`,
             "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $task = 'still.fail station'; $env:STILLFAIL_TASK = $null; $binApart = 'C:\\its bin'; $adminRun = $true; $refuse = ''",
-            "$launch = 'station-w.exe'; $arguments = 'run --app a --data d'; $rescueBin = 'rescue.exe'; $rename = @{ left = $false; refused = $false }; $watch = @{ failed = $false; again = $false; kept = $false }; $tasks = @{}; $log = New-Object Collections.ArrayList",
+            "$launch = 'station-w.exe'; $arguments = 'run --app a --data d'; $rescueBin = 'rescue.exe'; $rename = @{ left = $false; refused = $false }; $watch = @{ failed = $false; again = $false }; $tasks = @{}; $log = New-Object Collections.ArrayList",
             "Put 'still.fail station' $launch $arguments '<Enabled>false</Enabled>'; Put 'still.fail station rescue' $rescueBin ('run --data \"' + $data + '\"')",
             before ?? "",
             "$task = RenameTasks",
@@ -704,9 +707,9 @@ test("a ~/.stillfail station on monoid's cloud has its tasks renamed as they are
       assert.equal(said[i]!.left, left, name);
       const windows = join(dir, String(i), "windows.json");
       assert.deepEqual(existsSync(windows) ? JSON.parse(readFileSync(windows, "utf8")) : null, json ? { task: json, bin: "C:\\its bin", admin: true } : null, name);
-      // What is left to do, or was refused, is what makes a station's own update run this script once more.
+      // What is left to do, or was refused, is what makes a station's own update run this script again.
       const more = left || !!before?.includes("'register:");
-      assert.equal(readFileSync(join(dir, String(i), "run", "service-template-rev"), "utf8").trim(), more ? "3 again" : "3", name);
+      assert.equal(readFileSync(join(dir, String(i), "run", "service-template-rev"), "utf8").trim(), more ? "4 again" : "4", name);
     }
     assert.deepEqual(said[0]!.log, ["+still.fail station", "+monoid station", "+still.fail station rescue", "+monoid station rescue", "-still.fail station", "-still.fail station rescue"]);
   } finally {
@@ -747,12 +750,12 @@ test("an update that has to restart a station it lacks the rights for stops noth
   // `rev`: what an update before asked of this one, and what this one asks of the next.
   const cases: { name: string; before?: string; fresh?: true; code: number; app: string; rev?: [string, string] }[] = [
     // (it changed nothing, so it is asked again, of the one the station runs with the rights; not at every update after)
-    { name: "without them, asked to run once more", code: 77, app: "old", rev: ["3 again", "3 again kept"] },
-    { name: "and without them again", code: 77, app: "old", rev: ["3 again kept", "3"] },
-    { name: "without them, nothing asked", code: 77, app: "old", rev: ["3", "3"] },
+    { name: "without them, asked to run once more", code: 77, app: "old", rev: ["4 again", "4 again kept"] },
+    { name: "and without them again", code: 77, app: "old", rev: ["4 again kept", "4"] },
+    { name: "without them, nothing asked", code: 77, app: "old", rev: ["4", "4"] },
     { name: "without them, from a release before", code: 77, app: "old", rev: ["2", "2"] },
-    { name: "an administrator, asked by one without them", before: "$admin = $true", code: 0, app: "new", rev: ["3 again kept", "3"] },
-    { name: "an administrator, asked to run once more", before: "$admin = $true", code: 0, app: "new", rev: ["3 again", "3"] },
+    { name: "an administrator, asked by one without them", before: "$admin = $true", code: 0, app: "new", rev: ["4 again kept", "4"] },
+    { name: "an administrator, asked to run once more", before: "$admin = $true", code: 0, app: "new", rev: ["4 again", "4"] },
     { name: "without them", code: 77, app: "old" },
     { name: "without them, nothing in place yet", fresh: true, code: 77, app: "old" },
     { name: "without them, the new release what runs", before: "$ran = '0.1.2'", code: 77, app: "new" },
@@ -799,8 +802,8 @@ test("an update that has to restart a station it lacks the rights for stops noth
               "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
               "$run = Join-Path $data 'run'; $rename = @{ left = $false; refused = $false }", script.match(/^\$watch = .*$/m)![0],
               script.match(/^function ServiceTemplateRev .*$/m)![0], fn("WriteServiceTemplateRev"), takenBack(script),
-              fn("PutBack"), fn("LacksRights"), block, "}",
-              "[Console]::Out.Write('went on')",
+              fn("PutBack"), fn("LacksRights"), fn("AskRights"), block, "}",
+              "[Console]::Out.Write('went on'); if (Test-Path $run) { WriteServiceTemplateRev }",
             ].join("\n"),
         );
         const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
@@ -809,6 +812,70 @@ test("an update that has to restart a station it lacks the rights for stops noth
         assert.equal(readFileSync(join(data, "app", "VERSION"), "utf8").trim(), app, name);
         assert.equal(existsSync(join(data, "app.failed")), false, name);
         assert.equal(existsSync(word) ? readFileSync(word, "utf8").trim() : undefined, rev?.[1], name);
+      }),
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an update that may not rename the tasks hands nothing over, once, for the one that has the rights", { skip: powershell ? false : "no PowerShell here" }, async () => {
+  const script = windowsInstallScript("https://app.monoid.build", "stable", "en");
+  const fn = (name: string) => script.match(new RegExp(`^function ${name}(?:\\(.*?)? \\{.*?^\\}$`, "ms"))![0].replace(isAdmin, "$admin");
+  const block = script.match(/^if \(\$runId -and -not \$Token .*?^\}$/ms)?.[0];
+  assert.ok(block);
+  // Before the new release is put in place, or the station asked to go.
+  assert.ok(script.indexOf(block) < script.indexOf("\nif (-not $anew -and -not $forceRestart -and $station -and $sameTask"));
+  const dir = mkdtempSync(join(tmpdir(), "install-ps-asked-"));
+  // `rev`: the word it finds, the one there should it end early, and the one it leaves once it is through.
+  const cases: { name: string; before?: string; code: number; rev: [string, string, string?] }[] = [
+    { name: "without them", code: 77, rev: ["4 again", "4 again kept"] },
+    { name: "and without them again", code: 0, rev: ["4 again kept", "4", "4 again"] },
+    { name: "with them then", before: "$admin = $true", code: 0, rev: ["4 again kept", "4", "4"] },
+    // (what the task is called, not what an update before said of it: that word was taken back too soon)
+    { name: "said to be done", code: 77, rev: ["4", "4 again kept"] },
+    { name: "from the revision before", code: 77, rev: ["3", "4 again kept"] },
+    { name: "from the revision before, asked", code: 77, rev: ["3 again", "4 again kept"] },
+    { name: "done", before: "$tasks = @{ 'monoid station' = $tasks['still.fail station'] }; $task = 'monoid station'", code: 0, rev: ["4", "4", "4"] },
+    { name: "an administrator", before: "$admin = $true", code: 0, rev: ["4 again", "4 again kept", "4"] },
+    { name: "a task without them", before: "$level = 'Limited'", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
+    { name: "one a person runs", before: "$runId = ''", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
+    { name: "one that joins", before: "$Token = 'a-token'", code: 0, rev: ["4 again", "4 again kept", "4 again"] },
+  ];
+  try {
+    await Promise.all(
+      cases.map(async ({ name, before, code, rev }, i) => {
+        const data = join(dir, String(i));
+        const word = join(data, "run", "service-template-rev");
+        mkdirSync(join(data, "run"), { recursive: true });
+        writeFileSync(word, rev[0] + "\n");
+        const file = join(data, "asked.ps1");
+        writeFileSync(
+          file,
+          "\ufeff" +
+            [
+              "$ErrorActionPreference = 'Stop'",
+              loadCmdlets,
+              `$data = '${q(data)}'; $run = Join-Path $data 'run'; $task = 'still.fail station'; $runId = '1'; $Token = ''; $forceRestart = $false; $haveTask = $true; $prevTaskXml = '<Task/>'; $adminRun = $false`,
+              "$product = 'stillfail'; $productName = 'still.fail'; $cloudName = 'monoid'; $env:STILLFAIL_TASK = $null; $launch = 'station-w.exe'; $arguments = 'run'; $rescueBin = 'rescue.exe'",
+              "$admin = $false; $level = 'Highest'; $rename = @{ left = $false; refused = $false }; $tasks = @{ 'still.fail station' = @{ Execute = $launch; Arguments = $arguments } }",
+              before ?? "",
+              "function Get-ScheduledTask { param($TaskName, $ErrorAction) if ($tasks.ContainsKey($TaskName)) { return [pscustomobject]@{ Principal = [pscustomobject]@{ RunLevel = $level }; Actions = @([pscustomobject]$tasks[$TaskName]) } }; if ($ErrorAction -eq 'Stop') { throw 'no such task' } }",
+              "function Export-ScheduledTask { param($TaskName, $ErrorAction) '<Task/>' }",
+              "function Register-ScheduledTask { param($TaskName, $Xml, [switch]$Force, $ErrorAction) if (-not $admin) { throw 'Access is denied.' }; $tasks[$TaskName] = @{ Execute = $launch; Arguments = $arguments } }",
+              "function Unregister-ScheduledTask { param($TaskName, [switch]$Confirm, $ErrorAction) $tasks.Remove($TaskName) }",
+              "function KeepApart([string]$named) { [Console]::Out.Write(\"kept $named $adminRun \") }",
+              script.match(/^\$watch = .*$/m)![0],
+              script.match(/^function ServiceTemplateRev .*$/m)![0], fn("TaskRuns"), fn("TasksToRename"), fn("RenameTasks"), fn("WriteServiceTemplateRev"), takenBack(script),
+              fn("LacksRights"), fn("AskRights"), block,
+              "function KeepApart([string]$named) {}",
+              "[Console]::Out.Write('went on ' + (ServiceTemplateRev))",
+              "$task = RenameTasks; WriteServiceTemplateRev",
+            ].join("\n"),
+        );
+        const ran = await runPs(powershell!, ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", file]);
+        assert.deepEqual([ran.status, ran.stdout], code ? [code, "kept still.fail station True "] : [0, "went on " + rev[1]], `${name}: ${ran.stderr}`);
+        assert.equal(readFileSync(word, "utf8").trim(), code ? rev[1] : rev[2], name);
       }),
     );
   } finally {

@@ -199,3 +199,16 @@ test "near a change of clocks the runs on both sides are weighed: the repeated h
   if st_next(w, quarter, st_utc(2026, 3, 8, 7, 10)) != st_utc(2026, 3, 8, 7, 15) { panic("across the jump") }
   if st_next(w, quarter, st_utc(2026, 3, 8, 6, 50)) != st_utc(2026, 3, 8, 7, 0) { panic("at the jump") }
 }
+
+test "cron lines with a dash at byte 4 parse as cron, not a one-shot timestamp" (w : World) {
+  let now = st_utc(2026, 12, 17, 9, 30)
+  // 2026-12-17 is a Thursday: "0 10-18 * * 1-5" has digits at bytes 0 and 3 and '-' at byte 4.
+  let hours = st_spec(w, "0 10-18 * * 1-5", "UTC", now)
+  if hours.kind != "cron" || st_next(w, hours, now) != st_utc(2026, 12, 17, 10, 0) { panic("0 10-18 * * 1-5") }
+  let noon = st_spec(w, "5 12-20 * * *", "UTC", now)
+  if noon.kind != "cron" || st_next(w, noon, now) != st_utc(2026, 12, 17, 12, 5) { panic("5 12-20 * * *") }
+  let mins = st_spec(w, "0,15-45 * * * *", "UTC", now)
+  if mins.kind != "cron" || st_next(w, mins, now) != st_utc(2026, 12, 17, 9, 31) { panic("0,15-45 * * * *") }
+  // A four-digit year prefix followed by '-' still routes to timestamp parsing.
+  st_err(w, "2026-13-01T09:00", "UTC", now, "a time is")
+}

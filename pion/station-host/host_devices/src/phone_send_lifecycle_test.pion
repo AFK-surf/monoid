@@ -1,0 +1,340 @@
+import "adb_proto"
+import "grant_proto"
+import "host_runtime"
+import "net"
+import "station_sys"
+
+enum PhoneSendGateEvent {
+  Reached
+  EarlyDone
+}
+
+fn active_phone_send_count(svc : DevicesService) -> Int {
+  // Single FIFO round-trip: the actor publishes live.tell after every handled command,
+  // so observing DevicesSends once this returns reflects all prior Start/Finish/Cancel commands.
+  let _ = svc.list_phones_for_workspace_json("ws-1")
+  host_runtime::live_count(host_runtime::Live::DevicesSends)
+}
+
+// Completed and failed `phone_send` transfers must be removed from `DevicesActor.sends`
+// without requiring callers to invoke `cancel_phone_send`.
+test "phone_send: completed and failed transfers do not leak in DevicesActor.sends" (w : World) {
+  station_sys::set_world(w)
+  let root = station_sys::tmpdir() + "/sf-phone-send-leak-" + os_self_pid().to_string() + "-" + station_sys::random_hex(4).unwrap_or("x")
+  let ws_dir = root + "/ws"
+  debug_assert(station_sys::mkdir_p(ws_dir), "mkdir ws")
+  let db_path = root + "/stillfail.db"
+  let payload_path = ws_dir + "/payload.bin"
+  debug_assert(station_sys::write_file_atomic(payload_path, "ping".to_bytes()), "write payload")
+
+  let store = match DevicesStore::open(db_path, "ws-1") {
+    Ok(st) => st
+    Err(e) => panic("open store: " + e)
+  }
+  debug_assert(
+    store.db.exec("INSERT INTO sessions (key, workspace, ws) VALUES ('sess-1', '" + ws_dir + "', 'ws-1');").is_ok(),
+    "seed session",
+  )
+  store.close()
+
+  let t_listen = tcp_listen(w, "127.0.0.1", 0)
+  debug_assert(t_listen >= 0 && tcp_set_nonblock(w, t_listen, true), "listen mock transport")
+  let t_port = tcp_local_port(w, t_listen)
+  debug_assert(t_port > 0, "transport port")
+
+  let (p_cfd, p_sfd) = match host_runtime::socketpair() {
+    Ok(pair) => pair
+    Err(e) => panic("socketpair: " + e)
+  }
+
+  let token = host_runtime::CancelToken::new()
+  let ok_gate_ev : Channel[PhoneSendGateEvent] = Channel::new(2)
+  let ok_gate_release : Channel[Bool] = Channel::new(1)
+  let cancel_gate_ev : Channel[PhoneSendGateEvent] = Channel::new(2)
+  let cancel_gate_release : Channel[Bool] = Channel::new(1)
+
+  let mut base_sends = -1
+  let mut in_flight = -1
+  let mut after_one = -1
+  let mut after_three = -1
+  let mut after_err = -1
+  let mut late_cancel_ok = false
+  let mut after_late_cancel = -1
+  let mut in_flight_cancel = -1
+  let mut after_cancel_cmd = -1
+  let mut cancel_err_count = 0
+  let mut after_cancel = -1
+  let mut ok_count = 0
+  let mut err_count = 0
+  let mut early_fail = ""
+  let mut svc_opt : Option[DevicesService] = None
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let opened : Result[host_runtime::Reactor[Int], String] = host_runtime::Reactor::open(w, token)
+      let r = match opened { Ok(v) => v; Err(_) => return }
+      if !r.add(w, t_listen, 1, net::EV_READ) {
+        r.close(w)
+        return
+      }
+      while !host_runtime::cancelled(token) {
+        match r.wait(w, 5000) {
+          Ok(batch) => {
+            let mut stop = false
+            for ev in batch {
+              match ev {
+                host_runtime::Ready::Cancelled => stop = true
+                host_runtime::Ready::Source(1, _) => {
+                  while true {
+                    let cfd = tcp_accept(w, t_listen)
+                    if cfd < 0 { break }
+                    let (req_line, _) = read_ndjson_line(w, cfd, token, 4096, 5000).unwrap_or(("", false))
+                    if req_line.contains("-gate-ok.bin\"") {
+                      let _ = ok_gate_ev.send(PhoneSendGateEvent::Reached)
+                      let _ = ok_gate_release.recv()
+                    } else if req_line.contains("-gate-cancel.bin\"") {
+                      let _ = cancel_gate_ev.send(PhoneSendGateEvent::Reached)
+                      let _ = cancel_gate_release.recv()
+                    }
+                    let _ = write_all_nosig(w, cfd, "{\"at\":4}\n{\"path\":\"/sdcard/Download/out.bin\"}\n", token, 5000)
+                    tcp_close(w, cfd)
+                  }
+                }
+                _ => ()
+              }
+            }
+            if stop { break }
+          }
+          Err(_) => break
+        }
+      }
+      r.close(w)
+    })
+
+    let svc = match DevicesService::start(
+      w,
+      s,
+      DevicesConfig::{ db_path: db_path, home_workspace: "ws-1", self_pid: 999999 },
+      token,
+    ) {
+      Ok(v) => v
+      Err(e) => panic("start service: " + e)
+    }
+    svc_opt = Some(svc.clone())
+
+    let env = adb_proto::AdbHeadEnvelope::{
+      adb: adb_proto::AdbShareAsk::{
+        op: adb_proto::AdbOp::Share,
+        phone: Some("ph-1"),
+        device: Some("Pixel"),
+        android: Some("15"),
+        package_name: None,
+        adbd: Some(false),
+        pair: None,
+        connect: None,
+        code: None,
+      },
+    }
+    debug_assert(tcp_write(w, p_cfd, env.to_json() + "\n") > 0, "write share head")
+    debug_assert(svc.share_phone(p_sfd, "ph-1", "lin@example.com", "Lin", "ws-1", "127.0.0.1", t_port).is_ok(), "share phone")
+
+    let now_secs = clock_now_ms(w) / 1000L
+    let preq = grant_proto::PhoneRequestRecord::{
+      id: "g-send-leak",
+      session: "sess-1",
+      chat: "CHAT/1",
+      owner: "lin@example.com",
+      reason: "send",
+      at: now_secs,
+      status: grant_proto::GrantStatus::Pending,
+      grant_scope: None,
+      exp: None,
+      thread: None,
+      card_ts: None,
+      why: None,
+      last_used_at: None,
+      signed: None,
+      link: None,
+      told_link: None,
+    }
+    debug_assert(svc.ask_phone_grant(preq).is_ok(), "ask grant")
+    let dec = grant_proto::PhoneDecideRequest::{
+      request_id: "g-send-leak",
+      email: "lin@example.com",
+      workspace: "ws-1",
+      grant_scope: Some(grant_proto::GrantScope::Hour),
+      thread: None,
+      card_n: None,
+    }
+    debug_assert(svc.decide_phone_grant(dec).is_ok(), "decide grant")
+
+    base_sends = active_phone_send_count(svc)
+
+    let make_req = fn(file_path : String, file_name : String) -> PhoneSendRequest {
+      PhoneSendRequest::{
+        session_key: "sess-1",
+        owner: "lin@example.com",
+        workspace_dir: ws_dir,
+        file_path: file_path,
+        file_name: file_name,
+        chunk_size: 16384,
+      }
+    }
+
+    // 1. Tracked while in flight, then deterministically reclaimed upon normal completion without cancel_phone_send.
+    let mut h1_tid = ""
+    match svc.start_phone_send(make_req("payload.bin", "gate-ok.bin")) {
+      Ok(h1) => {
+        h1_tid = h1.transfer_id
+        let fwd1 : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
+        let ch1 = h1.result_chan
+        spawn(s, fn() -> Unit {
+          match ch1.recv() {
+            Some(r) => {
+              let _ = fwd1.send(r)
+              let _ = ok_gate_ev.send(PhoneSendGateEvent::EarlyDone)
+            }
+            None => { let _ = ok_gate_ev.send(PhoneSendGateEvent::EarlyDone) }
+          }
+        })
+        match ok_gate_ev.recv() {
+          Some(PhoneSendGateEvent::Reached) => {
+            in_flight = active_phone_send_count(svc)
+            let _ = ok_gate_release.send(true)
+            match fwd1.recv() {
+              Some(Ok(_)) => ok_count = ok_count + 1
+              Some(Err(e)) => { early_fail = "gate-ok after release: " + e }
+              None => { early_fail = "gate-ok channel closed" }
+            }
+          }
+          _ => {
+            let _ = ok_gate_release.send(true)
+            early_fail = match fwd1.recv() {
+              Some(Err(e)) => "gate-ok failed before reaching server: " + e
+              Some(Ok(_)) => "gate-ok finished before gate"
+              None => "gate-ok closed before gate"
+            }
+          }
+        }
+        after_one = active_phone_send_count(svc)
+      }
+      Err(e) => {
+        early_fail = "start gate-ok: " + e
+        let _ = ok_gate_release.send(true)
+      }
+    }
+
+    // 2. Additional sequential completed transfers must also leave zero entries behind.
+    let fast_req = make_req("payload.bin", "fast.bin")
+    for _ in 0..<2 {
+      match svc.start_phone_send(fast_req) {
+        Ok(h) => {
+          match h.result_chan.recv() {
+            Some(Ok(_)) => ok_count = ok_count + 1
+            _ => ()
+          }
+        }
+        Err(_) => ()
+      }
+    }
+    after_three = active_phone_send_count(svc)
+
+    // 3. Staging failure (missing source file) must also reclaim its entry without cancel_phone_send.
+    match svc.start_phone_send(make_req("does-not-exist.bin", "does-not-exist.bin")) {
+      Ok(he) => {
+        match he.result_chan.recv() {
+          Some(Err(_)) => err_count = err_count + 1
+          _ => ()
+        }
+      }
+      Err(_) => ()
+    }
+    after_err = active_phone_send_count(svc)
+
+    // 4. Calling cancel_phone_send after FinishPhoneSend already reclaimed the entry is idempotent.
+    if h1_tid != "" {
+      late_cancel_ok = svc.cancel_phone_send(h1_tid).is_ok()
+    }
+    after_late_cancel = active_phone_send_count(svc)
+
+    // 5. Explicit cancel_phone_send while in flight stays idempotent when the worker's FinishPhoneSend arrives afterward.
+    match svc.start_phone_send(make_req("payload.bin", "gate-cancel.bin")) {
+      Ok(hc) => {
+        let fwd5 : Channel[Result[PhoneSendOutcome, String]] = Channel::new(1)
+        let ch5 = hc.result_chan
+        spawn(s, fn() -> Unit {
+          match ch5.recv() {
+            Some(r) => {
+              let _ = fwd5.send(r)
+              let _ = cancel_gate_ev.send(PhoneSendGateEvent::EarlyDone)
+            }
+            None => { let _ = cancel_gate_ev.send(PhoneSendGateEvent::EarlyDone) }
+          }
+        })
+        match cancel_gate_ev.recv() {
+          Some(PhoneSendGateEvent::Reached) => {
+            in_flight_cancel = active_phone_send_count(svc)
+            let _ = svc.cancel_phone_send(hc.transfer_id)
+            after_cancel_cmd = active_phone_send_count(svc)
+            match fwd5.recv() {
+              Some(Err(_)) => cancel_err_count = cancel_err_count + 1
+              _ => ()
+            }
+            let _ = cancel_gate_release.send(true)
+            after_cancel = active_phone_send_count(svc)
+          }
+          _ => {
+            let _ = cancel_gate_release.send(true)
+            if early_fail == "" {
+              early_fail = match fwd5.recv() {
+                Some(Err(e)) => "gate-cancel failed before reaching server: " + e
+                Some(Ok(_)) => "gate-cancel finished before gate"
+                None => "gate-cancel closed before gate"
+              }
+            }
+          }
+        }
+      }
+      Err(e) => {
+        if early_fail == "" { early_fail = "start gate-cancel: " + e }
+        let _ = cancel_gate_release.send(true)
+      }
+    }
+
+    ok_gate_release.close()
+    cancel_gate_release.close()
+    svc.stop()
+  })
+
+  match svc_opt {
+    Some(svc) => svc.release(w)
+    None => ()
+  }
+  tcp_close(w, p_cfd)
+  tcp_close(w, t_listen)
+
+  // Clean up temp workspace and SQLite files before asserting.
+  let staged_dir = ws_dir + "/uploads"
+  for name in station_sys::read_dir(staged_dir).unwrap_or([]) {
+    let _ = station_sys::unlink(staged_dir + "/" + name)
+  }
+  let _ = station_sys::rmdir(staged_dir)
+  let _ = station_sys::unlink(payload_path)
+  let _ = station_sys::rmdir(ws_dir)
+  for end in ["", "-wal", "-shm"] { let _ = station_sys::unlink(db_path + end) }
+  let _ = station_sys::rmdir(root)
+
+  debug_assert(early_fail == "", "unexpected early worker failure: " + early_fail)
+  debug_assert(base_sends >= 0, "expected non-negative initial sends, got " + base_sends.to_string())
+  debug_assert(ok_count == 3, "expected 3 completed transfers, got " + ok_count.to_string())
+  debug_assert(err_count == 1, "expected 1 staging failure, got " + err_count.to_string())
+  debug_assert(in_flight == base_sends + 1, "in-flight transfer must be tracked in DevicesActor.sends, got delta=" + (in_flight - base_sends).to_string())
+  debug_assert(after_one == base_sends, "completed transfer leaked in DevicesActor.sends: leaked=" + (after_one - base_sends).to_string())
+  debug_assert(after_three == base_sends, "repeated completed transfers leaked in DevicesActor.sends: leaked=" + (after_three - base_sends).to_string())
+  debug_assert(after_err == base_sends, "failed staging transfer leaked in DevicesActor.sends: leaked=" + (after_err - base_sends).to_string())
+  debug_assert(late_cancel_ok && after_late_cancel == base_sends, "post-completion cancel_phone_send must stay idempotent")
+  debug_assert(
+    in_flight_cancel == base_sends + 1 && after_cancel_cmd == base_sends && cancel_err_count == 1 && after_cancel == base_sends,
+    "in-flight cancel_phone_send + worker FinishPhoneSend must remove once and stay idempotent",
+  )
+}

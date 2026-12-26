@@ -1,0 +1,176 @@
+// Reader ops against a store of their own (station/test/{chat-marks-bounded,entry-merged,agy-machine}.test.ts): what an
+// agent asks its chat, one message as it reads now, and the machine's own Antigravity conversations.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "readops_chats"
+import "readops_core"
+import "readops_local"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+fn ros_parsed(t : String) -> base_codec::Json {
+  match base_codec::json_parse(t) { Ok(j) => j; Err(_) => panic("not JSON: " + t) }
+}
+
+fn ros_at(j : base_codec::Json, key : String) -> base_codec::Json {
+  match base_codec::json_get(j, key) { Some(v) => v; None => panic("no " + key + " in " + base_codec::json_stringify(j)) }
+}
+
+fn ros_exec(db : sql_db::Db, sql : String) -> Unit {
+  match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) }
+}
+
+/// Three chats whose agents asked: 1 with a plain message, 2 with a proposal beside its message, 3 with a card.
+fn ros_ask_store() -> sql_db::Db {
+  let db = mb_views_db()
+  ros_exec(
+    db,
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1),(2,'chat','CHAT','2',1),(3,'chat','CHAT','3',1),(4,'chat','CHAT','4',1);" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES" +
+    "(1,1,'message','a','person','lin@example.com','do it',10),(1,2,'message','b','agent','s1','which one?',20),(1,3,'message','b2','agent','s1','later turn',90)," +
+    "(2,1,'message','c','person','lin@example.com','do it',10),(2,2,'message','d','agent','s2','shall I?',20),(2,3,'message','e','agent','s2','take this',30)," +
+    "(4,1,'message','h','agent','s4','ready?',20),(4,2,'message','i','person','wen@example.com','yes',30);" +
+    "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,options,at) VALUES(3,1,'message','f','agent','s3','pick one','[{\"label\":\"A\"}]',20);" +
+    "INSERT INTO entry_proposals(thread,n,proposal) VALUES(2,3,'{}');",
+  )
+  db
+}
+
+/// Each chat's ask as `thread:entry<asker`, over the turn that ran from 15 to 40.
+fn ros_needs(db : sql_db::Db, threads : Array[Int], seq : base_codec::Json) -> String {
+  let asks : Array[base_codec::Json] = []
+  for t in threads { asks.push(base_codec::json_arr([base_codec::json_int(t), seq, base_codec::json_int(15), base_codec::json_int(40)])) }
+  let held = match readops_chats::hold_needs(db, asks) {
+    Ok(Some(h)) => h
+    Ok(None) => panic("this store's needs are read at once")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  let out : Array[String] = []
+  for t in threads {
+    let k = t.to_string()
+    match held.asks.get(k) {
+      Some((m, _, asker)) => out.push(k + ":" + base_codec::json_stringify(readops_core::json_val_or_null(m, "n")) + "<" + base_codec::json_stringify(asker))
+      None => out.push(k + (if held.none.contains(k) { ":none" } else { ":unread" }))
+    }
+  }
+  out.join(" ")
+}
+
+test "chat needs: an agent asks with its turn's last plain message, never a proposal, a card, or one answered" {
+  let db = ros_ask_store()
+  let null = base_codec::json_null()
+  let got = ros_needs(db, [1, 2, 4], null)
+  debug_assert(got == "1:2<\"lin@example.com\" 2:2<\"lin@example.com\" 4:none", got)
+  // A card asked with is not said again as a need, whether named by the turn or its last message.
+  debug_assert(ros_needs(db, [3], null) == "3:none", "a waiting card: " + ros_needs(db, [3], null))
+  // The entry the turn names is what it asks with, but for one that carries a proposal.
+  debug_assert(ros_needs(db, [2], base_codec::json_int(2)) == "2:2<\"lin@example.com\"", "named")
+  debug_assert(ros_needs(db, [2], base_codec::json_int(3)) == "2:2<\"lin@example.com\"", "a proposal named: " + ros_needs(db, [2], base_codec::json_int(3)))
+  db.close()
+}
+
+test "one entry merged: it reads as its latest edit left it, and a page of the log as it was written" {
+  let db = mb_views_db()
+  ros_exec(
+    db,
+    "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','1',1);" +
+    "INSERT INTO entries(thread,n,kind,target,ts,author_kind,author,text,attachments,quotes,at) VALUES" +
+    "(1,1,'message',NULL,'1.000001','person','lin@example.com','first','[{\"name\":\"a.txt\",\"path\":\"/w/a.txt\",\"size\":1}]','[{\"author\":\"Wen\",\"text\":\"old\",\"comment\":\"\"}]',1)," +
+    "(1,2,'message',NULL,'1.000002','person','lin@example.com','never edited',NULL,NULL,2)," +
+    "(1,3,'edit',1,'1.000003','person','lin@example.com','second',NULL,NULL,3)," +
+    "(1,4,'edit',1,'1.000004','person','lin@example.com','third',NULL,'[{\"author\":\"Wen\",\"text\":\"new\",\"comment\":\"\"}]',4);",
+  )
+  let read = fn(params : String) -> Array[base_codec::Json] {
+    let args = ros_parsed("{\"thread\":1,\"params\":" + params + "}")
+    values(ros_at(ros_parsed(mb_views_ok(db, "entries", args)), "entries"))
+  }
+  let one = read("[[\"from\",\"1\"],[\"to\",\"1\"],[\"merged\",\"1\"]]")
+  debug_assert(one.length() == 1 && field(one[0], "text") == "third", "its latest words: " + base_codec::json_stringify(base_codec::json_arr(one)))
+  debug_assert(!base_codec::json_stringify(one[0]).contains("a.txt") && base_codec::json_stringify(one[0]).contains("new"), "and its latest files and quotes: " + base_codec::json_stringify(one[0]))
+  let plain = read("[[\"from\",\"1\"],[\"to\",\"1\"]]")
+  debug_assert(field(plain[0], "text") == "first" && base_codec::json_stringify(plain[0]).contains("a.txt"), "the log says what was written")
+  let page = read("[[\"from\",\"1\"],[\"to\",\"2\"],[\"merged\",\"1\"]]")
+  debug_assert(page.length() == 2 && field(page[0], "text") == "first", "a page is the log")
+  let same = read("[[\"from\",\"2\"],[\"to\",\"2\"],[\"merged\",\"1\"]]")
+  debug_assert(field(same[0], "text") == "never edited", "one never edited is as it was")
+  db.close()
+}
+
+test "agy machine: only its own files under the library's root are listed and read, newest write first" (w : World) {
+  host_shim::set_world(w)
+  let dir = scratch("agy-machine")
+  debug_assert(host_native::acquire_shell(dir), "shell")
+  let root = match station_sys::realpath(dir) { Some(r) => r; None => panic("realpath") }
+  let gemini = root + "/gemini"
+  let agy = gemini + "/antigravity"
+  let id = "aaaaaaaa-0000-4000-8000-000000000001"
+  let log = "{\"type\":\"USER_INPUT\",\"content\":\"<USER_REQUEST>old question</USER_REQUEST>\\nprivate metadata\",\"created_at\":\"2026-10-01T00:00:00Z\"}\n" +
+  "{\"type\":\"TOOL_RESULT\",\"content\":\"private tool output\"}\n" +
+  "{\"type\":\"PLANNER_RESPONSE\",\"content\":\"old answer\",\"thinking\":\"private reasoning\"}\n"
+  let source = seed_agy_source(agy, id, log)
+  // Never listed: one with no transcript, one that is a link to another, and one whose name is no conversation's.
+  machine_put(agy + "/conversations/bbbbbbbb-0000-4000-8000-000000000002.db", "no transcript")
+  let linked = "cccccccc-0000-4000-8000-000000000003"
+  debug_assert(station_sys::symlink(source, agy + "/conversations/" + linked + ".db"), "link")
+  machine_put(agy + "/brain/" + linked + "/.system_generated/logs/transcript.jsonl", log)
+  machine_put(agy + "/conversations/notes.db", "x")
+
+  let db = machine_db()
+  let client = builders_core::ShellClient::new()
+  let roots = "\"roots\":{\"claude\":\"" + root + "/claude\",\"codex\":\"" + root + "/codex\"}"
+  let listed = fn(more : String) -> Array[base_codec::Json] {
+    match readops_local::machine_sessions(db, client, "/", ros_parsed("{" + roots + more + "}")) {
+      Ok(j) => values(ros_at(j, "sessions"))
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+  }
+  let allowed = ",\"agyRoot\":\"" + gemini + "\""
+  debug_assert(listed("").length() == 0, "without its root the library is not said to be there")
+  let found = listed(allowed)
+  debug_assert(found.length() == 1 && field(found[0], "id") == id && field(found[0], "runtime") == "agy", "one: " + base_codec::json_stringify(base_codec::json_arr(found)))
+  debug_assert(field(found[0], "first") == "old question" && base_codec::json_get(found[0], "path") is None, "its first words, never its path")
+
+  let one = fn(name : String, more : String) -> String {
+    match readops_local::machine_session(db, client, "/", ros_parsed("{\"runtime\":\"agy\",\"id\":\"" + name + "\",\"lang\":\"en\"," + roots + more + "}")) {
+      Ok(j) => base_codec::json_stringify(ros_at(j, "said"))
+      Err(readops_core::ReadError::Refused(code, _)) => code.to_string()
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+  }
+  match readops_local::machine_session(db, client, "/", ros_parsed("{\"runtime\":\"agy\",\"id\":\"" + id + "\",\"lang\":\"en\"," + roots + allowed + "}")) {
+    Ok(j) => debug_assert(base_codec::json_stringify(ros_at(j, "total")) == "2", "both of its messages counted")
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  let said = one(id, allowed)
+  debug_assert(said == "[{\"person\":true,\"text\":\"old question\",\"at\":1790812800000},{\"person\":false,\"text\":\"old answer\",\"at\":null}]", said)
+  debug_assert(one(id, "") == "404" && one("../" + id, allowed) == "404" && one(linked, allowed) == "404", "not there for anyone else")
+
+  // Another written between the first's files and its write-ahead log: that log alone says which was written last.
+  let other = "dddddddd-0000-4000-8000-000000000004"
+  let source2 = seed_agy_source(agy, other, log)
+  let live = match sql_db::Db::create(source) { Ok(d) => d; Err(e) => panic(e.message) }
+  ros_exec(live, "PRAGMA journal_mode = WAL; CREATE TABLE kept_open(x)")
+  let at = fn(path : String, secs : Double) -> Unit { debug_assert(builders_replica::c_utimes(path, secs) == 0, "utimes " + path) }
+  let log_of = fn(name : String) -> String { agy + "/brain/" + name + "/.system_generated/logs/transcript.jsonl" }
+  for p in [source, log_of(id)] { at(p, 1700000000.0) }
+  for p in [source2, log_of(other)] { at(p, 1700000050.0) }
+  let order = fn() -> String {
+    let out : Array[String] = []
+    for s in listed(allowed) { out.push(field(s, "id").slice(0, 8) + "@" + base_codec::json_stringify(ros_at(s, "updatedAt"))) }
+    out.join(" ")
+  }
+  at(source + "-wal", 1700000000.0)
+  debug_assert(order() == "dddddddd@1700000050000 aaaaaaaa@1700000000000", "an old log: " + order())
+  at(source + "-wal", 1700000100.0)
+  debug_assert(order() == "aaaaaaaa@1700000100000 dddddddd@1700000050000", "a new log: " + order())
+  live.close()
+  db.close()
+  host_native::release_shell()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

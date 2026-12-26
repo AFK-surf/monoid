@@ -458,9 +458,9 @@ async function handle(request: Request, env: Env, ctx: ExecutionContext): Promis
   // Where an app's browser sign-in ends once the browser has come back to it (Invar's browser_login `done`): it is
   // signed in, the page can be closed; on Android, `app` its package, a link back to it should it not come forward.
   if (path === "/v1/auth/done" && request.method === "GET") return signedInPage(requestLang(request), url.searchParams.get("app"));
-  // The sign-in page's forms (Google, or a code sent to an email: login.ts `choose`).
+  // The sign-in page's forms and same-origin reload path (Google, or a code sent to an email: login.ts `choose`).
   const choice = /^\/v1\/auth\/login\/([A-Za-z0-9_-]{43})$/.exec(path);
-  if (choice && request.method === "POST") return env.LOGINS.getByName(choice[1]!).choose(choice[1]!, request);
+  if (choice && (request.method === "GET" || request.method === "POST")) return env.LOGINS.getByName(choice[1]!).choose(choice[1]!, request);
   const device = /^\/v1\/auth\/device\/([A-Za-z0-9_-]{43})$/.exec(path);
   if (device && (request.method === "GET" || request.method === "POST")) {
     return env.LOGINS.getByName(device[1]).authorizeDevice(device[1], request);

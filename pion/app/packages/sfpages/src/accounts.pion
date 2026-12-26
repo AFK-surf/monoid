@@ -1,6 +1,7 @@
 import "base_codec"
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -544,12 +545,13 @@ fn profile_enable_here_state(core : settings::Core, here : settings::Here, addre
     return .Hidden
   }
   let memberships = (core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(address))])).get()
-  if memberships.version < 0 || memberships.error is Some(_) || settings::flag(memberships.value, "loading") {
-    return .Unconfirmed
+  let mv = match sfbase::memberships_of(memberships.value) {
+    Some(x) if memberships.version >= 0 && memberships.error is Option::None && !x.loading => x
+    _ => return .Unconfirmed
   }
-  let ids = collections::arr_map(profile_full_workspaces(core, address, o, p), fn(w) { settings::text(Some(w), "workspace") })
+  let ids = collections::arr_map(profile_full_workspaces(core, address, o, p), fn(w) { w.workspace })
   if !ids.contains(here.workspace) {
-    if settings::field(memberships.value, "stationWorkspaces") is Some(codec::Json::Array(_)) {
+    if mv.station_workspaces is Some(_) {
       return .Hidden
     }
     return .Unconfirmed
@@ -984,23 +986,26 @@ fn profile_manages(core : settings::Core, here : settings::Here, address : Strin
   if settings::manager_of(core, here) == Some(false) {
     return false
   }
-  { let subject = ((core.topic)("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value); match subject {
-    Option::Some(_) => { let m = subject; settings::flag(m, "manages") }
+  let raw = (core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(address))])).get().value
+  match raw {
+    Some(_) => match sfbase::memberships_of(raw) { Some(m) => m.manages; None => false }
     None => settings::manager_of(core, here) == Some(true)
-  } }
+  }
 }
 
 ///|
 /// Full workspaces this station belongs to when the viewer manages it and the station supports `profileWithheld`.
-fn profile_full_workspaces(core : settings::Core, address : String, o : Option[codec::Json], p : Option[codec::Json]) -> Array[codec::Json] {
+fn profile_full_workspaces(core : settings::Core, address : String, o : Option[codec::Json], p : Option[codec::Json]) -> Array[core_bus::TypedStationWorkspace] {
   if profile_copy(p) || !settings::flag(o, "profileWithheld") {
     return []
   }
-  let m = (core.topic)("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-  if !settings::flag(m, "manages") {
+  guard sfbase::memberships_of((core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(address))])).get().value) is Some(m) && m.manages else {
     return []
   }
-  collections::arr_filter(settings::items(m, "stationWorkspaces"), fn(w) { settings::text(Some(w), "workspace") != "" && settings::text(Some(w), "mode") != "tasks" })
+  match m.station_workspaces {
+    Some(sw) => collections::arr_filter(sw.items.to_array(), fn(w) { w.workspace != "" && w.mode != Some("tasks") })
+    None => []
+  }
 }
 
 ///|
@@ -1281,14 +1286,14 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
       None => Option::None
     }
   }
-  let rows = fn() -> Array[codec::Json] { profile_full_workspaces(core, address, ov(), now()) }
+  let rows = fn() -> Array[core_bus::TypedStationWorkspace] { profile_full_workspaces(core, address, ov(), now()) }
   let ws_state = fn() -> ProfileWsState { ws_sync.state(now(), ov_ver) }
-  let active_rows = fn() -> Array[codec::Json] {
+  let active_rows = fn() -> Array[core_bus::TypedStationWorkspace] {
     let st = ws_state()
     if !st.enabled {
       []
     } else {
-      collections::arr_filter(rows(), fn(w) { !st.withheld.contains(settings::text(Some(w), "workspace")) })
+      collections::arr_filter(rows(), fn(w) { !st.withheld.contains(w.workspace) })
     }
   }
   open_dialog_nodes(sf::t("web-pages.profiles.disableManage"), description=sf::t("web-pages.profiles.disableModalLead"), fn(v, _) {
@@ -1296,12 +1301,11 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
       sf::words_node(warn, fn() { sf::t("web-pages.profiles.withheldCutNote") }, fn() { pf_muted }, loc="src/sfpages/accounts.pion@stillfail") |> ignore
     }, loc="src/sfpages/accounts.pion@stillfail")
     sf::group_node(v, fn(g) {
-      g.each(rows, fn(w) { settings::text(Some(w), "workspace") }, fn(r, w) {
-        let wv = fn() { Some(w.get()) }
-        let ws = signals::untracked(fn() { settings::text(wv(), "workspace") })
-        let name = fn() { settings::text(wv(), "name") }
-        let emoji = fn() { settings::text(wv(), "emoji") }
-        let icon = fn() { settings::text(wv(), "icon") }
+      g.each(rows, fn(w) { w.workspace }, fn(r, w) {
+        let ws = signals::untracked(fn() { w.get().workspace })
+        let name = fn() { w.get().name }
+        let emoji = fn() { w.get().emoji.unwrap_or("") }
+        let icon = fn() { w.get().icon.unwrap_or("") }
         let is_here = ws == here.workspace
         let on_ws = fn() {
           let st = ws_state()
@@ -1314,7 +1318,7 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
             }
             let pv = signals::untracked(now)
             let named = signals::untracked(name)
-            let full_ids = collections::arr_map(signals::untracked(rows), fn(x) { settings::text(Some(x), "workspace") })
+            let full_ids = collections::arr_map(signals::untracked(rows), fn(x) { x.workspace })
             let cur = ws_sync.current_untracked(pv, ov_ver)
             let machine = settings::flag(pv, "machine")
             let target = profile_ws_next_state(cur, machine, full_ids, ws, next)
@@ -1347,7 +1351,7 @@ fn open_profile_disable_modal(core : settings::Core, here : settings::Here, addr
         let pv = signals::untracked(now)
         let affected = signals::untracked(active_rows)
         let list = if affected.length() > 0 { affected } else { signals::untracked(rows) }
-        let ws_names = collections::arr_map(list, fn(w) { settings::text(Some(w), "name") }).join(sf::t("core-views.list_separator"))
+        let ws_names = collections::arr_map(list, fn(w) { w.name }).join(sf::t("core-views.list_separator"))
         let access = settings::field(pv, "access")
         let keyed = ["api-provider", "anthropic-api", "opencode-go"].contains(settings::text(access, "kind")) && !settings::flag(access, "login") && settings::text(pv, "group") != "local"
         let words = sf::t(if keyed { "web-pages.profiles.disableAllWorkspacesKeyBody" } else { "web-pages.profiles.disableAllWorkspacesBody" }, args=[("workspaces", ws_names)])
@@ -2742,10 +2746,10 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
       sf::section_node(x, fn() { sf::t("android-misc.settings") }, fn(sec) {
         sf::group_node(sec, fn(g) {
           profile_station_rows_node(g, core, address, id, s, o, p, entry)
-          let ws_rows = fn() -> Array[codec::Json] {
+          let ws_rows = fn() -> Array[core_bus::TypedStationWorkspace] {
             let full = profile_full_workspaces(core, address, o(), p())
             let st = open.ws_sync.state(p(), ov_ver)
-            if full.length() > 1 || collections::arr_iter(full).any(fn(w) { !settings::flag(Some(w), "home") || st.withheld.contains(settings::text(Some(w), "workspace")) }) {
+            if full.length() > 1 || collections::arr_iter(full).any(fn(w) { !w.home || st.withheld.contains(w.workspace) }) {
               full
             } else {
               []
@@ -2760,13 +2764,13 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
               if !st.enabled {
                 sf::t("web-pages.profiles.disabled")
               } else {
-                let active = collections::arr_filter(all_ws, fn(w) { !st.withheld.contains(settings::text(Some(w), "workspace")) })
+                let active = collections::arr_filter(all_ws, fn(w) { !st.withheld.contains(w.workspace) })
                 if active.length() == all_ws.length() {
                   sf::t("web-pages.profiles.share.everyStation")
                 } else if active.length() == 0 {
                   sf::t("web-pages.profiles.disabled")
                 } else {
-                  collections::arr_map(active, fn(w) { settings::text(Some(w), "name") }).join(sf::t("core-views.list_separator"))
+                  collections::arr_map(active, fn(w) { w.name }).join(sf::t("core-views.list_separator"))
                 }
               }
             }, value_cut=true, loc="src/sfpages/accounts.pion@stillfail")
@@ -3027,25 +3031,26 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
 /// on owned profiles and writes legacy `input.workspaces` through a serialized optimistic queue.
 fn profile_workspaces_section_node(x : view::View, core : settings::Core, address : String, id : String, o : () -> Option[codec::Json], p : () -> Option[codec::Json], ov_ver : () -> Int, legacy_sync : ProfileLegacyWsSync, stint : () -> Int) -> Unit {
   let supports_withheld = fn() { settings::flag(o(), "profileWithheld") }
-  let rows = fn() -> Array[codec::Json] {
+  let rows = fn() -> Array[core_bus::TypedStationWorkspace] {
     if profile_copy(p()) || supports_withheld() { return [] }
-    let m = (core.topic)("memberships", ({ let pairs : Array[(String, codec::Json)] = [("station", settings::str(address))]; collections::ordered_map_from_array(pairs) })).get().value
-    if !settings::flag(m, "manages") {
+    guard sfbase::memberships_of((core.topic)("memberships", collections::ordered_map_from_array([("station", settings::str(address))])).get().value) is Some(m) && m.manages else {
       return []
     }
-    collections::arr_filter(settings::items(m, "stationWorkspaces"), fn(w) { settings::text(Some(w), "workspace") != "" && !settings::flag(Some(w), "home") })
+    match m.station_workspaces {
+      Some(sw) => collections::arr_filter(sw.items.to_array(), fn(w) { w.workspace != "" && !w.home })
+      None => []
+    }
   }
   x.show(at_once=true, fn() { rows().length() > 0 }, fn(ws_sec) {
     let title = fn() { sf::t("web-pages.profiles.workspaces.title") }
     let lead = fn() { sf::t("web-pages.profiles.workspaces.lead") }
     sf::section_node(ws_sec, title, note=lead, fn(sec) {
       sf::group_node(sec, fn(g) {
-        g.each(rows, fn(w) { settings::text(Some(w), "workspace") }, fn(r, w) {
-          let wv = fn() { Some(w.get()) }
-          let ws = signals::untracked(fn() { settings::text(wv(), "workspace") })
-          let name = fn() { settings::text(wv(), "name") }
-          let emoji = fn() { settings::text(wv(), "emoji") }
-          let icon = fn() { settings::text(wv(), "icon") }
+        g.each(rows, fn(w) { w.workspace }, fn(r, w) {
+          let ws = signals::untracked(fn() { w.get().workspace })
+          let name = fn() { w.get().name }
+          let emoji = fn() { w.get().emoji.unwrap_or("") }
+          let icon = fn() { w.get().icon.unwrap_or("") }
           let on_ws = fn() { legacy_sync.workspaces(p(), ov_ver).contains(ws) }
           r.pick(at_once=true, fn() { sf::has_station_mark(emoji(), icon()) }, fn(y, marked) {
             sf::switch_row_node(y, name, on_ws, fn(next) {

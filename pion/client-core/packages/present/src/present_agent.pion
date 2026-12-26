@@ -34,13 +34,13 @@ fn pa_gb(bytes : Double) -> String {
 }
 
 /// `attention`: what is worth a look about a session now, most pressing first.
-pub fn agent_attention(overview : base_codec::Json, session : base_codec::Json, c : PresentClock) -> Array[base_codec::Json] {
+pub fn agent_attention(overview : base_codec::Json, session : base_codec::Json, c : PresentClock) -> core_bus::Rows[core_bus::TypedAttention] {
   agent_attention_with_profile(overview, session, c, pa_find(cj_at(overview, "profiles"), cj_get(session, "profile")))
 }
 
-fn agent_attention_with_profile(overview : base_codec::Json, session : base_codec::Json, c : PresentClock, p : base_codec::Json) -> Array[base_codec::Json] {
+fn agent_attention_with_profile(overview : base_codec::Json, session : base_codec::Json, c : PresentClock, p : base_codec::Json) -> core_bus::Rows[core_bus::TypedAttention] {
   let lang = c.lang
-  let out : Array[base_codec::Json] = []
+  let out : Array[core_bus::TypedAttention] = []
   if cj_is_obj(p) {
     let check = cj_at(p, "check")
     let state = cj_string(check, "state")
@@ -51,17 +51,15 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
       } else {
         i18n::tr(lang, "core-views.attention.check_failed", args=[("name", name)])
       }
-      let fields : Array[(String, base_codec::Json)] = [
-        ("kind", base_codec::json_str("account")),
-        ("text", base_codec::json_str(text)),
-      ]
-      if state == Some("failed") {
+      let more = if state == Some("failed") {
         match cj_string(check, "detail") {
-          Some(d) if d.trim().length() > 0 => fields.push(("more", base_codec::json_str(d)))
-          _ => ()
+          Some(d) if d.trim().length() > 0 => Some(d)
+          _ => None
         }
+      } else {
+        None
       }
-      out.push(base_codec::json_obj(fields))
+      out.push(core_bus::TypedAttention::{ kind: "account", text, more, quota: None })
     }
     let m = match cj_string(session, "model") {
       Some(x) => Some(x)
@@ -83,31 +81,30 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
         }
         let label = views::window_name_for(w, lang)
         let left = ch_round(if left0 > 0.0 { left0 } else { 0.0 })
-        let until = match cj_num(w, "resetsAt") {
-          Some(at) => if at == at.floor() { Some(at) } else { None }
-          None => None
+        let until_ms = match cj_num(w, "resetsAt") {
+          Some(at) if at == at.floor() && at >= -9007199254740991.0 && at <= 9007199254740991.0 => Some(at)
+          _ => None
         }
-        let quota_fields : Array[(String, base_codec::Json)] = [
-          ("left", base_codec::json_int64(left)),
-          ("mark", base_codec::json_str(marks[i].0)),
-          ("level", base_codec::json_str(if left <= 10L { "red" } else { "amber" })),
-          ("until", match until { Some(at) => pt_num(at); None => base_codec::Json::Null }),
-        ]
-        let refills = match until {
-          Some(at) => {
-            if left == 0L {
-              quota_fields.push(("refillShort", base_codec::json_str(refill_short(at, c.now))))
-            }
-            base_codec::json_str(refills_in(at, c.now, lang))
-          }
-          None => base_codec::Json::Null
+        let (more, refill_short_text, until) = match until_ms {
+          Some(at) => (
+            Some(refills_in(at, c.now, lang)),
+            if left == 0L { Some(refill_short(at, c.now)) } else { None },
+            Some(at.to_int64()),
+          )
+          None => (None, None, None)
         }
-        out.push(base_codec::json_obj([
-          ("kind", base_codec::json_str("quota")),
-          ("text", base_codec::json_str(i18n::tr(lang, "core-views.attention.quota_left", args=[("label", label), ("left", left.to_string())]))),
-          ("more", refills),
-          ("quota", base_codec::json_obj(quota_fields)),
-        ]))
+        out.push(core_bus::TypedAttention::{
+          kind: "quota",
+          text: i18n::tr(lang, "core-views.attention.quota_left", args=[("label", label), ("left", left.to_string())]),
+          more,
+          quota: Some(core_bus::TypedQuotaAttention::{
+            left,
+            mark: marks[i].0,
+            level: if left <= 10L { "red" } else { "amber" },
+            until,
+            refill_short: refill_short_text,
+          }),
+        })
       }
     }
   }
@@ -122,10 +119,15 @@ fn agent_attention_with_profile(overview : base_codec::Json, session : base_code
       None => 0.0
     }
     if total > 0.0 && ((free / total * 100.0 <= 10.0 && free < 50.0 * 1073741824.0) || free <= 10.0 * 1073741824.0) {
-      out.push(base_codec::json_obj([("kind", base_codec::json_str("disk")), ("text", base_codec::json_str(i18n::tr(lang, "core-views.attention.disk", args=[("size", pa_gb(free))])))]))
+      out.push(core_bus::TypedAttention::{
+        kind: "disk",
+        text: i18n::tr(lang, "core-views.attention.disk", args=[("size", pa_gb(free))]),
+        more: None,
+        quota: None,
+      })
     }
   }
-  out
+  core_bus::Rows::of(out)
 }
 
 fn pa_shaped(name : String, v : base_codec::Json, c : PresentClock) -> base_codec::Json {
@@ -144,7 +146,7 @@ pub fn chat_agent_overview_parts(
   c : PresentClock,
   profile_by_id : Option[(String) -> base_codec::Json] = None,
   attention_now : Option[Int64] = None,
-) -> Array[(String, base_codec::Json)] {
+) -> views::ChatAgentParts {
   let (session, part, own) = chat_agent_part(overview, raw, connect)
   let connect_shown = present_connect(pa_find(cj_at(part, "connects"), cj_get(session, "connect")), c.lang)
   let profile = present_profile(own, c.lang)
@@ -188,8 +190,7 @@ pub fn chat_agent_overview_parts(
   out.push(("connect", pa_shaped("AgentConnect", connect_shown, c)))
   out.push(("profile", pa_shaped("AgentProfile", profile, c)))
   out.push(("account", pa_shaped("RunnableProfile", account, c)))
-  out.push(("attention", chat_agent_attention_of(part, session, own, c, attention_now)))
-  out
+  views::ChatAgentParts::{ fields: out, attention: chat_agent_attention_of(part, session, own, c, attention_now) }
 }
 
 /// `agent(…, forChat)`'s session and part of the overview (`#chatOverviewFor`): its row with the row's connect, and of
@@ -225,29 +226,16 @@ fn chat_agent_part(overview : base_codec::Json, raw : base_codec::Json, connect 
 }
 
 /// What is worth a look of a chat's agent, its refill's words of the time it was made (`attention_now`): `views.ts`
-/// `agent` reads `host.nowMs()` as it is made, never the minute's signal; shaped as the page says it, none where it does
-/// not conform.
-fn chat_agent_attention_of(part : base_codec::Json, session : base_codec::Json, own : base_codec::Json, c : PresentClock, attention_now : Option[Int64]) -> base_codec::Json {
-  let attention = agent_attention_with_profile(part, session, match attention_now { Some(now) => PresentClock::{ ..c, now, }; None => c }, own)
-  match conform_ty(SchTy::Vec(SchTy::Named("Attention")), present_times(base_codec::json_arr(attention), c)) {
-    Some(a) => a
-    None => base_codec::json_arr([])
-  }
+/// `agent` reads `host.nowMs()` as it is made, never the minute's signal.
+fn chat_agent_attention_of(part : base_codec::Json, session : base_codec::Json, own : base_codec::Json, c : PresentClock, attention_now : Option[Int64]) -> core_bus::Rows[core_bus::TypedAttention] {
+  agent_attention_with_profile(part, session, match attention_now { Some(now) => PresentClock::{ ..c, now, }; None => c }, own)
 }
 
 /// `chat_agent_overview_parts`'s `attention` alone, of the same overview, row and connect: for a page whose attention
 /// is made again of now (`sync`'s `chat_attention_again`), its account, connect, profile and speed mark not made again.
-pub fn chat_agent_attention(overview : base_codec::Json, raw : base_codec::Json, connect : Option[String], c : PresentClock, attention_now : Int64) -> base_codec::Json {
+pub fn chat_agent_attention_typed(overview : base_codec::Json, raw : base_codec::Json, connect : Option[String], c : PresentClock, attention_now : Int64) -> core_bus::Rows[core_bus::TypedAttention] {
   let (session, part, own) = chat_agent_part(overview, raw, connect)
   chat_agent_attention_of(part, session, own, c, Some(attention_now))
-}
-
-/// Typed variant of `chat_agent_attention`.
-pub fn chat_agent_attention_typed(overview : base_codec::Json, raw : base_codec::Json, connect : Option[String], c : PresentClock, attention_now : Int64) -> core_bus::Rows[core_bus::TypedAttention] {
-  match chat_agent_attention(overview, raw, connect, c, attention_now) {
-    base_codec::Json::Arr(xs) => views::tv_decode_rows(xs)
-    _ => core_bus::Rows::of([])
-  }
 }
 
 /// `data.ts` `overviewProfile`: of an overview's profiles, the one whose id is `id` (as SQLite takes it of an object

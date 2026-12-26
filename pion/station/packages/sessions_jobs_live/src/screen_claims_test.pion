@@ -1,0 +1,224 @@
+// The machine's screen as `stillfail-job screen` asks it of `#jobs` (station/test/{admit,jobs,remote}.test.ts): one
+// command holds it at a time, the next is told who does and for how long, and what holds it is kept for the next process.
+
+import "admit"
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+/// The station's side of the screen: its jobs by id, whether a person is at the machine, and what was kept.
+struct ScreenStore {
+  jobs : Map[String, base_codec::Json]
+  dead : Map[Int, Bool]
+  kept : Array[String]
+  /// What the agents were told, `<session>: <words>`.
+  told : Array[String]
+  mut now : Double
+  mut idle : Double
+}
+
+fn sc_job(id : String, name : String, session : String, screen : Bool, started : Double) -> base_codec::Json {
+  base_codec::json_obj([
+    ("id", sessions_core::jstr(id)), ("name", sessions_core::jstr(name)), ("sessionKey", sessions_core::jstr(session)),
+    ("state", sessions_core::jstr("running")), ("queued", sessions_core::jbool(false)),
+    ("screen", sessions_core::jbool(screen)), ("startedAt", sessions_core::jnum(started)),
+  ])
+}
+
+fn ScreenStore::answer(self : ScreenStore, f : String, args : Array[base_codec::Json]) -> Result[base_codec::Json, String] {
+  let first = if args.length() > 0 { sessions_core::str_of(Some(args[0])).unwrap_or("") } else { "" }
+  match f {
+    "store.now" => Ok(sessions_core::jnum(self.now))
+    "store.getJob" => Ok(self.jobs.get(first).unwrap_or(base_codec::json_null()))
+    "store.jobByToken" => Ok(self.jobs.get(first.slice(4, first.length())).unwrap_or(base_codec::json_null()))
+    "store.remoteQueueJobs" => {
+      let rows : Array[base_codec::Json] = []
+      for id in self.jobs.keys() {
+        let j = self.jobs[id]
+        if is_true(sessions_core::jget(j, "screen")) { rows.push(j) }
+      }
+      Ok(base_codec::json_arr(rows))
+    }
+    "node.pidAlive" => Ok(sessions_core::jbool(!self.dead.contains(sessions_core::int_of(Some(args[0])))))
+    "node.inputIdle" => Ok(sessions_core::jnum(self.idle))
+    "node.notify" => {
+      self.told.push(first + ": " + sessions_core::str_of(Some(args[1])).unwrap_or(""))
+      Ok(base_codec::json_null())
+    }
+    "node.pressure" => Ok(base_codec::json_null())
+    "node.keepClaims" => { self.kept.push(base_codec::json_stringify(args[0])); Ok(base_codec::json_null()) }
+    _ => Err("unexpected: " + f)
+  }
+}
+
+struct Screen {
+  node : FakeNode
+  ctx : JobsCtx
+  store : ScreenStore
+}
+
+fn Screen::new() -> Screen {
+  let n = FakeNode::new()
+  n.gen.counters.now = 1000000.0
+  let store = ScreenStore::{ jobs: Map::new(), dead: Map::new(), kept: [], told: [], now: 1000000.0, idle: 3600000.0 }
+  Screen::{ node: n, ctx: JobsCtx::new(n.host, n.gen, JobsState::new(), n.dispatch()), store: store }
+}
+
+/// What `method` answers, as JSON, or `refused: <why>`.
+fn Screen::ask(self : Screen, name : String, args : Array[base_codec::Json]) -> String {
+  let mut said = "no answer"
+  self.ctx.gen.spawn_work(fn(wk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    self.ctx.jobs_called_k(name, args, fn(ex : effect::Exit[base_codec::Json]) -> Unit {
+      said = match ex {
+        effect::Exit::Succeeded(v) => base_codec::json_stringify(v)
+        effect::Exit::Failed(e) => "refused: " + sessions_core::error_message(e)
+        effect::Exit::Interrupted => "interrupted"
+      }
+      wk(effect::Exit::Succeeded(()))
+    })
+  })
+  self.node.drive_rpcs(fn(_actor : String, f : String, a : Array[base_codec::Json]) { self.store.answer(f, a) })
+  said
+}
+
+fn Screen::command(self : Screen, job : String, ask : String, pid : Int) -> String {
+  self.ask("screenAsked", [sessions_core::jstr("tok-" + job), sessions_core::jstr(ask), sessions_core::jint(pid)])
+}
+
+fn Screen::holder(self : Screen, except : base_codec::Json) -> String { self.ask("screenHolder", [except]) }
+
+fn sc_same(got : String, want : String, msg : String) -> Unit {
+  debug_assert(got == want, msg + "\n got: " + got + "\nwant: " + want)
+}
+
+test "screen: a job's double quotes are said as single ones, every other byte as it is" {
+  sc_same(replace_dquotes("\"a\" \"\"中\""), "'a' ''中'", "quotes")
+  sc_same(replace_dquotes("it's plain"), "it's plain", "none")
+  sc_same(replace_dquotes(""), "", "nothing")
+}
+
+test "screen: the first command has it, the next waits and is told who holds it, and gets it once given" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "tests \"ui\"", "chat:a", false, 0.0))
+  s.store.jobs.set("j2", sc_job("j2", "shots", "remote:ws:0123456789abcdef:chat:b", false, 0.0))
+  s.store.jobs.set("j3", sc_job("j3", "film", "chat:c", false, 0.0))
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "the first")
+  sc_same(s.store.kept.join(" "), "[{\"job\":\"j1\",\"pid\":11,\"at\":1000000,\"since\":1000000}]", "kept as it is given")
+
+  s.store.now = 1000000.0 + 150000.0
+  let held = "tests 'ui' (j1) of chat chat:a, for 3 min"
+  sc_same(s.command("j2", "take", 22), "{\"screen\":\"waiting\",\"place\":1,\"who\":\"" + held + "\"}", "the second")
+  sc_same(s.command("j3", "take", 33), "{\"screen\":\"waiting\",\"place\":2,\"who\":\"" + held + "\"}", "another behind it")
+  sc_same(s.command("j2", "take", 22), "{\"screen\":\"waiting\",\"place\":1,\"who\":\"" + held + "\"}", "asked again, its place is its own")
+  sc_same(s.holder(base_codec::json_null()), "\"" + held + "\"", "who holds it")
+  sc_same(s.holder(sessions_core::jstr("j1")), "null", "nobody but the one asking")
+  debug_assert(s.store.kept.length() == 1, "a wait is not kept")
+
+  sc_same(s.command("j1", "give", 99), "{\"screen\":\"given\"}", "a pid that holds nothing")
+  sc_same(s.holder(base_codec::json_null()), "\"" + held + "\"", "still the first's")
+  sc_same(s.command("j1", "give", 11), "{\"screen\":\"given\"}", "given")
+  sc_same(s.command("j2", "take", 22), "{\"screen\":\"yours\"}", "the second's now")
+  sc_same(s.holder(base_codec::json_null()), "\"shots (j2) of chat chat:b on station 0123456789ab, for 1 min\"", "less than a minute is said as one")
+  sc_same(
+    s.store.kept[s.store.kept.length() - 1],
+    "[{\"job\":\"j2\",\"pid\":22,\"at\":1150000,\"since\":1150000}]",
+    "the holder alone is kept, not who waits",
+  )
+}
+
+test "screen: an unknown token, a job not running and a process not there are refused, and claim nothing" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  s.store.jobs.set("j2", base_codec::json_obj([
+    ("id", sessions_core::jstr("j2")), ("name", sessions_core::jstr("two")), ("state", sessions_core::jstr("running")),
+    ("queued", sessions_core::jbool(true)),
+  ]))
+  s.store.dead.set(7, true)
+  sc_same(s.command("none", "take", 1), "refused: unknown job token", "token")
+  sc_same(s.command("j2", "take", 1), "refused: Job \"two\" (j2) is not running", "queued")
+  sc_same(s.command("j1", "take", 7), "refused: no process 7 on this machine", "pid")
+  debug_assert(s.ctx.state.claims.length() == 0 && s.store.kept.length() == 0, "nothing claimed")
+}
+
+test "screen: a holder whose process is gone lets it go to the next, and one whose job is gone is nobody" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  s.store.jobs.set("j2", sc_job("j2", "two", "chat:b", false, 0.0))
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "held")
+  s.store.dead.set(11, true)
+  sc_same(s.command("j2", "take", 22), "{\"screen\":\"yours\"}", "taken over")
+  debug_assert(s.ctx.state.claims.length() == 1 && s.ctx.state.claims[0].job == "j2", "the dead one's claim is dropped")
+  let _ = s.store.jobs.remove("j2")
+  sc_same(s.holder(base_codec::json_null()), "null", "a claim of a job no longer there names nobody")
+}
+
+test "screen: a task that has the screen whole, or a person at the machine, is said to hold it" {
+  let s = Screen::new()
+  s.store.jobs.set("sim", sc_job("sim", "simulator", "chat:s", true, 1000000.0 - 600000.0))
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  sc_same(s.holder(base_codec::json_null()), "\"simulator (sim) of chat chat:s, for 10 min\"", "the task")
+  sc_same(s.holder(sessions_core::jstr("sim")), "null", "but not to itself")
+  sc_same(
+    s.command("j1", "take", 11),
+    "{\"screen\":\"waiting\",\"place\":1,\"who\":\"simulator (sim) of chat chat:s, for 10 min\"}",
+    "a command waits for it",
+  )
+  let _ = s.store.jobs.remove("sim")
+  s.ctx.state.person = true
+  sc_same(s.holder(base_codec::json_null()), "\"a person using this machine\"", "a person")
+}
+
+test "screen: the next process reads who holds it from what was kept, and gives it on once that command is gone" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  s.store.jobs.set("j2", sc_job("j2", "two", "chat:b", false, 0.0))
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "held")
+  let kept = match base_codec::json_parse(s.store.kept[0]) { Ok(j) => j; Err(e) => panic(e) }
+
+  // Another process, knowing the jobs and what was kept alone.
+  let again = Screen::new()
+  for id in ["j1", "j2"] { again.store.jobs.set(id, s.store.jobs[id]) }
+  again.store.now = 1000000.0 + 120000.0
+  debug_assert(again.ctx.state.claims.length() == 0, "nothing of the first's")
+  sc_same(again.ask("claims", [kept]), "null", "read again")
+  sc_same(again.command("j2", "take", 22), "{\"screen\":\"waiting\",\"place\":1,\"who\":\"one (j1) of chat chat:a, for 2 min\"}", "still the first's, since when it was given")
+  again.store.dead.set(11, true)
+  sc_same(again.command("j2", "take", 22), "{\"screen\":\"yours\"}", "its command gone, the second's")
+}
+
+test "screen: a command waits while a person is at the machine, and has it once they left it a while" {
+  let s = Screen::new()
+  s.store.jobs.set("j1", sc_job("j1", "one", "chat:a", false, 0.0))
+  s.store.idle = 5000.0
+  // The machine's input is read as it is asked: what it says is known to the next ask.
+  let _ = s.command("j1", "take", 11)
+  sc_same(s.command("j1", "give", 11), "{\"screen\":\"given\"}", "given back")
+  let waits = "{\"screen\":\"waiting\",\"place\":1,\"who\":\"a person using this machine\"}"
+  sc_same(s.command("j1", "take", 11), waits, "a person is there")
+  s.store.idle = admit::PERSON_IDLE_MS - 1.0
+  let _ = s.command("j1", "take", 11)
+  sc_same(s.command("j1", "take", 11), waits, "not gone long enough")
+  s.store.idle = admit::PERSON_IDLE_MS
+  let _ = s.command("j1", "take", 11)
+  sc_same(s.command("j1", "take", 11), "{\"screen\":\"yours\"}", "gone")
+}
+
+test "screen: one that holds it long while another waits has its agent told, once" {
+  let s = Screen::new()
+  s.store.jobs.set("vm", sc_job("vm", "vm", "chat:a", false, 0.0))
+  s.store.jobs.set("pics", sc_job("pics", "pictures", "chat:b", false, 0.0))
+  sc_same(s.command("vm", "take", 11), "{\"screen\":\"yours\"}", "held")
+  let given = s.store.now
+  s.store.now = given + admit::HELD_LONG_MS - 1.0
+  let _ = s.command("pics", "take", 22)
+  sc_same(s.store.told.join("\n"), "", "not long yet")
+  s.store.now = given + admit::HELD_LONG_MS
+  let _ = s.command("pics", "take", 22)
+  debug_assert(s.store.told.length() == 1, "told: " + s.store.told.length().to_string())
+  let said = s.store.told[0]
+  debug_assert(said.starts_with("chat:a: Job \"vm\" (vm) has held this machine's screen 10 min") && said.contains("while 1 other command wait for it") && said.contains("stillfail-job show"), said)
+  let _ = s.command("pics", "take", 22)
+  s.store.now = given + admit::HELD_LONG_MS * 2.0
+  let _ = s.command("pics", "take", 22)
+  debug_assert(s.store.told.length() == 1, "once, however long it goes on")
+}

@@ -94,3 +94,46 @@ test "MAR with separate read receipts does not replay a request when status catc
   let (again, check) = feed(request)
   if again.length() != 0 || check || word(s.state(), "consumed") != "1" { panic("request replay") }
 }
+
+test "MAR status and RPC replies allow explicit JSON null optional fields" {
+  // Idle status with explicit "active_turn": null and "error": null must not fault the session.
+  let idle = Session::new(None, None)
+  let (e1, node1) = idle.line(
+    frame(
+      "{\"id\":\"a\",\"result\":{\"protocol_version\":1,\"session_id\":\"s\",\"last_event_seq\":0,\"active_turn\":null,\"last_turn_outcome\":null},\"error\":null}",
+    ),
+  )
+  if !node1 || e1.length() != 0 || idle.closed || idle.busy || idle.id != "s" {
+    panic("explicit null active_turn/error faulted idle status")
+  }
+  // Missing terminal notification reconciles even when "active_turn": null is present.
+  let rec = Session::new(None, None)
+  let _ = rec.line(
+    frame(
+      "{\"id\":\"a\",\"result\":{\"protocol_version\":1,\"session_id\":\"s\",\"last_event_seq\":10,\"active_turn\":{\"host_turn_id\":\"t\",\"phase\":\"streaming\"}},\"error\":null}",
+    ),
+  )
+  if !rec.busy || rec.host != "t" || rec.closed { panic("missing active turn before reconcile") }
+  let (done, node2) = rec.line(
+    frame(
+      "{\"id\":\"b\",\"result\":{\"protocol_version\":1,\"session_id\":\"s\",\"last_event_seq\":12,\"active_turn\":null,\"last_turn_outcome\":{\"host_turn_id\":\"t\",\"outcome\":\"Finished\"}},\"error\":null}",
+    ),
+  )
+  if !node2 || done.length() != 1 || rec.busy || rec.closed {
+    panic("explicit null active_turn broke last_turn_outcome reconciliation")
+  }
+  // Explicit null result with an error object (and null result without error) are valid RPC envelopes.
+  let err_env = Session::new(None, None)
+  let (e3, node3) = err_env.line(frame("{\"id\":\"c\",\"result\":null,\"error\":{\"code\":-1,\"message\":\"refused\"}}"))
+  if !node3 || e3.length() != 0 || err_env.closed { panic("result:null with error faulted") }
+  let ok_null = Session::new(None, None)
+  let (e4, node4) = ok_null.line(frame("{\"id\":\"d\",\"result\":null}"))
+  if !node4 || e4.length() != 0 || ok_null.closed { panic("result:null without error faulted") }
+  // Malformed RPC envelopes (both null, or both non-null) still fault closed.
+  let both_null = Session::new(None, None)
+  let _ = both_null.line(frame("{\"id\":\"e\",\"result\":null,\"error\":null}"))
+  if !both_null.closed { panic("both result and error null did not fault") }
+  let both_set = Session::new(None, None)
+  let _ = both_set.line(frame("{\"id\":\"f\",\"result\":{},\"error\":{\"message\":\"bad\"}}"))
+  if !both_set.closed { panic("both result and error set did not fault") }
+}

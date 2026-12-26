@@ -49,6 +49,9 @@ nodepath = { workspace = true }
 sched_core = { workspace = true }
 station_rules_bridge = { path = "../../station-main/packages/station_rules_bridge" }
 
+[dev-dependencies]
+flate = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "flate-v0.1.15", subdir = "packages/flate" }
+
 [link.linux]
 c_sources = ["native/memory_watch.c", "native/download.c", "native/memory.c", "native/command.c", "native/spawn_detached.c", "native/own_processes.c", "native/files.c", "native/share_files.c", "native/runner_proc.c", "../../station/packages/footprint/native/footprint_fs.c", "../../station/packages/builders_replica/native/carry_fs.c"]
 libs = ["pthread", "dl"]

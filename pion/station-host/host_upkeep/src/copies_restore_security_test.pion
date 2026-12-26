@@ -1,0 +1,177 @@
+// A copy asked back from another station (station/test/replica-path-escape-security.test.ts, "Node Copies peer restore
+// … head/batch binding"): what that station sends is not trusted. A head of another workspace, station or generation is
+// no copy asked for, a batch that is not its name's is refused, and a file that is not its hash's is left out. And as a
+// copy is levelled to a place, a file that changed or is a link is counted missing, never sent.
+
+import "base_codec"
+import "host_mesh"
+import "host_shim"
+import "station_replica"
+import "station_sys"
+
+fn crs_here() -> String { rw3_str_repeat("b", 64) }
+
+fn crs_peer() -> String { rw3_str_repeat("c", 64) }
+
+fn crs_batch(bytes : String) -> String { "0000000001-0000000001-" + rrs_prefix(rrs_hash(bytes), 8) + ".ndjson.zst" }
+
+/// The head the peer says: of `batch`, with the good and the bad file, bound as told.
+fn crs_head(workspace : String, origin : String, gen : String, batch : String, good : String, bad : String) -> String {
+  "{\"v\":1,\"origin\":\"" + origin + "\",\"workspace\":\"" + workspace + "\",\"name\":\"laptop\",\"gen\":\"" + gen + "\",\"to\":1,\"made\":1700000000000,\"chats\":1,\"messages\":1,\"bytes\":9,\"dataDir\":\"" + rrs_old() +
+  "\",\"batches\":[\"" + batch + "\"],\"files\":{\"" + good + "\":9,\"" + bad + "\":8},\"runs\":[]}"
+}
+
+struct PeerRestore {
+  root : String
+  base : String
+  data : String
+  /// Why it was not brought and in what words, both empty where it was.
+  reason : String
+  error : String
+}
+
+fn PeerRestore::end(self : PeerRestore) -> Unit { let _ = remove_tree_under_root(self.root, self.base) }
+
+/// `POST /copies/restore` of generation `rrs_gen()` from the peer, which holds `head` under that generation and sends
+/// `batch` for its batch, `good-file` for the good file and `BAD` for the other.
+fn crs_restore(w : World, tag : String, head : String, name : String, batch : String) -> PeerRestore {
+  let (root, base) = rw3_tmp("crs-" + tag)
+  let data = base + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  rw3_open_db(data + "/stillfail.db").close()
+  let good = rrs_hash("good-file")
+  let bad = rrs_hash("expected")
+  let held = "{\"gens\":[{\"gen\":\"" + rrs_gen() + "\",\"batches\":[\"" + name + "\"],\"head\":" + head + "}],\"files\":[\"" + good + "\",\"" + bad + "\"]}"
+  let plane = host_mesh::PlaneInbox::new()
+  let input = plane.input
+  let handle = rw3_make_handle(data)
+  match handle.restore_begins(data, RW3_HOME, RW3_ORIGIN, rrs_gen(), from=crs_peer()) { Ok(_) => (); Err(e) => panic("not begun: " + e) }
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while true {
+        match input.recv() {
+          Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, reply)) => {
+            let asked = json_of(raw)
+            let method = jstr(asked, "method")
+            let sent = if method == "replica.held" {
+              held
+            } else if method == "replica.deleted" {
+              "[]"
+            } else if jstr(asked, "name") == name && jstr(asked, "gen") == rrs_gen() {
+              batch
+            } else if jstr(asked, "name") == good {
+              "good-file"
+            } else {
+              "BAD"
+            }
+            reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([]), Some(sent.to_bytes()))))
+          }
+          _ => break
+        }
+      }
+    })
+    handle.restore_bring(w, data, plane, crs_here(), RW3_HOME, RW3_ORIGIN, rrs_gen(), crs_peer(), "peer", fn() -> Bool { false })
+    input.close()
+  })
+  handle.stop()
+  let (reason, error) = RESTORING.with_lock(fn(m) {
+    let said = match m.get(data) { Some(st) => (st.reason.unwrap_or(""), st.error.unwrap_or("")); None => panic("nothing said of the restore") }
+    let _ = m.remove(data)
+    said
+  })
+  PeerRestore::{ root: root, base: base, data: data, reason: reason, error: error }
+}
+
+test "copy places: a peer's copy bound to another workspace, station or generation is not the one asked for" (w : World) {
+  host_shim::set_world(w)
+  let batch = "a batch"
+  let name = crs_batch(batch)
+  let head = fn(ws : String, origin : String, gen : String) -> String { crs_head(ws, origin, gen, name, rrs_hash("good-file"), rrs_hash("expected")) }
+  for wrong in [
+    ("workspace", head("other-ws", RW3_ORIGIN, rrs_gen())),
+    ("origin", head(RW3_HOME, rw3_str_repeat("d", 64), rrs_gen())),
+    ("gen", head(RW3_HOME, RW3_ORIGIN, "1a2b3d-0123abcd")),
+  ] {
+    let got = crs_restore(w, wrong.0, wrong.1, name, batch)
+    debug_assert(got.reason == "gone" && got.error == "that copy is not kept there", wrong.0 + ": " + got.reason + ": " + got.error)
+    debug_assert(!rw3_exists(ready_file(got.data)) && !rw3_exists(copy_dir(got.data)), wrong.0 + ": nothing staged")
+    got.end()
+  }
+}
+
+test "copy places: of a peer's copy a batch that is not its name's is refused, a file that is not its hash's left out" (w : World) {
+  host_shim::set_world(w)
+  let batch = "a batch"
+  let name = crs_batch(batch)
+  let good = rrs_hash("good-file")
+  let bad = rrs_hash("expected")
+  let head = crs_head(RW3_HOME, RW3_ORIGIN, rrs_gen(), name, good, bad)
+
+  let wrong = crs_restore(w, "batch", head, name, "wrong-batch")
+  debug_assert(wrong.reason == "error" && wrong.error == "restored batch sha256 prefix mismatch for " + name, wrong.reason + ": " + wrong.error)
+  debug_assert(!rw3_exists(ready_file(wrong.data)) && !rw3_exists(copy_dir(wrong.data)), "nothing staged")
+  wrong.end()
+
+  let mixed = crs_restore(w, "mixed", head, name, batch)
+  debug_assert(mixed.reason == "" && mixed.error == "", mixed.reason + ": " + mixed.error)
+  let copy = copy_dir(mixed.data)
+  debug_assert(rw3_read_text(copy + "/files/" + good) == "good-file", "the good file is there")
+  debug_assert(!rw3_exists(copy + "/files/" + bad), "the bad one is not")
+  debug_assert(rw3_read_text(copy + "/" + rrs_gen() + "/log/" + name) == batch && rw3_exists(copy + "/" + rrs_gen() + "/head.json"), "its batch and its head")
+  let ready = json_of(rw3_read_text(ready_file(mixed.data)))
+  debug_assert(jstr(ready, "gen") == rrs_gen() && jstr(ready, "origin") == RW3_ORIGIN && jstr(ready, "workspace") == RW3_HOME && jstr(ready, "from") == crs_peer(), "ready for the next start")
+  mixed.end()
+}
+
+test "copy places: a file that changed or is a link counts as missing as a copy is levelled, the good one goes" (w : World) {
+  host_shim::set_world(w)
+  let (root, base) = rw3_tmp("crs-level")
+  let data = base + "/data"
+  let src = base + "/src"
+  rrs_put(src + "/good", "good-file".to_bytes())
+  rrs_put(src + "/bad", "tampered".to_bytes())
+  rrs_put(src + "/target", "linked-file".to_bytes())
+  debug_assert(station_sys::symlink(src + "/target", src + "/link"), "link")
+  let good = rrs_hash("good-file")
+  let level = fn(place : String, others : Array[(String, String)]) -> Int {
+    let batch = "a batch"
+    let name = crs_batch(batch)
+    rrs_put(data + "/replica/own/" + RMW_WS + "/" + RMW_GEN + "/log/" + name, batch.to_bytes())
+    let files : Map[String, Int64] = Map::new()
+    let paths : Map[String, String] = Map::new()
+    files.set(good, 9L)
+    paths.set(good, src + "/good")
+    for o in others { files.set(o.0, 8L); paths.set(o.0, o.1) }
+    let head = station_replica::Head::{
+      light_files: None,
+      v: 1, origin: RMW_ORIGIN, workspace: RMW_WS, gen: RMW_GEN, name: "n", data_dir: "/d", made: 1000L, to: 1L,
+      batches: [name], files: files, transcript_files: None, transcript_manifest: None,
+      partial: false, chats: 1, messages: 1, bytes: 9L, runs: [],
+    }
+    match level_place_with(
+      data, RMW_WS, head, None,
+      fn(hs : Array[String]) -> Result[Map[String, String], String] {
+        let out : Map[String, String] = Map::new()
+        for h in hs { match paths.get(h) { Some(p) => out.set(h, p); None => () } }
+        Ok(out)
+      },
+      fn(_k : Known, _n : Int) -> Unit { () },
+      rmw_ask(place, [], [], []),
+      fn(_h : station_replica::Head) -> Result[Option[Map[String, Int64]], String] { Ok(None) },
+    ) {
+      Ok(Level(_, missing, _)) => missing
+      Ok(Behind) => panic("behind")
+      Err(f) => panic(f.why)
+    }
+  }
+  let changed = rrs_hash("expected")
+  let linked = rrs_hash("linked-file")
+  let kept = fn(place : String, h : String) -> Bool { kept_held(place, RMW_WS, RMW_ORIGIN).files.contains(h) }
+  let first = base + "/first"
+  let one = level(first, [(changed, src + "/bad")])
+  debug_assert(one == 1 && kept(first, good) && !kept(first, changed), "the changed one missing: " + one.to_string())
+  let second = base + "/second"
+  let two = level(second, [(changed, src + "/bad"), (linked, src + "/link")])
+  debug_assert(two == 2 && kept(second, good) && !kept(second, changed) && !kept(second, linked), "the link too, though what it names is right: " + two.to_string())
+  let _ = remove_tree_under_root(root, base)
+}

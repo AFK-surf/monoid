@@ -52,6 +52,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::PluginChats(_)) => "pluginChats;" + head.stringify()
     Some(core_bus::TypedView::Handover(_)) => "handover;" + head.stringify()
     Some(core_bus::TypedView::Workspaces(_)) => "workspaces;" + head.stringify()
+    Some(core_bus::TypedView::Memberships(_)) => "memberships;" + head.stringify()
     Some(core_bus::TypedView::Drive(_)) => "drive;" + head.stringify()
     Some(core_bus::TypedView::UsageWorkload(_)) => "usageWorkload;" + head.stringify()
     Some(core_bus::TypedView::UsageRecap(_)) => "usageRecap;" + head.stringify()
@@ -73,6 +74,7 @@ fn tw_rows(v : Option[codec::Json]) -> String {
     Some(core_bus::TypedView::Tags(_)) => "tags;" + head.stringify()
     Some(core_bus::TypedView::StationMove(_)) => "stationMove;" + head.stringify()
     Some(core_bus::TypedView::ChatThings(_)) => "chatThings;" + head.stringify()
+    Some(core_bus::TypedView::ChatOutline(_)) => "chatOutline;" + head.stringify()
     Some(core_bus::TypedView::ChatLetters(_)) => "chatLetters;" + head.stringify()
     Some(core_bus::TypedView::Archive(_)) => "archive;" + head.stringify()
     Some(core_bus::TypedView::History(_)) => "history;" + head.stringify()
@@ -692,6 +694,7 @@ test "the archive and the notices stand for the structs they were made as" {
   for case in [
     ("archive", "{\"days\":[],\"errors\":[],\"wait\":{\"reading\":false,\"failing\":[],\"empty\":true},\"total\":1}"),
     ("notices", "{\"items\":[]}"),
+    ("chatOutline", "{\"days\":[{\"date\":\"2026-10-06\",\"day\":\"今天\",\"seqs\":[1,3]}],\"count\":2,\"others\":false,\"held\":2,\"of\":2,\"whole\":true}"),
   ] {
     guard core_bus::view_read(case.0, case.1) is Some(view) else { panic(case.0 + ": not a view") }
     let s = client.subscribe(case.0)
@@ -740,4 +743,36 @@ test "workspaces typed view: view_mark head round-trip, strip_null_fields, and o
   guard b.value is Some(bv) && core_bus::view_read("workspaces", bv.stringify()) is Some(core_bus::TypedView::Workspaces(b_wv)) && b_wv == wv else { panic("off-bus kept value mismatch") }
   if !c.receive("{\"id\":" + b.id.to_string() + ",\"same\":true,\"conn\":7,\"authGen\":2}") { panic("off-bus same") }
   if b.version != 1 { panic("off-bus same did not confirm version 1") }
+}
+
+test "memberships is sensitive on the bus: native mark round-trip, dropped on replace/unsubscribe, never shown kept" {
+  serve(fn(_) { }) |> ignore
+  tw_on()
+  tw_auth()
+  client.sensitive(fn(name, _) { name == "memberships" })
+  let s = client.subscribe("memberships")
+  let mk = fn(ws_name : String) -> core_bus::TypedMembershipsView {
+    let raw = "{\"manages\":true,\"loading\":false,\"canJoin\":true,\"workspaces\":[{\"workspace\":\"ws1\",\"name\":\"" + ws_name + "\",\"stationName\":\"Mac\",\"home\":true,\"here\":true,\"mode\":\"full\",\"line\":\"Home\"}]}"
+    guard core_bus::view_read("memberships", raw) is Some(core_bus::TypedView::Memberships(v)) else { panic("bad memberships") }
+    let mark = core_bus::send(core_bus_gen.v, core_bus::CoreBusFrame::{ kind: core_bus::CoreFrameKind::Typed(s.id.to_int64(), core_bus::TypedView::Memberships(v)), conn: Some(7L), auth_gen: Some(2), vault_gen: None })
+    if !receive_said(mark, Option::None) { receive(mark, Option::None) }
+    v
+  }
+  let one = mk("StudioA")
+  guard s.value is Some(a) else { panic("no first memberships value") }
+  if a.stringify().contains("StudioA") { panic("mark leaks workspace name: " + a.stringify()) }
+  if !(typed_of(a) is Some(core_bus::TypedView::Memberships(v)) && physical_equal(v, one)) { panic("not found by mark") }
+  let two = mk("StudioB")
+  guard s.value is Some(b) else { panic("no second memberships value") }
+  if a == b || typed_of(a) is Some(_) || tw_sensitive_kept() != 1 { panic("not replaced") }
+  if !(typed_of(b) is Some(core_bus::TypedView::Memberships(v)) && physical_equal(v, two)) { panic("second not found") }
+  client.unsubscribe(s)
+  if typed_of(b) is Some(_) || tw_sensitive_kept() != 0 { panic("not dropped on unsubscribe") }
+  let again = client.subscribe("memberships")
+  if again.value is Some(_) { panic("sensitive memberships shown kept") }
+  if core_bus::view_read("memberships", "{\"manages\":true,\"workspaces\":[]}") is Some(_) { panic("missing required fields accepted") }
+  client.sensitive(fn(_, _) { false })
+  tw_off()
+  serve_end()
+  client.reset()
 }

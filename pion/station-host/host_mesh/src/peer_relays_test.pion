@@ -295,3 +295,178 @@ test "peer-relays parity: front reconnect resets state and re-applies disabledRe
   debug_assert(s2 != 0L && p.peer_relays_completed(host_shim::ShellDone::{ id: s2, error: "", json: "{}", bytes: None }, WR_SECS), "restored policy completed")
   debug_assert(front.held.length() == before + 2 && front.held[before + 1].contains("\"op\":\"connect\"") && !front.held[before + 1].contains("disabledRelays"), "redial issued only after restored policy")
 }
+
+test "peer-relays parity: unanswered disabledRelays times out queued unpooled and pooled RPCs, retries cleanly, and ignores stale reply" {
+  // 1) Unpooled queued RPCs recover without rebind after PEER_RELAYS_MS; stale late reply is ignored.
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s1 = pr_find_serial(p, "st-b")
+  debug_assert(s1 != 0L, "initial unpooled policy issued")
+  p.peer_relays_tick(1000L + PEER_RELAYS_MS - 1L, secs=WR_SECS)
+  debug_assert(p.ways_sync.peer_relays.inflight.contains("st-b"), "policy stays active before PEER_RELAYS_MS")
+  p.peer_relays_tick(1000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(!p.ways_sync.peer_relays.inflight.contains("st-b") && !p.ways_sync.peer_relays.by_serial.contains(s1), "policy cleared at PEER_RELAYS_MS")
+  match rq.recv_timeout(0L) {
+    Ok(Some(rep)) => debug_assert(rep.token == 1L && rep.unreached && rep.result.is_err(), "unpooled RPC failed on policy timeout")
+    _ => panic("expected timeout reply for unpooled RPC")
+  }
+  // Retry without rebind issues a fresh serial s2.
+  let t2 = 1000L + PEER_RELAYS_MS + 100L
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 2L, wake: 0L }, t2, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s2 = pr_find_serial(p, "st-b")
+  debug_assert(s2 != 0L && s2 != s1, "retry issued new serial")
+  // Late reply for s1 is ignored while s2 is in flight.
+  let before_stale = front.held.length()
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s1, error: "", json: "{}", bytes: None }, WR_SECS, now=t2 + 10L), "stale s1 absorbed")
+  debug_assert(front.held.length() == before_stale && pr_find_serial(p, "st-b") == s2 && !p.ways_sync.peer_relays.held.contains("st-b"), "stale s1 did not release s2 or update held")
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s2, error: "", json: "{}", bytes: None }, WR_SECS, now=t2 + 20L), "fresh s2 completed")
+  debug_assert(front.held.length() == before_stale + 1 && front.held[before_stale].contains("\"op\":\"connect\""), "retry dialed after s2 completed")
+
+  // 2) Pooled queued RPCs also settle dial waiters cleanly on policy timeout and retry without rebind.
+  let (pp, fp) = pr_make_plane()
+  pp.net.pool.set_mux_capable("st-b", true)
+  let rqp = ReplyQueue::new(16)
+  match pp.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rqp, token: 11L, wake: 0L }, 2000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  match pp.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rqp, token: 12L, wake: 0L }, 2000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let sp1 = pr_find_serial(pp, "st-b")
+  debug_assert(sp1 != 0L && pp.net.pool.dialing.length() == 1, "pooled dial queued behind policy")
+  pp.peer_relays_tick(2000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(pp.net.pool.dialing.length() == 0 && pp.ways_sync.peer_relays.inflight.length() == 0, "pooled dial and inflight cleared on policy timeout")
+  let rp11 = pdf_recv_reply(rqp)
+  let rp12 = pdf_recv_reply(rqp)
+  debug_assert(rp11.token == 11L && rp11.unreached && rp11.result.is_err(), "pooled primary failed on policy timeout")
+  debug_assert(rp12.token == 12L && rp12.unreached && rp12.result.is_err(), "pooled coalesced waiter failed on policy timeout")
+  match pp.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rqp, token: 13L, wake: 0L }, 2000L + PEER_RELAYS_MS + 100L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let sp2 = pr_find_serial(pp, "st-b")
+  debug_assert(sp2 != 0L && sp2 != sp1, "pooled retry issued fresh serial")
+  let before_p2 = fp.held.length()
+  debug_assert(pp.peer_relays_completed(host_shim::ShellDone::{ id: sp2, error: "", json: "{}", bytes: None }, WR_SECS, now=2000L + PEER_RELAYS_MS + 120L), "pooled retry policy completed")
+  debug_assert(fp.held.length() == before_p2 + 1 && fp.held[before_p2].contains("\"op\":\"connect\""), "pooled retry dialed after sp2 completed")
+}
+
+test "peer-relays parity: timed-out disable marks peer unknown so restoring allow resends disabledRelays before RPC dial" {
+  // 1) allow R1 -> disable R1 (applied on front, reply lost, timeout) -> allow R1 -> RPC dial must resend disabledRelays=[] and wait for confirmation.
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(16)
+  match p.ask_start(Some("w2"), "st-c", pr_desc_req(), None, None, Reply::{ queue: rq, token: 1L, wake: 0L }, 1000L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  debug_assert(front.held.length() == 1 && front.held[0].contains("\"op\":\"connect\""), "initial allow-all RPC dials via fast path")
+  debug_assert(p.ways_sync.peer_relays.held.contains("st-c") && !p.ways_sync.peer_relays.unknown.contains("st-c"), "st-c tracked in held, not unknown")
+
+  // Disable WR_R1 in w2: front receives disabledRelays([WR_R1]), applies it, then reply is lost past PEER_RELAYS_MS.
+  match p.ways.set_way("w2", WR_R1, false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  let before_dis = front.held.length()
+  p.sync_peer_relays(WR_SECS, now=2000L)
+  let s_dis = pr_find_serial(p, "st-c")
+  debug_assert(s_dis != 0L && front.held.length() == before_dis + 1 && front.held[before_dis].contains("\"op\":\"disabledRelays\"") && front.held[before_dis].contains(WR_R1), "disable R1 issued")
+  p.peer_relays_tick(2000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(!p.ways_sync.peer_relays.inflight.contains("st-c") && !p.ways_sync.peer_relays.held.contains("st-c") && p.ways_sync.peer_relays.unknown.contains("st-c"), "timeout clears stale held and marks st-c unknown")
+
+  // Switch policy back to allowing WR_R1: RPC dial must NOT take held==target or empty-policy fast path.
+  match p.ways.set_way("w2", WR_R1, true, 3000L) { Ok(_) => (); Err(e) => panic(e) }
+  let t_res = 2000L + PEER_RELAYS_MS + 100L
+  let before_res = front.held.length()
+  match p.ask_start(Some("w2"), "st-c", pr_desc_req(), None, None, Reply::{ queue: rq, token: 2L, wake: 0L }, t_res, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  let s_res = pr_find_serial(p, "st-c")
+  debug_assert(s_res != 0L && s_res != s_dis, "restored allow policy issued fresh disabledRelays serial")
+  debug_assert(front.held.length() == before_res + 1 && front.held[before_res].contains("\"op\":\"disabledRelays\"") && front.held[before_res].contains("\"peer\":\"st-c\"") && front.held[before_res].contains("\"relays\":[]") && front.held[before_res].contains("\"public\":false"), "RPC resent disabledRelays=[] and held connect")
+  debug_assert(p.ways_sync.peer_relays.waiters.contains("st-c") && p.ways_sync.peer_relays.unknown.contains("st-c"), "RPC queued until disabledRelays=[] confirms")
+
+  // Stale late reply for timed-out s_dis must NOT clear unknown or release dial early.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_dis, error: "", json: "{}", bytes: None }, WR_SECS, now=t_res + 10L), "stale s_dis absorbed")
+  debug_assert(p.ways_sync.peer_relays.unknown.contains("st-c") && pr_find_serial(p, "st-c") == s_res && front.held.length() == before_res + 1, "stale reply did not clear unknown or dial")
+
+  // Non-stale confirmation clears unknown, updates held, and releases connect.
+  debug_assert(p.peer_relays_completed(host_shim::ShellDone::{ id: s_res, error: "", json: "{}", bytes: None }, WR_SECS, now=t_res + 20L), "restored policy confirmed")
+  debug_assert(!p.ways_sync.peer_relays.unknown.contains("st-c") && p.ways_sync.peer_relays.held.contains("st-c"), "unknown cleared after confirmation")
+  debug_assert(front.held.length() == before_res + 2 && front.held[before_res + 1].contains("\"op\":\"connect\""), "RPC dialed only after disabledRelays=[] confirmed")
+
+  // Follow-up allow-all RPC now uses the fast path again without a redundant disabledRelays.
+  let before_fast = front.held.length()
+  match p.ask_start(Some("w2"), "st-c", pr_desc_req(), None, None, Reply::{ queue: rq, token: 3L, wake: 0L }, t_res + 30L, WR_SECS) { Ok(_) => (); Err((e, _)) => panic(e) }
+  debug_assert(front.held.length() == before_fast + 1 && front.held[before_fast].contains("\"op\":\"connect\""), "confirmed peer returns to fast path")
+
+  // 2) sync_peer_relays and peer_relays_arrived also resend disabledRelays=[] for an unknown peer; transient error keeps unknown.
+  let (p2, f2) = pr_make_plane()
+  match p2.ways.set_way("w2", WR_R1, false, 2000L) { Ok(_) => (); Err(e) => panic(e) }
+  p2.peer_relays_arrived("st-c", WR_SECS, now=2000L)
+  debug_assert(pr_find_serial(p2, "st-c") != 0L, "inbound disable issued")
+  p2.peer_relays_tick(2000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(p2.ways_sync.peer_relays.unknown.contains("st-c") && !p2.ways_sync.peer_relays.held.contains("st-c"), "inbound disable timeout marks unknown")
+
+  match p2.ways.set_way("w2", WR_R1, true, 3000L) { Ok(_) => (); Err(e) => panic(e) }
+  let before_sync = f2.held.length()
+  p2.sync_peer_relays(WR_SECS, now=2000L + PEER_RELAYS_MS + 10L)
+  let s_sync = pr_find_serial(p2, "st-c")
+  debug_assert(s_sync != 0L && f2.held.length() == before_sync + 1 && f2.held[before_sync].contains("\"op\":\"disabledRelays\"") && f2.held[before_sync].contains("\"relays\":[]"), "sync_peer_relays resends disabledRelays=[] for unknown peer")
+
+  // Transient error must keep st-c unknown so inbound arrival retries disabledRelays=[].
+  debug_assert(p2.peer_relays_completed(host_shim::ShellDone::{ id: s_sync, error: "busy", json: "", bytes: None }, WR_SECS, now=2000L + PEER_RELAYS_MS + 20L), "transient error handled")
+  debug_assert(p2.ways_sync.peer_relays.unknown.contains("st-c"), "transient error preserves unknown")
+  let before_arr = f2.held.length()
+  p2.peer_relays_arrived("st-c", WR_SECS, now=2000L + PEER_RELAYS_MS + 30L)
+  let s_arr = pr_find_serial(p2, "st-c")
+  debug_assert(s_arr != 0L && f2.held.length() == before_arr + 1 && f2.held[before_arr].contains("\"op\":\"disabledRelays\"") && f2.held[before_arr].contains("\"relays\":[]"), "peer_relays_arrived resends disabledRelays=[] for unknown peer")
+  debug_assert(p2.peer_relays_completed(host_shim::ShellDone::{ id: s_arr, error: "", json: "{}", bytes: None }, WR_SECS, now=2000L + PEER_RELAYS_MS + 40L), "inbound restore confirmed")
+  debug_assert(!p2.ways_sync.peer_relays.unknown.contains("st-c") && p2.ways_sync.peer_relays.held.contains("st-c"), "inbound restore cleared unknown")
+
+  // 3) Peer departure while unknown still issues release and clears unknown on confirmation.
+  match p2.ways.set_way("w2", WR_R1, false, 4000L) { Ok(_) => (); Err(e) => panic(e) }
+  p2.sync_peer_relays(WR_SECS, now=4000L)
+  p2.peer_relays_tick(4000L + PEER_RELAYS_MS, secs=WR_SECS)
+  debug_assert(p2.ways_sync.peer_relays.unknown.contains("st-c") && !p2.ways_sync.peer_relays.held.contains("st-c"), "second timeout marks st-c unknown before departure")
+  let _ = (p2.client.store.fs.write_private_text)("/d/mesh/cloud.json", pr_two_ws_cloud("[{\"id\":\"st-both\",\"name\":\"both\",\"ips\":[]}]"))
+  let _ = p2.client.store.reload()
+  p2.client.store.peers_current = true
+  p2.sync_peer_relays(WR_SECS, now=4000L + PEER_RELAYS_MS + 10L)
+  let s_dep = pr_find_serial(p2, "st-c")
+  debug_assert(s_dep != 0L, "departure release issued for unknown peer")
+  debug_assert(p2.peer_relays_completed(host_shim::ShellDone::{ id: s_dep, error: "", json: "{}", bytes: None }, WR_SECS, now=4000L + PEER_RELAYS_MS + 20L), "departure release confirmed")
+  debug_assert(!p2.ways_sync.peer_relays.unknown.contains("st-c") && !p2.ways_sync.peer_relays.held.contains("st-c"), "departure cleared both unknown and held")
+}
+
+test "peer-relays parity: repeated disabledRelays timeouts keep front.asks bounded and handle late reply and disconnect cleanly" {
+  let (p, front) = pr_make_plane()
+  let rq = ReplyQueue::new(32)
+  let front_id_for = fn(serial : Int64) -> Int64 {
+    for k in front.asks.keys() {
+      if front.asks[k].serial == serial { return k }
+    }
+    -1L
+  }
+  let mut dropped_fid = -1L
+  for i in 0..<5 {
+    let t = 1000L + i.to_int64() * (PEER_RELAYS_MS + 100L)
+    match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: (i + 1).to_int64(), wake: 0L }, t, WR_SECS) {
+      Ok(_) => ()
+      Err((e, _)) => panic(e)
+    }
+    let s = pr_find_serial(p, "st-b")
+    let fid = front_id_for(s)
+    debug_assert(s != 0L && fid > 0L && front.asks.length() == 1, "exactly one in-flight ask registered in front.asks")
+    if i == 0 { dropped_fid = fid }
+    p.peer_relays_tick(t + PEER_RELAYS_MS, secs=WR_SECS)
+    let rep = pdf_recv_reply(rq)
+    debug_assert(rep.token == (i + 1).to_int64() && rep.unreached && rep.result.is_err(), "timed-out RPC settled")
+    debug_assert(front.asks.length() == 0, "timed-out disabledRelays dropped from front.asks")
+  }
+  debug_assert(dropped_fid > 0L, "captured dropped front ask id")
+
+  // Start one live retry: late wire reply for an earlier dropped ask must be ignored safely.
+  let t_live = 1000L + 6L * (PEER_RELAYS_MS + 100L)
+  match p.ask_start(Some("w1"), "st-b", pr_desc_req(), None, None, Reply::{ queue: rq, token: 99L, wake: 0L }, t_live, WR_SECS) {
+    Ok(_) => ()
+    Err((e, _)) => panic(e)
+  }
+  let s_live = pr_find_serial(p, "st-b")
+  let live_fid = front_id_for(s_live)
+  debug_assert(s_live != 0L && live_fid > dropped_fid && front.asks.length() == 1, "only live retry ask stays in front.asks")
+  p.front_line("{\"id\":" + dropped_fid.to_string() + ",\"ok\":{}}")
+  debug_assert(front.ready.length() == 0, "late reply for dropped ask ignored without queuing ShellDone")
+  debug_assert(front.asks.length() == 1 && front.asks.contains(live_fid) && pr_find_serial(p, "st-b") == s_live, "live retry unaffected by late reply")
+
+  // Disconnect fails only the live ask (not already-dropped timed-out asks) and clears front.asks.
+  p.front_lost("the mesh front is gone")
+  debug_assert(front.asks.length() == 0, "front_lost clears asks")
+  debug_assert(front.ready.length() == 1 && front.ready[0].id == s_live && front.ready[0].error == "the mesh front is gone", "front_lost fails only active ask")
+}

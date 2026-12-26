@@ -1,0 +1,95 @@
+// The small judgments `#remote` makes of names, answers and errors (station/test/{mb-dirsync,remote}.test.ts).
+
+import "base_codec"
+import "effect"
+import "sessions_core"
+
+test "remote words: a missing file is known by any system's words for it" {
+  assert(is_enoent_error("ENOENT: no such file or directory, open '/a'"))
+  assert(is_enoent_error("open /a: No such file or directory (os error 2)"))
+  assert(is_enoent_error("The system cannot find the file specified. (os error 2)"))
+  assert(!is_enoent_error("EACCES: permission denied, open '/a'") && !is_enoent_error(""))
+}
+
+test "remote words: a directory's trailing slashes are dropped, and only those" {
+  assert(trim_slashes("/a/b///") == "/a/b" && trim_slashes("/a//b") == "/a//b")
+  assert(trim_slashes("///") == "" && trim_slashes("") == "" && trim_slashes("a") == "a")
+}
+
+test "remote words: another station pushes a task's changes only where its answer says so" {
+  let of = fn(text : String) -> Bool { pushes(dedup_args(text)) }
+  assert(of("{\"result\":{\"push\":true}}"))
+  assert(!of("{\"result\":{\"push\":false}}") && !of("{\"result\":{\"push\":1}}") && !of("{\"push\":true}") && !of("null"))
+}
+
+test "remote words: an upload is a mirror's where its first segment names it, whatever its case, and never climbs out" {
+  let at = fn(rel : String) -> String { rel_subpath_in_mirror(rel, "Repo").unwrap_or("none") }
+  assert(at("repo/src/a.txt") == "src/a.txt" && at("REPO/a") == "a" && at("Repo//b//c") == "b/c")
+  assert(at("other/a") == "none" && at("repo") == "none" && at("") == "none")
+  assert(at("repo/../secret") == "none" && at("repo/a/../../b") == "none" && at("repo/./a") == "none")
+  let held = task_uploads_in_mirror(dedup_args("{\"uploads\":{\"repo/x/y\":1,\"repo/../z\":1,\"q/x\":1}}"), "repo")
+  assert(held.keys().length() == 1 && held.contains("x/y"))
+}
+
+test "remote words: caches a build makes again are handed on with a worktree, credentials' homes never" {
+  for name in ["node_modules", "target", "__pycache__", ".venv", "build", "cmake-build-debug"] {
+    debug_assert(is_handoff_cache_dir(name), name)
+  }
+  for name in [".cargo", "src", "Build", "my-build", "cmake-build", ""] {
+    debug_assert(!is_handoff_cache_dir(name), name)
+  }
+}
+
+test "remote words: tasks list running, then queued, then the latest, then by key" {
+  let row = fn(rank : Int, time : Double, key : String) -> (Int, Double, String, base_codec::Json) {
+    (rank, time, key, base_codec::json_null())
+  }
+  assert(list_row_before(row(0, 1.0, "z"), row(1, 9.0, "a")) && !list_row_before(row(1, 9.0, "a"), row(0, 1.0, "z")))
+  assert(list_row_before(row(2, 5.0, "z"), row(2, 4.0, "a")) && !list_row_before(row(2, 4.0, "a"), row(2, 5.0, "z")))
+  assert(list_row_before(row(2, 5.0, "a"), row(2, 5.0, "b")) && !list_row_before(row(2, 5.0, "a"), row(2, 5.0, "a")))
+  // Keys go by UTF-16 units: a surrogate pair comes before U+E000.
+  assert(list_row_before(row(2, 5.0, "\u{1F600}"), row(2, 5.0, "\u{E000}")))
+}
+
+test "remote words: an error said in other words is still the kind of error it was" {
+  let asked = sessions_core::AskedError::new(dedup_args("{\"message\":\"old\",\"kind\":\"gone\",\"extra\":1}")).to_effect_error()
+  match sessions_core::decode_asked_error(with_message(asked, "new")) {
+    Some(a) => debug_assert(base_codec::json_stringify(a.cause) == "{\"message\":\"new\",\"kind\":\"gone\"}", base_codec::json_stringify(a.cause))
+    None => panic("no longer an asked error")
+  }
+  let plain = sessions_core::AskedError::new(dedup_args("{\"message\":\"old\"}")).to_effect_error()
+  match sessions_core::decode_asked_error(with_message(plain, "new")) {
+    Some(a) => assert(base_codec::json_stringify(a.cause) == "{\"message\":\"new\"}")
+    None => panic("no longer an asked error")
+  }
+  match sessions_core::decode_fs_error(with_message(sessions_core::FsError::new("old").to_effect_error(), "new")) {
+    Some(f) => assert(f.message == "new")
+    None => panic("no longer a file's error")
+  }
+  match with_message(effect::EffectError::IoError("old"), "new") {
+    effect::EffectError::Custom(m) => assert(m == "new")
+    _ => panic("any other error is its words")
+  }
+}
+
+test "remote words: a task forgotten is taken from its owner's, and its owner with its last" {
+  let mem = sessions_core::MemHostTransport::new()
+  let host = sessions_core::SessionHost::for_test(mem)
+  let gen = sessions_core::HubGen::new(host, 0)
+  let state = RemoteState::new_with_fmt(test_fmt_num)
+  let ctx = RemoteCtx::new(host, gen, "/", state, sessions_core::SessionDispatch::stub(), DirsyncPort::stub())
+  state.task_owners.set("t1", "o")
+  state.task_owners.set("t2", "o")
+  state.task_owners.set("t3", "p")
+  state.owner_tasks.set("o", ["t1", "t2"])
+  state.owner_tasks.set("p", ["t3"])
+  state.unreadable.set("t1", true)
+  state.unreadable.set("lost", true)
+
+  ctx.forget_task("t1")
+  assert(state.owner_tasks["o"].join(",") == "t2" && !state.task_owners.contains("t1") && !state.unreadable.contains("t1"))
+  ctx.forget_task("t2")
+  assert(!state.owner_tasks.contains("o") && state.owner_tasks["p"].join(",") == "t3")
+  ctx.forget_task("lost")
+  assert(state.unreadable.keys().length() == 0 && state.task_owners.keys().join(",") == "t3")
+}
