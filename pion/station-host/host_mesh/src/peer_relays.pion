@@ -55,6 +55,61 @@ fn PeerRelaysState::reset(self : PeerRelaysState) -> Unit {
   self.legacy_path_checks.clear()
 }
 
+fn PeerRelaysState::take_tunnels(self : PeerRelaysState, pred : (Tunnel) -> Bool) -> Array[Tunnel] {
+  let peers : Array[String] = []
+  for peer in self.waiters.keys() { peers.push(peer) }
+  let taken : Array[Tunnel] = []
+  for peer in peers {
+    match self.waiters.get(peer) {
+      Some(xs) => {
+        let kept : Array[PeerRelayWaiter] = []
+        for w in xs {
+          match w {
+            WaitTunnel(t, _, _) if pred(t) => taken.push(t)
+            _ => kept.push(w)
+          }
+        }
+        if kept.length() == 0 {
+          let _ = self.waiters.remove(peer)
+        } else {
+          self.waiters.set(peer, kept)
+        }
+      }
+      None => ()
+    }
+  }
+  taken
+}
+
+/// Resets per-endpoint relay policy state and settles any queued waiters so in-flight opens clean up.
+fn Plane::reset_peer_relays(self : Plane, why : String, now : Int64 = 0L, secs : Int64 = 0L) -> Unit {
+  let pr = self.ways_sync.peer_relays
+  let peers : Array[String] = []
+  for peer in pr.waiters.keys() { peers.push(peer) }
+  let dropped : Array[PeerRelayWaiter] = []
+  for peer in peers {
+    match pr.waiters.get(peer) {
+      Some(xs) => {
+        for w in xs { dropped.push(w) }
+      }
+      None => ()
+    }
+  }
+  pr.reset()
+  for w in dropped {
+    match w {
+      WaitAsk(q, relays, ips, dial_id) => {
+        if q.pooled {
+          self.pool_dial_connect(q, relays, ips, false, why, now, secs, dial_id=dial_id)
+        } else {
+          self.end_unreached(q, why, now)
+        }
+      }
+      WaitTunnel(t, _, _) => self.end_tunnel(t, why, now=now)
+    }
+  }
+}
+
 /// Whether the connection's currently selected path goes through one of `disabled` relays (1:1 with `relays.ts` `goesThrough`).
 /// Accepts front `conn.seen` replies (`{"paths": [...]}`), shell `conn.paths` replies (`{"value": [...]}`), or raw arrays.
 fn selected_relay_goes_through(raw : base_codec::Json, disabled : Array[String]) -> Bool {

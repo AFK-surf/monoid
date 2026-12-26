@@ -405,11 +405,30 @@ test "peer-forward parity: finish_pending_listening refuses duplicate port and d
   let pid1 = fwds.track_pending(p1)
   let pid2 = fwds.track_pending(p2)
   debug_assert(fwds.finish_pending_listening(pid1, p1, 10L, 18080), "first port forward registers")
-  debug_assert(!fwds.finish_pending_listening(pid2, p2, 11L, 18081), "duplicate port forward must refuse registration")
+  debug_assert(!fwds.finish_pending_listening(pid2, p2, 11L, 18081), "duplicate auto port forward must refuse registration")
   debug_assert(fwds.by_local.length() == 1 && fwds.by_local.contains(18080) && !fwds.by_local.contains(18081), "no stranded duplicate port listener")
   debug_assert(fwds.by_session["s1"].length() == 1, "by_session keeps only winner")
   debug_assert(fwds.by_target.get(forward_target_key("s1", "w1", "st-b", 8080, "")) == Some(18080), "by_target points to winner")
   debug_assert(!fwds.pending.contains(pid2), "duplicate pending entry untracked")
+
+  // 1b. A distinct explicit local_port for the same remote target registers cleanly alongside the first;
+  // repeating the same explicit local_port refuses; removing the first repoints by_target to the survivor.
+  let p_exp = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8080,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let p_exp_dup = Forward::{
+    session: "s1", workspace: "w1", station: "st-b", name: "beta", port: 8080,
+    job: "", local: 0, listener: -1L, connections: 0, served: 0, quiet_since: 0L, failed: "", down_until: 0L, cancelled: false, controlled: false,
+  }
+  let pid_exp = fwds.track_pending(p_exp)
+  let pid_exp_dup = fwds.track_pending(p_exp_dup)
+  debug_assert(fwds.finish_pending_listening(pid_exp, p_exp, 12L, 18082, explicit_local=18082), "distinct explicit local_port registers alongside 18080")
+  debug_assert(!fwds.finish_pending_listening(pid_exp_dup, p_exp_dup, 13L, 18082, explicit_local=18082), "duplicate explicit local_port refuses registration")
+  debug_assert(fwds.by_local.contains(18080) && fwds.by_local.contains(18082), "both 18080 and 18082 live")
+  let _ = fwds.remove_forward(18080)
+  debug_assert(fwds.by_target.get(forward_target_key("s1", "w1", "st-b", 8080, "")) == Some(18082), "removing 18080 repoints by_target to surviving 18082")
+  debug_assert(fwds.by_session["s1"].length() == 1, "by_session retains surviving 18082")
 
   // 2. Two pending device forwards for the same device: second must refuse and must NOT overwrite device_by_target.
   let d1 = Forward::{

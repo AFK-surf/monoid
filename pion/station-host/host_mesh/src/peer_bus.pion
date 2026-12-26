@@ -147,6 +147,7 @@ fn Plane::detach_transport(self : Plane, handle : Int64) -> Bool {
   self.inbox.listening.store(0)
   self.leaf_reset_endpoint()
   self.pool_detach_all()
+  self.reset_peer_relays("mesh endpoint ended")
   true
 }
 

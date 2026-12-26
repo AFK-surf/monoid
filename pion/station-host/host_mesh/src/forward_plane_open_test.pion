@@ -1,0 +1,277 @@
+import "host_shim"
+
+// Regression tests for concurrent peer_forward explicit local_port matching and
+// WaitTunnel cleanup on endpoint rebind, transport detach, and probe timeout.
+
+fn fpo_drive_probe_ok(p : Plane, probe_id : Int64, conn_id : Int64, stream_id : Int64, now : Int64) -> Unit {
+  let step = fn(step_id : Int64, json : String, bytes : Option[Bytes]) -> Int64 {
+    let before : Map[Int64, Bool] = Map::new()
+    for cid in p.forwards.calls.keys() { before.set(cid, true) }
+    debug_assert(p.forward_completed(host_shim::ShellDone::{ id: step_id, error: "", json: json, bytes: bytes }, now, WR_SECS), "probe step")
+    for cid in p.forwards.calls.keys() {
+      if !before.contains(cid) {
+        match p.forwards.calls[cid] {
+          Tunneling(t) if t.tcp < 0L => return cid
+          _ => ()
+        }
+      }
+    }
+    0L
+  }
+  let s1 = step(probe_id, "{\"id\":" + conn_id.to_string() + "}", None)
+  let s2 = step(s1, "{\"id\":" + stream_id.to_string() + "}", None)
+  let s3 = step(s2, "{}", None)
+  let s4 = step(s3, "{}", None)
+  let _ = step(s4, "{}", Some("{\"status\":200}\n".to_bytes()))
+}
+
+fn fpo_probe_ids_for_port(p : Plane, port : Int) -> Array[Int64] {
+  let ids : Array[Int64] = []
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Tunneling(t) if t.tcp < 0L && t.port == port => ids.push(cid)
+      _ => ()
+    }
+  }
+  // Plane::issue decrements serials (-1, -2, ...), so the earlier call has the larger ID.
+  if ids.length() == 2 && ids[0] < ids[1] {
+    let tmp = ids[0]
+    ids[0] = ids[1]
+    ids[1] = tmp
+  }
+  ids
+}
+
+fn fpo_find_listening(p : Plane, port : Int, explicit_local : Int) -> Int64 {
+  for cid in p.forwards.calls.keys() {
+    match p.forwards.calls[cid] {
+      Listening(_, f, _, _, exp) if f.port == port && exp == explicit_local => return cid
+      _ => ()
+    }
+  }
+  0L
+}
+
+test "peer-forward parity: explicit local_port preserves distinct listeners, both completion orders, and bind errors" {
+  let (p, _front) = pr_make_plane()
+  p.client.store.reached = true
+  let rq = ReplyQueue::new(64)
+  let ops : Array[String] = []
+  p.gate.shell_tap = Some(fn(op : String, args : String, _ : Option[Bytes]) -> Unit {
+    ops.push(op + ":" + args)
+  })
+
+  // 1. Order A: concurrent explicit 18081 and 18082 to same remote port 8090; 18081 completes first, then 18082.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8090,\"local_port\":18081}", Reply::{ queue: rq, token: 101L, wake: 0L }, 1000L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8090,\"local_port\":18082}", Reply::{ queue: rq, token: 102L, wake: 0L }, 1000L, WR_SECS)
+  pdf_flush_relays(p, "st-b")
+  let probes_a = fpo_probe_ids_for_port(p, 8090)
+  debug_assert(probes_a.length() == 2, "distinct explicit local_ports run independent probes")
+
+  // 18081 finishes probe + listen first.
+  fpo_drive_probe_ok(p, probes_a[0], 701L, 801L, 1050L)
+  let l_18081 = fpo_find_listening(p, 8090, 18081)
+  debug_assert(l_18081 != 0L, "18081 issued tcp.listen")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: l_18081, error: "", json: "{\"id\":411,\"port\":18081}", bytes: None }, 1100L, WR_SECS), "18081 bound")
+  let rep_101 = pdf_recv_reply(rq)
+  match rep_101.result {
+    Ok(ans) => debug_assert(rep_101.token == 101L && ans.result.contains("127.0.0.1:18081") && !ans.result.contains("already forwarded"), "18081 reply: " + ans.result)
+    Err(e) => panic("18081 open failed: " + e)
+  }
+
+  // 18082 finishes probe + listen second: must NOT collapse into 18081 or close its listener.
+  fpo_drive_probe_ok(p, probes_a[1], 702L, 802L, 1150L)
+  let l_18082 = fpo_find_listening(p, 8090, 18082)
+  debug_assert(l_18082 != 0L, "18082 must still issue tcp.listen after 18081 registered")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: l_18082, error: "", json: "{\"id\":412,\"port\":18082}", bytes: None }, 1200L, WR_SECS), "18082 bound")
+  let rep_102 = pdf_recv_reply(rq)
+  match rep_102.result {
+    Ok(ans) => debug_assert(rep_102.token == 102L && ans.result.contains("127.0.0.1:18082") && !ans.result.contains("already forwarded"), "18082 reply: " + ans.result)
+    Err(e) => panic("18082 open failed: " + e)
+  }
+  debug_assert(p.forwards.by_local.contains(18081) && p.forwards.by_local.contains(18082), "both distinct explicit listeners stay live")
+  debug_assert(!pdf_has_shell_op(ops, "listen.close:", "\"id\":412"), "18082 listener must not be closed")
+
+  // Closing 18081 preserves 18082 and repoints by_target so a subsequent auto-port open reuses 18082.
+  p.forward("{\"session\":\"s1\",\"close\":18081}", Reply::{ queue: rq, token: 103L, wake: 0L }, 1250L, WR_SECS)
+  let rep_103 = pdf_recv_reply(rq)
+  debug_assert(rep_103.token == 103L && rep_103.result.is_ok(), "close 18081 succeeded")
+  debug_assert(!p.forwards.by_local.contains(18081) && p.forwards.by_local.contains(18082), "18082 survives close of 18081")
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8090}", Reply::{ queue: rq, token: 104L, wake: 0L }, 1260L, WR_SECS)
+  let rep_104 = pdf_recv_reply(rq)
+  match rep_104.result {
+    Ok(ans) => debug_assert(rep_104.token == 104L && ans.result.contains("127.0.0.1:18082") && ans.result.contains("already forwarded"), "auto-port reuses surviving 18082: " + ans.result)
+    Err(e) => panic("auto-port after close failed: " + e)
+  }
+
+  // 2. Order B: reverse completion order (18084 finishes before 18083 on remote port 8091).
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8091,\"local_port\":18083}", Reply::{ queue: rq, token: 111L, wake: 0L }, 1300L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8091,\"local_port\":18084}", Reply::{ queue: rq, token: 112L, wake: 0L }, 1300L, WR_SECS)
+  let probes_b = fpo_probe_ids_for_port(p, 8091)
+  debug_assert(probes_b.length() == 2, "two probes for Order B")
+  fpo_drive_probe_ok(p, probes_b[1], 703L, 803L, 1310L)
+  let l_18084 = fpo_find_listening(p, 8091, 18084)
+  debug_assert(l_18084 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_18084, error: "", json: "{\"id\":414,\"port\":18084}", bytes: None }, 1320L, WR_SECS), "18084 bound first")
+  fpo_drive_probe_ok(p, probes_b[0], 704L, 804L, 1330L)
+  let l_18083 = fpo_find_listening(p, 8091, 18083)
+  debug_assert(l_18083 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_18083, error: "", json: "{\"id\":413,\"port\":18083}", bytes: None }, 1340L, WR_SECS), "18083 bound second")
+  let rep_112 = pdf_recv_reply(rq)
+  let rep_111 = pdf_recv_reply(rq)
+  match (rep_112.result, rep_111.result) {
+    (Ok(a4), Ok(a3)) => {
+      debug_assert(rep_112.token == 112L && a4.result.contains("127.0.0.1:18084"), "18084 first: " + a4.result)
+      debug_assert(rep_111.token == 111L && a3.result.contains("127.0.0.1:18083"), "18083 second: " + a3.result)
+    }
+    _ => panic("Order B explicit listeners must both succeed")
+  }
+  debug_assert(p.forwards.by_local.contains(18083) && p.forwards.by_local.contains(18084), "both Order B listeners live")
+
+  // 3. Auto-port (0) vs explicit local_port in both completion orders:
+  // 3a. Auto-port completes first on 8092; explicit 18085 still binds 18085 alongside it.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8092}", Reply::{ queue: rq, token: 121L, wake: 0L }, 1400L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8092,\"local_port\":18085}", Reply::{ queue: rq, token: 122L, wake: 0L }, 1400L, WR_SECS)
+  let probes_c = fpo_probe_ids_for_port(p, 8092)
+  debug_assert(probes_c.length() == 2, "auto and explicit start distinct probes")
+  fpo_drive_probe_ok(p, probes_c[0], 705L, 805L, 1410L)
+  let l_auto = fpo_find_listening(p, 8092, 0)
+  debug_assert(l_auto != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_auto, error: "", json: "{\"id\":415,\"port\":8092}", bytes: None }, 1420L, WR_SECS), "auto 8092 bound first")
+  fpo_drive_probe_ok(p, probes_c[1], 706L, 806L, 1430L)
+  let l_18085 = fpo_find_listening(p, 8092, 18085)
+  debug_assert(l_18085 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_18085, error: "", json: "{\"id\":416,\"port\":18085}", bytes: None }, 1440L, WR_SECS), "explicit 18085 bound alongside auto 8092")
+  let rep_121 = pdf_recv_reply(rq)
+  let rep_122 = pdf_recv_reply(rq)
+  match (rep_121.result, rep_122.result) {
+    (Ok(a0), Ok(a5)) => {
+      debug_assert(rep_121.token == 121L && a0.result.contains("127.0.0.1:8092"), "auto bound 8092: " + a0.result)
+      debug_assert(rep_122.token == 122L && a5.result.contains("127.0.0.1:18085") && !a5.result.contains("already forwarded"), "explicit bound 18085: " + a5.result)
+    }
+    _ => panic("auto then explicit must both succeed on distinct ports")
+  }
+
+  // 3b. Explicit 18086 completes first on 8093; concurrent auto-port reuses 18086 post-probe without binding another port.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8093,\"local_port\":18086}", Reply::{ queue: rq, token: 123L, wake: 0L }, 1500L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8093}", Reply::{ queue: rq, token: 124L, wake: 0L }, 1500L, WR_SECS)
+  let probes_d = fpo_probe_ids_for_port(p, 8093)
+  debug_assert(probes_d.length() == 2, "explicit and auto probes for 8093")
+  fpo_drive_probe_ok(p, probes_d[0], 707L, 807L, 1510L)
+  let l_18086 = fpo_find_listening(p, 8093, 18086)
+  debug_assert(l_18086 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_18086, error: "", json: "{\"id\":417,\"port\":18086}", bytes: None }, 1520L, WR_SECS), "explicit 18086 bound first")
+  fpo_drive_probe_ok(p, probes_d[1], 708L, 808L, 1530L)
+  debug_assert(fpo_find_listening(p, 8093, 0) == 0L, "auto-port must reuse 18086 post-probe without issuing tcp.listen")
+  let rep_123 = pdf_recv_reply(rq)
+  let rep_124 = pdf_recv_reply(rq)
+  match (rep_123.result, rep_124.result) {
+    (Ok(a6), Ok(a0)) => {
+      debug_assert(rep_123.token == 123L && a6.result.contains("127.0.0.1:18086"), "explicit 18086 reply: " + a6.result)
+      debug_assert(rep_124.token == 124L && a0.result.contains("127.0.0.1:18086") && a0.result.contains("already forwarded"), "auto-port reuses 18086: " + a0.result)
+    }
+    _ => panic("explicit then auto must reuse 18086")
+  }
+
+  // 4. Occupied explicit local_port MUST report bind error even when another forward to the same remote port is live!
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8094,\"local_port\":18087}", Reply::{ queue: rq, token: 131L, wake: 0L }, 1600L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8094,\"local_port\":18088}", Reply::{ queue: rq, token: 132L, wake: 0L }, 1600L, WR_SECS)
+  let probes_e = fpo_probe_ids_for_port(p, 8094)
+  debug_assert(probes_e.length() == 2, "two explicit probes for 8094")
+  fpo_drive_probe_ok(p, probes_e[0], 709L, 809L, 1610L)
+  let l_18087 = fpo_find_listening(p, 8094, 18087)
+  debug_assert(l_18087 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_18087, error: "", json: "{\"id\":418,\"port\":18087}", bytes: None }, 1620L, WR_SECS), "18087 bound")
+  fpo_drive_probe_ok(p, probes_e[1], 710L, 810L, 1630L)
+  let l_18088 = fpo_find_listening(p, 8094, 18088)
+  debug_assert(l_18088 != 0L, "18088 attempts tcp.listen(18088)")
+  debug_assert(p.forward_completed(host_shim::ShellDone::{ id: l_18088, error: "EADDRINUSE", json: "{}", bytes: None }, 1640L, WR_SECS), "18088 bind error handled")
+  let rep_131 = pdf_recv_reply(rq)
+  let rep_132 = pdf_recv_reply(rq)
+  debug_assert(rep_131.token == 131L && rep_131.result.is_ok(), "18087 succeeded")
+  match rep_132.result {
+    Err(msg) => debug_assert(rep_132.token == 132L && msg == "127.0.0.1:18088 is taken here", "occupied explicit 18088 must fail with taken error, got: " + msg)
+    Ok(ans) => panic("occupied explicit 18088 must NOT return success with 18087: " + ans.result)
+  }
+
+  // Entry check: requesting the exact already-bound (port 8094, local_port 18087) reuses 18087,
+  // while requesting a different remote port on occupied 18087 fails immediately.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8094,\"local_port\":18087}", Reply::{ queue: rq, token: 133L, wake: 0L }, 1650L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8099,\"local_port\":18087}", Reply::{ queue: rq, token: 134L, wake: 0L }, 1650L, WR_SECS)
+  let rep_133 = pdf_recv_reply(rq)
+  let rep_134 = pdf_recv_reply(rq)
+  match rep_133.result {
+    Ok(ans) => debug_assert(rep_133.token == 133L && ans.result.contains("127.0.0.1:18087") && ans.result.contains("already forwarded"), "exact explicit reuse: " + ans.result)
+    Err(e) => panic("exact explicit reuse failed: " + e)
+  }
+  match rep_134.result {
+    Err(msg) => debug_assert(rep_134.token == 134L && msg == "127.0.0.1:18087 is taken here", "different target on 18087 must fail: " + msg)
+    Ok(ans) => panic("different target on 18087 must not succeed: " + ans.result)
+  }
+}
+
+test "peer-forward parity: endpoint rebind, detach, and timeout while probe waits in WaitTunnel clean up so retries redial" {
+  let (p, _front) = pr_make_plane()
+  p.client.store.reached = true
+  let rq = ReplyQueue::new(32)
+
+  // 1. Two concurrent port opens coalesce while the probe is queued in peer_relays.waiters (WaitTunnel),
+  // before entering p.forwards.calls.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8095}", Reply::{ queue: rq, token: 201L, wake: 0L }, 2000L, WR_SECS)
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8095}", Reply::{ queue: rq, token: 202L, wake: 0L }, 2000L, WR_SECS)
+  debug_assert(p.ways_sync.peer_relays.waiters.contains("st-b"), "probe queued in WaitTunnel before disabledRelays completes")
+  debug_assert(p.forwards.calls.length() == 0, "probe not yet in forwards.calls")
+  debug_assert(p.forwards.pending.length() == 1 && p.forwards.opening_by_key.length() == 1, "single coalesced pending open tracked")
+
+  // Endpoint rebind (Plane::bind_anew) must settle both waiters and clear the in-flight pid/open_key.
+  p.bind_anew(WR_SECS)
+  let r201 = pdf_recv_reply(rq)
+  let r202 = pdf_recv_reply(rq)
+  match (r201.result, r202.result) {
+    (Err(e1), Err(e2)) => {
+      debug_assert(r201.token == 201L && e1 == "mesh endpoint ended", "primary settled on rebind: " + e1)
+      debug_assert(r202.token == 202L && e2 == "mesh endpoint ended", "coalesced waiter settled on rebind: " + e2)
+    }
+    _ => panic("rebind while probing in WaitTunnel must fail both callers cleanly")
+  }
+  debug_assert(p.forwards.pending.length() == 0 && p.forwards.opening_by_key.length() == 0 && p.forwards.pending_open_key.length() == 0 && p.forwards.pending_waiters.length() == 0, "pending/opening state completely cleaned on rebind")
+  debug_assert(p.ways_sync.peer_relays.waiters.length() == 0, "peer_relays waiters cleared")
+
+  // Retry for the exact same target MUST redial cleanly instead of joining a dead pid.
+  p.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8095}", Reply::{ queue: rq, token: 203L, wake: 0L }, 2100L, WR_SECS)
+  debug_assert(pr_find_serial(p, "st-b") != 0L, "retry re-issues disabledRelays for st-b")
+  debug_assert(p.ways_sync.peer_relays.waiters.contains("st-b"), "retry queued fresh WaitTunnel")
+  pdf_flush_relays(p, "st-b")
+  let retry_probes = fpo_probe_ids_for_port(p, 8095)
+  debug_assert(retry_probes.length() == 1, "retry dialed fresh probe")
+  fpo_drive_probe_ok(p, retry_probes[0], 720L, 820L, 2150L)
+  let l_8095 = fpo_find_listening(p, 8095, 0)
+  debug_assert(l_8095 != 0L && p.forward_completed(host_shim::ShellDone::{ id: l_8095, error: "", json: "{\"id\":420,\"port\":8095}", bytes: None }, 2200L, WR_SECS), "retry listen completed")
+  let r203 = pdf_recv_reply(rq)
+  match r203.result {
+    Ok(ans) => debug_assert(r203.token == 203L && ans.result.contains("127.0.0.1:8095"), "retry succeeded: " + ans.result)
+    Err(e) => panic("retry after rebind failed: " + e)
+  }
+
+  // 2. detach_transport while a device probe waits in WaitTunnel also settles waiters and cleans pending state.
+  let (p2, _front2) = pr_make_plane()
+  p2.client.store.reached = true
+  let rq2 = ReplyQueue::new(16)
+  p2.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"device\":\"dev-rebind\"}", Reply::{ queue: rq2, token: 211L, wake: 0L }, 3000L, WR_SECS)
+  debug_assert(p2.ways_sync.peer_relays.waiters.contains("st-b") && p2.forwards.opening_by_key.length() == 1, "device probe waiting in WaitTunnel")
+  debug_assert(p2.detach_transport(1L), "detach_transport succeeded")
+  let r211 = pdf_recv_reply(rq2)
+  match r211.result {
+    Err(e) => debug_assert(r211.token == 211L && e == "mesh endpoint ended", "device probe settled on detach: " + e)
+    Ok(ans) => panic("detached device probe must fail: " + ans.result)
+  }
+  debug_assert(p2.forwards.pending.length() == 0 && p2.forwards.opening_by_key.length() == 0 && p2.forwards.pending_device.length() == 0, "device pending state cleaned on detach")
+
+  // 3. forwards_tick expires a probe stalled in WaitTunnel past PROBE_MS so pending/opening_by_key never leak.
+  let (p3, _front3) = pr_make_plane()
+  p3.client.store.reached = true
+  let rq3 = ReplyQueue::new(16)
+  p3.forward("{\"session\":\"s1\",\"workspace\":\"w1\",\"station\":\"st-b\",\"port\":8096}", Reply::{ queue: rq3, token: 221L, wake: 0L }, 4000L, WR_SECS)
+  debug_assert(p3.ways_sync.peer_relays.waiters.contains("st-b") && p3.forwards.opening_by_key.length() == 1, "probe waiting in WaitTunnel")
+  p3.forwards_tick(4000L + PROBE_MS)
+  let r221 = pdf_recv_reply(rq3)
+  match r221.result {
+    Err(e) => debug_assert(r221.token == 221L && e.contains("did not answer within"), "WaitTunnel probe timed out: " + e)
+    Ok(ans) => panic("timed-out WaitTunnel probe must fail: " + ans.result)
+  }
+  debug_assert(p3.forwards.pending.length() == 0 && p3.forwards.opening_by_key.length() == 0 && p3.ways_sync.peer_relays.waiters.length() == 0, "WaitTunnel timeout cleans pending/opening/waiters")
+}
