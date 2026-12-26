@@ -444,6 +444,7 @@ fn lo_flags(logins : Array[base_codec::Json], profiles : Array[base_codec::Json]
 /// Build JSON overlay (and, when `clock` is set, timed `TypedMachineLogin` rows) in one pass.
 fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_codec::Json], clock : Option[PresentClock]) -> (Array[base_codec::Json], core_bus::Rows[core_bus::TypedMachineLogin]) {
   let flags = lo_flags(logins, profiles, clock is Some(_))
+  let known = if clock is Some(_) { runtime_words() } else { [] }
   let js : Array[base_codec::Json] = Array::with_capacity(logins.length())
   let out : Array[core_bus::TypedMachineLogin] = if clock is Some(_) { Array::with_capacity(logins.length()) } else { [] }
   for i in 0..<logins.length() {
@@ -460,23 +461,28 @@ fn logins_offered_inner(logins : Array[base_codec::Json], profiles : Array[base_
       js.push(said)
     } else { js.push(l) }
     if clock is Some(_) {
-      let quota = if cj_is_obj(q_timed) {
-        match core_bus::tp_quota_of(Some(q_timed)) {
-          Some(q) => Some(core_bus::profile_quota_of_quota(q))
-          None => None
+      match known_runtime(known, cj_string(l, "runtime")) {
+        Some(rt) => {
+          let quota = if cj_is_obj(q_timed) {
+            match core_bus::tp_quota_of(Some(q_timed)) {
+              Some(q) => Some(core_bus::profile_quota_of_quota(q))
+              None => None
+            }
+          } else { None }
+          out.push(core_bus::TypedMachineLogin::{
+            runtime: rt,
+            installed: cj_bool(l, "installed"),
+            logged_in: cj_bool(l, "loggedIn"),
+            keyed: if m.keyed { Some(true) } else { cj_bool(l, "keyed") },
+            email: cj_string(l, "email"),
+            plan_text: m.plan_text,
+            usable: cj_true(l, "usable"),
+            quota,
+            offered: m.offered,
+          })
         }
-      } else { None }
-      out.push(core_bus::TypedMachineLogin::{
-        runtime: cj_string(l, "runtime").unwrap_or(""),
-        installed: cj_bool(l, "installed"),
-        logged_in: cj_bool(l, "loggedIn"),
-        keyed: if m.keyed { Some(true) } else { cj_bool(l, "keyed") },
-        email: cj_string(l, "email"),
-        plan_text: m.plan_text,
-        usable: cj_true(l, "usable"),
-        quota,
-        offered: m.offered,
-      })
+        None => ()
+      }
     }
   }
   (js, core_bus::Rows::of(out))

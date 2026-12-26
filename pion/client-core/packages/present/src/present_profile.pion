@@ -576,9 +576,9 @@ fn pp_acp(v : base_codec::Json) -> Option[core_bus::TypedAcpSpec] {
   Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: cj_string(v, "builtin") })
 }
 
-fn pp_login_job(v : base_codec::Json) -> Option[core_bus::TypedLoginJob] {
+fn pp_login_job(v : base_codec::Json, known : Array[String]) -> Option[core_bus::TypedLoginJob] {
   if !cj_is_obj(v) { return None }
-  Some(core_bus::TypedLoginJob::{ profile: cj_string(v, "profile").unwrap_or(""), runtime: cj_string(v, "runtime"), service: cj_string(v, "service"), provider: cj_string(v, "provider"), state: cj_string(v, "state").unwrap_or(""), url: cj_string(v, "url"), user_code: cj_string(v, "userCode"), error: cj_string(v, "error"), started_at: pp_i64(v, "startedAt"), expires_at: pp_i64(v, "expiresAt"), browser: cj_bool(v, "browser"), screen: cj_string(v, "screen") })
+  Some(core_bus::TypedLoginJob::{ profile: cj_string(v, "profile").unwrap_or(""), runtime: known_runtime(known, cj_string(v, "runtime")), service: cj_string(v, "service"), provider: cj_string(v, "provider"), state: cj_string(v, "state").unwrap_or(""), url: cj_string(v, "url"), user_code: cj_string(v, "userCode"), error: cj_string(v, "error"), started_at: pp_i64(v, "startedAt"), expires_at: pp_i64(v, "expiresAt"), browser: cj_bool(v, "browser"), screen: cj_string(v, "screen") })
 }
 
 fn pp_check_of(v : base_codec::Json) -> Option[core_bus::TypedProfileCheck] {
@@ -779,9 +779,14 @@ fn pp_build_typed(
   let team_limit = if cj_is_obj(team_limit_timed) {
     Some(core_bus::TypedTeamLimit::{ next_try_at: pp_i64(team_limit_timed, "nextTryAt"), time: pp_opt_stamps(cj_at(team_limit_timed, "time")) })
   } else { None }
+  let known = runtime_words()
+  let runtimes_kept : Array[String] = []
+  for r in pp_strs(cj_at(o, "runtimes")) {
+    if known.contains(r) { runtimes_kept.push(r) }
+  }
   core_bus::TypedProfile::{
     labels: pp_opt_str_entries(cj_at(o, "labels")), id, name, email: cj_string(o, "email"), account: cj_string(o, "account"),
-    runtime, service: cj_string(o, "service"), runtimes: pp_rows_str(cj_at(o, "runtimes")), access: pp_access(access),
+    runtime: known_runtime(known, runtime), service: cj_string(o, "service"), runtimes: core_bus::Rows::of(runtimes_kept), access: pp_access(access),
     acp: pp_acp(cj_at(o, "acp")), home: cj_string(o, "home").unwrap_or(""), home_exists: cj_true(o, "homeExists"),
     model: cj_string(o, "model"), models: pp_rows_str(cj_at(o, "models")), named: pp_rows_str(cj_at(o, "named")),
     disabled_models, models_saving: pp_opt_rows_str(o, "modelsSaving"), env: pp_env_vars(cj_at(o, "env")),
@@ -790,7 +795,7 @@ fn pp_build_typed(
     claude_artifacts: cj_bool(o, "claudeArtifacts"), max_concurrent_sessions: pp_opt_i64(o, "maxConcurrentSessions"),
     context_default: pp_opt_i64(o, "contextDefault"), new_account_protection: cj_bool(o, "newAccountProtection"),
     priority: pp_opt_i64(o, "priority"), direct_quota: cj_bool(o, "directQuota"), enabled: cj_bool(o, "enabled"),
-    fast: cj_bool(o, "fast"), check: pp_check_of(check_timed), login: pp_login_job(cj_at(o, "login")),
+    fast: cj_bool(o, "fast"), check: pp_check_of(check_timed), login: pp_login_job(cj_at(o, "login"), known),
     quota: core_bus::tp_quota_of(if cj_is_obj(quota_timed) { Some(quota_timed) } else { None }),
     team_limit, check_text: ev.check_text, check_tone: ev.check_tone,
     trouble: ev.trouble, group: ev.group, group_title: ev.group_title, makers, names, series, models_text,

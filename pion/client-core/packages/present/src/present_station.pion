@@ -287,13 +287,14 @@ pub fn station_profiles_of_profiles(ps : core_bus::Rows[core_bus::TypedProfile])
 }
 
 fn pending_logins_typed(ls : Array[base_codec::Json]) -> core_bus::Rows[core_bus::TypedPendingLogin] {
+  let known = runtime_words()
   let out : Array[core_bus::TypedPendingLogin] = Array::with_capacity(ls.length())
   for l in ls {
     out.push(core_bus::TypedPendingLogin::{
       id: cj_string(l, "id").unwrap_or(""),
-      runtime: cj_string(l, "runtime"),
+      runtime: known_runtime(known, cj_string(l, "runtime")),
       service: cj_string(l, "service"),
-      job: pp_login_job(cj_at(l, "job")),
+      job: pp_login_job(cj_at(l, "job"), known),
       created: cj_string(l, "created"),
       error: cj_string(l, "error"),
     })
@@ -496,7 +497,7 @@ pub fn overview_shown(value : base_codec::Json, c : PresentClock, station : Stri
 /// Build the full conformed `Overview` JSON together with `TypedProfile` and `TypedMachineLogin` rows in a single pass
 /// (no duplicate `pp_eval`, `profile_catalog`, `present_times`, or `overview_fits` walk).
 pub fn overview_shown_with_typed(value : base_codec::Json, c : PresentClock, station : String) -> (base_codec::Json, core_bus::Rows[core_bus::TypedProfile], core_bus::Rows[core_bus::TypedMachineLogin]) {
-  if !cj_is_obj(value) {
+  if !cj_is_obj(value) || cj_get(value, "profiles").is_none() {
     return (base_codec::Json::Null, core_bus::Rows::of([]), core_bus::Rows::of([]))
   }
   let empty = base_codec::json_arr([])
