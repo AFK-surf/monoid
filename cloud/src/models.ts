@@ -278,7 +278,8 @@ export async function serveModels(request: Request): Promise<Response> {
         await cache.put(key, copy);
       } catch (error) {
         console.error("models pop cache put failed:", error);
-        await copy.body?.cancel().catch(() => {});
+        // (not waited for: a tee's branch is cancelled only with its other one)
+        void copy.body?.cancel().catch(() => {});
       }
     }
   }

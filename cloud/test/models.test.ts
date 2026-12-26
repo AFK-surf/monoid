@@ -409,3 +409,31 @@ test("checkModels skips PoP caching when PUBLIC_ORIGIN is unset and serveModels 
   await hit.arrayBuffer();
   assert.equal(fetches, 4, "subsequent request hits fallback request-origin cache key");
 });
+
+test("serveModels does not deadlock when cache.put throws before reading the cloned response body", async (t) => {
+  const origFetch = globalThis.fetch;
+  const origCaches = (globalThis as unknown as { caches?: unknown }).caches;
+  globalThis.fetch = (async (input: RequestInfo | URL) => {
+    const url = String(input instanceof Request ? input.url : input);
+    if (url === "https://models.dev/models.json") return new Response(JSON.stringify(CANONICAL), { status: 200 });
+    if (url === "https://models.dev/api.json") return new Response(JSON.stringify(PROVIDERS), { status: 200 });
+    return new Response("", { status: 404 });
+  }) as typeof fetch;
+  (globalThis as unknown as { caches?: unknown }).caches = {
+    default: {
+      async match() { return undefined; },
+      async put() { throw new Error("cache put rejected before reading body"); },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = origFetch;
+    if (origCaches === undefined) delete (globalThis as unknown as { caches?: unknown }).caches;
+    else (globalThis as unknown as { caches?: unknown }).caches = origCaches;
+  });
+
+  const answer = await serveModels(new Request("https://selfhost.example/v1/models"));
+  assert.equal(answer.status, 200);
+  assert.ok(answer.headers.get("etag")?.startsWith('"'));
+  const body = (await answer.json()) as { models?: Record<string, unknown> };
+  assert.ok(body.models && Object.keys(body.models).length > 0);
+});

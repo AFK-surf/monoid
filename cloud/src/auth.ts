@@ -367,28 +367,4 @@ export async function googleIdentity(env: Env, code: string, verifier: string, n
   return { ...identity, role: typeof said !== "string" ? null : said === "owner" || said === "admin" ? said : "member" };
 }
 
-/**
- * Weak-normalized quoted entity-tag (`"..."`), stripping an optional RFC 9110 `W/` prefix
- * (such as Cloudflare PoP weakening on compressed responses). Returns null for blank, wildcard,
- * or malformed values.
- */
-export function normalizeEtag(tag: string | null): string | null {
-  if (tag === null) return null;
-  const trimmed = tag.trim();
-  const bare = trimmed.startsWith("W/") ? trimmed.slice(2) : trimmed;
-  return /^"[^"]+"$/.test(bare) ? bare : null;
-}
-
-/** RFC 9110 weak ETag comparison for GET If-None-Match headers. */
-export function etagMatches(ifNoneMatch: string | null, etag: string): boolean {
-  if (!ifNoneMatch) return false;
-  const target = normalizeEtag(etag);
-  if (target === null) return false;
-  for (const raw of ifNoneMatch.split(",")) {
-    const token = raw.trim();
-    if (!token) continue;
-    if (token === "*") return true;
-    if (normalizeEtag(token) === target) return true;
-  }
-  return false;
-}
+export { etagMatches, normalizeEtag } from "./etag.ts";

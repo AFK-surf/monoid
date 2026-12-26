@@ -89,20 +89,27 @@ test("a body is read up to its limit: past it the call is refused and the rest i
   await assert.rejects(readText(request(sent(Infinity)), 3 * 4096), /body_too_large/);
 });
 
-test("normalizeEtag and etagMatches handle strong, weak, trimmed, wildcard, and invalid entity-tags", () => {
+test("normalizeEtag and etagMatches handle strong, weak, empty, trimmed, wildcard, and invalid entity-tags", () => {
   assert.equal(normalizeEtag('"abc"'), '"abc"');
   assert.equal(normalizeEtag('W/"abc"'), '"abc"');
   assert.equal(normalizeEtag('  W/"abc"  '), '"abc"');
-  for (const invalid of [null, "", "   ", "*", '""', 'W/""', 'w/"abc"', 'W/ "abc"', '"a", "b"', "abc"]) {
+  assert.equal(normalizeEtag('""'), '""');
+  assert.equal(normalizeEtag('W/""'), '""');
+  assert.equal(normalizeEtag('"a!#~\x80\xff"'), '"a!#~\x80\xff"');
+  for (const invalid of [null, "", "   ", "*", 'w/"abc"', 'W/ "abc"', '"a b"', 'W/"a b"', '"a\tb"', '" "', '"\n"', '"\x7f"', '"a", "b"', "abc"]) {
     assert.equal(normalizeEtag(invalid), null, String(invalid));
   }
   assert.equal(etagMatches('"abc"', '"abc"'), true);
   assert.equal(etagMatches('W/"abc"', '"abc"'), true);
   assert.equal(etagMatches('"abc"', 'W/"abc"'), true);
   assert.equal(etagMatches('"old", W/"abc"', '"abc"'), true);
+  assert.equal(etagMatches('""', '""'), true);
+  assert.equal(etagMatches('W/""', '""'), true);
+  assert.equal(etagMatches('""', 'W/""'), true);
   assert.equal(etagMatches("*", '"abc"'), true);
+  assert.equal(etagMatches("*", '""'), true);
   assert.equal(etagMatches('w/"abc"', '"abc"'), false);
   assert.equal(etagMatches('"other"', '"abc"'), false);
+  assert.equal(etagMatches('"a b"', '"a b"'), false);
   assert.equal(etagMatches("*", ""), false);
-  assert.equal(etagMatches('""', '""'), false);
 });

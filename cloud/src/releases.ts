@@ -3,7 +3,7 @@
 // blockmaps of the zip it has and the new one, and asks for what changed as up to a thousand ranges in a request,
 // answered as multipart/byteranges. The bucket reads one range at a time, so ranges near each other are read as one.
 
-import { normalizeEtag } from "./auth";
+import { normalizeEtag } from "./etag.ts";
 import { isImmutableRelease } from "./release-names.ts";
 
 /** The part of R2Bucket this needs. */
