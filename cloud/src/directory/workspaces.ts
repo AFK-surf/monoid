@@ -812,8 +812,12 @@ export class DirectoryWorkspaces {
     ) {
       fail(403, "forbidden");
     }
-    if (station && !this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ?", station, id)) {
-      fail(404, "station_not_found");
+    this.#db.enterprise.checkWorkspaceWritable(id);
+    if (station) {
+      if (!this.#db.one("SELECT 1 AS x FROM station_members WHERE station = ? AND workspace = ?", station, id)) {
+        fail(404, "station_not_found");
+      }
+      this.#db.enterprise.checkStationUpdate(id, station);
     }
   }
 
