@@ -158,6 +158,7 @@ test("RelayBudget rejects 2xx bad/partial scrapes without resetting baseline, lo
     assert.equal(second.status, 101, "must not reject with false 429 daily cap after transient bad scrape");
     const ws2 = second.webSocket!;
     ws2.accept();
+    await budget.poll();
 
     // Stopped container (metrics() === null) still preserves stopped-process reset semantics, and fresh all-zero process is accepted.
     ws1.close();
