@@ -571,7 +571,11 @@ test "chat.find: active search converges monotonically under continuous zero-row
       }
     }
     let left = sb_left_keyed(core)
-    sb_must(left < prev_left, "turn " + turns.to_string() + " made no progress: " + left.to_string() + " vs " + prev_left.to_string())
+    if prev_left > 0 {
+      sb_must(left < prev_left, "turn " + turns.to_string() + " made no progress: " + left.to_string() + " vs " + prev_left.to_string())
+    } else {
+      sb_must(left == 0, "wrap confirm turn saw unexpected unmade rows: " + left.to_string())
+    }
     prev_left = left
     turns += 1
   }
@@ -647,13 +651,13 @@ test "chat.find: unrelated title edit between chunks keeps find_owed armed until
   let big_query = ck_letters(0x4E00, 2)
   let core = cfp_core(rt, s, "acct-sb-chunk-more-after", 0)
   core.set_maint_web(false)
-  let doc1 = "{\"id\":\"c-1\",\"title\":\"alphaold\",\"agents\":[{\"key\":\"c-1\",\"runtime\":\"claude\"}],\"lastActiveAt\":900}"
+  let doc1 = "{\"id\":\"c-1\",\"title\":\"alphaold\",\"lastActiveAt\":900}"
   cfn_put(core, CFN_A, 1, 900, None, doc=Some(doc1))
   let _ = cf_made(core)
   sb_must(!core.chat_find_left(), "c-1 initially built")
   // Subscribe to the future title while c-1 is clean so c-0's chunk run starts fresh at at=0.
   let _ = sif_sub(core, 84, "search", "betanewtitle")
-  let doc0 = "{\"id\":\"c-0\",\"title\":\"" + big_title + "\",\"agents\":[{\"key\":\"c-0\",\"runtime\":\"claude\"}],\"lastActiveAt\":1000}"
+  let doc0 = "{\"id\":\"c-0\",\"title\":\"" + big_title + "\",\"lastActiveAt\":1000}"
   cfn_put(core, CFN_A, 0, 1000, None, doc=Some(doc0))
   clock.read_ms = 5L
   let _ = sif_sub(core, 83, "search", big_query)
@@ -664,7 +668,7 @@ test "chat.find: unrelated title edit between chunks keeps find_owed armed until
   clock.now += 10L
   let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
   match state.find_chunk_run {
-    Some(run) => sb_must(run.at == CHAT_FIND_GRAM_CHUNK && !run.more_after, "turn 1 leaves 512/513 with more_after=false")
+    Some(run) => sb_must(run.plan.grams() == 513 && run.at == CHAT_FIND_GRAM_CHUNK && !run.more_after, "turn 1 leaves 512/513 with more_after=false: " + run.at.to_string() + "/" + run.plan.grams().to_string())
     None => panic("chat_find_step_budget_test: expected find_chunk_run after turn 1")
   }
   // Real title edit on c-1 between chunks moves chat_table_gen and dirties c-1.
@@ -674,9 +678,14 @@ test "chat.find: unrelated title edit between chunks keeps find_owed armed until
   let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
   sb_must(state.find_chunk_run.is_none(), "c-0 chunk finished")
   sb_must(state.find_owed && core.chat_find_left() && core.maint_has("chat.find"), "find_owed stays armed for edited c-1")
-  // Turn 3: builds c-1 and clears find_owed.
+  // Turn 3: builds c-1 (sweep cursor wraps to confirm nothing remains before c-0 on turn 4).
   clock.now += 10L
   let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+  sb_must(sb_is_clean(core, "c-1"), "c-1 built on turn 3")
+  if state.find_owed {
+    clock.now += 10L
+    let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+  }
   sb_must(!state.find_owed && !core.chat_find_reading() && !core.chat_find_left(), "both chats built and owed cleared")
   sb_must(sb_sub_value(core, 83L).contains("c-0"), "c-0 searchable")
   sb_must(sb_sub_value(core, 84L).contains("c-1"), "edited c-1 searchable")
@@ -691,12 +700,14 @@ struct SbSpy {
   mut unmade_reads : Int
   mut gram_writes : Int
   mut preempt_next_begin : Bool
+  mut preempt_next_run_500 : Bool
+  mut wait_next_begin : Bool
   mut one_read_ms : Int64
   unmade_budget_ms : Array[Int64]
 }
 
 fn sb_spy() -> SbSpy {
-  SbSpy::{ begins: 0, pk_reads: 0, unmade_reads: 0, gram_writes: 0, preempt_next_begin: false, one_read_ms: 0L, unmade_budget_ms: [] }
+  SbSpy::{ begins: 0, pk_reads: 0, unmade_reads: 0, gram_writes: 0, preempt_next_begin: false, preempt_next_run_500: false, wait_next_begin: false, one_read_ms: 0L, unmade_budget_ms: [] }
 }
 
 fn SbSpy::reset(self : SbSpy) -> Unit {
@@ -716,9 +727,29 @@ fn sb_spy_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, clock : SbCl
       let q = j_str(args, "sql")
       if op == "sql.begin" {
         spy.begins += 1
+        if spy.wait_next_begin {
+          spy.wait_next_begin = false
+          s.set_waiting(true)
+          let out = s.answer(op, args)
+          return out
+        }
         if spy.preempt_next_begin {
           spy.preempt_next_begin = false
           return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"ms\",\"steps\":0,\"ms\":0,\"fp\":\"\"}" })
+        }
+        if spy.preempt_next_run_500 {
+          spy.preempt_next_run_500 = false
+          let clamped = match (args, base_codec::json_get(args, "budget")) {
+            (base_codec::Json::Obj(af), Some(base_codec::Json::Obj(bf))) => {
+              let bf2 = bf.copy()
+              base_codec::json_obj_set(bf2, "steps", base_codec::json_int(500))
+              let af2 = af.copy()
+              base_codec::json_obj_set(af2, "budget", base_codec::Json::Obj(bf2))
+              base_codec::Json::Obj(af2)
+            }
+            _ => args
+          }
+          return s.answer(op, clamped)
         }
       }
       if (op == "sql.all" || op == "sql.all.bin") && q.contains("LEFT JOIN chat AS c") {
@@ -786,16 +817,19 @@ test "chat.find: real mentioned events on newer chat do not starve older 513-gra
   for web in [false, true] {
     let clock = sb_clock()
     let (rt, s) = sb_shell(clock)
+    let spy = sb_spy()
     let tag = if web { "web" } else { "native" }
+    let want_ms = if web { store::MAINT_STEP_MS_WEB } else { store::MAINT_STEP_MS }
     let whole = ck_whole(rt, s, "acct-sb-hot-m-whole-" + tag, fn(c : ClientCore) {
       cfn_put(c, CFN_A, 999, 10000, None, doc=Some(doc_hot))
       cfn_put(c, CFN_A, 0, 1000, None, doc=Some(doc0))
     })
-    let core = cfp_core(rt, s, "acct-sb-hot-m-" + tag, 0)
+    let core = sb_spy_core(rt, s, clock, spy, "acct-sb-hot-m-" + tag)
     core.set_maint_web(web)
     cfn_put(core, CFN_A, 999, 10000, None, doc=Some(doc_hot))
     ck_finish(core)
     cfn_put(core, CFN_A, 0, 1000, None, doc=Some(doc0))
+    b6b_event(core, "mentioned", "{\"thread\":999,\"n\":1}")
     clock.read_ms = 5L
     let _ = sif_sub(core, 83, "search", query0)
     let state = core.station_searches
@@ -805,20 +839,33 @@ test "chat.find: real mentioned events on newer chat do not starve older 513-gra
     let mut c0_done_at = 0
     while turns < 8 {
       let gen0 = core.db.table_generation("chat")
-      b6b_event(core, "mentioned", "{\"thread\":999,\"n\":" + (turns + 1).to_string() + "}")
+      spy.reset()
+      b6b_event(core, "mentioned", "{\"thread\":999,\"n\":" + (turns + 2).to_string() + "}")
       sb_must(core.db.table_generation("chat") > gen0, tag + ": mentioned bumped chat gen")
+      if turns == 1 {
+        sb_must(spy.begins == 0 && spy.pk_reads == 0 && spy.unmade_reads == 0, tag + ": turn 2 mentioned inline settle did 0 work at find_planned at=1")
+      }
+      spy.reset()
       clock.now += 10L
-      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+      sb_must(core.maint_web() == web, tag + ": maint_web matched")
       turns += 1
       if turns == 1 {
         match state.find_planned {
           Some(p) => sb_must(p.at == 1 && p.plans.length() == 2 && p.plans[1].grams() == 513, tag + ": turn 1 kept c-0 (513g) at at=1")
           None => panic("chat_find_step_budget_test: " + tag + ": expected find_planned after turn 1")
         }
+        sb_must(state.find_sweep_after.is_some(), tag + ": turn 1 advanced sweep cursor past c-999")
       }
       if turns == 2 {
+        let got_ms = if spy.unmade_budget_ms.length() >= 1 { spy.unmade_budget_ms[0].to_string() } else { "none" }
+        sb_must(
+          spy.unmade_budget_ms.length() >= 1 && spy.unmade_budget_ms[0] == want_ms,
+          tag + ": turn 2 expected budget ms=" + want_ms.to_string() + " got " + got_ms,
+        )
+        sb_must(state.find_planned.is_none(), tag + ": turn 2 dropped cross-gen find_planned and swept")
         match state.find_chunk_run {
-          Some(r) => sb_must(r.plan.grams() == 513 && r.at == CHAT_FIND_GRAM_CHUNK, tag + ": turn 2 rescued c-0 to 512/513")
+          Some(r) => sb_must(r.plan.grams() == 513 && r.at == CHAT_FIND_GRAM_CHUNK, tag + ": turn 2 swept past c-999 to 512/513 of c-0")
           None => panic("chat_find_step_budget_test: " + tag + ": expected find_chunk_run after turn 2")
         }
       }
@@ -831,7 +878,7 @@ test "chat.find: real mentioned events on newer chat do not starve older 513-gra
     let mut drain = 0
     while state.find_owed && drain < 4 {
       clock.now += 10L
-      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), false)
+      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
       drain += 1
     }
     sb_must(!state.find_owed && !core.chat_find_left() && !core.chat_find_reading(), tag + ": drained after mentions paused")
@@ -844,7 +891,7 @@ test "chat.find: real mentioned events on newer chat do not starve older 513-gra
   }
 }
 
-test "chat.find: 500-gram hot-row title toggles and at=0 Out anchor converge to older row" {
+test "chat.find: 500-gram hot-row title toggles and at=0 Out sweep cursor converge to older row" {
   let title0 = ck_letters(0x4E00, 257)
   let query0 = ck_letters(0x4E00, 2)
   let doc0 = "{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":1000}"
@@ -858,14 +905,15 @@ test "chat.find: 500-gram hot-row title toggles and at=0 Out anchor converge to 
   sb_upsert_hot(core_a, hot_a)
   ck_finish(core_a)
   cfn_put(core_a, CFN_A, 0, 1000, None, doc=Some(doc0))
+  sb_upsert_hot(core_a, hot_b)
   clock_a.read_ms = 5L
   let _ = sif_sub(core_a, 83, "search", query0)
   let state_a = core_a.station_searches
   core_a.maint_begin()
   let mut c0_done_a = 0
   for turn in 1..<6 {
-    if turn <= 3 {
-      sb_upsert_hot(core_a, if turn % 2 == 1 { hot_b } else { hot_a })
+    if turn >= 2 && turn <= 4 {
+      sb_upsert_hot(core_a, if turn % 2 == 0 { hot_a } else { hot_b })
     }
     clock_a.now += 10L
     let _ = core_a.maint_turn(clock_a.now, Some(maint_quiet_of(clock_a.now, false, false)), false)
@@ -874,10 +922,15 @@ test "chat.find: 500-gram hot-row title toggles and at=0 Out anchor converge to 
         Some(p) => sb_must(p.at == 1 && p.plans[0].grams() == 500 && p.plans[1].grams() == 513, "500g toggle left c-0 at at=1: " + p.plans[0].grams().to_string())
         None => panic("chat_find_step_budget_test: expected find_planned on 500g turn 1")
       }
+      match state_a.find_sweep_after {
+        Some(c) => sb_must(c.id == "c-999", "500g turn 1 set sweep cursor past c-999: " + c.id)
+        None => panic("chat_find_step_budget_test: expected sweep cursor after 500g turn 1")
+      }
     }
     if turn == 2 {
+      sb_must(state_a.find_planned.is_none(), "500g turn 2 cleared stale find_planned")
       match state_a.find_chunk_run {
-        Some(r) => sb_must(r.at == CHAT_FIND_GRAM_CHUNK && r.plan.grams() == 513, "500g turn 2 rescued c-0")
+        Some(r) => sb_must(r.at == CHAT_FIND_GRAM_CHUNK && r.plan.grams() == 513, "500g turn 2 swept to c-0")
         None => panic("chat_find_step_budget_test: expected find_chunk_run on 500g turn 2")
       }
     }
@@ -890,11 +943,11 @@ test "chat.find: 500-gram hot-row title toggles and at=0 Out anchor converge to 
   core_a.stop()
   sb_done(clock_a, s_a)
 
-  // Part B: rescue chunk Out at at=0 preserves find_planned anchor across another gen bump.
+  // Part B: chunk Out at at=0 drops stale find_planned, keeps find_sweep_after, and revalidates at=0 chunk across gen bump.
   let clock_b = sb_clock()
   let (rt_b, s_b) = sb_shell(clock_b)
   let spy_b = sb_spy()
-  let core_b = sb_spy_core(rt_b, s_b, clock_b, spy_b, "acct-sb-anchor-chunk")
+  let core_b = sb_spy_core(rt_b, s_b, clock_b, spy_b, "acct-sb-sweep-chunk")
   core_b.set_maint_web(false)
   let doc_hot = "{\"id\":\"c-999\",\"session\":\"c-999\",\"thread\":999,\"title\":\"hotchat\",\"lastActiveAt\":10000}"
   cfn_put(core_b, CFN_A, 999, 10000, None, doc=Some(doc_hot))
@@ -905,40 +958,43 @@ test "chat.find: 500-gram hot-row title toggles and at=0 Out anchor converge to 
   let _ = sif_sub(core_b, 83, "search", query0)
   let state_b = core_b.station_searches
   let s1 = core_b.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(s1 is store::MaintStepped::More(true), "anchor-chunk turn 1")
+  sb_must(s1 is store::MaintStepped::More(true), "sweep-chunk turn 1")
   b6b_event(core_b, "mentioned", "{\"thread\":999,\"n\":2}")
   spy_b.preempt_next_begin = true
   let s2 = core_b.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(s2 is store::MaintStepped::Out, "anchor-chunk turn 2 Out")
-  sb_must(state_b.find_gram_chunk == 256, "anchor-chunk cut to 256: " + state_b.find_gram_chunk.to_string())
+  sb_must(s2 is store::MaintStepped::Out, "sweep-chunk turn 2 Out")
+  sb_must(state_b.find_gram_chunk == 256, "sweep-chunk cut to 256: " + state_b.find_gram_chunk.to_string())
+  sb_must(state_b.find_planned.is_none(), "sweep-chunk cleared cross-gen find_planned")
   match state_b.find_chunk_run {
-    Some(r) => sb_must(r.at == 0, "anchor-chunk kept run at at=0")
+    Some(r) => sb_must(r.at == 0 && r.plan.id == "c-0", "sweep-chunk kept c-0 run at at=0")
     None => panic("chat_find_step_budget_test: expected find_chunk_run at at=0")
   }
-  sb_must(sb_planned(core_b) == (2, 1), "anchor-chunk preserved find_planned anchor")
+  match state_b.find_sweep_after {
+    Some(c) => sb_must(c.id == "c-999", "sweep-chunk kept sweep cursor past c-999")
+    None => panic("chat_find_step_budget_test: expected sweep cursor past c-999")
+  }
   b6b_event(core_b, "mentioned", "{\"thread\":999,\"n\":3}")
   let s3 = core_b.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(s3 is store::MaintStepped::More(true), "anchor-chunk turn 3 resumed via anchor")
+  sb_must(s3 is store::MaintStepped::More(true), "sweep-chunk turn 3 revalidated at=0 chunk")
   match state_b.find_chunk_run {
-    Some(r) => sb_must(r.at == 256 && r.plan.grams() == 513, "anchor-chunk wrote 256 grams: " + r.at.to_string())
+    Some(r) => sb_must(r.at == 256 && r.plan.grams() == 513, "sweep-chunk wrote 256 grams: " + r.at.to_string())
     None => panic("chat_find_step_budget_test: expected chunk run at 256")
   }
-  sb_must(state_b.find_planned.is_none(), "anchor-chunk cleared anchor once at > 0")
   let mut steps_b = 0
   while !sb_is_clean(core_b, "c-0") && steps_b < 8 {
     b6b_event(core_b, "mentioned", "{\"thread\":999,\"n\":" + (4 + steps_b).to_string() + "}")
     let _ = core_b.chat_find_maint_step(Some(sb_budget()), 64)
     steps_b += 1
   }
-  sb_must(sb_is_clean(core_b, "c-0") && ck_check(core_b.db, "anchor-chunk") == 0, "anchor-chunk finished c-0")
+  sb_must(sb_is_clean(core_b, "c-0") && ck_check(core_b.db, "sweep-chunk") == 0, "sweep-chunk finished c-0")
   core_b.stop()
   sb_done(clock_b, s_b)
 
-  // Part C: rescue non-chunked (<= 512g) Out preserves find_planned anchor across another gen bump.
+  // Part C: non-chunked (<= 512g) Out at at=0 drops stale find_planned, keeps sweep cursor, and resumes via at=0 chunk.
   let clock_c = sb_clock()
   let (rt_c, s_c) = sb_shell(clock_c)
   let spy_c = sb_spy()
-  let core_c = sb_spy_core(rt_c, s_c, clock_c, spy_c, "acct-sb-anchor-small")
+  let core_c = sb_spy_core(rt_c, s_c, clock_c, spy_c, "acct-sb-sweep-small")
   core_c.set_maint_web(false)
   let small_title0 = ck_letters(0x4E00, 150)
   let small_doc0 = "{\"id\":\"c-0\",\"title\":\"" + small_title0 + "\",\"lastActiveAt\":1000}"
@@ -950,27 +1006,27 @@ test "chat.find: 500-gram hot-row title toggles and at=0 Out anchor converge to 
   sb_upsert_hot(core_c, small_hot_b)
   clock_c.read_ms = 5L
   let _ = core_c.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(sb_planned(core_c) == (2, 1), "anchor-small kept c-0 (299g) at at=1")
+  sb_must(sb_planned(core_c) == (2, 1), "sweep-small kept c-0 (299g) at at=1")
   sb_upsert_hot(core_c, small_hot_a)
   spy_c.preempt_next_begin = true
   let sc2 = core_c.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(sc2 is store::MaintStepped::Out, "anchor-small turn 2 Out")
-  sb_must(state_c_chunk(core_c) == 149 && sb_planned(core_c) == (2, 1), "anchor-small cut chunk and kept anchor")
+  sb_must(sc2 is store::MaintStepped::Out, "sweep-small turn 2 Out")
+  sb_must(state_c_chunk(core_c) == 149 && core_c.station_searches.find_planned.is_none(), "sweep-small cut chunk and dropped find_planned")
   sb_upsert_hot(core_c, small_hot_b)
   let sc3 = core_c.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(sc3 is store::MaintStepped::More(true) && core_c.station_searches.find_planned.is_none(), "anchor-small resumed as chunk and cleared anchor")
+  sb_must(sc3 is store::MaintStepped::More(true), "sweep-small resumed at=0 chunk across gen bump")
   match core_c.station_searches.find_chunk_run {
-    Some(r) => sb_must(r.at == 149 && r.plan.grams() == 299, "anchor-small wrote 149/299 grams")
-    None => panic("chat_find_step_budget_test: expected anchor-small chunk run")
+    Some(r) => sb_must(r.at == 149 && r.plan.grams() == 299, "sweep-small wrote 149/299 grams")
+    None => panic("chat_find_step_budget_test: expected sweep-small chunk run")
   }
   let sc4 = core_c.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(sc4 is store::MaintStepped::More(true), "anchor-small step 4 wrote 298/299")
+  sb_must(sc4 is store::MaintStepped::More(true), "sweep-small step 4 wrote 298/299")
   match core_c.station_searches.find_chunk_run {
-    Some(r) => sb_must(r.at == 298 && r.plan.grams() == 299, "anchor-small wrote 298/299 grams")
-    None => panic("chat_find_step_budget_test: expected anchor-small chunk run at 298")
+    Some(r) => sb_must(r.at == 298 && r.plan.grams() == 299, "sweep-small wrote 298/299 grams")
+    None => panic("chat_find_step_budget_test: expected sweep-small chunk run at 298")
   }
   let _ = core_c.chat_find_maint_step(Some(sb_budget()), 64)
-  sb_must(sb_is_clean(core_c, "c-0") && ck_check(core_c.db, "anchor-small") == 0, "anchor-small finished c-0")
+  sb_must(sb_is_clean(core_c, "c-0") && ck_check(core_c.db, "sweep-small") == 0, "sweep-small finished c-0")
   core_c.stop()
   sb_done(clock_c, s_c)
 }
@@ -1100,7 +1156,7 @@ test "chat.find: PK recheck Done(false) deducts elapsed time from batch read bud
       Some(r) => sb_must(r.at == CHAT_FIND_GRAM_CHUNK, "setup at 512")
       None => panic("chat_find_step_budget_test: expected setup chunk run")
     }
-    // Mutate c-0 so PK recheck returns Done(false).
+    // Mutate c-0 so PK recheck returns Done(false) and sets sweep cursor past c-0.
     mt_run(core.db, "UPDATE chat SET json=json_set(json,'$.title','" + new_title0 + "') WHERE id='c-0'")
     spy.reset()
     spy.one_read_ms = one_ms
@@ -1112,19 +1168,205 @@ test "chat.find: PK recheck Done(false) deducts elapsed time from batch read bud
     sb_must(spy.unmade_reads == want_reads, "one_ms=" + one_ms.to_string() + ": unmade reads=" + spy.unmade_reads.to_string())
     sb_must(elapsed <= store::MAINT_STEP_MS, "one_ms=" + one_ms.to_string() + ": elapsed=" + elapsed.to_string())
     if want_reads == 1 {
-      sb_must(spy.unmade_budget_ms.length() == 1 && spy.unmade_budget_ms[0] == want_rem, "remaining budget ms: " + spy.unmade_budget_ms[0].to_string())
-      sb_must(stepped is store::MaintStepped::More(true), "49ms read held over write without Out")
-      // Re-read mutated c-0 has 512 old + 20 new grams (> 512), so held_over queues a fresh at=0 chunk run.
+      sb_must(spy.unmade_budget_ms.length() == 1 && spy.unmade_budget_ms[0] == want_rem, "remaining budget ms")
+      sb_must(stepped is store::MaintStepped::More(true), "49ms sweep cleared cursor without second c.json read or Out")
+      sb_must(core.station_searches.find_sweep_after.is_none() && core.station_searches.find_chunk_run.is_none(), "49ms cleared sweep cursor for next step wrap")
+      // Next step wraps to head in a single c.json read (512 old + 20 new grams > 512) and writes the first chunk under a fresh budget.
+      spy.one_read_ms = 0L
+      let stepped2 = core.chat_find_maint_step(Some(sb_budget()), 64)
+      sb_must(stepped2 is store::MaintStepped::More(true), "wrap step wrote first chunk")
       match core.station_searches.find_chunk_run {
-        Some(r) => sb_must(r.at == 0 && r.gen == core.station_searches.chat_table_gen.gen && r.plan.grams() == 532, "49ms queued fresh at=0 chunk run: " + r.at.to_string() + "/" + r.plan.grams().to_string())
-        None => panic("chat_find_step_budget_test: expected fresh at=0 chunk run after 49ms re-read")
+        Some(r) => sb_must(r.at == CHAT_FIND_GRAM_CHUNK && r.gen == core.station_searches.chat_table_gen.gen && r.plan.grams() == 532, "wrap step wrote 512/532: " + r.at.to_string() + "/" + r.plan.grams().to_string())
+        None => panic("chat_find_step_budget_test: expected chunk run at 512/532 after wrap step")
       }
     } else {
       sb_must(core.station_searches.find_chunk_run.is_none(), "50ms spent cleared chunk run")
       sb_must(core.station_searches.find_planned.is_none(), "50ms spent left find_planned clear")
+      sb_must(core.station_searches.find_sweep_after.is_some(), "50ms spent preserved sweep cursor past mutated c-0")
       sb_must(stepped is store::MaintStepped::Out, "50ms spent returned Out with 0 batch reads")
     }
     core.stop()
     sb_done(clock, s)
   }
+}
+
+test "chat.find: Case A 500-gram hot row with c-0 first write waiting or 500-step Out converges (native and web)" {
+  let title0 = ck_letters(0x4E00, 257)
+  let query0 = ck_letters(0x4E00, 2)
+  let doc0 = "{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":1000}"
+  let hot_a = ck_letters(0x5200, 125)
+  let hot_b = ck_letters(0x5600, 126)
+  for tc in [(false, "waiting"), (false, "steps500"), (true, "steps500")] {
+    let (web, fault) = tc
+    let tag = (if web { "web-" } else { "native-" }) + fault
+    let clock = sb_clock()
+    let (rt, s) = sb_shell(clock)
+    let spy = sb_spy()
+    let core = sb_spy_core(rt, s, clock, spy, "acct-sb-case-a-" + tag)
+    core.set_maint_web(web)
+    sb_upsert_hot(core, hot_a)
+    ck_finish(core)
+    cfn_put(core, CFN_A, 0, 1000, None, doc=Some(doc0))
+    sb_upsert_hot(core, hot_b)
+    clock.read_ms = 2L
+    let _ = sif_sub(core, 83, "search", query0)
+    let state = core.station_searches
+    core.maint_begin()
+    // Turn 1: c-999 is dirty at hot_b vs clean hot_a (500g); writes c-999 and sets find_sweep_after past c-999.
+    clock.now += 10L
+    let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+    match state.find_sweep_after {
+      Some(c) => sb_must(c.id == "c-999", tag + ": turn 1 sweep cursor past c-999: " + c.id)
+      None => panic("chat_find_step_budget_test: " + tag + ": expected sweep cursor after turn 1")
+    }
+    // Turn 2: flip c-999 to hot_a (500g), fault c-0's first write at at=0.
+    sb_upsert_hot(core, hot_a)
+    if fault == "waiting" {
+      spy.wait_next_begin = true
+    } else {
+      spy.preempt_next_run_500 = true
+    }
+    clock.now += 10L
+    let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+    s.set_waiting(false)
+    sb_must(!spy.wait_next_begin && !spy.preempt_next_run_500, tag + ": fault fired")
+    sb_must(state.find_planned.is_none(), tag + ": turn 2 cleared stale find_planned")
+    match state.find_chunk_run {
+      Some(r) => sb_must(r.at == 0 && r.plan.id == "c-0", tag + ": turn 2 left c-0 chunk run at at=0")
+      None => panic("chat_find_step_budget_test: " + tag + ": expected c-0 chunk run at at=0 after fault")
+    }
+    // Turns 3..10: keep flipping c-999 (500g) every round; c-0 must converge quickly.
+    let mut c0_done_at = 0
+    for turn in 3..<11 {
+      sb_upsert_hot(core, if turn % 2 == 1 { hot_b } else { hot_a })
+      clock.now += 10L
+      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+      if sb_is_clean(core, "c-0") {
+        c0_done_at = turn
+        break
+      }
+    }
+    sb_must(c0_done_at > 0 && c0_done_at <= 7, tag + ": c-0 starved or too slow: turn " + c0_done_at.to_string())
+    let mut drain = 0
+    while state.find_owed && drain < 6 {
+      clock.now += 10L
+      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+      drain += 1
+    }
+    sb_must(!state.find_owed && !core.chat_find_left() && sb_sub_value(core, 83L).contains("c-0"), tag + ": search refreshed with c-0")
+    sb_must(ck_check(core.db, "case-a-" + tag) == 0, tag + ": no row in parts or orphan gram")
+    core.stop()
+    sb_done(clock, s)
+  }
+}
+
+test "chat.find: Case B 514-gram hot row toggling every round without interruption converges (native and web)" {
+  let title0 = ck_letters(0x4E00, 257)
+  let query0 = ck_letters(0x4E00, 2)
+  let doc0 = "{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":1000}"
+  // Disjoint 129-char titles produce 257 old + 257 new = 514 grams per toggle.
+  let hot_a = ck_letters(0x5200, 129)
+  let hot_b = ck_letters(0x5600, 129)
+  for web in [false, true] {
+    let tag = if web { "web" } else { "native" }
+    let clock = sb_clock()
+    let (rt, s) = sb_shell(clock)
+    let core = cfp_core(rt, s, "acct-sb-case-b-" + tag, 0)
+    core.set_maint_web(web)
+    sb_upsert_hot(core, hot_a)
+    ck_finish(core)
+    cfn_put(core, CFN_A, 0, 1000, None, doc=Some(doc0))
+    sb_upsert_hot(core, hot_b)
+    clock.read_ms = 2L
+    let _ = sif_sub(core, 83, "search", query0)
+    let state = core.station_searches
+    core.maint_begin()
+    let mut c0_done_at = 0
+    for turn in 1..<9 {
+      if turn >= 2 {
+        sb_upsert_hot(core, if turn % 2 == 0 { hot_a } else { hot_b })
+      }
+      clock.now += 10L
+      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+      if turn == 1 {
+        match state.find_chunk_run {
+          Some(r) => sb_must(r.plan.id == "c-999" && r.plan.grams() == 514 && r.at == CHAT_FIND_GRAM_CHUNK, tag + ": turn 1 wrote 512/514 of c-999: " + r.at.to_string() + "/" + r.plan.grams().to_string())
+          None => panic("chat_find_step_budget_test: " + tag + ": expected c-999 514g chunk run")
+        }
+      }
+      if turn == 2 {
+        match state.find_chunk_run {
+          Some(r) => sb_must(r.plan.id == "c-0" && r.plan.grams() == 513 && r.at == CHAT_FIND_GRAM_CHUNK, tag + ": turn 2 skipped c-999 to 512/513 of c-0")
+          None => panic("chat_find_step_budget_test: " + tag + ": expected c-0 chunk run on turn 2")
+        }
+      }
+      if sb_is_clean(core, "c-0") {
+        c0_done_at = turn
+        break
+      }
+    }
+    sb_must(c0_done_at == 3, tag + ": expected c-0 done on turn 3, got " + c0_done_at.to_string())
+    let mut drain = 0
+    while state.find_owed && drain < 6 {
+      clock.now += 10L
+      let _ = core.maint_turn(clock.now, Some(maint_quiet_of(clock.now, false, false)), web)
+      drain += 1
+    }
+    sb_must(!state.find_owed && !core.chat_find_left() && sb_sub_value(core, 83L).contains("c-0"), tag + ": search refreshed with c-0")
+    sb_must(ck_check(core.db, "case-b-" + tag) == 0, tag + ": no row in parts or orphan gram")
+    core.stop()
+    sb_done(clock, s)
+  }
+}
+
+test "chat.find: sweep query uses covering index chat_find_recent and skips deleted c.last_active nulls" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let core = cb_core(rt, s, "acct-sb-sweep-eqp")
+  let plan_rows = match core.db.all(
+    "EXPLAIN QUERY PLAN " + store::CHAT_FIND_UNMADE_AFTER_READ,
+    params=[
+      base_codec::json_str("pion/3/en/"), base_codec::json_str(""), base_codec::json_int64(500L),
+      base_codec::json_str("a"), base_codec::json_str("r-tie1"), base_codec::json_int(10), base_codec::json_str("pion/3/en/"),
+    ],
+  ) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: EQP: " + e.message)
+  }
+  let plan_sb = StringBuilder::new()
+  for r in plan_rows {
+    plan_sb.write_string(sql::col_text(r, 3))
+    plan_sb.write_string("\n")
+  }
+  let plan_txt = plan_sb.to_string()
+  sb_must(plan_txt.contains("COVERING INDEX chat_find_recent"), "missing covering index: " + plan_txt)
+  sb_must(!plan_txt.contains("SCAN chat_find"), "unexpected table scan: " + plan_txt)
+  sb_must(!plan_txt.contains("TEMP B-TREE"), "unexpected temp b-tree: " + plan_txt)
+
+  // Seed rows covering all 4 UNION ALL arms plus a deleted row whose c.last_active is NULL while f.last_active is 500.
+  mt_run(core.db, "INSERT INTO chat_find (station, id, key, last_active, gram_made) VALUES ('a', 'r-tie1', '', 500, 0), ('a', 'r-tie2', '', 500, 0), ('b', 'r-tie0', '', 500, 0), ('a', 'r-old', '', 300, 0), ('a', 'r-mid', 'pion/3/de/', 900, 0), ('a', 'r-cur', 'pion/3/en/', 900, 0), ('a', 'r-hi', 'pion/3/zh/', 900, 0)")
+  let ids_of = fn(after : store::ChatFindSweepAfter) -> String {
+    match store::chat_find_unmade_after(core.db, "pion/3/en/", after, 10) {
+      sql::SqlResult::Ok(rs) => {
+        let out : Array[String] = []
+        for r in rs { out.push(r.id + "@" + r.find_last_active.to_string()) }
+        out.join(",")
+      }
+      sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: unmade_after: " + e.message)
+    }
+  }
+  sb_must(
+    ids_of(store::ChatFindSweepAfter::{ key: "", last_active: 500L, station: "a", id: "r-tie1" }) == "r-tie2@500,r-tie0@500,r-old@300,r-mid@900,r-hi@900",
+    "all 4 arms: " + ids_of(store::ChatFindSweepAfter::{ key: "", last_active: 500L, station: "a", id: "r-tie1" }),
+  )
+  sb_must(
+    ids_of(store::ChatFindSweepAfter::{ key: "pion/3/en/", last_active: 900L, station: "a", id: "r-cur" }) == "r-hi@900",
+    "after == current key skips <= current key",
+  )
+  sb_must(
+    ids_of(store::ChatFindSweepAfter::{ key: "pion/3/zh/", last_active: 900L, station: "a", id: "r-hi" }) == "",
+    "past highest key returns empty",
+  )
+  core.stop()
+  s.dispose()
 }

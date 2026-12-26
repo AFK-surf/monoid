@@ -140,9 +140,10 @@ fn ClientCore::chat_find_filling(self : ClientCore) -> Bool {
   if !filling {
     s.find_filled = true
   } else {
-    // A refill rebuilds `chat_find` rowids without changing `chat`, so any saved plan or chunk run is stale.
+    // A refill rebuilds `chat_find` rowids without changing `chat`, so any saved plan, chunk run, or sweep cursor is stale.
     s.find_chunk_run = None
     s.find_planned = None
+    self.chat_find_clear_sweep()
   }
   filling
 }
@@ -228,9 +229,9 @@ fn ClientCore::chat_find_plans(self : ClientCore, records : Array[store::ChatFin
     match r.json {
       Some(json) => {
         let doc = views::parse_chat_find_doc(json)
-        plans.push(store::chat_find_plan_put(views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang), r.prev))
+        plans.push(store::chat_find_plan_put(views::listed_search_find(r.station, r.id, r.thread, r.last_active, doc, self.lang), r.prev, find_key=r.find_key, find_last_active=r.find_last_active))
       }
-      None => plans.push(store::chat_find_plan_drop(r.station, r.id, r.prev))
+      None => plans.push(store::chat_find_plan_drop(r.station, r.id, r.prev, find_key=r.find_key, find_last_active=r.find_last_active))
     }
   }
   (plans, false)
@@ -277,6 +278,7 @@ fn ClientCore::chat_find_step(self : ClientCore, most : Int) -> Bool {
   // or planned again by the next step)
   self.station_searches.find_chunk_run = None
   self.station_searches.find_planned = None
+  self.chat_find_clear_sweep()
   let db = self.db
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
@@ -313,11 +315,12 @@ pub fn ClientCore::maint_chat_find(self : ClientCore) -> Unit {
 ///
 /// The rows are read and their plans worked out before the step's transaction begins, so its budget is spent on writes
 /// alone. A single row whose writes do not fit it is written a part a step (`ChatFindChunkRun`): its part halved as a
-/// step runs out, the row in parts never found meanwhile, rechecked by primary key when `chat`'s generation moves past
-/// `at > 0` so unrelated writes never restart it, and read again if it changed or the app stopped between. A budget of
-/// time is the whole step's: what reading and planning spent is the writes' no more, and past half of it (or past
-/// `CHAT_FIND_GRAM_CHUNK` grams inline) they wait for the next steps (`ChatFindPlannedRun`), never read twice; in a
-/// background step with a time budget, an over-chunk batch saves `ChatFindPlannedRun` and writes its first
+/// step runs out, the row in parts never found meanwhile, rechecked by primary key when `chat`'s generation moves (at
+/// `at == 0` or `at > 0`) so unrelated writes never restart it; when a row mutates itself or `find_planned` goes
+/// cross-generation, `find_sweep_after` advances past it over `chat_find_recent` so hot rows cannot starve older rows.
+/// A budget of time is the whole step's: what reading and planning spent is the writes' no more, and past half of it
+/// (or past `CHAT_FIND_GRAM_CHUNK` grams inline) they wait for the next steps (`ChatFindPlannedRun`), never read twice;
+/// in a background step with a time budget, an over-chunk batch saves `ChatFindPlannedRun` and writes its first
 /// `<= find_gram_chunk` slice right away so continuous unrelated writes still make monotonic progress.
 fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], n : Int, inline~ : Bool = false) -> store::MaintStepped {
   let t0 = self.rt.now()
@@ -346,42 +349,15 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
       let res = self.chat_find_chunk_step(b, run, inline=inline)
       match s.find_planned {
-        Some(p) if p.gen != run.gen => if !(res is store::MaintStepped::Out) || run.at > 0 {
-          s.find_planned = None
-        }
-        _ => ()
+        Some(p) => if p.gen != run.gen { s.find_planned = None }
+        None => ()
       }
       return res
-    } else if run.key == key && run.at > 0 {
-      if inline {
-        return store::MaintStepped::More(true)
-      }
-      match self.chat_find_chunk_still_valid(b, run) {
-        sql::Within::Done(true) => {
-          run.gen = s.chat_table_gen.gen
-          // The write that moved `gen` may have dirtied another row, so keep `find_owed` armed when this row ends.
-          run.more_after = true
-          s.find_planned = None
-          guard self.chat_find_left_budget(b, t0) is Some(wb) else { return store::MaintStepped::Out }
-          return self.chat_find_chunk_step(wb, run, inline=false)
-        }
-        sql::Within::Done(false) => {
-          s.find_chunk_run = None
-          s.find_planned = None
-          guard self.chat_find_left_budget(b, t0) is Some(rem) else { return store::MaintStepped::Out }
-          read_b = rem
-        }
-        sql::Within::Out(_) => return store::MaintStepped::Out
-        sql::Within::Refused(why) => {
-          s.find_chunk_run = None
-          s.find_planned = None
-          return store::MaintStepped::Refused(why)
-        }
-        sql::Within::Failed(e) => {
-          s.find_chunk_run = None
-          s.find_planned = None
-          return store::maint_failed(e)
-        }
+    } else if run.key == key {
+      let (rem, early) = self.chat_find_recheck_chunk(b, t0, key, run, inline)
+      match early {
+        Some(res) => return res
+        None => read_b = rem
       }
     } else {
       s.find_chunk_run = None
@@ -391,27 +367,17 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   match s.find_planned {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
       return self.chat_find_planned_step(read_b, run, n, inline=inline)
-    } else if run.key == key && run.at > 0 && run.at < run.plans.length() {
-      if inline {
-        return store::MaintStepped::More(true)
-      }
-      match self.chat_find_rescue_planned_step(b, read_b, t0, key, run) {
-        Some(res) => return res
-        None => {
-          guard self.chat_find_left_budget(b, t0) is Some(rem) else { return store::MaintStepped::Out }
-          read_b = rem
-        }
-      }
+    } else if inline && run.key == key && run.at > 0 && run.at < run.plans.length() {
+      return store::MaintStepped::More(true)
     } else {
       s.find_planned = None
     }
     None => ()
   }
-  let records = match store::chat_find_unmade_within(self.db, read_b, key, n) {
-    sql::Within::Done(rs) => rs
-    sql::Within::Out(_) => return store::MaintStepped::Out
-    sql::Within::Refused(why) => return store::MaintStepped::Refused(why)
-    sql::Within::Failed(e) => return store::maint_failed(e)
+  let (records, had_sweep, early) = self.chat_find_read_unmade(b, read_b, t0, key, n)
+  match early {
+    Some(res) => return res
+    None => ()
   }
   if records.length() == 0 {
     return self.chat_find_stepped([], [], false, inline=inline)
@@ -423,7 +389,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     None => None
   }
   let (plans, cut) = self.chat_find_plans(records, cap)
-  let more = cut || records.length() >= n
+  let more = had_sweep || cut || records.length() >= n
   let mut grams = 0
   for plan in plans { grams += plan.grams() }
   // (reading and planning spent half the step's time or more: written from the next step on, never in this one)
@@ -459,7 +425,10 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     chat_find_apply_plans(d, key, plans, made_all, gone_all)
   })
   match w {
-    sql::Within::Done(_) => self.chat_find_stepped(made_all, gone_all, more, inline=inline)
+    sql::Within::Done(_) => {
+      let next_more = self.chat_find_finish_sweep(key, more, plans, had_sweep && !cut && records.length() < n)
+      self.chat_find_stepped(made_all, gone_all, next_more, inline=inline)
+    }
     sql::Within::Out(_) => {
       // (one row alone is written in parts from the next step on; several under a budget of time, fewer a step)
       if b.is_some() && plans.length() == 1 && plans[0].grams() > 1 {
@@ -471,8 +440,14 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
       }
       store::MaintStepped::Out
     }
-    sql::Within::Refused(why) => store::MaintStepped::Refused(why)
-    sql::Within::Failed(e) => store::maint_failed(e)
+    sql::Within::Refused(why) => {
+      self.chat_find_clear_sweep()
+      store::MaintStepped::Refused(why)
+    }
+    sql::Within::Failed(e) => {
+      self.chat_find_clear_sweep()
+      store::maint_failed(e)
+    }
   }
 }
 
@@ -489,6 +464,9 @@ fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFind
   } else if !more && s.find_owed {
     self.station_searches.find_owed = false
     self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+  }
+  if !more {
+    self.chat_find_clear_sweep()
   }
   store::MaintStepped::More(more)
 }
