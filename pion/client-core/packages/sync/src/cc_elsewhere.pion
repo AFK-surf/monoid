@@ -130,6 +130,15 @@ struct OutlineSource {
   name : (String) -> Option[String]
 }
 
+/// A place as an outline's row says it (`{ name, surface, session?, url?, app? }`).
+fn place_json(p : core_bus::TypedPlace) -> base_codec::Json {
+  let fs : Array[(String, base_codec::Json)] = [("name", base_codec::json_str(p.name)), ("surface", base_codec::json_str(p.surface))]
+  if p.session is Some(s) { fs.push(("session", base_codec::json_str(s))) }
+  if p.url is Some(u) { fs.push(("url", base_codec::json_str(u))) }
+  if p.app is Some(a) { fs.push(("app", base_codec::json_str(a))) }
+  base_codec::json_obj(fs)
+}
+
 /// One outline call, including misses. Search asks only after a message matches its words.
 fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_codec::Json) -> (String) -> OutlineSource {
   let connects = present::cj_arr(overview, "connects")
@@ -170,7 +179,7 @@ fn ClientCore::outline_sources(self : ClientCore, st : String, overview : base_c
         }
       }
       match lookup.elsewhere(to, self.lang) {
-        Some(p) => present::typed_to_json(p)
+        Some(p) => place_json(p)
         None => base_codec::Json::Null
       }
     }
