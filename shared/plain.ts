@@ -2,6 +2,33 @@
 // core (format.ts plainText), a push still.fail cloud sends (cloud/src/noticeText.ts). Pure: the words a link, a
 // picture and a file are shown as are the caller's, in its own language.
 
+/** Maximum number of code points in a notification line, including the ellipsis. */
+const MAX_TEXT = 140;
+let graphemes: Intl.Segmenter | undefined;
+
+/** Collapse whitespace and shorten the line at a grapheme boundary. */
+export function noticeLine(text: string): string {
+  const value = text.replace(/\s+/g, " ").trim();
+  if (value.length <= MAX_TEXT) return value;
+
+  let units = 0;
+  let points = 0;
+  for (const point of value) {
+    units += point.length;
+    if (++points === MAX_TEXT) break;
+  }
+  if (units === value.length) return value;
+
+  // The last code point needs to make way for the ellipsis. Its cluster may extend past the prefix.
+  const prefix = value.slice(0, units);
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let cut = 0;
+  for (const { index } of graphemes.segment(prefix)) {
+    if (index > 0 && prefix[index - 1] !== " ") cut = index;
+  }
+  return prefix.slice(0, cut) + "…";
+}
+
 /// What a link, a picture and a file are shown as ([链接], [图片], [文件]).
 export type PlainWords = { link: string; image: string; file: string };
 
