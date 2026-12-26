@@ -5,7 +5,8 @@ import "sql_db"
 // by itself it might be done twice, so nobody but a person has that done: by saying more or pressing 重试. Until then it
 // stays in the inbox, held with what else was said by then, whether that turn is over (`Request::TurnGone`) or not and
 // whatever else lets go of what is held. A notice the station gives by itself is not held for it once that turn is over:
-// it starts a turn, or goes into the one under way, alone. (sessions_actors `held_read` alike.)
+// it starts a turn, or goes into the one under way, alone. (sessions_actors `held_read` alike.) What 取消 left is held as
+// that is (`hold_left`, retry_now.pion).
 
 // Whether a message was given into the turn that did not say it read it.
 fn Running::said_unread(self : Running) -> Bool {
@@ -32,6 +33,19 @@ fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
   }
 }
 
+// `newest` of what of `batch` waits for no person's word, asked before it takes the place in its account's queue of what
+// `key` waits for by itself: its notices alone, where what was said is held so. None: nothing.
+fn free_newest(db : sql_db::Db, owner : TurnOwner, key : String, batch : InputBatch) -> Option[String] {
+  let f = owner.failover
+  // (what 取消 left is marked only as it is looked at)
+  let waits = f.restored_retry_waits.contains(key) || (f.cap_queue.get(key) is Some(info) && info.queued_auto.is_some())
+  if (waits && hold_left(db, owner, key, batch) is Err(_)) || only_held(owner, key, batch) { return None }
+  match f.held_said.get(key) {
+    Some(said) if said == batch.newest_said() && !f.strays.contains(key) => Some(batch.notices_alone(batch.session).newest())
+    _ => Some(batch.newest())
+  }
+}
+
 // Whether anything `key` waits for can be given now. What decides whether a turn goes on by itself (a wait that is
 // over, a retry, another account) asks this, never `has_pending_delivery`: that says yes to what is held, for which no
 // turn starts, and its own turn would be given up for nothing.
@@ -40,10 +54,16 @@ fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let with_process = owner.failover.held_runners.contains(key)
   // (nothing begins for it while a process holds messages of its: written_held.pion)
   if with_process && !owner.active.contains(key) { return false }
-  if !owner.failover.held_said.contains(key) && !held_unanswered(owner, key) && !with_process { return true }
+  let marked = owner.failover.held_said.contains(key) || held_unanswered(owner, key) || with_process
+  if !marked && stopped_waits(db, key) is Ok(left) && left.length() == 0 { return true }
   match pending_batches(db, owner.notices, held=owner.failover.held_runners) {
     Ok(batches) => {
-      for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } }
+      for b in batches {
+        if text_column(b.session, "key") != key { continue }
+        // (as a look would: a station that starts asks this before any)
+        let _ = hold_left(db, owner, key, b)
+        return !only_held(owner, key, b)
+      }
       if with_process { return false }
     }
     Err(_) => ()

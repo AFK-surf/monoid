@@ -114,6 +114,7 @@ test "pending input survives either missing partial index" (w : World) {
     debug_assert(count == 2L, "both pending")
     let handed = match station_store::pending_handed_db(db, "s7") { Ok(rows) => rows; Err(e) => panic(e.message) }
     debug_assert(handed.length() == 2, "message and letter")
+    debug_assert(said_last(db, "s7") is Ok(Some(at)) && at > 0L && said_last(db, "s8") is Ok(None), "when the last of them was said")
     db.close()
     clone_rm_rf(dir)
   }
@@ -145,6 +146,7 @@ test "retention, pending counts and handoff seek only pending input before and a
     (HANDOFF_DELETE_MESSAGES, [key]),
     (HANDOFF_DELETE_LETTERS, [key]),
     (HANDOFF_PERSON_MESSAGES, [key]),
+    (SAID_LAST_SQL, [key]),
     (HANDOFF_THREAD_MESSAGES, [key, thread]),
   ]
   for analyzed in [false, true] {

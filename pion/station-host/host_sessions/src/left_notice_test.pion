@@ -1,0 +1,409 @@
+import "base_codec"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+// What 取消 left waits for a person's word, whatever its chat does since (`hold_left`, retry_now.pion). A notice the station
+// gives is none: it goes alone past it, in a turn that waits, fails and is tried again as any other's does. The next
+// process, which knows by the store alone what was left, holds it so too.
+
+// s1's message left by 取消: its start failed, and its own try was cancelled.
+fn ln_left(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, at : String) -> Unit {
+  jno_must_run(db, "UPDATE entries SET text='hi, the first ask' WHERE thread=1 AND n=1", [])
+  rn_hold(w, s, engine, db, owner, "network")
+  lg_cancel(w, db, owner, at)
+}
+
+// A job's end is told to s1 (`text`), a moment later.
+fn ln_told(w : World, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, text~ : String = "the late job ended") -> Unit {
+  clock.advance(1000L)
+  debug_assert(owner.notices.push(db, "s1", text, owner.wall_ms(w)) is Ok(true), "told")
+}
+
+// s1's inbox looked at, its place and its login given as they are asked for: what a turn was begun with, "" for none.
+fn ln_look(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, told : Channel[String], at : String) -> String {
+  for _ in 0..<2 {
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
+    lg_lent(w, s, engine, db, owner)
+  }
+  let sent = bpr_launched(told)
+  debug_assert(sent.length() <= 1, at + ": one turn: " + sent.join("|"))
+  if sent.length() == 1 { sent[0] } else { "" }
+}
+
+// The notice, or `what`, begins a turn, alone.
+fn ln_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, told : Channel[String], at : String, what~ : String = "the late job ended") -> Unit {
+  let sent = ln_look(w, s, engine, db, owner, told, at)
+  debug_assert(sent.contains(what) && !sent.contains("the first ask"), at + ": " + what + ", alone: " + sent)
+}
+
+// Nothing begins by itself, and what was left waits still, its chat shown so.
+fn ln_waits(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, told : Channel[String], at : String) -> Unit {
+  let sent = ln_look(w, s, engine, db, owner, told, at)
+  let (waits, held, free) = (has_pending_delivery(db, "s1"), owner.failed_input.contains("s1"), can_give(db, owner, "s1"))
+  debug_assert(sent == "" && waits && held && !free, at + ": waits " + waits.to_string() + ", for a person " + held.to_string() + ", to be given " + free.to_string() + ": " + sent)
+}
+
+// s1's turn is over, its prompt read (`read`) or not: "all_done", "waiting" (60 s, as its agent asked), or as the station
+// tries it again by itself ("network", "limit") or does not ("silent").
+fn ln_over(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, read : Bool, how : String) -> Unit {
+  let run = owner.active["s1"]
+  clock.advance(1000L)
+  if read { uw_written(db, owner, "s1", run.turn, false, owner.wall_ms(w)) }
+  let (why, kind) = match how {
+    "network" => (Some(rn_unreached()), TurnFailKind::Other)
+    "limit" => (Some("You've hit your usage limit."), TurnFailKind::RateLimit)
+    "silent" => (Some("codex could not start"), TurnFailKind::Model)
+    _ => {
+      jno_must_run(db, "UPDATE turns SET declared=?2,wait_seconds=60 WHERE id=?1", [base_codec::json_str(run.turn), base_codec::json_str(how)])
+      (None, TurnFailKind::Other)
+    }
+  }
+  let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", run.turn, why, owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=kind)
+  debug_assert(!owner.active.contains("s1"), how + ": over")
+}
+
+// A person says more, or presses 重试 on the chat's last notice: what was left is given, once, in the turn that begins or as
+// that one's prompt is written, and so is `also`. What the turn was begun with.
+fn ln_asked(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, told : Channel[String], by : String, at : String, also~ : String = "") -> String {
+  let sent = if by == "said" {
+    clock.advance(1000L)
+    rk_said_since(db, clock)
+    clock.advance(1000L)
+    ln_look(w, s, engine, db, owner, told, at)
+  } else {
+    br_ready(owner)
+    let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+    debug_assert(said == "", at + ": refused: " + said)
+    ln_look(w, s, engine, db, owner, told, at)
+  }
+  debug_assert(owner.active.contains("s1"), at + ": a turn began: " + sent)
+  let run = owner.active["s1"]
+  debug_assert(handle_turn_written(db, owner, "s1", run.turn, owner.wall_ms(w)).is_ok() && deliver_pending(w, s, engine, db, owner).is_ok(), at + ": its prompt written")
+  let given = sent + (match run.input.try_recv() { Ok(Some(line)) => line; _ => "" })
+  for text in ["the first ask", also, if by == "said" { "add this too" } else { "" }] {
+    if text != "" { debug_assert(given.split(text).length() == 2, at + ": " + text + " given, once: " + given) }
+  }
+  run.input.release(w)
+  sent
+}
+
+test "left: a notice goes alone past what 取消 left, which the next thing said or a press on that turn's notice gives" (w : World) {
+  // ("blocked": it was to go with what is left, its place asked for, as that try was cancelled, "blocked, started" by the
+  // process after the one it was held in; "since": told after; "next": in the next process. Then more is said, or the press
+  // made, here or in the next process, "unlooked" before that one looked at any inbox)
+  for how in ["blocked", "blocked, started", "since", "next"] { for by in ["said", "pressed"] { for next in ["here", "next process", "unlooked"] {
+    bpr_run(w, "left-notice-" + how + "-" + by, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let at = how + ", " + by + ", " + next
+      let blocked = how.starts_with("blocked")
+      let before = br_clock_owner(base, clock)
+      if blocked {
+        jno_must_run(db, "UPDATE entries SET text='hi, the first ask' WHERE thread=1 AND n=1", [])
+        rn_hold(w, s, engine, db, before, "network")
+      }
+      let first = if how == "blocked, started" { rk_next(base, clock) } else { before }
+      if how == "blocked, started" { restore_waiting_timers(db, first, Map::new(), clock.now_wall(), clock.now_mono()) }
+      if blocked {
+        ln_told(w, db, first, clock)
+        debug_assert(deliver_pending(w, s, engine, db, first).is_ok() && first.borrow.slot_asking.contains("s1") && bpr_launched(told).length() == 0, at + ": its place is asked")
+        lg_cancel(w, db, first, at)
+        debug_assert(first.inbox_changed, at + ": to be looked at anew")
+      } else { ln_left(w, s, engine, db, first, at) }
+      let owner = if how == "next" { rk_next(base, clock) } else { first }
+      if !blocked {
+        ln_waits(w, s, engine, db, owner, told, at + ", nothing told yet")
+        ln_told(w, db, owner, clock)
+      }
+      ln_alone(w, s, engine, db, owner, told, at)
+      ln_over(w, s, engine, db, owner, clock, true, if by == "said" { "all_done" } else { "silent" })
+      let goes = if next == "here" { owner } else { rk_next(base, clock) }
+      if next != "unlooked" { ln_waits(w, s, engine, db, goes, told, at + ", its turn over") }
+      let sent = ln_asked(w, s, engine, db, goes, clock, told, by, at)
+      debug_assert(sent.contains("the first ask") == (by == "said"), at + ": a press goes on with that turn: " + sent)
+    })
+  } } }
+}
+
+test "left: a press or more said before a notice's turn ran gives what was left with it" (w : World) {
+  for by in ["said", "pressed"] { for next in [false, true] {
+    bpr_run(w, "left-before-" + by, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let at = by + (if next { ", the next process" } else { "" })
+      let first = br_clock_owner(base, clock)
+      ln_left(w, s, engine, db, first, at)
+      let owner = if next { rk_next(base, clock) } else { first }
+      ln_told(w, db, owner, clock)
+      let sent = ln_asked(w, s, engine, db, owner, clock, told, by, at, also="the late job ended")
+      debug_assert(sent.contains("the first ask"), at + ": the turn begins with it: " + sent)
+    })
+  } }
+}
+
+test "left: a notice's turn that failed is tried again by itself, and what was left waits still; a press gives both" (w : World) {
+  // (its try "due", its context "compacted" before that, once a try the store did not take was made too ("untaken"); else
+  // "pressed" as it is to come, or "cancelled" first. "network, read": it had read the notice, so it is gone on with)
+  for how in ["network", "network, read", "limit"] { for then in ["due", "compacted", "untaken, compacted", "pressed", "cancelled"] {
+    bpr_run(w, "left-failed-" + how + "-" + then, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = how + ", " + then
+      let read = how.ends_with("read")
+      ln_left(w, s, engine, db, owner, at)
+      ln_told(w, db, owner, clock)
+      ln_alone(w, s, engine, db, owner, told, at)
+      ln_over(w, s, engine, db, owner, clock, read, if read { "network" } else { how })
+      debug_assert(rn_own_try(owner) && ln_look(w, s, engine, db, owner, told, at) == "", at + ": to be tried again by itself")
+      if then == "pressed" || then == "cancelled" {
+        if then == "cancelled" {
+          lg_cancel(w, db, owner, at)
+          debug_assert(!rn_own_try(owner), at + ": its own try cancelled")
+          ln_waits(w, s, engine, db, owner, told, at)
+        }
+        let _ = ln_asked(w, s, engine, db, owner, clock, told, "pressed", at, also=if read { "" } else { "the late job ended" })
+      } else {
+        if then.starts_with("untaken") {
+          clock.advance(24L * 3600000L)
+          br_ready(owner)
+          rn_store_full(db)
+          fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+          rn_store_mended(db)
+          debug_assert(rn_own_try(owner) && bpr_launched(told).length() == 0, at + ": to be tried again")
+        }
+        if then.ends_with("compacted") {
+          lg_compacted(w, s, engine, db, owner, told, at)
+          debug_assert(rn_own_try(owner) && ln_look(w, s, engine, db, owner, told, at) == "", at + ": to be tried again still")
+        }
+        clock.advance(24L * 3600000L)
+        br_ready(owner)
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+        ln_alone(w, s, engine, db, owner, told, at + ", due", what=if read { station_drivers::GO_ON_AFTER_NETWORK } else { "the late job ended" })
+        ln_over(w, s, engine, db, owner, clock, true, "all_done")
+        ln_waits(w, s, engine, db, owner, told, at + ", its turn over")
+      }
+    })
+  } }
+}
+
+test "left: at its full account a notice is queued alone, and goes so as there is room; a press there gives what was left too" (w : World) {
+  for by in ["room", "pressed"] { for next in [false, true] {
+    bpr_run(w, "left-full-" + by, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let first = br_clock_owner(base, clock)
+      let at = by + (if next { ", the next process" } else { "" })
+      ln_left(w, s, engine, db, first, at)
+      let _ = rn_fill(first)
+      ln_told(w, db, first, clock)
+      debug_assert(ln_look(w, s, engine, db, first, told, at) == "" && first.failover.cap_queue.is_queued("s1"), at + ": queued")
+      let owner = if next { rk_next(base, clock) } else { first }
+      if next {
+        // (a notice goes to the next process with what is handed over)
+        let _ = rn_fill(owner)
+        owner.notices.keep("s1", "the late job ended", clock.now_wall())
+        restore_waiting_timers(db, owner, Map::new(), clock.now_wall(), clock.now_mono())
+        debug_assert(ln_look(w, s, engine, db, owner, told, at) == "" && owner.failover.cap_queue.is_queued("s1"), at + ": queued again")
+      }
+      if by == "room" {
+        rk_room(w, owner)
+        ln_alone(w, s, engine, db, owner, told, at)
+        ln_over(w, s, engine, db, owner, clock, true, "all_done")
+        ln_waits(w, s, engine, db, owner, told, at + ", its turn over")
+      } else {
+        let _ = ln_asked(w, s, engine, db, owner, clock, told, "pressed", at, also="the late job ended")
+        rk_room(w, owner)
+      }
+      rk_room(w, first)
+    })
+  } }
+}
+
+test "left: a turn since that waits by itself goes on by itself, in the next process and from its full account's queue too, without what was left" (w : World) {
+  for full in [false, true] { for next in ["", "waiting", "due"] {
+    bpr_run(w, "left-goes-on-" + full.to_string() + "-" + next, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let first = br_clock_owner(base, clock)
+      let at = (if full { "full" } else { "room" }) + ", next process: " + next
+      ln_left(w, s, engine, db, first, at)
+      ln_told(w, db, first, clock)
+      ln_alone(w, s, engine, db, first, told, at)
+      ln_over(w, s, engine, db, first, clock, true, "waiting")
+      ln_waits(w, s, engine, db, first, told, at + ", it waits")
+      let restart = fn(s : Scope, from : TurnOwner) -> TurnOwner {
+        let to = rk_next(from, clock)
+        if full { let _ = rn_fill(to) }
+        restore_waiting_timers(db, to, Map::new(), clock.now_wall(), clock.now_mono())
+        to.failover.catch_up.begin(to.mono_ms())
+        ln_waits(w, s, engine, db, to, told, at + ", started again")
+        to
+      }
+      let second = if next == "waiting" { restart(s, first) } else { first }
+      if full && next != "waiting" { let _ = rn_fill(second) }
+      debug_assert(second.waiting.contains("s1"), at + ": its wait stands")
+      clock.advance(60000L)
+      br_ready(second)
+      fire_due_waiting(w, s, engine, db, second, clock.now_mono())
+      let owner = if full {
+        debug_assert(second.failover.cap_queue.is_queued("s1"), at + ": queued as it came due")
+        let third = if next == "due" { restart(s, second) } else { second }
+        ln_waits(w, s, engine, db, third, told, at + ", queued")
+        debug_assert(third.failover.cap_queue.get("s1") is Some(info) && info.queued_auto.is_some(), at + ": its place kept")
+        rk_room(w, third)
+        third
+      } else { second }
+      let sent = ln_look(w, s, engine, db, owner, told, at)
+      debug_assert(sent != "" && !sent.contains("the first ask"), at + ": gone on with: " + sent)
+      owner.active["s1"].input.release(w)
+      rk_room(w, first)
+      rk_room(w, second)
+    })
+  } }
+}
+
+test "left: an account that came makes the failed start of a notice's turn again, not what was left" (w : World) {
+  bpr_run(w, "left-came", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    ln_left(w, s, engine, db, owner, "came")
+    let _ = profiles_came(Some(w), db, owner)
+    ln_told(w, db, owner, clock)
+    ln_alone(w, s, engine, db, owner, told, "came")
+    ln_over(w, s, engine, db, owner, clock, false, "silent")
+    debug_assert(ln_look(w, s, engine, db, owner, told, "came") == "", "not again by itself")
+    rn_other_account(db, owner)
+    debug_assert(profiles_came(Some(w), db, owner) == ["s1"], "an account came for its runtime")
+    ln_alone(w, s, engine, db, owner, told, "came, made again")
+    ln_over(w, s, engine, db, owner, clock, true, "all_done")
+    ln_waits(w, s, engine, db, owner, told, "came, its turn over")
+  })
+}
+
+test "left: a notice that asks its place goes alone by itself where a press beside it begins no turn" (w : World) {
+  // ("left": pressed for what 取消 left, which the store does not take; "failed": for a turn that failed, the one to go on
+  // with it not taken by the store)
+  for how in ["left", "failed"] {
+    bpr_run(w, "left-pressed-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      if how == "left" { ln_left(w, s, engine, db, owner, how) } else { jno_must_run(db, "UPDATE turns SET detail='model: codex could not start' WHERE id='t-s1'", []) }
+      ln_told(w, db, owner, clock)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && owner.borrow.slot_asking.contains("s1") && bpr_launched(told).length() == 0, how + ": its place is asked")
+      owner.inbox_changed = false
+      owner.borrow.lent.set(bpr_loan(), Ok(""))
+      if how == "left" { rk_unwritten(db) } else { rn_store_full(db) }
+      let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+      if how == "left" { rk_written(db) } else { rn_store_mended(db) }
+      debug_assert(said.starts_with("500") && !owner.active.contains("s1") && !owner.borrow.slot_asking.contains("s1") && bpr_launched(told).length() == 0, how + ": refused, no place asked: " + said)
+      debug_assert(lg_round(w, s, engine, db, owner), how + ": looked at anew")
+      ln_alone(w, s, engine, db, owner, told, how)
+      ln_over(w, s, engine, db, owner, clock, true, "all_done")
+      if how == "left" { ln_waits(w, s, engine, db, owner, told, how + ", its turn over") }
+    })
+  }
+}
+
+test "left: a notice alone that 取消 left waits for a person or the next one told, whatever account comes" (w : World) {
+  bpr_run(w, "left-told", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE threads SET title='Named'", [])
+    jno_must_run(db, "UPDATE turns SET outcome='completed',detail=NULL,declared='all_done' WHERE id='t-s1'", [])
+    let alone = match disk_json(w, owner.data + "/config.json") { Ok(j) => base_codec::json_stringify(j); Err(e) => panic(e) }
+    let another_comes = fn() -> Unit {
+      debug_assert(station_sys::write_file_atomic(owner.data + "/config.json", alone.to_bytes()), "config.json")
+      let _ = profiles_came(Some(w), db, owner)
+      rn_other_account(db, owner)
+      let _ = profiles_came(Some(w), db, owner)
+    }
+    let _ = profiles_came(Some(w), db, owner)
+    ln_told(w, db, owner, clock)
+    ln_alone(w, s, engine, db, owner, told, "told")
+    ln_over(w, s, engine, db, owner, clock, false, "network")
+    lg_cancel(w, db, owner, "told")
+    debug_assert(ln_look(w, s, engine, db, owner, told, "cancelled") == "" && owner.failed_input.contains("s1"), "cancelled: waits for a person")
+    another_comes()
+    debug_assert(ln_look(w, s, engine, db, owner, told, "came") == "" && !owner.borrow.slot_ready.contains("s1"), "an account came: waits still, no place taken for it")
+    ln_told(w, db, owner, clock, text="the next job ended")
+    // (their turn's own try "due"; then its start failed until an account "came")
+    for at in ["told more", "due", "came"] {
+      let sent = ln_look(w, s, engine, db, owner, told, at)
+      debug_assert(sent.contains("the late job ended") && sent.contains("the next job ended"), at + ": both given: " + sent)
+      if at == "came" { owner.active["s1"].input.release(w); break }
+      ln_over(w, s, engine, db, owner, clock, false, if at == "due" { "silent" } else { "network" })
+      debug_assert(rn_own_try(owner) == (at != "due") && ln_look(w, s, engine, db, owner, told, at) == "", at + ": not at once")
+      if at == "due" { another_comes(); continue }
+      clock.advance(24L * 3600000L)
+      br_ready(owner)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    }
+  })
+}
+
+test "left: what was left waits on as a thread of its chat is put away or left, with a part of it or with what was said since" (w : World) {
+  // ("queued": a notice's turn since goes on by itself as there is room on its account; "said": its place is asked for)
+  for gone in ["UPDATE threads SET hidden_by='manual' WHERE id=3", "UPDATE thread_sessions SET left_at=1 WHERE thread=3"] { for what in ["queued", "said"] {
+    bpr_run(w, "left-gone-" + what, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = what + ", " + gone
+      ln_left(w, s, engine, db, owner, at)
+      clock.advance(10L)
+      jno_must_run(db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(3,'chat','CHAT','s1.3','s1',1)", [])
+      jno_must_run(db, "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(3,'s1','ember',1)", [])
+      jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(3,1,'message','1.1','person','lin@example.com','over there',?1)", [sql_db::int64_to_json(if what == "said" { clock.now_wall() } else { 2L })])
+      jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(3,1,'s1')", [])
+      if what == "said" {
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && owner.borrow.slot_asking.contains("s1"), at + ": its place is asked")
+      } else {
+        ln_told(w, db, owner, clock)
+        ln_alone(w, s, engine, db, owner, told, at)
+        ln_over(w, s, engine, db, owner, clock, true, "waiting")
+        let _ = rn_fill(owner)
+        clock.advance(60000L)
+        br_ready(owner)
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+        ln_waits(w, s, engine, db, owner, told, at + ", queued")
+      }
+      jno_must_run(db, gone, [])
+      ln_waits(w, s, engine, db, owner, told, at + ", gone")
+      if what == "queued" {
+        debug_assert(owner.failover.cap_queue.get("s1") is Some(info) && info.queued_auto.is_some(), at + ": its place kept")
+        rk_room(w, owner)
+        let sent = ln_look(w, s, engine, db, owner, told, at)
+        debug_assert(sent != "" && !sent.contains("the first ask") && !sent.contains("over there"), at + ": gone on with, alone: " + sent)
+        owner.active["s1"].input.release(w)
+      }
+    })
+  } }
+}
+
+test "left: a notice's turn a restart cut off goes on without what was left, which waits still" (w : World) {
+  // (an update's restart, or a crash's; its prompt read by then or not)
+  for how in ["update", "crash"] { for read in [true, false] { for by in ["said", "pressed"] {
+    bpr_run(w, "left-cut-off-" + how + "-" + by, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let first = br_clock_owner(base, clock)
+      let at = how + ", " + (if read { "read" } else { "not read" }) + ", " + by
+      ln_left(w, s, engine, db, first, at)
+      ln_told(w, db, first, clock)
+      ln_alone(w, s, engine, db, first, told, at)
+      let run = first.active["s1"]
+      if read { debug_assert(handle_turn_written(db, first, "s1", run.turn, clock.now_wall()).is_ok(), at + ": read") }
+      first.active_drop("s1")
+      clock.advance(1000L)
+      let owner = rk_next(first, clock)
+      // (a notice not read goes to the next process with what is handed over, which a crash leaves none of)
+      if how == "update" && !read { owner.notices.keep("s1", "the late job ended", clock.now_wall()) }
+      br_ready(owner)
+      let handed : Map[String, String] = Map::new()
+      if how == "update" { handed.set("s1", run.turn) }
+      adopt_left_turns(w, s, engine, db, owner, handed, auto_resume_cut_off=how == "update", crash_resume=how == "crash", has_snapshot=how == "update")
+      let _ = crash_resumes_tick(s, owner, fn(s : Scope, key : String, turn : String, tid : Int64) -> Unit { launch_auto_resume_turn(w, s, engine, db, owner, key, turn, tid) })
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains(station_drivers::RESUME_AFTER_RESTART) && !sent[0].contains("the first ask"), at + ": gone on with, alone: " + sent.join("|"))
+      debug_assert(sent[0].contains("the late job ended") == (how == "update" && !read), at + ": what the notice said, once: " + sent[0])
+      ln_over(w, s, engine, db, owner, clock, true, if by == "said" { "all_done" } else { "silent" })
+      ln_waits(w, s, engine, db, owner, told, at + ", its turn over")
+      let _ = ln_asked(w, s, engine, db, owner, clock, told, by, at)
+    })
+  } } }
+}

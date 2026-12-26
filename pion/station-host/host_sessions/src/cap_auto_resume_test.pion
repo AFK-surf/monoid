@@ -139,7 +139,7 @@ test "auto cap: cap wake restart FIFO input supersession and explicit retry" (w 
           tried.push(key)
           wake_auto(w, s, engine, db, owner, key, wake)
         })
-        InputWork(_) => panic("unexpected input")
+        InputWork(_, _) => panic("unexpected input")
       }
     }
     debug_assert(tried.length() == 1 && tried[0] == "chat-1", "one admission check for a saturated pool")

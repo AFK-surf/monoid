@@ -656,11 +656,13 @@ fn is_borrow_retry_wait(row : Map[String, base_codec::Json]) -> Bool {
   is_retrying_wait(row) && text_column(row, "detail").starts_with("borrow_not_lent:")
 }
 
+fn notice_since(owner : TurnOwner, key : String, ended_at : Int64) -> Bool {
+  for n in owner.notices.pending.get(key).unwrap_or([]) { if n.at > ended_at { return true } }
+  false
+}
+
 fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String, ended_at : Int64) -> Result[Bool, sql_db::SqlError] {
-  match owner.notices.pending.get(key) {
-    Some(xs) => { for n in xs { if n.at > ended_at { return Ok(true) } } }
-    None => ()
-  }
+  if notice_since(owner, key, ended_at) { return Ok(true) }
   let since = db.first(
     "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.at>?2 UNION ALL SELECT 1 FROM letter_deliveries ld JOIN letters l ON l.thread=ld.thread AND l.n=ld.n WHERE ld.session=?1 AND ld.delivered_at IS NULL AND l.at>?2 LIMIT 1",
     [base_codec::json_str(key), sql_db::int64_to_json(ended_at)],
@@ -687,9 +689,9 @@ fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String,
 // Checks `cap_queue`'s queued wake first and skips synthetic `other: session_cap` pause rows so
 // `pause_for_alternative` never hides it.
 fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
-  if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
-    return false
-  }
+  if held_unanswered(owner, key) { return false }
+  // (what was said is a person's to give; a notice given past it may be held for such a wait, alone: held_said.pion)
+  if owner.failover.held_said.get(key) is Some(said) && !(owner.failed_input.get(key) is Some(newest) && !newest.starts_with(said)) { return false }
   if !owner.failed_input.contains(key) {
     match owner.failover.restored_retry_waits.get(key) {
       Some(ended_at) => return !(pending_input_arrived_after(db, owner, key, ended_at) is Ok(true))

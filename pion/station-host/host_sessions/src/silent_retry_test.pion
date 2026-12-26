@@ -264,8 +264,8 @@ test "silent retry handover: preserves silentRetries and netWaiting=false across
   debug_assert(owner4.retries.count_of(RetryCountKind::NetStarts, "s_ns") == 2, "abandon_waiting preserves NET_STARTS")
   debug_assert(silent_retries_of(owner4, "s_ns") == 1 && is_silent_wait(owner4, "s_ns"), "abandon_waiting preserves silent retry state")
 
-  // context_cleared(keep_waiting=false) clears SILENT_RETRIES, SILENT_WAITING, and NET_STARTS via net_forget.
-  context_cleared(db, owner4, "s_ns", false, keep_waiting=false)
+  // context_cleared(read_back=false) clears SILENT_RETRIES, SILENT_WAITING, and NET_STARTS via net_forget.
+  context_cleared(db, owner4, "s_ns", false)
   debug_assert(silent_retries_of(owner4, "s_ns") == 0 && !is_silent_wait(owner4, "s_ns") && owner4.retries.count_of(RetryCountKind::NetStarts, "s_ns") == 0, "context_cleared clears silent retry state and NET_STARTS")
 
   engine4.close()

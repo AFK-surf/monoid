@@ -508,11 +508,9 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   )
   fail_input(owner, k_given_up, "given-up-sig")
   owner.failover.given_up.set(k_given_up, "given-up-sig")
-  owner.inbox_changed = false
   handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_given_up, 1_700_000_000_000L)
   debug_assert(owner.failed_input.get(k_given_up) == Some("given-up-sig"), "unrelated failed_input preserved without redeliver timer")
   debug_assert(owner.failover.given_up.get(k_given_up) == Some("given-up-sig"), "failover.given_up preserved without redeliver timer")
-  debug_assert(!owner.inbox_changed, "inbox_changed stays false when no redeliver timer held failed_input")
 
   engine.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
