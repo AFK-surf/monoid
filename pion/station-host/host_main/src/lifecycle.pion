@@ -198,6 +198,7 @@ fn flush_sql_meter_with(
   slow_events_len : Int,
   take_snapshot : (Int) -> sql_db::MeterTopSnapshot,
   emit_log : (host_upkeep::LogLevel, String, String, Array[(String, base_codec::Json)]) -> Unit,
+  extra_fields : () -> Array[(String, base_codec::Json)] = fn() { [] },
 ) -> Bool {
   let is_slow = slow_events_len > 0
   let is_periodic = !is_slow && now_us - state.last_take_us >= SQL_METER_FLUSH_INTERVAL_US
@@ -218,13 +219,17 @@ fn flush_sql_meter_with(
   for line in snap.top_by_ms { top_by_ms.push(base_codec::json_str(line)) }
   let trigger = if is_slow { "slow" } else { "periodic" }
   let level = if is_slow { host_upkeep::LogLevel::Warn } else { host_upkeep::LogLevel::Info }
-  emit_log(level, "store", "sql steps", [
+  let fields : Array[(String, base_codec::Json)] = [
     ("top", base_codec::json_arr(top)),
     ("topMisses", base_codec::json_arr(top_misses)),
     ("topByMs", base_codec::json_arr(top_by_ms)),
     ("windowSec", base_codec::json_int64(window_sec)),
     ("trigger", base_codec::json_str(trigger)),
-  ])
+  ]
+  for kv in extra_fields() {
+    fields.push(kv)
+  }
+  emit_log(level, "store", "sql steps", fields)
   true
 }
 
@@ -444,6 +449,7 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
         win.slow_events.length(),
         take_sql_meter,
         emit_sql_log,
+        extra_fields=host_sessions::take_read_cache_telemetry_fields,
       )
       if win.by.length() > 0 {
         let summary = sql_db::format_longest_waits(win.by)
@@ -475,7 +481,14 @@ fn supervise_with(w : World, data : String, dir : String, ver : String, mcp : In
     }
   }
   let on_sql_meter_tick = fn(tick_now_us : Int64) -> Unit {
-    let _ = flush_sql_meter_with(meter_state, tick_now_us, 0, take_sql_meter, emit_sql_log)
+    let _ = flush_sql_meter_with(
+      meter_state,
+      tick_now_us,
+      0,
+      take_sql_meter,
+      emit_sql_log,
+      extra_fields=host_sessions::take_read_cache_telemetry_fields,
+    )
   }
   let result = supervise_loop_with(watch, cpu_profile, ops, monitor=Some(mon), on_power=on_power, on_sql_meter_tick=on_sql_meter_tick)
   if power.load() >= 0 { r.remove(w, power.load()) }

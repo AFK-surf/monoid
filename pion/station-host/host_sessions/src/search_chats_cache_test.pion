@@ -1252,20 +1252,26 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
   let (fa1, ra1, _) = scc_oracle_check(db, args, SCC_NOW + 20000L, "t2a in-proc")
   debug_assert(fa1 == 0 && ra1 == 1 && readops_chats::search_chats_cache_counts().1 == fills_a1, "t2a 0 full scans")
 
-  // (a2) InFlight stamp check during !in_window: SAVEPOINT captured Some((fk, eg)), then an external write
-  // changes the live stamp while blocked_writer holds st.in_flight == 1. Recheck must stay warm (0 full scans)
-  // without extending checked_at_ms; the very next search at the same timestamp must catch Changed and rebuild.
+  // (a2) InFlight stamp check during !in_window: SAVEPOINT is deferred so external writes after SAVEPOINT
+  // can still land before SQLite creates its read snapshot. Unconditional bypass skips search_corpus_rebuild
+  // (0 corpus rebuilds, warm corpus preserved without extending checked_at_ms), runs live Fallback direct
+  // read (sees fresh title), and the very next search at the same timestamp catches Changed and rebuilds.
   let fills_a2 = readops_chats::search_chats_cache_counts().1
-  let a2_full = AtomicInt::new(0)
+  let a2_rebuilds = AtomicInt::new(0)
+  let a2_fallbacks = AtomicInt::new(0)
   let a2_fired = AtomicInt::new(0)
   db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
-    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
-      let _ = a2_full.fetch_add(1)
+    if sql.contains("FROM threads t\n  LEFT JOIN thread_state") {
+      if sql.contains("t.home, t.hidden_at, t.project, typeof(t.project) = 'text'") {
+        let _ = a2_rebuilds.fetch_add(1)
+      } else {
+        let _ = a2_fallbacks.fetch_add(1)
+      }
     }
   }))
   let a2_locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 locker") }
   let a2_ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("a2 ext") }
-  let a2_res = AtomicInt::new(0)
+  let a2_saw_fresh = AtomicInt::new(0)
   scope(w, fn(s : Scope) -> Unit {
     db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, _failed : Option[String]) -> Unit {
       if sql == "SAVEPOINT search_chat_list_read" && a2_fired.fetch_add(1) == 0 {
@@ -1287,7 +1293,7 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
     match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("inflightext"))]), SCC_NOW + 40000L) {
       Ok(v) => {
         let body = sql_db::stringify_json(v)
-        if !body.contains("InFlightExt") { a2_res.store(1) }
+        if body.contains("InFlightExt") { a2_saw_fresh.store(1) }
       }
       Err(e) => panic(readops_core::read_error_message(e))
     }
@@ -1297,8 +1303,8 @@ test "search_chats_cache: T2 recheck immunity, InFlight handling, external fail-
   db.set_query_observer(None)
   let _ = a2_locker.close()
   let _ = a2_ext.close()
-  debug_assert(a2_full.load() == 0 && readops_chats::search_chats_cache_counts().1 == fills_a2, "t2a2 InFlight kept hot cache with 0 full scans")
-  debug_assert(a2_res.load() == 1, "t2a2 returned warm snapshot during InFlight")
+  debug_assert(a2_rebuilds.load() == 0 && a2_fallbacks.load() >= 1 && readops_chats::search_chats_cache_counts().1 == fills_a2, "t2a2 InFlight bypassed to fallback with 0 corpus rebuilds")
+  debug_assert(a2_saw_fresh.load() == 1, "t2a2 deferred-snapshot fallback saw fresh title during InFlight")
   // Same timestamp SCC_NOW + 40000L: checked_at_ms was NOT extended, so external write is caught immediately!
   let (fa2_after, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("inflightext"))]), SCC_NOW + 40000L, "t2a2 caught right after")
   debug_assert(fa2_after == 1, "t2a2 caught external write immediately after InFlight without advancing clock")
@@ -1502,4 +1508,295 @@ test "search_chats_cache: T5 check_external_stamp covers Unchanged, InFlight, Ch
   replaced.close()
   db.close()
   lw_rm(dir)
+}
+
+/// Zero-sleep `file_stamp_commit_seq()` barrier for `search_chats_cache` deterministic concurrency tests.
+fn scc_with_in_flight_barrier(w : World, path : String, job_tag : String, body : () -> Unit) -> Unit {
+  let locker = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) {
+    Ok(d) => d
+    Err(_) => panic(job_tag + " locker open")
+  }
+  ot_check(locker.exec("BEGIN IMMEDIATE").is_ok(), job_tag + " locker begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+      let _ = bw.run("UPDATE jobs SET name = 'lk' WHERE id = ?1", [base_codec::json_str(job_tag)])
+      bw.close()
+    })
+    let dl = clock_monotonic_us() + 2000000L
+    while sql_db::file_stamp_commit_seq() == seq0 && clock_monotonic_us() < dl {
+      ()
+    }
+    ot_check(sql_db::file_stamp_commit_seq() != seq0, job_tag + " blocked writer in flight")
+    body()
+    let _ = locker.exec("ROLLBACK")
+  })
+  let _ = locker.close()
+}
+
+/// Counts `(corpus_rebuilds, fallback_queries)` separately: `corpus_rebuilds` matches the
+/// `search_corpus_rebuild` direct SQL (`a588f8da`); `fallback_queries` matches live `Fallback` scans.
+fn scc_count_sql(db : sql_db::Db, body : () -> Unit) -> (Int, Int) {
+  let corpus_rebuilds = AtomicInt::new(0)
+  let fallback_queries = AtomicInt::new(0)
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t\n  LEFT JOIN thread_state") {
+      if sql.contains("t.home, t.hidden_at, t.project, typeof(t.project) = 'text'") {
+        let _ = corpus_rebuilds.fetch_add(1)
+      } else {
+        let _ = fallback_queries.fetch_add(1)
+      }
+    }
+  }))
+  body()
+  db.set_query_observer(None)
+  (corpus_rebuilds.load(), fallback_queries.load())
+}
+
+/// Deterministic zero-retry, zero-sleep overlapping in-process write wave (mirrors `patch_overlap`
+/// in `file_stamp_wave_and_profile_patch_test.pion`).
+fn scc_overlap_inproc_wave(w : World, path : String, writes : Array[String]) -> Unit {
+  let raw = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=5000) {
+    Ok(d) => d
+    Err(_) => panic("scc_overlap raw open")
+  }
+  ot_check(raw.exec("BEGIN IMMEDIATE").is_ok(), "scc_overlap begin")
+  let seq0 = sql_db::file_stamp_commit_seq()
+  scope(w, fn(s : Scope) -> Unit {
+    for sql in writes {
+      spawn(s, fn() -> Unit {
+        let bw = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+        ot_check(bw.run(sql, []).is_ok(), "scc_overlap worker " + sql)
+        bw.close()
+      })
+    }
+    let dl = clock_monotonic_us() + 5000000L
+    while sql_db::file_stamp_commit_seq() < seq0 + writes.length() && clock_monotonic_us() < dl {
+      ()
+    }
+    ot_check(sql_db::file_stamp_commit_seq() == seq0 + writes.length(), "scc_overlap all writes in flight")
+    ot_check(raw.exec("COMMIT").is_ok(), "scc_overlap commit")
+  })
+  let _ = raw.close()
+}
+
+test "search_chats_cache: InFlight unconditionally bypasses to fallback, preserves corpus over waves, and isolates deferred or mismatched snapshots" (w : World) {
+  station_sys::set_world(w)
+  sql_db::clear_file_stamp_cache()
+  let (path, db) = scc_db(w, "scc-pre-sp-inflight")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  ot_ok(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-scc-wave','s-1','w0','echo','/tmp','sw-tok','done',1,'/tmp/sw.log')", []), "seed j-scc-wave")
+  ot_ok(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,log) VALUES('j-scc-wave2','s-1','w0','echo','/tmp','sw-tok2','done',1,'/tmp/sw2.log')", []), "seed j-scc-wave2")
+  ot_ok(db.run("UPDATE threads SET title = 'Deploy OrigEgOne' WHERE id = 101", []), "seed title")
+  ot_check(db.set_journal_wal().is_ok(), "wal")
+  let conn_b = match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let args = scc_args([("query", base_codec::json_str("deploy"))])
+
+  // 1) Deferred-snapshot anti-example regression: enter read_snapshot_err WITHOUT reading SQL first,
+  //    external commit changes threads.title, barrier triggers InFlight while external_write_token()
+  //    still equals Some((fk0, eg0)). Unconditional bypass runs live Fallback (0 corpus rebuilds,
+  //    fallback_queries >= 1, inflight_bypass +1, ext_changed +0) and returns the fresh title.
+  let (fk0, eg0) = match db.external_write_token() { Some(t) => t; None => panic("fk0") }
+  let (f0, _, _) = scc_oracle_check(db, args, SCC_NOW, "def warm")
+  ot_check(f0 == 1, "initial fill")
+  let r0 = readops_chats::search_chats_rebuild_counts()
+  let fills0 = readops_chats::search_chats_cache_counts().1
+  let mut body_def = ""
+  let mut rebuilds_def = 0
+  let mut fallbacks_def = 0
+  let def_res = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+    let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext-def") }
+    ot_check(ext.exec("UPDATE threads SET title = 'Deploy DeferredSnapExt' WHERE id = 101").is_ok(), "ext-def write")
+    let _ = ext.close()
+    let mut inner : Result[base_codec::Json, readops_core::ReadError] = Ok(base_codec::json_null())
+    scc_with_in_flight_barrier(w, path, "no-such-scc-def", fn() -> Unit {
+      ot_check(db.check_external_stamp(fk0, eg0) is sql_db::ExternalStampCheck::InFlight, "1 stamp is InFlight")
+      ot_check(db.external_write_token() == Some((fk0, eg0)), "1 snapshot token matches cached token")
+      let (cr, fq) = scc_count_sql(db, fn() {
+        inner = readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("deferredsnapext"))]), SCC_NOW + 20000L)
+      })
+      rebuilds_def = cr
+      fallbacks_def = fq
+    })
+    inner
+  })
+  match def_res { Ok(v) => body_def = sql_db::stringify_json(v); Err(e) => panic(readops_core::read_error_message(e)) }
+  let r1 = readops_chats::search_chats_rebuild_counts()
+  ot_check(rebuilds_def == 0 && fallbacks_def >= 1 && readops_chats::search_chats_cache_counts().1 == fills0, "1 deferred InFlight bypassed to fallback with 0 corpus rebuilds")
+  ot_check(body_def.contains("DeferredSnapExt"), "1 deferred InFlight saw fresh external title: " + body_def)
+  ot_check(r1.ext_changed == r0.ext_changed && r1.inflight_bypass == r0.inflight_bypass + 1, "1 inflight_bypass bumped alone")
+  // Same timestamp immediately after in_flight ends catches Changed and cleanly rebuilds.
+  let (f_def_after, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("deferredsnapext"))]), SCC_NOW + 20000L, "def catchup")
+  let r1_after = readops_chats::search_chats_rebuild_counts()
+  ot_check(f_def_after == 1 && r1_after.ext_changed == r1.ext_changed + 1, "1 post-wave rebuilt cleanly on Changed")
+
+  // 2) Pre-SAVEPOINT InFlight (token == None) with external write: bypasses to Fallback immediately
+  //    (0 corpus rebuilds, fallback_queries >= 1, fresh title), keeps corpus intact inside the original
+  //    15s window (0 corpus rebuilds, 0 fallback queries), then catches Changed once barrier ends.
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  let (fk1, eg1_pre) = match db.external_write_token() { Some(t) => t; None => panic("fk1") }
+  let (f10, _, _) = scc_oracle_check(db, args, SCC_NOW + 40000L, "pre-sp warm")
+  ot_check(f10 == 1, "pre-sp initial fill")
+  let ext = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext") }
+  ot_check(ext.exec("UPDATE threads SET title = 'Deploy PreSavepointInFlight' WHERE id = 101").is_ok(), "ext write")
+  let _ = ext.close()
+  let r20_pre = readops_chats::search_chats_rebuild_counts()
+  let fills1 = readops_chats::search_chats_cache_counts().1
+  let mut body_inf = ""
+  let mut corpus_rebuilds = 0
+  let mut fallback_queries = 0
+  let mut kept_rebuilds = 0
+  let mut kept_fallbacks = 0
+  scc_with_in_flight_barrier(w, path, "no-such-scc-presp", fn() -> Unit {
+    ot_check(db.external_write_token() is None, "pre-savepoint token is None during in_flight")
+    ot_check(db.check_external_stamp(fk1, eg1_pre) is sql_db::ExternalStampCheck::InFlight, "stamp is InFlight")
+    let (cr, fq) = scc_count_sql(db, fn() {
+      match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("presavepointinflight"))]), SCC_NOW + 60000L) {
+        Ok(v) => body_inf = sql_db::stringify_json(v)
+        Err(e) => panic(readops_core::read_error_message(e))
+      }
+    })
+    corpus_rebuilds = cr
+    fallback_queries = fq
+    // Inside original 15s window (SCC_NOW + 41000L), preserved corpus still serves warm with 0 rebuilds and 0 fallback scans.
+    let (kcr, kfq) = scc_count_sql(db, fn() {
+      match readops_chats::search_chat_list_at(db, args, SCC_NOW + 41000L) {
+        Ok(_) => ()
+        Err(e) => panic(readops_core::read_error_message(e))
+      }
+    })
+    kept_rebuilds = kcr
+    kept_fallbacks = kfq
+  })
+  let r21_pre = readops_chats::search_chats_rebuild_counts()
+  ot_check(corpus_rebuilds == 0 && fallback_queries >= 1 && readops_chats::search_chats_cache_counts().1 == fills1, "2 pre-sp InFlight 0 corpus rebuilds and >=1 fallback query")
+  ot_check(kept_rebuilds == 0 && kept_fallbacks == 0, "2 preserved corpus served in-window hit with 0 rebuilds and 0 fallback queries")
+  ot_check(body_inf.contains("PreSavepointInFlight"), "2 pre-sp InFlight saw fresh external title: " + body_inf)
+  ot_check(r21_pre.ext_changed == r20_pre.ext_changed && r21_pre.inflight_bypass == r20_pre.inflight_bypass + 1, "2 inflight_bypass bumped alone")
+  // Same timestamp immediately after in_flight ends catches Changed and cleanly rebuilds.
+  let (f_after, _, _) = scc_oracle_check(db, scc_args([("query", base_codec::json_str("presavepointinflight"))]), SCC_NOW + 60000L, "pre-sp catchup")
+  let r2_after = readops_chats::search_chats_rebuild_counts()
+  ot_check(f_after == 1 && r2_after.ext_changed == r21_pre.ext_changed + 1, "2 post-wave rebuilt cleanly on Changed")
+
+  // 3) Pure in-process overlapping write wave (zero retries, zero sleep): preserves ext_gen so
+  //    conn_b immediately hits warm corpus past 15s with 0 corpus rebuilds and 0 fallback queries.
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  let (fk2, eg2_w) = match db.external_write_token() { Some(t) => t; None => panic("fk2") }
+  let (f20, _, _) = scc_oracle_check(db, args, SCC_NOW + 80000L, "inproc warm")
+  ot_check(f20 == 1, "inproc initial fill")
+  let r20 = readops_chats::search_chats_rebuild_counts()
+  let fills2 = readops_chats::search_chats_cache_counts().1
+  scc_overlap_inproc_wave(w, path, [
+    "UPDATE jobs SET name = 'sw1' WHERE id = 'j-scc-wave'",
+    "UPDATE jobs SET name = 'sw2' WHERE id = 'j-scc-wave2'",
+  ])
+  ot_check(conn_b.check_external_stamp(fk2, eg2_w) is sql_db::ExternalStampCheck::Unchanged, "3 wave preserved ext_gen")
+  let (w_rebuilds, w_fallbacks) = scc_count_sql(conn_b, fn() {
+    match readops_chats::search_chat_list_at(conn_b, args, SCC_NOW + 100000L) {
+      Ok(_) => ()
+      Err(e) => panic(readops_core::read_error_message(e))
+    }
+  })
+  let r21 = readops_chats::search_chats_rebuild_counts()
+  ot_check(w_rebuilds == 0 && w_fallbacks == 0 && readops_chats::search_chats_cache_counts().1 == fills2 && r21.ext_changed == r20.ext_changed, "3 conn_b reused preserved corpus past 15s with 0 rebuilds and 0 fallback queries")
+
+  // 4) Real InFlight + mismatched Some(tok): db snapshot pins eg1 -> ext write 1 -> conn_b fills eg2 ->
+  //    ext write 2 + in_flight barrier -> db sees InFlight + Some(eg1) != Some(eg2), bypasses to Fallback
+  //    with 0 corpus rebuilds, >=1 fallback query, and reads eg1 title (neither write 1 nor write 2).
+  readops_chats::clear_search_chats_cache()
+  sql_db::clear_file_stamp_cache()
+  ot_ok(db.run("UPDATE threads SET title = 'Deploy OrigEgOne' WHERE id = 101", []), "reset title eg1")
+  let (fk_m, eg1) = match db.external_write_token() { Some(t) => t; None => panic("fk_m") }
+  let (f30, _, _) = scc_oracle_check(db, args, SCC_NOW + 200000L, "mm seed eg1")
+  ot_check(f30 == 1, "mm initial fill")
+  let mut corpus_rebuilds_mm = 0
+  let mut fallback_queries_mm = 0
+  let mut body_mm = ""
+  let r30 = readops_chats::search_chats_rebuild_counts()
+  let snap_res = db.read_snapshot_err(readops_core::map_sql_err, fn() -> Result[base_codec::Json, readops_core::ReadError] {
+    let _ = db.data_version()
+    ot_check(db.external_write_token() == Some((fk_m, eg1)), "db pinned eg1")
+    let ext_w1 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext_w1") }
+    ot_check(ext_w1.exec("UPDATE threads SET title = 'Deploy MmExtOne' WHERE id = 101").is_ok(), "ext_w1")
+    let _ = ext_w1.close()
+    let (fb, _, _) = scc_oracle_check(conn_b, scc_args([("query", base_codec::json_str("mmextone"))]), SCC_NOW + 220000L, "conn_b eg2")
+    ot_check(fb == 1, "conn_b rebuilt at eg2")
+    let (fk_b, eg2) = match conn_b.external_write_token() { Some(t) => t; None => panic("eg2") }
+    ot_check(fk_b == fk_m && eg2 != eg1, "eg2 != eg1")
+    let ext_w2 = match sqlite_ffi::Db::open(path, sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=2000) { Ok(d) => d; Err(_) => panic("ext_w2") }
+    ot_check(ext_w2.exec("UPDATE threads SET title = 'Deploy MmExtTwo' WHERE id = 101").is_ok(), "ext_w2")
+    let _ = ext_w2.close()
+    let mut inner : Result[base_codec::Json, readops_core::ReadError] = Ok(base_codec::json_null())
+    let r_pre = readops_chats::search_chats_rebuild_counts()
+    scc_with_in_flight_barrier(w, path, "no-such-scc-mm", fn() -> Unit {
+      ot_check(db.check_external_stamp(fk_m, eg2) is sql_db::ExternalStampCheck::InFlight, "4 stamp InFlight against eg2")
+      ot_check(db.external_write_token() == Some((fk_m, eg1)), "4 db still holds eg1")
+      let (cr, fq) = scc_count_sql(db, fn() {
+        inner = readops_chats::search_chat_list_at(db, args, SCC_NOW + 240000L)
+      })
+      corpus_rebuilds_mm = cr
+      fallback_queries_mm = fq
+    })
+    let r_post = readops_chats::search_chats_rebuild_counts()
+    ot_check(r_post.inflight_bypass == r_pre.inflight_bypass + 1 && r_post.ext_changed == r_pre.ext_changed, "4 mismatch bypassed alone")
+    inner
+  })
+  match snap_res { Ok(v) => body_mm = sql_db::stringify_json(v); Err(e) => panic(readops_core::read_error_message(e)) }
+  ot_check(corpus_rebuilds_mm == 0 && fallback_queries_mm >= 1, "4 mismatch bypassed with 0 corpus rebuilds and >=1 fallback query")
+  ot_check(body_mm.contains("OrigEgOne") && !body_mm.contains("MmExtOne") && !body_mm.contains("MmExtTwo"), "4 db read eg1 title: " + body_mm)
+  ot_check(readops_chats::search_chats_rebuild_counts().ext_changed == r30.ext_changed + 1, "only conn_b refill counted ext_changed")
+
+  conn_b.close()
+  db.close()
+  lw_rm(dir)
+}
+
+test "read_cache_telemetry: pure delta calculation omits zero groups and clamps backward counters" {
+  let base = ReadCacheSnapshot::{
+    search_dv_checks: 10,
+    search_fills: 2,
+    search_hits: 20,
+    search_rebuild: readops_chats::SearchCorpusRebuildCounts::{
+      cold: 1, ext_changed: 2, outflow_all: 3, proj_all: 4, opened_all: 5, dirty_cap: 6, overflow: 7, inflight_bypass: 9,
+    },
+    outflow_hits: 50,
+    outflow_misses: 5,
+    outflow_bypass: 1,
+    outflow_diag: readops_usage::OutflowThreadsCacheDiag::{
+      ext_invalidations: 3, inflight_bypass: 5, token_upgrades: 2,
+    },
+  }
+  ot_check(read_cache_telemetry_fields_between(base, base).length() == 0, "equal snapshot emits nothing")
+  let search_only = ReadCacheSnapshot::{
+    ..base,
+    search_hits: 25,
+    search_rebuild: readops_chats::SearchCorpusRebuildCounts::{ ..base.search_rebuild, inflight_bypass: 13 },
+  }
+  let s_fields = read_cache_telemetry_fields_between(base, search_only)
+  ot_check(s_fields.length() == 1 && s_fields[0].0 == "searchCorpus", "searchCorpus only")
+  let s_json = sql_db::stringify_json(s_fields[0].1)
+  ot_check(
+    s_json == "{\"hits\":5,\"fills\":0,\"dvChecks\":0,\"cold\":0,\"ext\":0,\"outflowAll\":0,\"projAll\":0,\"openedAll\":0,\"dirtyCap\":0,\"overflow\":0,\"inFlightBypass\":4}",
+    "searchCorpus exact json: " + s_json,
+  )
+  let outflow_only = ReadCacheSnapshot::{
+    ..base,
+    outflow_hits: 57,
+    outflow_diag: readops_usage::OutflowThreadsCacheDiag::{ ext_invalidations: 4, inflight_bypass: 8, token_upgrades: 3 },
+  }
+  let o_fields = read_cache_telemetry_fields_between(base, outflow_only)
+  ot_check(o_fields.length() == 1 && o_fields[0].0 == "outflowCache", "outflowCache only")
+  let o_json = sql_db::stringify_json(o_fields[0].1)
+  ot_check(
+    o_json == "{\"hits\":7,\"misses\":0,\"bypass\":0,\"extInvalidations\":1,\"inFlightBypass\":3,\"tokenUpgrades\":1}",
+    "outflowCache exact json: " + o_json,
+  )
+  let backward = empty_read_cache_snapshot()
+  ot_check(read_cache_telemetry_fields_between(base, backward).length() == 0, "backward snapshot clamps to 0 and omits")
+  // Drain once and verify an immediate second call with no cache ops emits nothing.
+  let _ = take_read_cache_telemetry_fields()
+  ot_check(take_read_cache_telemetry_fields().length() == 0, "second consecutive take emits nothing")
 }

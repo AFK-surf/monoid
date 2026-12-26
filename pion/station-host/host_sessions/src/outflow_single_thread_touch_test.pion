@@ -38,6 +38,7 @@ fn ost_rebuild_diff(
     opened_all: after.opened_all - before.opened_all,
     dirty_cap: after.dirty_cap - before.dirty_cap,
     overflow: after.overflow - before.overflow,
+    inflight_bypass: after.inflight_bypass - before.inflight_bypass,
   }
 }
 
