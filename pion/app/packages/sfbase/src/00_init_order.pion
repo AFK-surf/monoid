@@ -4225,10 +4225,14 @@ pub let viz_css : String =
 #|.viz-bar-value { color: var(--muted-foreground); text-align: right; }
 #|.viz-hit:hover { opacity: .8; }
 #|.viz-tooltip, .tooltip {
-#|position: fixed; z-index: 10; max-width: 240px; padding: 5px 8px; border-radius: var(--radius-sm);
+#|position: fixed; z-index: 10; max-width: min(240px, calc(100vw - 8px)); padding: 5px 8px; border-radius: var(--radius-sm);
 #|background: var(--popover); color: var(--popover-foreground); font-size: var(--font-size-small); line-height: 1.4;
 #|white-space: pre-line; pointer-events: none;
 #|}
+#|.viz-tooltip.is-compact { max-width: calc(100vw - 8px); padding: 4px 7px; font-size: var(--font-size-caption); line-height: 1.3; white-space: normal; }
+#|.viz-tooltip-head { font-weight: 600; margin-bottom: 2px; }
+#|.viz-tooltip-grid { display: grid; grid-template-columns: repeat(var(--viz-tip-cols, 2), minmax(0, max-content)); gap: 1px 10px; }
+#|.viz-tooltip-grid > span { min-width: 0; overflow-wrap: anywhere; }
 
 // origin: web_assets.mbt:364:5:1:1
 pub let viz_bridge : String =
@@ -4286,6 +4290,52 @@ pub let viz_bridge : String =
 #|tipOpen = open;
 #|if (parent !== window) post({ type: "tooltip", open });
 #|};
+#|const fit = (text) => {
+#|tip.className = "viz-tooltip";
+#|tip.style.left = "4px";
+#|tip.style.top = "4px";
+#|tip.style.removeProperty?.("--viz-tip-cols");
+#|tip.textContent = text;
+#|const availH = Math.max(0, innerHeight - 8);
+#|const availW = Math.max(0, innerWidth - 8);
+#|if (tip.getBoundingClientRect().height <= availH) return;
+#|const lines = text.split("\n");
+#|if (lines.length < 2) return;
+#|const hasHead = lines.length > 2 && !lines[0].includes(": ");
+#|const head = hasHead ? lines[0] : null;
+#|const rows = hasHead ? lines.slice(1) : lines;
+#|tip.className = "viz-tooltip is-compact";
+#|const grid = document.createElement("div");
+#|grid.className = "viz-tooltip-grid";
+#|rows.forEach((line, i) => {
+#|if (i > 0) grid.append("\n");
+#|const item = document.createElement("span");
+#|item.textContent = line;
+#|grid.append(item);
+#|});
+#|if (head !== null) {
+#|const title = document.createElement("div");
+#|title.className = "viz-tooltip-head";
+#|title.textContent = head;
+#|tip.replaceChildren(title, "\n", grid);
+#|} else {
+#|tip.replaceChildren(grid);
+#|}
+#|const maxCols = Math.min(rows.length, 6);
+#|let bestCols = 1;
+#|tip.style.setProperty?.("--viz-tip-cols", "1");
+#|let bestH = tip.getBoundingClientRect().height;
+#|for (let cols = 2; cols <= maxCols; cols++) {
+#|tip.style.setProperty?.("--viz-tip-cols", String(cols));
+#|const rect = tip.getBoundingClientRect();
+#|if (rect.height <= availH && rect.width <= availW + 0.5) return;
+#|if (rect.height < bestH && rect.width <= availW + 0.5) {
+#|bestH = rect.height;
+#|bestCols = cols;
+#|}
+#|}
+#|tip.style.setProperty?.("--viz-tip-cols", String(bestCols));
+#|};
 #|const place = (target) => {
 #|const r = target.getBoundingClientRect();
 #|const t = tip.getBoundingClientRect();
@@ -4304,8 +4354,8 @@ pub let viz_bridge : String =
 #|const text = target.getAttribute("data-tooltip");
 #|if (!text) return hide();
 #|tip ??= Object.assign(document.createElement("div"), { className: "viz-tooltip", role: "tooltip" });
-#|tip.textContent = text;
 #|document.body.append(tip);
+#|fit(text);
 #|place(target);
 #|tellTip(true);
 #|};
@@ -4500,13 +4550,20 @@ pub let viz_components : String =
 #|});
 #|});
 #|const cols = Math.max(labels.length, ...series.map((sr) => sr.values.length));
+#|const step = n > 1 ? plotW / (n - 1) : plotW;
+#|const edgeHalf = Math.max(6, step / 2);
+#|const hitY = Math.max(0, top - 4);
+#|const hitH = Math.min(height - hitY, plotH + 8);
 #|for (let i = 0; i < cols; i++) {
 #|const entries = series.map((sr) => [sr, num(sr.values[i])]).filter(([, v]) => Number.isFinite(v));
 #|if (!entries.length) continue;
 #|const text = series.length === 1
 #|? tip(i, entries[0][0], entries[0][1])
 #|: [...(labels[i] != null && String(labels[i]) !== "" ? [String(labels[i])] : []), ...entries.map(([sr, v]) => `${sr.name ? `${sr.name}: ` : ""}${fmt(v)}${unit}`)].join("\n");
-#|svg.append(s("rect", { x: X(i) - Math.max(6, plotW / n / 2), y: top, width: Math.max(12, plotW / n), height: plotH, fill: "transparent", "data-tooltip": text }));
+#|const cx = X(i);
+#|const x0 = i === 0 ? Math.max(0, Math.max(left - 6, cx - edgeHalf)) : (X(i - 1) + cx) / 2;
+#|const x1 = i === cols - 1 ? Math.min(width, cx + edgeHalf) : (cx + X(i + 1)) / 2;
+#|svg.append(s("rect", { x: x0, y: hitY, width: Math.max(0, x1 - x0), height: hitH, fill: "transparent", "data-tooltip": text }));
 #|}
 #|}
 #|const legend = series.length > 1 && h("div.viz-chart-legend", {}, series.map((sr) => h("span", {}, h("i", { style: `background:${sr.color}` }), sr.name)));

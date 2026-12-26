@@ -68,6 +68,52 @@
     tipOpen = open;
     if (parent !== window) post({ type: "tooltip", open });
   };
+  const fit = (text) => {
+    tip.className = "viz-tooltip";
+    tip.style.left = "4px";
+    tip.style.top = "4px";
+    tip.style.removeProperty?.("--viz-tip-cols");
+    tip.textContent = text;
+    const availH = Math.max(0, innerHeight - 8);
+    const availW = Math.max(0, innerWidth - 8);
+    if (tip.getBoundingClientRect().height <= availH) return;
+    const lines = text.split("\n");
+    if (lines.length < 2) return;
+    const hasHead = lines.length > 2 && !lines[0].includes(": ");
+    const head = hasHead ? lines[0] : null;
+    const rows = hasHead ? lines.slice(1) : lines;
+    tip.className = "viz-tooltip is-compact";
+    const grid = document.createElement("div");
+    grid.className = "viz-tooltip-grid";
+    rows.forEach((line, i) => {
+      if (i > 0) grid.append("\n");
+      const item = document.createElement("span");
+      item.textContent = line;
+      grid.append(item);
+    });
+    if (head !== null) {
+      const title = document.createElement("div");
+      title.className = "viz-tooltip-head";
+      title.textContent = head;
+      tip.replaceChildren(title, "\n", grid);
+    } else {
+      tip.replaceChildren(grid);
+    }
+    const maxCols = Math.min(rows.length, 6);
+    let bestCols = 1;
+    tip.style.setProperty?.("--viz-tip-cols", "1");
+    let bestH = tip.getBoundingClientRect().height;
+    for (let cols = 2; cols <= maxCols; cols++) {
+      tip.style.setProperty?.("--viz-tip-cols", String(cols));
+      const rect = tip.getBoundingClientRect();
+      if (rect.height <= availH && rect.width <= availW + 0.5) return;
+      if (rect.height < bestH && rect.width <= availW + 0.5) {
+        bestH = rect.height;
+        bestCols = cols;
+      }
+    }
+    tip.style.setProperty?.("--viz-tip-cols", String(bestCols));
+  };
   const place = (target) => {
     const r = target.getBoundingClientRect();
     const t = tip.getBoundingClientRect();
@@ -86,8 +132,8 @@
     const text = target.getAttribute("data-tooltip");
     if (!text) return hide();
     tip ??= Object.assign(document.createElement("div"), { className: "viz-tooltip", role: "tooltip" });
-    tip.textContent = text;
     document.body.append(tip);
+    fit(text);
     place(target);
     tellTip(true);
   };

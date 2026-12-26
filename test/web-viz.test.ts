@@ -34,9 +34,10 @@ async function loadWatchSandboxedFrames() {
 }
 
 // Run the registered chart with just the nodes it writes, without a browser or layout.
-function chart(type: string, data: object) {
+function chart(type: string, data: object, width = 600) {
   class Node {
     tag = "";
+    clientWidth = 0;
     attrs: Record<string, string> = {};
     style = { cssText: "" };
     children: (Node | string)[] = [];
@@ -58,6 +59,7 @@ function chart(type: string, data: object) {
   });
   const Chart = elements.get("viz-chart")!;
   const el = new Chart();
+  el.clientWidth = width;
   el.attrs = { type, unit: " ms", data: JSON.stringify(data) };
   el.draw();
   return el;
@@ -100,6 +102,28 @@ test("multi-series line and area charts emit one combined tooltip per column wit
   }
   const single = chart("line", { labels: ["Mon"], name: "iOS", values: [10] });
   assert.deepEqual(single.all("rect").map(r => r.attrs["data-tooltip"]), [`Mon · iOS: ${(10).toLocaleString()} ms`]);
+});
+
+test("dense line charts partition hit rects at column midpoints so adjacent columns never overlap D7", () => {
+  const labels = Array.from({ length: 60 }, (_, i) => `D${i + 1}`);
+  const a = Array.from({ length: 60 }, (_, i) => 10 + i);
+  const b = Array.from({ length: 60 }, (_, i) => (i % 6 === 0 ? 75 : null));
+  const el = chart("line", { labels, series: [{ name: "A", values: a }, { name: "B", values: b }] }, 320);
+  const rects = el.all("rect");
+  assert.equal(rects.length, 60);
+  for (let i = 1; i < rects.length; i++) {
+    const prevRight = Number(rects[i - 1]!.attrs.x) + Number(rects[i - 1]!.attrs.width);
+    const nextLeft = Number(rects[i]!.attrs.x);
+    assert.ok(prevRight <= nextLeft + 1e-6, `column ${i - 1} right (${prevRight}) must not overlap column ${i} left (${nextLeft})`);
+  }
+  const d7Dot = el.all("circle").filter(c => Number(c.attrs.r) > 0)[1]!;
+  const d7X = Number(d7Dot.attrs.cx);
+  const hitAtD7 = rects.filter(r => {
+    const x = Number(r.attrs.x);
+    return d7X >= x && d7X <= x + Number(r.attrs.width);
+  });
+  assert.equal(hitAtD7.length, 1, "D7 dot center must lie inside exactly one hit rect");
+  assert.equal(hitAtD7[0]!.attrs["data-tooltip"], `D7\nA: ${(16).toLocaleString()} ms\nB: ${(75).toLocaleString()} ms`);
 });
 
 test("viz bridge hides tooltips on root pointerleave, focusout, and blur", () => {
@@ -192,40 +216,86 @@ test("viz bridge hides tooltips on root pointerleave, focusout, and blur", () =>
   assert.equal(mounted, null, "tooltip hidden on window blur");
 });
 
-test("real Chromium: sandboxed single-chart embeds clamp multi-row tooltips inside viewport and dismiss on parent pointer leave", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+test("real Chromium: sandboxed pure chart-only embeds fit normal, dense, and tall tooltips and dismiss on parent pointer leave", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
   const watchSandboxedFrames = await loadWatchSandboxedFrames();
   const { chromium } = await import("playwright-core");
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
   t.after(() => browser.close());
 
-  const makeDoc = (chartHtml: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${vizCss}
+  const makeChartDoc = (chartHtml: string) => `<!doctype html><html><head><meta charset="utf-8"><style>${vizCss}
 body { margin: 0; padding: 0; }
-</style><script>${bridge}</script><script>${components}</script></head><body>
-${chartHtml}
-<button id="tipbtn" data-tooltip="Help text">Btn</button>
-<button id="otherbtn">Other</button>
-</body></html>`;
+</style><script>${bridge}</script><script>${components}</script></head><body>${chartHtml}</body></html>`;
+
+  const denseLabels = Array.from({ length: 60 }, (_, i) => `D${i + 1}`);
+  const denseA = Array.from({ length: 60 }, (_, i) => 10 + i);
+  const denseB = Array.from({ length: 60 }, (_, i) => (i % 6 === 0 ? 75 : null));
+  const short6 = {
+    labels: ["Mon", "Tue", "Wed"],
+    series: Array.from({ length: 6 }, (_, i) => ({ name: `S${i + 1}`, values: [12 + i * 7, 20 + i * 5, 16 + i * 6] })),
+  };
+  const tall14 = {
+    labels: ["Q1", "Q2", "Q3", "Q4"],
+    series: Array.from({ length: 14 }, (_, i) => ({ name: `S${i + 1}`, values: [10 + i * 5, 18 + i * 4, 14 + i * 6, 22 + i * 3] })),
+  };
 
   const cases = [
     {
       name: "600px single line chart",
       width: 600,
+      maxFrameHeight: 236,
+      expectCompact: false,
       chartHtml: `<viz-chart id="line" type="line" unit=" ms" data='{"labels":["Mon","Tue","Wed"],"series":[{"name":"iOS","values":[10,40,20]},{"name":"Android","values":[80,15,60]}]}'></viz-chart>`,
+      dotSelector: "svg circle",
+      dotIndex: 0,
       expectedTip: `Mon\niOS: ${(10).toLocaleString()} ms\nAndroid: ${(80).toLocaleString()} ms`,
     },
     {
       name: "320px single area chart",
       width: 320,
+      maxFrameHeight: 236,
+      expectCompact: false,
       chartHtml: `<viz-chart id="area" type="area" unit=" ms" data='{"labels":["Mon","Tue"],"series":[{"name":"Read","values":[12,30]},{"name":"Write","values":[45,18]}]}'></viz-chart>`,
+      dotSelector: "svg circle",
+      dotIndex: 0,
       expectedTip: `Mon\nRead: ${(12).toLocaleString()} ms\nWrite: ${(45).toLocaleString()} ms`,
+    },
+    {
+      name: "320px 60-point dense line chart (hover D7 dot)",
+      width: 320,
+      maxFrameHeight: 236,
+      expectCompact: false,
+      chartHtml: `<viz-chart id="dense" type="line" unit=" ms" data='${JSON.stringify({ labels: denseLabels, series: [{ name: "A", values: denseA }, { name: "B", values: denseB }] })}'></viz-chart>`,
+      dotSelector: 'svg circle[r="3"]',
+      dotIndex: 1,
+      expectedTip: `D7\nA: ${(16).toLocaleString()} ms\nB: ${(75).toLocaleString()} ms`,
+    },
+    {
+      name: "320px height=80 6-series area chart",
+      width: 320,
+      maxFrameHeight: 120,
+      expectCompact: true,
+      chartHtml: `<viz-chart id="short6" type="area" height="80" unit=" ms" data='${JSON.stringify(short6)}'></viz-chart>`,
+      dotSelector: "svg circle",
+      dotIndex: 0,
+      expectedTip: ["Mon", ...short6.series.map(sr => `${sr.name}: ${sr.values[0]!.toLocaleString()} ms`)].join("\n"),
+    },
+    {
+      name: "600px default-height 14-series line chart",
+      width: 600,
+      maxFrameHeight: 260,
+      expectCompact: true,
+      chartHtml: `<viz-chart id="tall14" type="line" unit=" ms" data='${JSON.stringify(tall14)}'></viz-chart>`,
+      dotSelector: "svg circle",
+      dotIndex: 0,
+      expectedTip: ["Q1", ...tall14.series.map(sr => `${sr.name}: ${sr.values[0]!.toLocaleString()} ms`)].join("\n"),
     },
   ];
 
   for (const c of cases) {
-    const page = await browser.newPage({ viewport: { width: c.width + 80, height: 400 } });
+    const page = await browser.newPage({ viewport: { width: c.width + 80, height: 420 } });
     await page.setContent(`<!doctype html><html><body style="margin:40px">
       <div id="outside" tabindex="0" style="height:40px;background:#eee;margin-bottom:12px">Outside iframe</div>
-      <iframe id="f" sandbox="allow-scripts" style="width:${c.width}px;height:230px;border:0;display:block"></iframe>
+      <iframe id="f" sandbox="allow-scripts" style="width:${c.width}px;height:200px;border:0;display:block"></iframe>
     </body></html>`);
     await page.addScriptTag({ content: `(${watchSandboxedFrames.toString()})(document);` });
     await page.evaluate((html) => new Promise<void>((resolve) => {
@@ -251,23 +321,27 @@ ${chartHtml}
       };
       window.addEventListener("message", onMsg);
       iframe.srcdoc = html;
-    }), makeDoc(c.chartHtml));
+    }), makeChartDoc(c.chartHtml));
 
     const frame = page.frameLocator("#f");
     const frameBox = await page.locator("#f").boundingBox();
     assert.ok(frameBox, `${c.name}: frame bounding box exists`);
+    assert.ok(frameBox.height <= c.maxFrameHeight, `${c.name}: pure chart iframe height ${frameBox.height} must stay <= ${c.maxFrameHeight}`);
 
-    // Hover directly over Series 0 circle — must include ALL series and stay fully inside the iframe viewport.
-    const dotBox = await frame.locator("svg circle").nth(0).boundingBox();
-    assert.ok(dotBox, `${c.name}: first circle bounding box exists`);
+    const dotBox = await frame.locator(c.dotSelector).nth(c.dotIndex).boundingBox();
+    assert.ok(dotBox, `${c.name}: target dot bounding box exists`);
     await page.mouse.move(dotBox.x + dotBox.width / 2, dotBox.y + dotBox.height / 2);
     const tip = frame.locator(".viz-tooltip");
-    assert.equal(await tip.textContent(), c.expectedTip, `${c.name}: combined multi-series tooltip text`);
+    assert.equal(await tip.textContent(), c.expectedTip, `${c.name}: tooltip text`);
+    const isCompact = await tip.evaluate(el => el.classList.contains("is-compact"));
+    assert.equal(isCompact, c.expectCompact, `${c.name}: compact multi-column mode`);
     const tipBox = await tip.boundingBox();
     assert.ok(tipBox, `${c.name}: tooltip bounding box exists`);
+    assert.ok(tipBox.x >= frameBox.x, `${c.name}: tooltip left ${tipBox.x} must stay >= frame left ${frameBox.x}`);
+    assert.ok(tipBox.x + tipBox.width <= frameBox.x + frameBox.width + 0.5, `${c.name}: tooltip right must stay within frame`);
     assert.ok(tipBox.y >= frameBox.y, `${c.name}: tooltip top ${tipBox.y} must stay >= frame top ${frameBox.y}`);
     assert.ok(
-      tipBox.y + tipBox.height <= frameBox.y + frameBox.height,
+      tipBox.y + tipBox.height <= frameBox.y + frameBox.height + 0.5,
       `${c.name}: tooltip bottom ${tipBox.y + tipBox.height} must not clip past frame bottom ${frameBox.y + frameBox.height}`,
     );
 
@@ -286,18 +360,49 @@ ${chartHtml}
     await page.mouse.move(outBox.x + 20, outBox.y + 20);
     await closed;
     assert.equal(await tip.count(), 0, `${c.name}: tooltip must hide when pointer leaves sandboxed iframe`);
-
-    // Keyboard focusin -> focusout to non-tooltip button inside iframe -> tooltip hides.
-    await frame.locator("#tipbtn").focus();
-    assert.equal(await tip.textContent(), "Help text");
-    await frame.locator("#otherbtn").focus();
-    assert.equal(await tip.count(), 0, `${c.name}: tooltip must hide on focusout to non-tooltip element`);
-
-    // Keyboard focusin -> focus leaves iframe to parent page -> tooltip hides.
-    await frame.locator("#tipbtn").focus();
-    assert.equal(await tip.count(), 1);
-    await page.locator("#outside").focus();
-    assert.equal(await tip.count(), 0, `${c.name}: tooltip must hide when focus leaves iframe`);
     await page.close();
   }
+});
+
+test("real Chromium: sandboxed iframe hides tooltips on focusout and iframe blur", { skip: !process.env.CHROMIUM_PATH }, async (t) => {
+  const { chromium } = await import("playwright-core");
+  const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH! });
+  t.after(() => browser.close());
+
+  const page = await browser.newPage({ viewport: { width: 400, height: 300 } });
+  await page.setContent(`<!doctype html><html><body style="margin:24px">
+    <div id="outside" tabindex="0" style="height:36px;background:#eee;margin-bottom:12px">Outside iframe</div>
+    <iframe id="f" sandbox="allow-scripts" style="width:320px;height:120px;border:0;display:block"></iframe>
+  </body></html>`);
+  const doc = `<!doctype html><html><head><meta charset="utf-8"><style>${vizCss}</style><script>${bridge}</script></head><body>
+    <button id="tipbtn" data-tooltip="Help text">Btn</button>
+    <button id="otherbtn">Other</button>
+  </body></html>`;
+  await page.evaluate((html) => new Promise<void>((resolve) => {
+    const iframe = document.getElementById("f") as HTMLIFrameElement;
+    const onMsg = (e: MessageEvent) => {
+      if (e.data?.vizMessage && e.data.type === "ready") {
+        window.removeEventListener("message", onMsg);
+        resolve();
+      }
+    };
+    window.addEventListener("message", onMsg);
+    iframe.srcdoc = html;
+  }), doc);
+
+  const frame = page.frameLocator("#f");
+  const tip = frame.locator(".viz-tooltip");
+
+  // Keyboard focusin -> focusout to non-tooltip button inside iframe -> tooltip hides.
+  await frame.locator("#tipbtn").focus();
+  assert.equal(await tip.textContent(), "Help text");
+  await frame.locator("#otherbtn").focus();
+  assert.equal(await tip.count(), 0, "tooltip must hide on focusout to non-tooltip element");
+
+  // Keyboard focusin -> focus leaves iframe to parent page -> tooltip hides.
+  await frame.locator("#tipbtn").focus();
+  assert.equal(await tip.count(), 1);
+  await page.locator("#outside").focus();
+  assert.equal(await tip.count(), 0, "tooltip must hide when focus leaves iframe");
+  await page.close();
 });
