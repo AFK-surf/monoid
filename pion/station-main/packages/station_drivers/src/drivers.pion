@@ -877,18 +877,18 @@ pub fn agy_unreached(log_text : String) -> Option[String] {
     let at = line.index_of("] ")
     let rest = if at >= 0 { line.slice(at + 2, line.length()) } else { line }
     let said = rest.trim()
-    found = Some(if said.length() > 300 { said.slice(0, 300) } else { said })
+    found = Some(station_common::truncate_utf8(said, 300))
   }
   found
 }
 
-/// The error and warning lines an Antigravity CLI startup log ended on (at most 12, 300 characters each): what an
+/// The error and warning lines an Antigravity CLI startup log ended on (at most 12, 300 bytes each): what an
 /// opening given up before it opened is logged with (agy.ts `agyUnopenedLines`).
 pub fn agy_unopened_lines(log_text : String) -> Array[String] {
   let all : Array[String] = []
   for line in log_text.split("\n") {
     if agy_log_level_line(line, true) {
-      all.push(if line.length() > 300 { line.slice(0, 300) } else { line })
+      all.push(station_common::truncate_utf8(line, 300))
     }
   }
   let from = if all.length() > 12 { all.length() - 12 } else { 0 }
