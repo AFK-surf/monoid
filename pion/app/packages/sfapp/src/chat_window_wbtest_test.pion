@@ -1362,10 +1362,16 @@ test "Jump to latest supersedes a pending Find after closing the search bar" {
 }
 
 ///|
-fn latest_during_find(close_first : Bool) -> Unit {
+test "Jump to latest supersedes a pending Find after dragging and closing the search bar" {
+  latest_during_find(true, drag=true)
+}
+
+///|
+fn latest_during_find(close_first : Bool, drag : Bool = false) -> Unit {
   let l = long_chat()
-  let (_, w, h, platform) = long_screens[1]
+  let (_, w, h, platform) = if drag { long_screens[0] } else { long_screens[1] }
   new_run()
+  sf::presenters_reset()
   let base = long_source(l)
   let pending : Array[() -> Unit] = []
   let latest = signals::ref_new(0)
@@ -1397,16 +1403,38 @@ fn latest_during_find(close_first : Bool) -> Unit {
   sfbase::open_chat(long_ref)
   let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
     sfbase::window_tall.v = h
-  }, loc="src/sfapp/chat_window_wbtest_test.pion:1398@stillfail")
+  }, loc="src/sfapp/chat_window_wbtest_test.pion:1406@stillfail")
   long_run(t, l, long_opened_ms)
-  t.move_to(800.0, 400.0)
-  t.wheel(800.0, 400.0, -600.0)
-  long_run(t, l, long_rest_ms)
-  find_typed(t, "第20条")
-  long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
-  if pending.length() != 1 || latest.v != 0 || l.last.get() != long_count || long_drawn(t, long_count, h) {
-    panic("expected a pending find above the latest page")
+  let chat = sfpages::chat_key(long_ref)
+  let find_in_details = fn() {
+    t.click(.Button, label=sf::t("android-chat.info.title"))
+    t.run_for(sf::presented_rest() - t.time())
+    t.tap_text(sf::t("web-main.keymap.chat.find"))
+    t.run_for(sf::presented_rest() - t.time())
+    long_run(t, l, ui::move_most_ms)
+    t.type_text("第20条")
+    t.draw()
   }
+  if drag {
+    find_in_details()
+  } else {
+    t.move_to(800.0, 400.0)
+    t.wheel(800.0, 400.0, -600.0)
+    long_run(t, l, long_rest_ms)
+    find_typed(t, "第20条")
+  }
+  long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
+  if pending.length() != 1 || latest.v != 0 || l.last.get() != long_count || collections::ordered_map_get_mapkey(sfbase::go_tos, chat) != Some(20.0) {
+    panic("expected a pending find on the latest page")
+  }
+  if drag {
+    t.drag(w / 2.0, 300.0, w / 2.0, 600.0, steps=20)
+    long_run(t, l, long_rest_ms)
+    if sfpages::find_chat() != chat || collections::ordered_map_contains_mapkey(sfbase::go_tos, chat) {
+      panic("expected the drag to cancel the target while Find is still open")
+    }
+  }
+  if long_drawn(t, long_count, h) { panic("expected the end to be off screen") }
   if close_first {
     t.click(.Button, label=sf::t("web-main.find.close"))
     long_run(t, l, ui::move_most_ms)
@@ -1431,7 +1459,7 @@ fn latest_during_find(close_first : Bool) -> Unit {
     t.click(.Button, label=sf::t("web-main.find.close"))
     long_run(t, l, ui::move_most_ms)
   }
-  find_typed(t, "第20条")
+  if drag { find_in_details() } else { find_typed(t, "第20条") }
   long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
   if !long_drawn(t, 20, h) { panic("a new find did not reach the same hit") }
   pending.clear()
