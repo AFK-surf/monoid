@@ -396,13 +396,10 @@ fn member_route(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, j
     ("GET",4) if key != "" && parts[3] == "skills" => session_skills_listed(w,db,owner.data,viewer,key)
     ("POST",4) if key != "" && parts[3] == "archive" => {
       if !session_here(db,key) { return coded(404,"unknown session " + key,"station.refused.chat.gone") }
-      cancel_waiting(owner,key)
-      let _ = owner.failover.overloaded_retries.remove(key)
       match archive_chat(w,db,jobs,owner,None,key) {
         // (answered with its summary, as hub.ts `read(r, "summary", ...)`; its notifications go from the archiver's
         // other devices, hub.ts `chatSeen`)
         Ok(_) => {
-          borrow_forget(owner, key)
           cloud_notify_chat_seen(w,db,owner,key,0L,ask.viewer.email)
           op_later(owner,ask,ask_lang(ask),"summary",[("key",base_codec::json_str(key)),("lang",base_codec::json_str(ask_lang(ask)))])
         }

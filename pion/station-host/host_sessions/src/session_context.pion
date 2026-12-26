@@ -604,14 +604,11 @@ fn clear_context_in_tx(db : sql_db::Db, key : String, left : String, notice : St
 fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back : Bool, keep_waiting~ : Bool = false) -> Unit {
   cancel_model_switch(owner,key)
   if !keep_waiting {
-    // (what was held for the station's own try goes into the new conversation now: that try let go of, nothing else
-    // would give it. What a turn given up on left is given by a person's word alone: its turn stays failed, its notice
-    // offering 重试)
+    // (what waited for the station's own try goes into the new conversation now)
     hold_now(db,owner,key)
-    let left = held_unanswered(owner,key) || owner.failover.held_said.contains(key)
-    let gives = !left && own_try_since(db,key) is Ok(Some(_))
-    own_try_over(owner,key)
-    let _ = stop_wait_in_db(db,key,refill=true,held=left)
+    let (left, gives) = held_as_wait_ends(db,owner,key)
+    wait_let_go(owner,key)
+    let _ = stop_wait_in_db(db,key,held=left)
     if gives { clear_failed_input(owner,key); owner.inbox_changed = true }
   }
   let _ = owner.nudging.remove(key)

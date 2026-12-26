@@ -310,7 +310,11 @@ fn show_again_at(db : sql_db::Db, owner : TurnOwner, events : MemberEvents, key 
       match held.get(m) { Some(e) if e != "" => { let _ = held.remove(m) }; _ => () }
     })
     if session_needs_restore(db,owner,m) { to_restore.push(m) }
+    // (one put away by a version that left its wait as it was says that it is tried again by itself: it is)
+    keep_own_try(db,owner,m)
   }
+  // (what waits in it goes on now, or once its files are back)
+  owner.inbox_changed = true
   Ok(to_restore)
 }
 

@@ -291,7 +291,9 @@ fn handle_workspace_back(
     Err(e) => io_eprintln(w, "workspace backIn (" + ws + "): " + e)
     Ok(_) => ()
   }
-  if kicked_keys.length() > 0 {
+  waits_back(w, db, owner)
+  // (what is queued for its account goes on from here too: its room may have come meanwhile)
+  if kicked_keys.length() > 0 || owner.failover.cap_queue.len() > 0 {
     match deliver_pending(w, s, engine, db, owner, only_keys=Some(kicked_keys)) { Err(e) => io_eprintln(w, e); _ => () }
   }
 }

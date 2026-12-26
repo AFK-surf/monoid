@@ -714,7 +714,9 @@ fn room_job_path_for_hold(workspace : String, archived : Bool) -> Result[Option[
 }
 
 // A chat held while it is handed over (sessions/hub.ts `holdChat`): not in a turn, its warm runner ended, then leased as
-// an idle room is, so no turn starts until it is let go. Archived chats may be held for move too.
+// an idle room is, so no turn starts until it is let go. Archived chats may be held for move too. What it waits for stays
+// armed, held with it: it goes on as the chat is let go, and of one that went it is ended as its devices are told
+// (`handle_moved_keys`). Ended here, a chat whose move did not go would say for ever that it goes on by itself.
 fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> MoveHoldResult {
   if owner.active.contains(key) || has_suspended_turn(owner, key) || owner.rooms.writing(key) || owner.failover.handoff_in_flight.contains(key) || calls_behind(owner, key) { return MoveHoldResult::Busy }
   detach_warm_for_retry(owner,key)
@@ -747,36 +749,38 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
     return MoveHoldResult::Busy
   }
   if !owner.rooms.start(key, true, what="move") { return MoveHoldResult::Busy }
+  owner.unclaim(key)
   // (before its rows are read, so that it goes with them)
   if owner.link.inside(key) { link_tell(db, owner.data, key, "station.link.told.moving", host_shim::wall_ms()) }
   MoveHoldResult::Held
 }
 
+fn handle_hold(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,ch : Channel[Bool]) -> Unit {
+  let _ = ch.send(hold_for_move(db,jobs,owner,key) is MoveHoldResult::Held)
+}
+
 // A chat held because it arrived stopped: orthogonal to maintenance/handover (`counts = -1`) and idempotent.
 fn hold_for_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String) -> Bool {
-  if owner.rooms.held(key) {
-    // Already stopped: idempotent. Already held for maintenance/handover: still mark stopped orthogonally.
-    if owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
-    return owner.rooms.start_stopped(key)
-  }
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return false }
-  detach_warm_for_retry(owner,key)
-  let row = match db.first("SELECT archived_at, workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
-  let archived = !sql_db::is_json_null(sql_db::row_val(row, "archived_at"))
-  let room_ws = match room_job_path_for_hold(text_column(row, "workspace"), archived) {
-    Ok(p) => p
-    Err(_) => return false
+  // Already stopped: idempotent. Already held for maintenance/handover: still mark stopped orthogonally.
+  if !owner.rooms.held(key) {
+    detach_warm_for_retry(owner,key)
+    let row = match db.first("SELECT archived_at, workspace FROM sessions WHERE key=?1 AND COALESCE(running,0)=0",[base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => return false }
+    let archived = !sql_db::is_json_null(sql_db::row_val(row, "archived_at"))
+    let room_ws = match room_job_path_for_hold(text_column(row, "workspace"), archived) {
+      Ok(p) => p
+      Err(_) => return false
+    }
+    if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool {
+      j.session == key || match room_ws { Some(ws) => same_room(j.cwd, ws); None => false }
+    }) { return false }
   }
-  if jobs.any_room_job(fn(j : station_jobs::JobRecord) -> Bool {
-    j.session == key || match room_ws { Some(ws) => same_room(j.cwd, ws); None => false }
-  }) { return false }
+  owner.unclaim(key)
   owner.rooms.start_stopped(key)
 }
 
 fn handle_hold_stopped(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,key : String,ch : Channel[Bool]) -> Unit {
-  let held = hold_for_stopped(db,jobs,owner,key)
-  if held { cancel_waiting(owner,key) }
-  let _ = ch.send(held)
+  let _ = ch.send(hold_for_stopped(db,jobs,owner,key))
 }
 
 fn release_room(box : host_runtime::Mailbox[Request], rooms : RoomUses, key : String, what : String) -> Unit {
@@ -818,15 +822,10 @@ fn handle_release_stopped(w : World,s : Scope,engine : SessionEngine,db : sql_db
 fn restore_arrived_holds(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwner,data : String,warn : (String) -> Unit) -> Unit {
   for kv in host_upkeep::arrived_stopped(data) {
     let key = kv.0
-    if hold_for_stopped(db,jobs,owner,key) {
-      cancel_waiting(owner,key)
-    } else {
-      match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key)]) {
-        Ok(Some(_)) => {
-          if owner.rooms.start_stopped(key) { cancel_waiting(owner,key) } else { warn("move: could not hold arrived-stopped chat " + key + " at startup") }
-        }
-        _ => ()
-      }
+    if hold_for_stopped(db,jobs,owner,key) { continue }
+    match db.first("SELECT 1 FROM sessions s WHERE s.key=?1 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=s.key)",[base_codec::json_str(key)]) {
+      Ok(Some(_)) => if !owner.rooms.start_stopped(key) { warn("move: could not hold arrived-stopped chat " + key + " at startup") }
+      _ => ()
     }
   }
 }

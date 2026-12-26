@@ -59,6 +59,12 @@ fn rn_given_up(db : sql_db::Db, owner : TurnOwner, read : Bool, detail : String)
   if read { owner.failover.held_said.set("s1", batch.newest_said()) }
 }
 
+// s1's last turn was to name its chat (name_untitled.pion), the one before it over well.
+fn rn_names(db : sql_db::Db) -> Unit {
+  jno_must_run(db, "UPDATE turns SET kind='title' WHERE id='t-s1'", [])
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,thread,about_thread,about_n) VALUES('t-before','s1','input',1,2,'completed','need_human',1,1,9)", [])
+}
+
 // A person clears s1's context.
 fn rn_clear(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
   jno_must_run(db, "UPDATE sessions SET runtime_session_id='r-s1' WHERE key='s1'", [])
@@ -71,14 +77,16 @@ fn rn_own_try(owner : TurnOwner) -> Bool {
   owner.waiting.contains("s1") || net_redeliver_held(owner, "s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
 }
 
-// How often the station tried s1 again by itself, its model not reached or full (`tries`: as if that often).
+// How often the station tried s1 again by itself, its model not reached or full, its allowance not there (`tries`: as if
+// that often).
 fn rn_tried(owner : TurnOwner, tries~ : Int = -1) -> Int {
   if tries >= 0 {
     owner.retries.set_count(RetryCountKind::NetRetries, "s1", tries)
     owner.retries.set_count(RetryCountKind::NetStarts, "s1", tries)
     owner.failover.overloaded_retries.set("s1", tries)
+    owner.failover.refill_failures.set("s1", tries)
   }
-  owner.retries.count_of(RetryCountKind::NetRetries, "s1") + owner.retries.count_of(RetryCountKind::NetStarts, "s1") + owner.failover.overloaded_retries.get("s1").unwrap_or(0)
+  owner.retries.count_of(RetryCountKind::NetRetries, "s1") + owner.retries.count_of(RetryCountKind::NetStarts, "s1") + owner.failover.overloaded_retries.get("s1").unwrap_or(0) + owner.failover.refill_failures.get("s1").unwrap_or(0)
 }
 
 // The store takes no new turn until `rn_store_mended`.
@@ -95,9 +103,21 @@ fn rn_fill(owner : TurnOwner) -> Running {
   other
 }
 
-// Another account s1 may go on on, not borrowed.
-fn rn_other_account(db : sql_db::Db, owner : TurnOwner) -> Unit {
-  let cfg = "{\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/bp\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}},{\"id\":\"alt\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/alt\",\"access\":{\"kind\":\"subscription\"}}]}"
+// s1's own try came due, its account full by its lender's own count: a place is asked for there.
+fn rn_placed(db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let _ = owner.waiting.remove("s1")
+  owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+  keep_auto(owner, "s1", BPR_PROFILE, WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 30L))
+}
+
+// Whether s1 has, or asks for, a place with its account's lender.
+fn rn_place(owner : TurnOwner) -> Bool {
+  owner.borrow.slot_asking.contains("s1") || owner.borrow.slot_ready.contains("s1") || owner.borrow.slot_held.contains("s1")
+}
+
+// Another account s1 may go on on, not borrowed (`one`: it takes one session).
+fn rn_other_account(db : sql_db::Db, owner : TurnOwner, one~ : Bool = false) -> Unit {
+  let cfg = "{\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/bp\",\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\"}},{\"id\":\"alt\",\"runtime\":\"codex\",\"home\":\"" + owner.data + "/alt\"," + (if one { "\"maxConcurrentSessions\":1," } else { "" }) + "\"access\":{\"kind\":\"subscription\"}}]}"
   debug_assert(station_sys::write_file_atomic(owner.data + "/config.json", cfg.to_bytes()), "config.json")
   fo_set_status(db, "alt", "{\"state\":\"ok\"}", "{\"state\":\"ok\",\"windows\":[{\"usedPercent\":10}]}")
 }
@@ -106,6 +126,13 @@ fn rn_other_account(db : sql_db::Db, owner : TurnOwner) -> Unit {
 fn rn_configure(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Unit {
   let before = match run_shown_from_db(db, "s1", base_codec::json_obj([])) { Ok(r) => r; Err(e) => panic(e.message) }
   after_session_configured(w, s, engine, db, owner, "s1", ConfigureEffect::{ before, after: RunShown::{ ..before, effort: Some("high") }, updated: true, afresh_only: false, by: "", afresh: None })
+}
+
+// A person puts s1 on that other account.
+fn rn_moved_to_other(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  let before = match run_shown_from_db(db, "s1", base_codec::json_obj([])) { Ok(r) => r; Err(e) => panic(e.message) }
+  jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s1'", [])
+  after_session_configured(w, s, engine, db, owner, "s1", ConfigureEffect::{ before, after: RunShown::{ ..before, profile: "alt" }, updated: true, afresh_only: false, by: "", afresh: None })
 }
 
 // The turn s1's own try began goes on; once its prompt is written it is given what a turn given up on left, but what
@@ -289,6 +316,43 @@ test "retry now: at a full account the press queues what is held, and the queue'
     br_received(w, db, owner, told)
     other.input.release(w)
   }) }
+  // (its own try asks its lender for a place: the press begins in its stead, with that place, and leaves none to begin after
+  // it)
+  bpr_run(w, "now-placed", ["s1"], fn(s, engine, db, base, told) {
+    let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+    rn_waits(db, owner, "rate_limit: spent")
+    rn_placed(db, owner)
+    owner.borrow.lent.set(bpr_loan(), Ok(""))
+    let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+    let sent = bpr_launched(told)
+    debug_assert(said == "" && sent.length() == 1 && !owner.failover.cap_queue.is_queued("s1") && rn_place(owner), "placed: begun, once: " + said + sent.join("|"))
+    owner.active["s1"].input.release(w)
+  })
+  // (nothing held: a press the store does not take, or made while a process of its chat may be at work, leaves it its place)
+  bpr_run(w, "now-full-refused", ["s1", "s2"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    rn_waits(db, owner, "rate_limit: spent")
+    owner.failover.allowance_reset_turns.set("s1", "t-s1")
+    let other = rn_fill(owner)
+    br_ready(owner)
+    clock.advance(30000L)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    jno_must_run(db, "CREATE TRIGGER rn_let BEFORE INSERT ON cap_admitted BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    let full = rn_press(w, s, engine, db, owner, rn_notice(db))
+    jno_must_run(db, "DROP TRIGGER rn_let", [])
+    debug_assert(full == "500 disk full" && owner.failover.cap_queue.is_queued("s1"), "refused: not written: " + full)
+    owner.failover.held_runners.set("s1", HeldRunner::{ id: "left", who: None, at: 0L, due: owner.mono_ms(), wait: HELD_FIRST_MS, asked: false, away: false })
+    let busy = rn_press(w, s, engine, db, owner, rn_notice(db))
+    let _ = owner.failover.held_runners.remove("s1")
+    debug_assert(busy == "409 session is busy" && owner.failover.cap_queue.is_queued("s1") && cap_admitted(db, "s1") == "", "refused: at work: " + busy)
+    br_ready(owner)
+    let past = rn_press(w, s, engine, db, owner, rn_notice(db))
+    let sent = bpr_launched(told)
+    debug_assert(past == "" && sent.length() == 1 && !owner.failover.cap_queue.is_queued("s1"), "refused: let past the cap: " + past + sent.join("|"))
+    owner.active["s1"].input.release(w)
+    other.input.release(w)
+  })
   // (a notice alone, put back by a turn that read nothing of it, whose allowance came back at the full account)
   bpr_run(w, "now-full-notice", ["s1", "s2"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
@@ -349,6 +413,24 @@ test "retry now: a message whose own try was cancelled is held for a person, and
   })
 }
 
+test "retry now: the turn a press begins has the place with its account's lender that the station's own try asked for, or was given" (w : World) {
+  // ("held": its message waits for that try. Asked for yet, a press waits for it only where what a person says does)
+  for what in ["network", "allowance", "held"] { for given in [true, false] {
+    bpr_run(w, "now-place-" + what + "-" + given.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let at = what + (if given { ", given" } else { ", asked for" })
+      if what == "held" { rn_hold(w, s, engine, db, owner, "allowance") } else { rn_waits(db, owner, if what == "network" { "network: " + rn_unreached() } else { "rate_limit: spent" }) }
+      rn_placed(db, owner)
+      if given { br_ready(owner) } else { owner.borrow.lent.set(bpr_loan(), Ok("")) }
+      let said = rn_press(w, s, engine, db, owner, rn_notice(db))
+      let begun = bpr_launched(told).length()
+      debug_assert(said == "" && begun == (if given || what == "allowance" { 1 } else { 0 }), at + ": pressed: " + said)
+      debug_assert(if given { owner.borrow.slot_held.get("s1") == Some(BPR_PROFILE) } else { owner.borrow.slot_asking.contains("s1") }, at + ": its place")
+      if let Some(run) = owner.active.get("s1") { run.input.release(w) }
+    })
+  } }
+}
+
 test "retry now: what the station's own try held goes into the new conversation as the context is cleared, once" (w : World) {
   for why in ["network", "overloaded", "borrow", "allowance"] {
     bpr_run(w, "now-cleared-" + why, ["s1"], fn(s, engine, db, base, told) {
@@ -372,18 +454,26 @@ test "retry now: what the station's own try held goes into the new conversation 
 }
 
 test "retry now: what a turn given up on left stays held as the context is cleared or its own try cancelled, and is given by the press" (w : World) {
-  // ("read-now": that turn may have read it, and the one after it is just over, the inbox not looked at since)
-  for how in ["cleared", "cancelled"] { for read in ["unread", "read", "read-now"] { for detail in rn_model_out() {
+  // ("read-now": that turn may have read it, and the one after it is just over, the inbox not looked at since. "asked",
+  // "placed": not read, the station's own try due already, its login asked for still, or a place on its account)
+  for how in ["cleared", "cancelled"] { for read in ["unread", "read", "read-now", "asked", "placed"] { for detail in rn_model_out() {
     bpr_run(w, "now-left-" + how + "-" + read, ["s1"], fn(s, engine, db, base, told) {
-      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
       let at = how + ", " + read + ", " + detail
-      rn_given_up(db, owner, read != "unread", detail)
+      rn_given_up(db, owner, read == "read" || read == "read-now", detail)
       if read == "read-now" { clear_failed_input(owner, "s1") }
+      if read == "asked" {
+        clock.advance(30000L)
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      } else if read == "placed" { rn_placed(db, owner) }
+      debug_assert(rn_place(owner) == (read == "asked" || read == "placed"), at + ": asked for")
       if how == "cleared" { rn_clear(w, db, owner) } else { debug_assert(cancel_retry(w, db, owner, "s1", rn_notice(db)).is_ok(), at) }
       let last = ma_row(db, "SELECT outcome,declared FROM turns WHERE id='t-s1'")
       debug_assert(!rn_own_try(owner) && owner.failed_input.contains("s1") && text_column(last, "outcome") == "failed" && text_column(last, "declared") == "", at + ": left failed, as its notice offers 重试 by")
+      debug_assert(!rn_place(owner), at + ": no place asked for either")
       br_ready(owner)
-      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": not given by itself")
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": not given by itself")
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
       debug_assert(said == "" && bpr_launched(told).length() == 1, at + ": refused: " + said)
       let run = owner.active["s1"]
@@ -406,15 +496,15 @@ test "retry now: what waits for the station's own try as the station starts is h
       overload_inputs_taken(db, owner)
       debug_assert(!owner.failed_input.contains("s1"), at + ": not looked at yet")
       let notice = rn_notice(db)
+      match how { "cleared" => rn_clear(w, db, owner); "cancelled" => debug_assert(cancel_retry(w, db, owner, "s1", notice).is_ok(), at); _ => () }
       br_ready(owner)
       if how == "cleared" {
-        rn_clear(w, db, owner)
         debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": given")
       } else if how == "card" {
         debug_assert(rn_press_card(w, s, engine, db, owner, notice), at + ": given")
       } else {
         if how == "cancelled" {
-          debug_assert(cancel_retry(w, db, owner, "s1", notice).is_ok() && deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": not given by itself")
+          debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": not given by itself")
           debug_assert(owner.failed_input.contains("s1") && text_column(ma_row(db, "SELECT outcome FROM turns WHERE id='t-s1'"), "outcome") == "failed", at + ": left failed, as its notice offers 重试 by")
         }
         let said = rn_press(w, s, engine, db, owner, notice)
@@ -507,7 +597,8 @@ test "retry now: what a turn given up on left takes the place of no turn that go
         jno_must_run(db, "UPDATE turns SET detail='limit: spent',declared=NULL WHERE id='t-s1'", [])
         abandon_waiting(owner, "s1")
         rn_other_account(db, owner)
-        debug_assert(reassign_session(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok() && fo_session_profile(db, "s1") == "alt", at + ": moved")
+        owner.borrow.slot_asking.set("s1", (BPR_PROFILE, Channel::new(1)))
+        debug_assert(reassign_session(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok() && fo_session_profile(db, "s1") == "alt" && !rn_place(owner), at + ": moved, no place asked for where it was")
       }
       rn_took_up(w, s, engine, db, owner, told, read, at)
     })
@@ -515,8 +606,8 @@ test "retry now: what a turn given up on left takes the place of no turn that go
 }
 
 test "retry now: settings changed or another account asked for, and no turn begun by it, leave the station's own try to come" (w : World) {
-  // ("slot": it waits for its host's word first, and is refused as that comes)
-  for how in ["settings", "slot", "account"] {
+  // ("peer": by an agent on another station. "slot": it waits for its host's word first, and is refused as that comes)
+  for how in ["settings", "peer", "slot", "account"] {
     bpr_run(w, "now-asked-" + how, ["s1"], fn(s, engine, db, base, told) {
       let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
       rn_waits(db, owner, "borrow_not_lent: its station did not answer")
@@ -529,8 +620,13 @@ test "retry now: settings changed or another account asked for, and no turn begu
         rn_store_full(db)
         debug_assert(reassign_session(w, s, engine, db, owner, "s1", rn_notice(db)) is Err((500, _)) && fo_session_profile(db, "s1") == "alt", how + ": moved, its turn not written")
       } else {
-        if how == "settings" { refused() }
-        rn_configure(w, s, engine, db, owner)
+        if how != "slot" { refused() }
+        if how == "peer" {
+          let ask = base_codec::json_obj([("chat", base_codec::json_str("s1")), ("change", base_codec::json_obj([("effort", base_codec::json_str("high"))]))])
+          let cloud = base_codec::json_obj([("workspace", base_codec::json_str(BPR_WS)), ("station", base_codec::json_str("station-b"))])
+          let done = peer_configure(w, s, engine, rk_remote(w, engine, db, owner), owner, cloud, BPR_WS, "station-c", ask)
+          debug_assert(done.is_ok() && text_column(ma_row(db, "SELECT effort FROM sessions WHERE key='s1'"), "effort") == "high", how + ": changed")
+        } else { rn_configure(w, s, engine, db, owner) }
         if how == "slot" {
           debug_assert(owner.failover.cap_queue.is_queued("s1") && !owner.waiting.contains("s1"), how + ": its place asked for")
           refused()
@@ -579,6 +675,52 @@ test "retry now: the station's own try is to come again where no turn begins as 
         debug_assert(sent.length() == 1 && sent[0].contains("say how the job went"), at + ": its own words: " + sent.join("|"))
         owner.active["s1"].input.release(w)
       } else { br_received(w, db, owner, told) }
+    })
+  } }
+}
+
+test "retry now: told that it waits for room on its account, a chat goes on by itself still where a press began no turn" (w : World) {
+  // (the store not written, its login not lent after all, or its account another by then and the store not written. It is
+  // that try's to go on, a person's who presses again, or the next process's)
+  for how in ["store", "login", "moved"] { for by in ["itself", "pressed", "started"] {
+    bpr_run(w, "now-queued-" + how + "-" + by, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = how + ", " + by
+      rk_tries(w, s, engine, db, owner, clock, "queued")
+      if how == "moved" {
+        rn_other_account(db, owner)
+        jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s1'", [])
+      }
+      if how == "login" {
+        let _ = owner.borrow.lent.remove(bpr_loan())
+        debug_assert(rn_press(w, s, engine, db, owner, rn_notice(db)) == "" && bpr_kept(owner, "s1"), at + ": kept for its loan")
+        bpr_answered(w, s, engine, db, owner, Err(br_outage()))
+      } else {
+        rn_store_full(db)
+        let refused = rn_press(w, s, engine, db, owner, rn_notice(db))
+        rn_store_mended(db)
+        debug_assert(refused == "500 disk full", at + ": " + refused)
+      }
+      let waits = fn(o : TurnOwner) -> Bool { o.failover.cap_queue.get("s1") is Some(info) && info.profile_id == BPR_PROFILE && info.queued_auto is Some(WaitingWake(turn, _)) && text_column(turn, "id") == "t-s1" }
+      debug_assert(bpr_launched(told).length() == 0 && !owner.active.contains("s1") && waits(owner), at + ": in its account's queue still")
+      let goes = if by == "started" { rk_next(base, clock) } else { owner }
+      if by == "started" {
+        restore_waiting_timers(db, goes, Map::new(), clock.now_wall(), clock.now_mono())
+        debug_assert(waits(goes), at + ": and the next process's")
+      }
+      br_ready(goes)
+      goes.failover.allowance_reset_turns.set("s1", "t-s1")
+      if by == "pressed" {
+        let said = rn_press(w, s, engine, db, goes, rn_notice(db))
+        debug_assert(said == "", at + ": refused: " + said)
+      } else {
+        clock.advance(30000L)
+        fire_due_waiting(w, s, engine, db, goes, clock.now_mono())
+      }
+      debug_assert(!goes.failover.cap_queue.is_queued("s1"), at + ": it waits no more")
+      rk_begun(w, goes, told, at)
+      rk_room(w, owner)
     })
   } }
 }

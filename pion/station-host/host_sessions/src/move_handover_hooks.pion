@@ -73,7 +73,6 @@ fn handle_hold_all_or_wait(db : sql_db::Db, jobs : station_jobs::JobManager, own
       }
     }
   }
-  for key in keys { cancel_waiting(owner, key) }
   let _ = ch.send(HoldOutcome::Held)
 }
 
@@ -166,11 +165,13 @@ fn handle_moved_keys(
     if key == "" { continue }
     any = true
     match borrow_session(db, key) {
-      None => abandon_waiting(owner, key)
-      Some(_) => {
+      Ok(Some(_)) => {
         cancel_waiting(owner, key)
         borrow_release_moved_input(owner, key)
       }
+      Ok(None) => wait_let_go(owner, key)
+      // (not read now: what waits here finds its chat gone as it comes due)
+      Err(_) => ()
     }
     detach_warm_for_retry(owner, key)
     link_left_if_moved(db, owner, key, owner.wall_ms(w))
@@ -196,7 +197,7 @@ fn handle_moved_keys(
   remoting.events.overviews.asked(overview_now())
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
   for key in keys.split("\n") {
-    if key != "" { restore_moved_wait(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }
+    if key != "" { restore_wait_of(db, owner, key, owner.wall_ms(w), owner.mono_ms()) }
   }
 }
 

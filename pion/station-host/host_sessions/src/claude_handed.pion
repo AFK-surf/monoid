@@ -557,6 +557,7 @@ fn drain_waiting_login_starts_with(owner : TurnOwner, release : (host_runtime::M
       Some(cur) if cur.turn == turn && cur.opening && !cur.steerable => if host_runtime::cancelled(cur.stop) {
         owner.borrow.drop_parked_of(key)
         let_go_login_hold(owner, key, release)
+        owner.release_slot(key)
         if owner.stopping.get(key) == Some(turn) { let _ = owner.stopping.remove(key) }
         wake_turn_waiters(owner, key)
       }

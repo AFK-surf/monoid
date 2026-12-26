@@ -815,25 +815,29 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
 // Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
 // them all from a cold disk held a start for seconds. In notice order even when clocks tie.
 let RESTORE_CAP_WAITS_SQL : String =
-"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
-"WHERE t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND (t.profile=s.profile OR COALESCE(t.profile,'')='') AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"WHERE (?1 IS NULL OR s.key=?1) AND t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
 "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
 "ORDER BY t.started_at,t.rowid"
 
-fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64) -> Unit {
-  let rows = match db.all(RESTORE_CAP_WAITS_SQL, []) {
+// What waits for room on its account by itself, back in its queue: as a start finds it, or `only` that chat's, its place
+// let go of and no turn begun in its stead (`keep_own_try`), or none kept here (`restore_wait_of`).
+fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (Int64, Int64)], mono : Int64, only~ : Option[String] = None) -> Unit {
+  let rows = match db.all(RESTORE_CAP_WAITS_SQL, [match only { Some(key) => base_codec::json_str(key); None => base_codec::json_null() }]) {
     Ok(xs) => xs
     Err(_) => return
   }
   for row in rows {
     let key = text_column(row, "key")
-    if owner.active.contains(key) || has_suspended_turn(owner, key) || can_give(db, owner, key) { continue }
-    let prev = match db.first("SELECT * FROM turns WHERE session_key=?1 AND kind!='title' AND COALESCE(detail,'')!='other: session_cap' ORDER BY started_at DESC,rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+    // (what its inbox has to give takes that place as it is looked at, but for what is held for this very wait)
+    if owner.active.contains(key) || has_suspended_turn(owner, key) || (can_give(db, owner, key) && !held_for_retry_wait(db, owner, key)) { continue }
+    let prev = match before_pause(db, key) {
       Ok(Some(r)) => r
       _ => continue
     }
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
-    let info = cap_restored_pause(db, key, text_column(row, "profile"), row)
+    // (its account changed since: asked for room there as it is looked at, `cap_check_and_enqueue`)
+    let info = cap_restored_pause(db, key, text_column(row, "paused_on"), row)
     if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
       info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, owner, key), true, None, text_column(prev, "id")))
     } else {
@@ -867,7 +871,6 @@ fn drain_auto(db : sql_db::Db, owner : TurnOwner, key : String, intent : QueuedA
   if info.turn != "" && !is_any_cap_paused_in_db(db, key) {
     let _ = queue.remove(key)
     owner.release_slot(key)
-    abandon_waiting(owner, key)
     return
   }
   // Only an actual cap refusal during this drain can block the next waiter.

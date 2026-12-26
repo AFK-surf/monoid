@@ -40,15 +40,16 @@ fn overload_waits(last : Map[String, base_codec::Json]) -> Bool {
   is_retrying_wait(last) && text_column(last, "detail").starts_with("overloaded")
 }
 
-// Whether messages of `key` its model at capacity never took are held until its wait is over.
-fn overload_held(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
-  owner.waiting.contains(key) && overload_input(db, owner, key)
+// Whether messages of `key` are held until its wait is over: its model at capacity never took them, or one not reached
+// yet is to be given them (a 取消 held them that the store did not take).
+fn model_held(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+  owner.waiting.contains(key) && model_input(db, owner, key)
 }
 
-fn overload_input(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
+fn model_input(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if !owner.failed_input.contains(key) { return false }
   match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(last)) => overload_waits(last)
+    Ok(Some(last)) => is_retrying_wait(last) && !is_borrow_retry_wait(last)
     _ => false
   }
 }

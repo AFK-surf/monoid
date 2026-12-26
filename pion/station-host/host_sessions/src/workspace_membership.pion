@@ -225,6 +225,11 @@ fn collect_live_session_candidates(owner : TurnOwner) -> Array[String] {
   for k in owner.waiting.keys() { add(k) }
   for id in owner.left.keys() { add(owner.left[id].key) }
   for k in owner.failover.held_runners.keys() { add(k) }
+  // (a start held to be made again, nothing else of its chat here)
+  for k in owner.retries.sessions.keys() {
+    let s = owner.retries.sessions[k]
+    if s.net_redeliver.is_some() || s.borrow_redeliver.is_some() { add(k) }
+  }
   out
 }
 
@@ -276,7 +281,11 @@ fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
   let matched_set : Map[String, Bool] = Map::new()
   for key in matched { matched_set.set(key, true) }
   for key in matched {
-    abandon_waiting(owner, key)
+    // (its timer and the start it was to make again are armed anew as the station is back: `waits_back`. Its counts, what is
+    // held for them and its place in its account's queue, where nothing begins meanwhile, stay)
+    disarm_waiting(owner, key)
+    net_redeliver_drop(owner, key)
+    let _ = owner.retries.borrow_queue_remove(BorrowQueueKind::Redeliver, key)
     match owner.active.get(key) {
       Some(r) => {
         owner.suspending.set(key, r.turn)
@@ -296,6 +305,19 @@ fn suspend_sessions(owner : TurnOwner, matched : Array[String]) -> Unit {
     // (one that does not end, or holds messages, is kept as it was: `trim_left_runners`)
     if owner.data == "" { owner.left_drop(id) } else { let _ = owner.end_left_one(id) }
   }
+}
+
+// The waits let go of as the station left the workspace of their chats (`suspend_sessions`), or as they came due while it
+// was out of it (`fire_due_waiting`), armed again as it is back: from the store, each to its own deadline, as a station that
+// starts takes them up. What waits for one is held with it first, so what is given next is what came meanwhile alone.
+fn waits_back(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
+  for row in waits_in_store(db) {
+    let key = text_column(row, "key")
+    if goes_on_here(owner, key) || !session_in_a_workspace(w, db, owner.data, key) { continue }
+    hold_now(db, owner, key)
+    restore_wait_row(owner, row, owner.wall_ms(w), owner.mono_ms())
+  }
+  net_waits_taken(db, owner)
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):

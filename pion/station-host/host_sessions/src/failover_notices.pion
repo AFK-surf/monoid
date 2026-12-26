@@ -411,6 +411,9 @@ fn after_session_configured_with(
   cancel_model_switch(owner,key)
   refused_over(owner,key)
   let _ = owner.failover.overloaded_retries.remove(key)
+  // (the place the lender of the account it leaves was asked for, or gave: no turn begins there now, one kept for its
+  // login neither)
+  if eff.before.profile != eff.after.profile && (!owner.active.contains(key) || owner.failover.login_holds.contains(key)) && !has_suspended_turn(owner, key) { owner.release_slot(key) }
   let ran_anew = run_shown_changed(eff.before, eff.after)
   let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile
   let context_changed = eff.before.context != eff.after.context

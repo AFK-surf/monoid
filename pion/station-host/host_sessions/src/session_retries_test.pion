@@ -28,6 +28,25 @@ fn srt_populate_all(owner : TurnOwner, key : String, runtime : String, mono : In
   arm_mid_turn_wait(owner, key, "t-1", 60L, mono, decl_seq=4L)
 }
 
+// All else a chat waits by: its timer, its place in its account's queue and with that account's lender, and its agent's wait
+// beside what it asks a person.
+fn srt_waits(owner : TurnOwner, key : String) -> Unit {
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 30_000L, seconds: 30L })
+  owner.failover.turn_ends.kept_waits.set(key, "t-1")
+  owner.borrow.slot_asking.set(key, ("prof-a", Channel::new(1)))
+  keep_auto(owner, key, "prof-a", ResumeWake(1L, "next", false, None, ""))
+}
+
+// How many of those four are left.
+fn srt_waits_left(owner : TurnOwner, key : String) -> Int {
+  let mut n = 0
+  if owner.waiting.contains(key) { n += 1 }
+  if owner.failover.turn_ends.kept_waits.contains(key) { n += 1 }
+  if owner.borrow.slot_asking.contains(key) { n += 1 }
+  if owner.failover.cap_queue.is_queued(key) { n += 1 }
+  n
+}
+
 test "session retries: two TurnOwner instances sharing the same data dir and key do not interfere" (w : World) {
   station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/session-retries-iso-" + host_shim::pid().to_string() + "-" + host_shim::wall_ms().to_string()
@@ -412,9 +431,11 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
   let k_conn = "s-ho-conn"
   let _ = chr_seed_live(db, owner, k_conn, "om_ho_conn")
   srt_populate_all(owner, k_conn, "agy", mono)
+  srt_waits(owner, k_conn)
   owner.failed_input.set(k_conn, "newest-sig")
   owner.inbox_changed = false
   handoff_connect_retire_in_actor(db, owner, k_conn, "ws-1", 1_700_000_000_000L, w_opt=Some(w))
+  debug_assert(srt_waits_left(owner, k_conn) == 0, "connect retire lets go of all else it waits by")
   debug_assert(!owner.retries.sessions.contains(k_conn), "connect retire clears sessions retry entry")
   debug_assert(net_failures_of(owner, k_conn) == 0, "connect retire clears net_retries")
   debug_assert(owner.retries.count_of(RetryCountKind::BorrowRetries, k_conn) == 0, "connect retire clears borrow_retries")
@@ -445,9 +466,11 @@ test "session retries: handoff connect retire and recovered chat finalize clear 
     "seed handed_over",
   )
   srt_populate_all(owner, k_chat, "claude", mono)
+  srt_waits(owner, k_chat)
   owner.failed_input.set(k_chat, "newest-sig")
   owner.inbox_changed = false
   handoff_finalize_recovered_chat_in_actor(db, owner, None, "ws-1", k_chat, 1_700_000_000_000L)
+  debug_assert(srt_waits_left(owner, k_chat) == 0, "recovered chat finalize lets go of all else it waits by")
   debug_assert(!owner.retries.sessions.contains(k_chat), "recovered chat finalize clears sessions retry entry")
   debug_assert(net_failures_of(owner, k_chat) == 0, "recovered chat finalize clears net_retries")
   debug_assert(owner.retries.count_of(RetryCountKind::BorrowRetries, k_chat) == 0, "recovered chat finalize clears borrow_retries")

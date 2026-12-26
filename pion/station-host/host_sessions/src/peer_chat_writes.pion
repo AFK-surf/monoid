@@ -355,18 +355,7 @@ fn peer_configure(w : World, s : Scope, engine : SessionEngine, r : Remoting, ow
     picker,
     on_lead,
     w_opt=Some(w),
-    on_compact=Some(fn(k : String) -> Unit { let _ = try_compact_to_cap(w, s, engine, r.db, owner, k) }),
-    on_deliver=Some(fn(k : String) -> Unit { match deliver_pending(w, s, engine, r.db, owner, only_keys=Some([k])) { Err(err) => io_eprintln(w, err); _ => () } }),
-    on_resume=Some(fn(srow : Map[String, base_codec::Json], tid : Int64, words : String) -> Bool {
-      let target = text_column(srow, "key")
-      match resume_turn(w, s, engine, r.db, owner, srow, target, tid, words) {
-        Err((_, err)) => {
-          io_eprintln(w, "going on with " + target + " after peer configure failed: " + err)
-          false
-        }
-        Ok(_) => true
-      }
-    }),
+    on_configured=Some(fn(key : String, eff : ConfigureEffect) -> Unit { after_session_configured(w, s, engine, r.db, owner, key, eff) }),
   )
 }
 
@@ -381,9 +370,7 @@ fn peer_configure_at(
   picker : Picker,
   on_lead : (String,String,Option[LeadWas]) -> Unit,
   w_opt~ : Option[World] = None,
-  on_compact~ : Option[(String) -> Unit] = None,
-  on_deliver~ : Option[(String) -> Unit] = None,
-  on_resume~ : Option[(Map[String, base_codec::Json], Int64, String) -> Bool] = None,
+  on_configured~ : Option[(String, ConfigureEffect) -> Unit] = None,
 ) -> Result[base_codec::Json,sql_db::SqlError] {
   match prop(ask,"leadMirror") {
     Obj(_) => {
@@ -559,7 +546,10 @@ fn peer_configure_at(
     for p in notify_parents { told_opened_parent(owner,p) }
   }
   if eff.updated {
-    after_session_configured_with(w_opt,db_conn,owner,key,eff,now,now_switch=false,on_compact=on_compact,on_deliver=on_deliver,on_resume=on_resume)
+    match on_configured {
+      Some(f) => f(key, eff)
+      None => after_session_configured_with(w_opt,db_conn,owner,key,eff,now)
+    }
   } else if change is Obj(_) || lead_changed {
     told_session(owner,key)
     if eff.afresh_only {

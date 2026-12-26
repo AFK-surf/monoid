@@ -268,7 +268,6 @@ fn cascade_delete_step_at(
       continue
     }
     state.closing_keys.push(key)
-    abandon_waiting(owner, key)
     if let Some(pool) = eff_waits {
       if cascade_maybe_schedule_shared(pool, db, owner, op_id, key, false) {
         return
@@ -343,7 +342,6 @@ fn cascade_delete_step_at(
           state.root_kept = true
         } else {
           state.closing_keys.push(root)
-          abandon_waiting(owner, root)
           if let Some(pool) = eff_waits {
             if cascade_maybe_schedule_shared(pool, db, owner, op_id, root, true) {
               return

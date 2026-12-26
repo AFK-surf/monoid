@@ -426,7 +426,7 @@ test "B5 F-29: apply_quota_reset_done resumes just-failed pinned Codex session, 
     owner2.borrow.slot_asking.set("s-b-del", ("p-borrow", Channel::new(1)))
     fire_due_waiting(w, s, engine, db, owner2, after_borrow + 600L)
     debug_assert(owner2.failover.allowance_reset_turns.get("s-b-del") == Some("t-b-del"), "P2-1W3: marker preserved while deferred on slot")
-    let _ = delete_session_deferred_at(Some(w), now_wall, db, abp_jobs(dir), owner2, "s-b-del", None, None, None, CloseWaiter::Retention)
+    debug_assert(finish_delete_local_session_at(Some(w), now_wall, db, abp_jobs(dir), owner2, "s-b-del", None, None, None).status == 200, "P2-1W3: deleted")
     debug_assert(!owner2.waiting.contains("s-b-del"), "P2-1W3: delete_session clears waiting timer")
     debug_assert(!owner2.failover.allowance_reset_turns.contains("s-b-del"), "P2-1W3: delete_session clears allowance_reset_turns via cancel_waiting")
     let _ = owner2.borrow.slot_asking.remove("s-b-del")

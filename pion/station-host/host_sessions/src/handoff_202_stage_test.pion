@@ -92,13 +92,16 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
     None => panic("read-lane stage must stay activating after Fence 2 202")
   }
   // Failed activation keeps activating stage so composer stays locked during recovery retry.
+  srt_waits(owner, "chat:m202")
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", false, None, 11L)
+  debug_assert(srt_waits_left(owner, "chat:m202") == 4, "failed activation keeps what its chat waits by")
   match read_handoff_stage_for(dir, "chat:m202") {
     Some(st) => debug_assert(st.stage == "activating", "failed activation keeps activating stage")
     None => panic("failed activation must not clear activating stage")
   }
   // Later ActivateDone ok=true clears stage and must NOT emit another reply.
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 11L)
+  debug_assert(srt_waits_left(owner, "chat:m202") == 0, "ActivateDone ok=true lets go of all its chat waits by")
   debug_assert(owner.failover.handoff_stages.get("chat:m202").is_none(), "ActivateDone ok=true clears actor stage")
   debug_assert(read_handoff_stage_for(dir, "chat:m202").is_none(), "ActivateDone ok=true clears read-lane stage")
   h202_assert_no_reply(plane, 501L)

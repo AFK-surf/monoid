@@ -18,8 +18,11 @@ fn drain_archived(w : World, db : sql_db::Db, owner : TurnOwner, remoting : Remo
     link_left(owner,key,"archived",clock_now_ms(w))
     plugin_chat_left(db,owner,key)
     cancel_model_switch(owner,key)
-    abandon_waiting(owner,key)
-    let _ = owner.failover.overloaded_retries.remove(key)
+    // (its wait ends as its turn under way does, stopped: nothing here goes on with it, nor once it is shown again but
+    // with what waits in it)
+    let (left, gives) = held_as_wait_ends(db,owner,key)
+    if stop_waiting_session(db,owner,key,held=left) { told_session(owner,key) }
+    if gives { clear_failed_input(owner,key) }
     owner.cmft.drop(key)
     let _ = owner.tags_told.remove(key)
     end_archived_site_signins(w,db,owner,key)
