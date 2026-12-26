@@ -70,6 +70,23 @@ pub struct AirplayEnvironment {
   pub version : Option[String]
 }
 
+fn pick_airplay_python(
+  bins : Array[String],
+  locate : (String) -> String,
+  version_of : (String) -> Option[String],
+) -> AirplayEnvironment {
+  let mut first : Option[String] = None
+  for bin in bins {
+    let where = locate(bin)
+    if where == "" { continue }
+    if first is None { first = Some(where) }
+    if version_of(bin) is Some(version) {
+      return AirplayEnvironment::{found:Some(where),ready_python:Some(bin),version:Some(version)}
+    }
+  }
+  AirplayEnvironment::{found:first,ready_python:None,version:None}
+}
+
 pub fn airplay_environment(w : World, stop : host_runtime::CancelToken, data : String) -> AirplayEnvironment {
   let windows = station_sys::os_name() == "win32"
   let venv = airplay_venv_python(data + "/tools/airplay-venv", windows)
@@ -77,16 +94,11 @@ pub fn airplay_environment(w : World, stop : host_runtime::CancelToken, data : S
     return AirplayEnvironment::{found:Some(venv),ready_python:Some(venv),version:Some(version)}
   }
   let bins = if windows { ["python","python3"] } else { ["python3","python"] }
-  let mut first : Option[String] = None
-  for bin in bins {
-    let where = command(w, stop, [bin,"-c","import sys; print(sys.executable)"], AIRPLAY_PROBE_MS).unwrap_or("").trim()
-    if where == "" { continue }
-    if first is None { first = Some(where) }
-    if airplay_pyatv_version(w, stop, bin) is Some(version) {
-      return AirplayEnvironment::{found:first,ready_python:Some(bin),version:Some(version)}
-    }
-  }
-  AirplayEnvironment::{found:first,ready_python:None,version:None}
+  pick_airplay_python(
+    bins,
+    fn(bin) { command(w, stop, [bin,"-c","import sys; print(sys.executable)"], AIRPLAY_PROBE_MS).unwrap_or("").trim() },
+    fn(bin) { airplay_pyatv_version(w, stop, bin) },
+  )
 }
 
 pub fn AirplayEnvironment::json(self : AirplayEnvironment) -> base_codec::Json {
