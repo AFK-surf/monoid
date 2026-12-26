@@ -527,9 +527,55 @@ fn ClientCore::call_drive_kept_clear(self : ClientCore, id : Int64) -> Option[pr
   None
 }
 
+/// Host jobs can reach the disk in a different order. Keep the subscription and its
+/// update number in submission order, including when another account takes over.
+/// Reads wait for prior writes but never hold up a later choice or wait for the network.
+struct PushDisk {
+  mut busy : Bool
+  turns : TurnQueue[(() -> Unit) -> Unit]
+}
+
+fn PushDisk::next(self : PushDisk) -> Unit {
+  if self.busy { return }
+  guard self.turns.pop() is Some(run) else { return }
+  self.busy = true
+  run(fn() {
+    self.busy = false
+    self.next()
+  })
+}
+
+fn PushDisk::read(self : PushDisk, host : KeptHost, key : String, k : (Result[Option[Bytes], String]) -> Unit) -> Unit {
+  self.turns.push(fn(done) {
+    (host.get_k)(key, k)
+    done()
+  })
+  self.next()
+}
+
+fn PushDisk::write(self : PushDisk, host : KeptHost, key : String, bytes : Option[Bytes], k : (Result[Unit, String]) -> Unit) -> Unit {
+  self.turns.push(fn(done) {
+    let finish = fn(r : Result[Unit, String]) -> Unit {
+      k(r)
+      done()
+    }
+    match bytes {
+      Some(b) => (host.set_k)(key, b, finish)
+      None => (host.delete_k)(key, finish)
+    }
+  })
+  self.next()
+}
+
 enum PushIntent {
   Register(String, String)
-  Remove(Option[base_codec::Json], Option[protocol::CoreEvent])
+  Remove(PushRemoval)
+}
+
+struct PushRemoval {
+  mut address : Option[base_codec::Json]
+  mut answer : Option[protocol::CoreEvent]
+  mut pending : Bool
 }
 
 /// Keep the last revision separately, even after removing the subscription. Reserve it before sending
@@ -541,7 +587,7 @@ fn ClientCore::push_revision_k(
   k : (Int64, Result[Unit, String]) -> Unit,
 ) -> Unit {
   let key = "push-revision"
-  (host.kept.get_k)(key, fn(got : Result[Option[Bytes], String]) -> Unit {
+  self.push_disk.read(host.kept, key, fn(got : Result[Option[Bytes], String]) -> Unit {
     if self.push_gen != gen { k(0L, Ok(())); return }
     let saved = match got {
       Ok(Some(b)) => base_codec::parse_int64_str(bytes_to_str(b)).unwrap_or(0L)
@@ -556,7 +602,7 @@ fn ClientCore::push_revision_k(
     let next = if now > last { now } else { last + 1L }
     self.push_revision = next
     if got is Err(e) { k(next, Err(e)); return }
-    (host.kept.set_k)(key, next.to_string().to_bytes(), fn(r) { k(next, r) })
+    self.push_disk.write(host.kept, key, Some(next.to_string().to_bytes()), fn(r) { k(next, r) })
   })
 }
 
@@ -638,9 +684,11 @@ fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[pro
 }
 
 fn ClientCore::push_end_removal(self : ClientCore, confirmed : Bool, refusal : Option[protocol::CoreError] = None) -> Unit {
-  guard self.push_target is Some(PushIntent::Remove(address, answer)) else { return }
-  self.push_target = if confirmed { None } else { Some(PushIntent::Remove(address, None)) }
-  if answer is Some(event) {
+  guard self.push_target is Some(PushIntent::Remove(removal)) else { return }
+  removal.pending = false
+  if confirmed { self.push_target = None }
+  if removal.answer is Some(event) {
+    removal.answer = None
     if refusal is Some(e) && event is protocol::CoreEvent::Ok(id, _, _) {
       self.reply_later(protocol::CoreEvent::Err(id, e))
     } else {
@@ -654,14 +702,21 @@ fn ClientCore::push_unregister_k(
   answer : Option[protocol::CoreEvent],
   resume~ : Option[base_codec::Json] = None,
 ) -> Unit {
+  // A sign-out may have handed this removal to us before the switch's
+  // follow-up arrived. Let that call wait for the work we already own.
+  if self.push_target is Some(PushIntent::Remove(r)) && r.pending && r.answer.is_none() && answer.is_some() {
+    r.answer = answer
+    return
+  }
   let prior = match self.push_target {
-    Some(PushIntent::Remove(address, _)) => address
+    Some(PushIntent::Remove(r)) => r.address
     _ => resume
   }
   self.push_end_removal(true)
   self.push_pushing = false
   self.push_gen += 1L
-  self.push_target = Some(PushIntent::Remove(prior, answer))
+  let removal = PushRemoval::{ address: prior, answer, pending: true }
+  self.push_target = Some(PushIntent::Remove(removal))
   self.push_dirty = false
   self.push_writing = false
   self.push_starting = false
@@ -669,14 +724,14 @@ fn ClientCore::push_unregister_k(
   let gen = self.push_gen
   guard self.asks.host is Some(host) else { self.push_end_removal(false); return }
   let remove = fn(address : base_codec::Json) -> Unit {
-    self.push_target = Some(PushIntent::Remove(Some(address), answer))
+    removal.address = Some(address)
     self.push_revision_k(host, gen, fn(revision, _) {
       if gen != self.push_gen { return }
       if revision == 0L {
         self.push_end_removal(false, Some(protocol::CoreError::{ code: "storage_error", message: i18n::tr(self.lang, "core-misc.host.failed") }))
         return
       }
-      (host.kept.delete_k)(PUSH_KEY, fn(_) {
+      self.push_disk.write(host.kept, PUSH_KEY, None, fn(_) {
         if self.push_gen != gen { return }
         let subs : Array[String] = []
         for a in self.auth_store.accounts { subs.push(a.sub) }
@@ -685,7 +740,7 @@ fn ClientCore::push_unregister_k(
     })
   }
   if resume is Some(address) { remove(address); return }
-  (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
+  self.push_disk.read(host.kept, PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
     if self.push_gen != gen { return }
     guard got is Ok(Some(b)) && base_codec::json_parse(bytes_to_str(b)) is base_codec::JsonParseResult::Ok(kept) &&
     base_codec::json_get(kept, "registration") is Some(base_codec::Json::Obj(fs)) else {
@@ -879,12 +934,13 @@ pub fn ClientCore::push_accounts_changed(self : ClientCore) -> Unit {
 /// The primary account signed out while this device was registering. Resume with the accounts left.
 /// Its old callback must not overwrite the new primary's record, even if it arrives after the handoff.
 pub fn ClientCore::push_promoted_to_primary(self : ClientCore, old : ClientCore) -> Unit {
+  self.push_disk = old.push_disk
   if old.push_revision > self.push_revision { self.push_revision = old.push_revision }
   guard old.push_target is Some(target) else { return }
-  if target is PushIntent::Remove(address, _) {
+  if target is PushIntent::Remove(removal) {
     old.push_gen += 1L
     old.push_end_removal(true)
-    self.push_unregister_k(None, resume=address)
+    self.push_unregister_k(None, resume=removal.address)
     return
   }
   old.push_answer(Err(old.auth_stale_err()))
@@ -915,7 +971,7 @@ fn ClientCore::push_registered_k(
   guard self.asks.host is Some(host) else { done(Ok(())); return }
   // A settings change must not read the old device before push.register has even saved its
   // subscription. The write callback reads the current language, previews and signed-in accounts.
-  if device.is_none() && (self.push_writing || self.push_target is Some(PushIntent::Remove(_, _))) { done(Ok(())); return }
+  if device.is_none() && (self.push_writing || self.push_target is Some(PushIntent::Remove(_))) { done(Ok(())); return }
   self.push_end_removal(true)
   self.push_gen += 1L
   let gen = self.push_gen
@@ -935,7 +991,7 @@ fn ClientCore::push_registered_k(
     self.push_writing = true
     self.push_starting = true
     let kept = base_codec::json_obj([("registration", j_without_keys(params, ["revision"])), ("with", base_codec::json_arr([])), ("lang", base_codec::json_null())])
-    (host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(saved : Result[Unit, String]) -> Unit {
+    self.push_disk.write(host.kept, PUSH_KEY, Some(base_codec::json_stringify(kept).to_bytes()), fn(saved : Result[Unit, String]) -> Unit {
       if gen != self.push_gen { k(Ok(())); return }
       self.push_writing = false
       self.push_target = Some(PushIntent::Register(self.lang, base_codec::json_stringify(self.push_shows())))
@@ -955,7 +1011,7 @@ fn ClientCore::push_read_k(self : ClientCore, host : AsksHost, gen : Int64, k : 
     if self.push_starting { k(Err(self.auth_stale_err())) } else { k(Ok(())) }
     return
   }
-  (host.kept.get_k)(PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
+  self.push_disk.read(host.kept, PUSH_KEY, fn(got : Result[Option[Bytes], String]) -> Unit {
     if self.push_gen != gen {
       k(Ok(()))
       return
@@ -1079,7 +1135,7 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
       ("lang", base_codec::json_str(g.code)),
       ("shows", g.shows),
     ])
-    (g.host.kept.set_k)(PUSH_KEY, base_codec::json_stringify(kept).to_bytes(), fn(saved : Result[Unit, String]) -> Unit {
+    self.push_disk.write(g.host.kept, PUSH_KEY, Some(base_codec::json_stringify(kept).to_bytes()), fn(saved : Result[Unit, String]) -> Unit {
       if self.push_gen == g.gen {
         match saved {
           Err(e) => { (g.k)(Err(protocol::CoreError::{ code: "storage_error", message: e })); return }

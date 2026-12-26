@@ -392,11 +392,9 @@ pub struct ClientCore {
   mut push_target : Option[PushIntent]
   /// A POST may have changed the cloud since the last saved registration.
   mut push_dirty : Bool
-  /// A device registration is still awaiting its first result, possibly with newer settings.
+  mut push_disk : PushDisk
   mut push_starting : Bool
-  /// The new subscription is not yet available to a settings refresh.
   mut push_writing : Bool
-  /// The explicit registration call waits for the settings that superseded its first read.
   mut push_request : Option[Int64]
   /// Order POST and DELETE for the same device even within one millisecond.
   mut push_revision : Int64
@@ -942,6 +940,7 @@ pub fn ClientCore::new(
     push_dirty: false,
     push_starting: false,
     push_writing: false,
+    push_disk: PushDisk::{ busy: false, turns: TurnQueue::new() },
     push_request: None,
     push_revision: 0L,
     choose: ChooseState::new(),

@@ -933,6 +933,44 @@ test "push settings: language changes wait for the first registration write" {
   }
 }
 
+test "push settings: a token change waits for the previous device write" {
+  let rt = effect::Runtime::new()
+  let core = ops_core(rt, SimAccountDb::new(rt), HeldStation::new())
+  let saved : Map[String, Bytes] = Map::new()
+  let host = ww_host(saved)
+  let writes : Array[() -> Unit] = []
+  let sent : Array[String] = []
+  let kept = host.kept
+  let later = KeptHost::{ ..kept, set_k: fn(key, bytes, k) {
+    if key == PUSH_KEY && writes.length() < 2 {
+      writes.push(fn() { (kept.set_k)(key, bytes, k) })
+    } else {
+      (kept.set_k)(key, bytes, k)
+    }
+  } }
+  core.set_asks_host(AsksHost::{ ..host, kept: later })
+  core.set_cloud_op_executor(fn(_, _, _, body, _, _, answer) {
+    sent.push(j_str(body.unwrap_or(base_codec::json_null()), "token"))
+    answer(Ok(base_codec::json_null()))
+  })
+  let _ = ww_ok(ww_now(core,
+    #|{"id":1,"call":"notify.set","params":{"on":true}}
+  ))
+  ww_later(core,
+    #|{"id":2,"call":"push.register","params":{"kind":"fcm","token":"token-A"}}
+  )
+  ww_later(core,
+    #|{"id":3,"call":"push.register","params":{"kind":"fcm","token":"token-B"}}
+  )
+  ww_must(writes.length() == 1, "the host could commit the first token last")
+  writes[0]()
+  ww_must(writes.length() == 2 && sent.is_empty() && frame_of(ops_frames(core), 3).is_none(), "second token still pending")
+  writes[1]()
+  guard saved.get(PUSH_KEY) is Some(record) else { panic("missing device") }
+  ww_must(sent == ["token-B"] && bytes_to_str(record).contains("token-B") && ok_value(frame_of(ops_frames(core), 3)).is_some(), "use and confirm the latest token")
+  writes.clear()
+}
+
 // The local store is empty or restored from an earlier registration. The cloud
 // already holds revision 100 for this device. Only the current action may retry.
 fn ww_push_conflict(first_delete : Bool, changed : Bool, old_last : Bool) -> Unit {

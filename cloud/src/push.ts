@@ -71,15 +71,6 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     return reply({ error: "invalid_request" }, 400);
   }
   const dir = env.DIRECTORY.getByName("primary");
-  if (request.method !== "DELETE" && input.kind === "liveactivity") {
-    const reg = liveRegistration(input, clock.now());
-    if (!reg) return reply({ error: "invalid_request" }, 400);
-    if (!apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE).some((k) => k.topic === reg.app)) {
-      return reply({ error: "push_not_configured" }, 503);
-    }
-    if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
-    return new Response(null, { status: 204 });
-  }
   const result = (refusal: PushRefusal | null) => refusal
     ? reply(refusal, refusal.error === "forbidden" ? 403 : 409)
     : new Response(null, { status: 204 });
@@ -98,6 +89,15 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     else if (validToken(input.token)) device = { token: input.token };
     else return reply({ error: "invalid_request" }, 400);
     return result(await dir.unregisterPush(sub, device, await update(device)));
+  }
+  if (input.kind === "liveactivity") {
+    const reg = liveRegistration(input, clock.now());
+    if (!reg) return reply({ error: "invalid_request" }, 400);
+    if (!apnsKeys(env.APNS_KEY, env.APNS_KEY_MORE).some((k) => k.topic === reg.app)) {
+      return reply({ error: "push_not_configured" }, 503);
+    }
+    if (!await dir.registerActivity(sub, sid, reg)) return reply({ error: "forbidden" }, 403);
+    return new Response(null, { status: 204 });
   }
   let device: PushDevice;
   if (input.kind === "web") {
