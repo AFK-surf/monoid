@@ -30,7 +30,7 @@ test "monoid.link: nothing of the page is under the window's own buttons" {
         sfbase::monoid_link_feature.set(true)
         sfbase::open_page(.Place("monoid-link"))
         t.run_for(ui::move_most_ms)
-        if t.all(.TextField, label="跟两边说一句").length() == 0 { wrong.push("\{snap.0}, platform \{platform}, \{w} wide: the page does not show") }
+        if t.all(.TextField, label="发消息").length() == 0 { wrong.push("\{snap.0}, platform \{platform}, \{w} wide: the page does not show") }
         for f in t.window_keys_faults() { wrong.push("\{snap.0}, platform \{platform}, \{w} wide: \{f}") }
         spp_done()
         t.dispose()

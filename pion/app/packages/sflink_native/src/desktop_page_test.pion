@@ -21,7 +21,7 @@ test "monoid.link desktop page: every corner of an open chat is a step's, and tu
     spp_appearance(src, if dark { "dark" } else { "light" })
     sfbase::open_page(.Place("monoid-link"))
     t.run_for(ui::move_most_ms)
-    let field = t.all(.TextField, label="跟两边说一句").length()
+    let field = t.all(.TextField, label="发消息").length()
     let faults = t.corner_faults()
     let on = if dark { "dark" } else { "light" }
     spp_must(spp_on() && field == 1, "the chat is open with its field, \{on}")
