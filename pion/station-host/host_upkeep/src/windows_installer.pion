@@ -104,7 +104,7 @@ fn register_windows_installer(
   let mut task = default_win_task(data)
   let mut admin = false
   match fs_read(w, nodepath::join(sep, [data, "windows.json"])) {
-    Ok(text) => match base_codec::json_parse(text.trim()) {
+    Ok(text) => match base_codec::json_parse(elev_strip_bom(text).trim()) {
       Ok(j) => {
         match base_codec::json_get(j, "task") { Some(Str(t)) if t != "" => task = t; _ => () }
         if base_codec::json_get(j, "admin") is Some(Bool(true)) { admin = true }
