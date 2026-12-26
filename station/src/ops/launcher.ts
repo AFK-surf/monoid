@@ -2,6 +2,7 @@
 // listener, the loopback listener (bound by the launcher, so a handover has no gap on them) and the control channel,
 // one JSON line each way. Run without a launcher (a checkout), there is no channel and this process binds for itself.
 import { Socket, createConnection } from "node:net";
+import { StringDecoder } from "node:string_decoder";
 import { log } from "./log.ts";
 import { flag } from "./files.ts";
 
@@ -58,50 +59,116 @@ export type Control = {
   runInstaller?: (script: string, env: Record<string, string>) => void;
 };
 
+function parseDecimal(raw: string): number | null {
+  if (!/^\d+$/.test(raw)) return null;
+  const n = Number(raw);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+function parseLauncherFds(raw: string | undefined): [number, number, number] | null {
+  if (raw === undefined) return null;
+  const parts = raw.split(",");
+  if (parts.length < 3) return null;
+  const nums = parts.map(parseDecimal);
+  if (nums.some((n) => n === null)) return null;
+  const [mcp, loopback, control] = nums as number[];
+  if (control! < 3 || mcp === loopback || mcp === control || loopback === control) return null;
+  return [mcp!, loopback!, control!];
+}
+
+function parseLauncherPorts(raw: string | undefined): { mcp: number; admin: number } | undefined {
+  if (raw === undefined) return undefined;
+  const parts = raw.split(",");
+  if (parts.length !== 2) return undefined;
+  const mcp = parseDecimal(parts[0]!);
+  const admin = parseDecimal(parts[1]!);
+  if (mcp === null || admin === null || mcp <= 0 || mcp > 65535 || admin <= 0 || admin > 65535) return undefined;
+  return { mcp, admin };
+}
+
+function plainRecord(value: unknown): Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {};
+}
+
 export function launcher(args: string[]): Control {
-  const fds = flag(args, "--launcher-fds")?.split(",").map(Number);
+  const fds = parseLauncherFds(flag(args, "--launcher-fds"));
   // Windows' launcher (native/launcher/src/run_windows.rs): no descriptors handed down, so this process binds its ports
   // itself; the control channel is a named pipe, the same lines on it.
   const pipe = flag(args, "--launcher-pipe");
   const handlers = new Map<string, (() => void)[]>();
   const on: Control["on"] = (op, f) => handlers.set(op, [...(handlers.get(op) ?? []), f]);
+  const dispatch = (op: string) => {
+    const list = handlers.get(op);
+    if (!list) return;
+    for (const f of [...list]) {
+      try {
+        f();
+      } catch (error) {
+        log.warn("launcher", "launcher control handler failed", {
+          op,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
+  };
   // What came before anyone took it.
   let came: Record<string, unknown> | null = null;
   let receivedCarried = false;
   let taker: ((what: Record<string, unknown>) => void) | null = null;
   const carried: Control["carried"] = (f) => {
     taker = f;
-    if (came !== null) f(came);
+    const pending = came;
     came = null;
+    if (pending !== null) f(pending);
   };
-  const handed = fds && fds.length >= 3 && !fds.some((n) => !Number.isInteger(n));
+  const handed = fds !== null;
   if (!handed && pipe === undefined) {
     // On its own: SIGTERM and ^C stop it, as they would through a launcher.
-    for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => handlers.get("stop")?.forEach((f) => f()));
+    for (const signal of ["SIGTERM", "SIGINT"] as const) process.on(signal, () => dispatch("stop"));
     return { managed: false, ready() {}, serving() {}, taking() {}, failed() {}, drained() {}, on, carries: false, carry() {}, carried, handedOver: () => false, heartbeat() {} };
   }
-  const given = flag(args, "--launcher-ports")?.split(",").map(Number);
-  const ports = given && given.length === 2 && given.every((n) => Number.isInteger(n) && n > 0) ? { mcp: given[0]!, admin: given[1]! } : undefined;
+  const ports = parseLauncherPorts(flag(args, "--launcher-ports"));
   const [mcpFd, loopbackFd, controlFd] = handed ? fds : [undefined, undefined, undefined];
   const channel = controlFd !== undefined ? new Socket({ fd: controlFd, readable: true, writable: true }) : createConnection(pipe!);
+  const decoder = new StringDecoder("utf8");
   let carry = "";
   channel.on("data", (chunk) => {
-    carry += chunk.toString();
+    carry += typeof chunk === "string" ? chunk : decoder.write(chunk);
     for (let at = carry.indexOf("\n"); at >= 0; at = carry.indexOf("\n")) {
-      const line = carry.slice(0, at);
+      const raw = carry.slice(0, at);
       carry = carry.slice(at + 1);
+      const line = raw.endsWith("\r") ? raw.slice(0, -1) : raw;
       // A launcher taking over from one before it ends with a newline what that one may have left halfway (run.rs).
       if (line === "") continue;
+      let said: unknown;
       try {
-        const said = JSON.parse(line);
-        if (said.op === "carried") {
-          receivedCarried = true;
-          if (taker !== null) taker(said.carried ?? {});
-          else came = said.carried ?? {};
-        } else handlers.get(said.op)?.forEach((f) => f());
+        said = JSON.parse(line);
       } catch {
         // Not the line itself: one carried over holds secrets.
         log.warn("launcher", "unreadable line from the launcher", { length: line.length });
+        continue;
+      }
+      if (said === null || typeof said !== "object" || Array.isArray(said)) {
+        log.warn("launcher", "unreadable line from the launcher", { length: line.length });
+        continue;
+      }
+      const msg = said as Record<string, unknown>;
+      if (msg.op === "carried") {
+        receivedCarried = true;
+        const payload = plainRecord(msg.carried);
+        if (taker !== null) {
+          try {
+            taker(payload);
+          } catch (error) {
+            log.warn("launcher", "launcher carried handler failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        } else {
+          came = payload;
+        }
+      } else if (typeof msg.op === "string") {
+        dispatch(msg.op);
       }
     }
   });
@@ -110,14 +177,21 @@ export function launcher(args: string[]): Control {
   channel.on("close", () => {
     if (closed) return;
     closed = true;
-    handlers.get("stop")?.forEach((f) => f());
+    dispatch("stop");
   });
   // A launcher that closes its end first (a handover, a stop) makes the next line written fail with EPIPE, told
   // later as "error": heard here, so it never becomes an uncaughtException; "close" follows and stops the process.
   channel.on("error", () => {});
   const say = (value: unknown) => {
     if (closed || channel.destroyed || !channel.writable) return;
-    channel.write(JSON.stringify(value) + "\n", () => {});
+    try {
+      const line = `${JSON.stringify(value)}\n`;
+      channel.write(line, () => {});
+    } catch (error) {
+      log.warn("launcher", "could not write launcher control line", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
   };
   const carries = args.includes("--launcher-carries");
   const heartbeats = args.includes("--launcher-heartbeat");
