@@ -4,7 +4,7 @@ import type { DirectoryCompute } from "./l4es";
 import type { StationGarden } from "./garden";
 import { nowSeconds } from "../auth";
 import type { Env } from "../env";
-import type { MeshRelay } from "../mesh-relay-registry";
+import { meshAddress, type MeshRelay } from "../mesh-relay-registry";
 import { ownRelay, type Relays } from "../relays";
 import type { AccountEvent, AdminList, InviteCodeView, LockHead, RigView, Role, StationEvent, StationMembershipItem, StationMembershipsEntry, StationView, WorkspaceOwnerView, WorkspaceView } from "../types";
 import { ROLES, fail, type AccountCaps, type AddedMail, type ChangedView, type Delivery, type OutboxKind, type Row } from "./types";
@@ -181,9 +181,10 @@ export class DirectoryDb {
 
   /** Accounts signed in with this email (invitations are addressed by email). */
   byEmail(email: string | null): string[] {
-    if (!email) return [];
+    const clean = email?.trim().toLowerCase();
+    if (!clean) return [];
     this.lowerEmails();
-    return this.rows("SELECT sub FROM users WHERE email_lower = ?", email.toLowerCase()).map((r) => r.sub as string);
+    return this.rows("SELECT sub FROM users WHERE email_lower = ?", clean).map((r) => r.sub as string);
   }
 
   /** Accounts with an open invitation to this workspace; they see its name. */
@@ -197,6 +198,7 @@ export class DirectoryDb {
    * there, `joined` where it is not the station's home (a station in one workspace says nothing of it).
    */
   stationViews(workspace: string | readonly string[] | null): (StationView & { workspace: string })[] {
+    if (Array.isArray(workspace) && workspace.length === 0) return [];
     const [sql, args] = stationViewsQuery(workspace, this.enterprise.hasOrgSchema);
     return this.rows(sql, ...args)
       // (`managed` an org's own station's alone: anyone else's says what it always did)
@@ -242,6 +244,7 @@ export class DirectoryDb {
 
   /** The rigs of a workspace (of every workspace, grouped by the caller, without one), each with its person (who added it). */
   rigViews(workspace: string | readonly string[] | null): RigView[] {
+    if (Array.isArray(workspace) && workspace.length === 0) return [];
     const scope = stationScope(workspace);
     const rows = this.rows(`SELECT m.workspace, m.station AS id, m.name, m.enrolled_at, m.enrolled_by AS owner, COALESCE(u.email, '') AS owner_email, COALESCE(u.name, '') AS owner_name, s.last_seen, s.version
       FROM station_members m LEFT JOIN stations s ON s.id = m.station LEFT JOIN users u ON u.sub = m.enrolled_by
@@ -250,10 +253,31 @@ export class DirectoryDb {
   }
 
   meshRelays(): MeshRelay[] {
-    return this.rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node").map((row) => ({
-      node: row.node as string, name: row.name as string, generation: row.generation as number,
-      revision: row.revision as number, address: JSON.parse(row.address as string),
-    }));
+    const insecure = this.env.PUBLIC_ORIGIN?.startsWith("http:") ?? false;
+    const relays: MeshRelay[] = [];
+    for (const row of this.rows("SELECT node, name, generation, revision, address FROM mesh_relays WHERE revoked = 0 ORDER BY node")) {
+      const node = row.node as string;
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(row.address as string);
+      } catch (error) {
+        console.warn(`directory: skipping mesh relay ${String(node)} with invalid address JSON: ${String(error)}`);
+        continue;
+      }
+      const address = meshAddress(parsed, node, insecure);
+      if (!address) {
+        console.warn(`directory: skipping mesh relay ${String(node)} with invalid address`);
+        continue;
+      }
+      relays.push({
+        node,
+        name: row.name as string,
+        generation: row.generation as number,
+        revision: row.revision as number,
+        address,
+      });
+    }
+    return relays;
   }
 
   /** The relays as this cloud has them: its own, and its list in the order its relays were put on it. */
