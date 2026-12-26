@@ -916,9 +916,9 @@ pub fn ClientCore::refresh_chat_prefs(self : ClientCore, before : base_codec::Js
     }
   }
   if gone_moved {
-    self.device_touch("workspaceMarks")
-    if !defer_push {
-      self.push_topic_changes("workspaceMarks")
+    for name in ["workspaceMarks", "chat"] {
+      self.device_touch(name)
+      if !defer_push { self.push_topic_changes(name) }
     }
   }
 }

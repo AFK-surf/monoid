@@ -3573,6 +3573,9 @@ pub fn fixture(mode : String) -> sfbase::Source {
         "lock.pair" if f.mode == "lock-monoid-half" => handover_call(f, name, params, done)
         "prefs.set" => {
           fix_speech_prefs_set(params)
+          for failure in settings::strings(settings::field(Some(params), "failsGone"), "ws1") {
+            f_inbox_dismissed(f).set(sfbase::failure_dismiss_key(failure), true)
+          }
           for key in fixture_comma_keys {
             match settings::field(Some(params), key) {
               Some(codec::Json::String(s)) => f.comma_prefs.set(key, codec::Json::String(s))
