@@ -449,7 +449,7 @@ jobs:
             echo "py_sharded=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Classify whether test_ci_mq_artifact, test_ci_core_reach, test_ci_core_tests and test_ci_mac_reuse need to run
+      - name: Classify whether test_ci_mq_artifact, test_ci_core_{reach,tests,records} and test_ci_mac_reuse need to run
         id: py-git-mq
         run: |
           if [ "${GITHUB_EVENT_NAME:-}" != "pull_request" ] && [ "${GITHUB_EVENT_NAME:-}" != "merge_group" ]; then
@@ -471,6 +471,7 @@ jobs:
               "pion/app/scripts/test_ci_core_reach.py",
               "pion/app/scripts/ci_core_tests.py",
               "pion/app/scripts/test_ci_core_tests.py",
+              "pion/app/scripts/test_ci_core_records.py",
               "pion/app/scripts/ci_mac_reuse.py",
               "pion/app/scripts/test_ci_mac_reuse.py",
               "pion/app/scripts/ci_plan_pion_ui.py",
@@ -486,6 +487,9 @@ jobs:
               "pion/station/TOOLCHAIN",
               "pion/app/packages/core/src/no_engine_native_test.pion",
               "pion/app/TOOLCHAIN",
+              "pion/app/TOOLCHAIN_SEED",
+              "pion/app/scripts/check-toolchain.sh",
+              "pion/app/scripts/ci_build_pion_toolchain.sh",
               "pion/app/variants.json",
               "pion/app/macos/shipit.c",
               "pion/app/scripts/mac-app.sh",
@@ -498,6 +502,7 @@ jobs:
               "pion/updater/packages/",
               "pion/base/packages/base_codec/",
               ".github/actions/natives/",
+              ".github/actions/linux-linker/",
           )
           try:
               raw = open(sys.argv[1], "rb").read()
@@ -1417,7 +1422,7 @@ jobs:
       # non-pionc static gates and the 5 non-pionc script tests already started in `start-early`):
       # - marks pion-ui-cas-start synchronously before any pionc build/test runs (preserves pack-ci --used-since & find -newer)
       # - runs repo access check, and collects early-static-bg / early-py-bg fail-closed via wait_bg
-      # - on warm toolchain hit, marks PIONC_READY=1 and launches py_sharded, fmt, and fetch_deps immediately; on cold miss, gates all $PIONC work on build
+      # - on warm toolchain hit, marks PIONC_READY=1 and launches py_sharded, py_records, fmt, and fetch_deps immediately; on cold miss, gates all $PIONC work on build
       # - after fetch_deps (and synchronous prune on main/dispatch cache miss), launches core_app_calls + check_ui/check_app -> Phase 2
       - name: Static gates, fetch deps, pion workspace check (all 30 pkgs), tests & wasm32 builds
         id: git-prune
@@ -1428,6 +1433,7 @@ jobs:
           TC_CACHE_HIT: ${{ steps.toolchain-cache.outputs.cache-hit }}
           GIT_CACHE_HIT: ${{ steps.git-cache.outputs.cache-hit }}
           PY_SHARDED: ${{ needs.plan.outputs.py_sharded }}
+          PY_GIT_MQ: ${{ needs.plan.outputs.py_git_mq }}
           CORE_CALLS: ${{ needs.plan.outputs.core_calls }}
         run: |
           set -euo pipefail
@@ -1445,7 +1451,7 @@ jobs:
           PID_ACCESS=""
           PID_BUILD=""; PID_FMT=""; PID_FETCH_DEPS=""; PID_CORE_CALLS=""
           PID_CHK_UI=""; PID_CHK_APP=""
-          PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY_SHARDED=""
+          PID_SF=""; PID_APP=""; PID_AUX=""; PID_PY_SHARDED=""; PID_PY_RECORDS=""
           AUX_CUR=""
           PIONC_READY=0
           UI_OK=0; APP_OK=0
@@ -1456,7 +1462,7 @@ jobs:
           RC_BUILD=0; RC_FMT=0; RC_FETCH_DEPS=0; RC_CORE_CALLS=0
           RC_CHK_UI=0; RC_CHK_APP=0
           RC_SF=0; RC_APP=0; RC_UI_OTHER=0; RC_WASM_UI=0; RC_WASM_CORE=0
-          RC_PY_SHARDED=0
+          RC_PY_SHARDED=0; RC_PY_RECORDS=0
           PENDING=0
 
           kill_bg() {
@@ -1474,14 +1480,14 @@ jobs:
             kill_bg
             for p in "$PID_ACCESS" \
                      "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
-                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED"; do
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED" "$PID_PY_RECORDS"; do
               if [ -n "$p" ] && [ "$p" -gt 1 ]; then
                 kill "$p" 2>/dev/null || true
               fi
             done
             for p in "$PID_ACCESS" \
                      "$PID_BUILD" "$PID_FMT" "$PID_FETCH_DEPS" "$PID_CORE_CALLS" \
-                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED"; do
+                     "$PID_CHK_UI" "$PID_CHK_APP" "$PID_SF" "$PID_APP" "$PID_AUX" "$PID_PY_SHARDED" "$PID_PY_RECORDS"; do
               if [ -n "$p" ] && [ "$p" -gt 1 ]; then
                 wait "$p" 2>/dev/null || true
               fi
@@ -1493,7 +1499,7 @@ jobs:
             : > "$RUNNER_TEMP/early-logs-printed"
             for f in win_warm static_a static_struct_self static_struct static_hermes static_b static_c access \
                      build pionc_version fmt fetch_deps git_prune core_calls \
-                     py_sharded py_plan py_java py_git_co py_git_sh py_git_mq; do
+                     py_sharded py_records py_plan py_java py_git_co py_git_sh py_git_mq; do
               if [ -f "$RUNNER_TEMP/$f.log" ]; then
                 echo "== $f"
                 cat "$RUNNER_TEMP/$f.log" 2>/dev/null || true
@@ -1630,6 +1636,20 @@ jobs:
                 echo "py_sharded: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_sharded.txt"
               ) &
               PID_PY_SHARDED=$!
+              PENDING=$((PENDING + 1))
+            fi
+            # (what pionc does with a record gone, another object's or cut: with the real one, in a cache of its own)
+            if [ "${PY_GIT_MQ:-true}" = "false" ]; then
+              echo "py_records: skipped (unchanged inputs)" > "$RUNNER_TEMP/py_records.log"
+              echo "py_records: skipped" > "$RUNNER_TEMP/t_py_records.txt"
+            else
+              (
+                set -e
+                t="$(date +%s)"
+                nice -n 10 python3 -B pion/app/scripts/test_ci_core_records.py > "$RUNNER_TEMP/py_records.log" 2>&1
+                echo "py_records: $(( $(date +%s) - t ))s" > "$RUNNER_TEMP/t_py_records.txt"
+              ) &
+              PID_PY_RECORDS=$!
               PENDING=$((PENDING + 1))
             fi
             "$PIONC" fmt --check pion/ui pion/app > "$RUNNER_TEMP/fmt.log" 2>&1 &
@@ -1906,6 +1926,10 @@ jobs:
                 PID_PY_SHARDED=""
                 RC_PY_SHARDED=$rc
                 ;;
+              "$PID_PY_RECORDS")
+                PID_PY_RECORDS=""
+                RC_PY_RECORDS=$rc
+                ;;
             esac
           done
 
@@ -1918,7 +1942,7 @@ jobs:
           T2="$(date +%s)"
           echo "Phase pionc check (30 pkgs): $((T1 - T_CHK0))s (ui: ${T_CHK_UI}s, app: ${T_CHK_APP}s)"
           echo "Phase sf+motion | 13_core_app | ui_other4+wasm32 + scripts' tests (overlapped): $((T2 - T1))s after checks (step total: $((T2 - T0))s)"
-          echo "Parallel lanes: $(cat "$RUNNER_TEMP/t_win_warm.txt" "$RUNNER_TEMP/t_static_a.txt" "$RUNNER_TEMP/t_static_b.txt" "$RUNNER_TEMP/t_static_c.txt" "$RUNNER_TEMP/t_build.txt" "$RUNNER_TEMP/t_fetch_deps.txt" "$RUNNER_TEMP/t_core_calls.txt" "$RUNNER_TEMP/t_py_sharded.txt" "$RUNNER_TEMP/t_py_plan.txt" "$RUNNER_TEMP/t_py_java.txt" "$RUNNER_TEMP/t_py_git_co.txt" "$RUNNER_TEMP/t_py_git_sh.txt" "$RUNNER_TEMP/t_py_git_mq.txt" "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_ui_other.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
+          echo "Parallel lanes: $(cat "$RUNNER_TEMP/t_win_warm.txt" "$RUNNER_TEMP/t_static_a.txt" "$RUNNER_TEMP/t_static_b.txt" "$RUNNER_TEMP/t_static_c.txt" "$RUNNER_TEMP/t_build.txt" "$RUNNER_TEMP/t_fetch_deps.txt" "$RUNNER_TEMP/t_core_calls.txt" "$RUNNER_TEMP/t_py_sharded.txt" "$RUNNER_TEMP/t_py_records.txt" "$RUNNER_TEMP/t_py_plan.txt" "$RUNNER_TEMP/t_py_java.txt" "$RUNNER_TEMP/t_py_git_co.txt" "$RUNNER_TEMP/t_py_git_sh.txt" "$RUNNER_TEMP/t_py_git_mq.txt" "$RUNNER_TEMP/time_sf.txt" "$RUNNER_TEMP/time_app.txt" "$RUNNER_TEMP/time_ui_other.txt" "$RUNNER_TEMP/time_wasm_ui.txt" "$RUNNER_TEMP/time_wasm_core.txt" 2>/dev/null | paste -sd ', ' -)"
           grep -E '^\[(test|cas)\] (pkg=|load=|run=|bins |testres=)' "$RUNNER_TEMP/test_app.json" 2>/dev/null || true
           dump_logs final
           if [ "$RC_EARLY_STATIC" -ne 0 ]; then
@@ -1935,6 +1959,7 @@ jobs:
           test "$RC_FMT" -eq 0
           test "$RC_CORE_CALLS" -eq 0
           test "$RC_PY_SHARDED" -eq 0
+          test "$RC_PY_RECORDS" -eq 0
           test "$RC_CHK_UI" -eq 0
           test "$RC_CHK_APP" -eq 0
           test "$RC_APP" -eq 0
