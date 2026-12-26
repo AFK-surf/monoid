@@ -23,9 +23,37 @@ export type AppleVerified = {
   refreshToken: string | null;
 };
 
+type AppleConfig = {
+  clientId: string;
+  teamId: string;
+  keyId: string;
+  privateKey: string;
+};
+
+function appleConfig(env: Env): AppleConfig | null {
+  const clientId = env.APPLE_CLIENT_ID?.trim() ?? "";
+  const teamId = env.APPLE_TEAM_ID?.trim() ?? "";
+  const keyId = env.APPLE_KEY_ID?.trim() ?? "";
+  const privateKey = env.APPLE_PRIVATE_KEY?.trim() ?? "";
+  return clientId && teamId && keyId && privateKey ? { clientId, teamId, keyId, privateKey } : null;
+}
+
+function appleOrigin(origin: string): string {
+  return origin.trim().replace(/\/+$/, "");
+}
+
+function trimAppleName(value: string): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= 120) return trimmed;
+  let end = 120;
+  const last = trimmed.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  return trimmed.slice(0, end).trimEnd();
+}
+
 /** Whether Sign in with Apple is configured on this cloud. */
 export function appleConfigured(env: Env): boolean {
-  return Boolean(env.APPLE_CLIENT_ID && env.APPLE_TEAM_ID && env.APPLE_KEY_ID && env.APPLE_PRIVATE_KEY);
+  return appleConfig(env) !== null;
 }
 
 /** The account `sub` created for an unlinked Apple identity (bijection on Apple's dotted `sub`, prefixed `apple_`). */
@@ -37,8 +65,8 @@ export function appleAccount(appleSub: string): string {
 export function appleAuthorizeUrl(env: Env, state: string, nonce: string, origin = env.PUBLIC_ORIGIN): string {
   const url = new URL(APPLE_AUTHORIZE_URL);
   for (const [key, value] of Object.entries({
-    client_id: env.APPLE_CLIENT_ID!,
-    redirect_uri: `${origin}/v1/auth/apple/callback`,
+    client_id: env.APPLE_CLIENT_ID!.trim(),
+    redirect_uri: `${appleOrigin(origin)}/v1/auth/apple/callback`,
     response_type: "code",
     response_mode: "form_post",
     scope: "name email",
@@ -55,21 +83,22 @@ export function appleName(user: unknown): string {
   const name = (user as { name?: unknown }).name;
   if (!name || typeof name !== "object") return "";
   const { firstName, lastName } = name as { firstName?: unknown; lastName?: unknown };
-  return [firstName, lastName]
-    .filter((part): part is string => typeof part === "string" && part.trim() !== "")
-    .map((part) => part.trim())
-    .join(" ")
-    .slice(0, 120);
+  return trimAppleName(
+    [firstName, lastName]
+      .filter((part): part is string => typeof part === "string" && part.trim() !== "")
+      .map((part) => part.trim())
+      .join(" "),
+  );
 }
 
 /** Short-lived ES256 client_secret JWT signed with the team's Sign in with Apple `.p8` key. */
-async function appleClientSecret(env: Env): Promise<string> {
+async function appleClientSecret(cfg: AppleConfig): Promise<string> {
   const now = nowSeconds();
-  const key = await importPKCS8(env.APPLE_PRIVATE_KEY!, "ES256");
+  const key = await importPKCS8(cfg.privateKey, "ES256");
   return new SignJWT({})
-    .setProtectedHeader({ alg: "ES256", kid: env.APPLE_KEY_ID! })
-    .setIssuer(env.APPLE_TEAM_ID!)
-    .setSubject(env.APPLE_CLIENT_ID!)
+    .setProtectedHeader({ alg: "ES256", kid: cfg.keyId })
+    .setIssuer(cfg.teamId)
+    .setSubject(cfg.clientId)
     .setAudience(APPLE_ISSUER)
     .setIssuedAt(now)
     .setExpirationTime(now + 300)
@@ -78,31 +107,42 @@ async function appleClientSecret(env: Env): Promise<string> {
 
 /** Exchanges an Apple authorization code and verifies the returned `id_token`. */
 export async function appleIdentity(env: Env, code: string, nonce: string, name: string, origin = env.PUBLIC_ORIGIN): Promise<AppleVerified> {
-  const clientSecret = await appleClientSecret(env);
+  const cfg = appleConfig(env);
+  if (!cfg) throw new Error("apple_not_configured");
+  const clientSecret = await appleClientSecret(cfg);
   const response = await fetch(APPLE_TOKEN_URL, {
     method: "POST",
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: env.APPLE_CLIENT_ID!,
+      client_id: cfg.clientId,
       client_secret: clientSecret,
       code,
       grant_type: "authorization_code",
-      redirect_uri: `${origin}/v1/auth/apple/callback`,
+      redirect_uri: `${appleOrigin(origin)}/v1/auth/apple/callback`,
     }),
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
     throw new Error("apple_exchange_failed");
   }
-  const tokens = (await response.json()) as { id_token?: unknown; refresh_token?: unknown };
+  let rawTokens: unknown;
+  try {
+    rawTokens = await response.json();
+  } catch {
+    throw new Error("apple_exchange_failed");
+  }
+  if (!rawTokens || typeof rawTokens !== "object" || Array.isArray(rawTokens)) {
+    throw new Error("apple_identity_missing");
+  }
+  const tokens = rawTokens as { id_token?: unknown; refresh_token?: unknown };
   if (typeof tokens.id_token !== "string" || !tokens.id_token) throw new Error("apple_identity_missing");
 
   const { payload } = await jwtVerify(tokens.id_token, APPLE_KEYS, {
     algorithms: ["RS256"],
     issuer: APPLE_ISSUER,
-    audience: env.APPLE_CLIENT_ID!,
+    audience: cfg.clientId,
     requiredClaims: ["sub", "exp", "iat", "nonce", "email", "email_verified"],
     currentDate: new Date(clock.now()),
   });
@@ -122,27 +162,30 @@ export async function appleIdentity(env: Env, code: string, nonce: string, name:
   )
     throw new Error("apple_identity_mismatch");
 
+  const refreshToken = typeof tokens.refresh_token === "string" ? tokens.refresh_token.trim() : "";
   return {
     appleSub: payload.sub,
     email,
-    name: name.slice(0, 120),
-    refreshToken: typeof tokens.refresh_token === "string" && tokens.refresh_token ? tokens.refresh_token : null,
+    name: trimAppleName(name),
+    refreshToken: refreshToken || null,
   };
 }
 
 /** Revokes a stored Apple refresh token (called during `DELETE /v1/me`). */
 export async function revokeAppleToken(env: Env, token: string): Promise<void> {
-  if (!appleConfigured(env) || !token) return;
-  const clientSecret = await appleClientSecret(env);
+  const cfg = appleConfig(env);
+  const trimmedToken = token.trim();
+  if (!cfg || !trimmedToken) return;
+  const clientSecret = await appleClientSecret(cfg);
   const response = await fetch(APPLE_REVOKE_URL, {
     method: "POST",
     redirect: "manual",
     signal: AbortSignal.timeout(10_000),
     headers: { "content-type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
-      client_id: env.APPLE_CLIENT_ID!,
+      client_id: cfg.clientId,
       client_secret: clientSecret,
-      token,
+      token: trimmedToken,
       token_type_hint: "refresh_token",
     }),
   });
