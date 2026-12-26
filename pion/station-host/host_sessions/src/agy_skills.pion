@@ -160,7 +160,7 @@ fn replace_agy_skill_link(skill_md : String, dst_md : String) -> Bool {
     let _ = station_sys::unlink(tmp)
     return false
   }
-  if !station_sys::rename(tmp, dst_md) {
+  if !station_sys::replace_file(tmp, dst_md) {
     let _ = station_sys::unlink(tmp)
     return false
   }
