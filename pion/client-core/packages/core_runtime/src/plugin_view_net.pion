@@ -733,7 +733,10 @@ fn PvnHost::token_k(self : PvnHost, rec : PvnRec, refused : String, k : (Result[
     }
     match self.said(r) {
       PvnSaid::Tokens(t) => {
-        rec.take(PvnTokens::{ ..t, refresh: if t.refresh == "" { rec.refresh } else { t.refresh } })
+        let kept_refresh = t.refresh == ""
+        let refresh = if kept_refresh { rec.refresh } else { t.refresh }
+        let refresh_until = if kept_refresh && t.refresh_until == 0L { rec.refresh_until } else { t.refresh_until }
+        rec.take(PvnTokens::{ ..t, refresh, refresh_until })
         self.save_k(rec, fn() { self.refreshed(rec, None) })
       }
       PvnSaid::Refused("bad_refresh_token") | PvnSaid::Refused("invalid_grant") => self.refused(rec)
