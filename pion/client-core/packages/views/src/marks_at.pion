@@ -17,8 +17,9 @@ pub fn failure_at_of(agents : Array[session_state::RawSession]) -> Int64 {
   latest_failure(agents).0
 }
 
-/// The bell has one failure per chat. Only a unique latest turn can dismiss it from a notice.
-fn latest_failure(agents : Array[session_state::RawSession]) -> (Int64, Int) {
+/// The bell has one failure per chat. A chat with several agents can also ask who owned each earlier
+/// key. A tie has no owner, even when a later failure has since taken its place in the bell.
+fn latest_failure(agents : Array[session_state::RawSession], by_time : Option[Map[Int64, Int]] = None) -> (Int64, Int) {
   let mut at = 0L
   let mut agent = -1
   for i in 0..<agents.length() {
@@ -26,6 +27,7 @@ fn latest_failure(agents : Array[session_state::RawSession]) -> (Int64, Int) {
     let status = session_state::shown_status(raw)
     if status != "failed" && status != "unexpected" && status != "aborted" { continue }
     let when = marks_turn_at(raw.as_json())
+    if by_time is Some(index) { index.set(when, if index.contains(when) { -1 } else { i }) }
     if when > at {
       at = when
       agent = i
