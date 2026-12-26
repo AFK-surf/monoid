@@ -124,10 +124,12 @@ export class DirectoryCompute {
    * The token L4ES granted, kept as the workspace's binding (one who began the authorization manages it still). The
    * stations made in one L4ES workspace live there: connecting another while any is kept is refused.
    *
-   * When `options?.structured` is true (new Worker opt-in), known pre-commit `DirectoryError` refusals return
-   * `{ saved: false, error, status }` instead of throwing so the caller knows it may safely revoke the unstored token
-   * without revoking a committed binding on post-commit notification or RPC reply failures; unexpected errors (such as
-   * raw SQLite failures) still throw. Legacy 3-argument callers keep the original throwing behavior and `{ l4es }` shape.
+   * When `options?.structured` is true (new Worker opt-in), confirmed pre-commit failures return
+   * `{ saved: false, error, status, internal? }` instead of throwing so the caller knows it may safely revoke the
+   * unstored token without revoking a committed binding on post-commit notification or RPC reply failures; unexpected
+   * pre-commit errors (such as seal or SQLite aborts) are logged server-side and returned with a generic
+   * `"internal_error"` / 500 without exposing raw error text. Legacy 3-argument callers keep the original throwing
+   * behavior and `{ l4es }` shape.
    */
   async connect(
     sub: string,
@@ -139,19 +141,19 @@ export class DirectoryCompute {
     workspace: string,
     granted: { url: string; org_id: number; org_name: string; token: string },
     options: { structured: true },
-  ): Promise<{ saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number }>;
+  ): Promise<{ saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number; internal?: true }>;
   async connect(
     sub: string,
     workspace: string,
     granted: { url: string; org_id: number; org_name: string; token: string },
     options?: { structured?: boolean },
-  ): Promise<{ l4es: WorkspaceL4es } | { saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number }>;
+  ): Promise<{ l4es: WorkspaceL4es } | { saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number; internal?: true }>;
   async connect(
     sub: string,
     workspace: string,
     granted: { url: string; org_id: number; org_name: string; token: string },
     options?: { structured?: boolean },
-  ): Promise<{ l4es: WorkspaceL4es } | { saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number }> {
+  ): Promise<{ l4es: WorkspaceL4es } | { saved: true; l4es: WorkspaceL4es } | { saved: false; error: string; status: number; internal?: true }> {
     const structured = options?.structured === true;
     let summary: WorkspaceL4es;
     try {
@@ -173,8 +175,12 @@ export class DirectoryCompute {
         updated_at = excluded.updated_at, updated_by = excluded.updated_by`,
         workspace, summary.url, summary.org_id, summary.org_name, summary.token_prefix, sealed, summary.updated_at, sub);
     } catch (error) {
-      if (structured && error instanceof DirectoryError) {
-        return { saved: false, error: error.code, status: error.status };
+      if (structured) {
+        if (error instanceof DirectoryError) {
+          return { saved: false, error: error.code, status: error.status };
+        }
+        console.error("l4es.connect: pre-commit failure", error);
+        return { saved: false, error: "internal_error", status: 500, internal: true };
       }
       throw error;
     }

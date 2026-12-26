@@ -118,6 +118,7 @@ function setup(t: TestContext) {
     l4esRetiredCalls: 0,
     legacyDirectoryReply: false,
     failSqlOnConnectInsert: false,
+    failSeal: false,
     revokedTokens: [] as string[],
   };
   const enterprise: DirectoryEnterprise = {
@@ -140,7 +141,10 @@ function setup(t: TestContext) {
   db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", WS, OWNER, NOW);
 
   const sealer: L4esSealer = {
-    async seal(token) { return `${SEALED}${token}`; },
+    async seal(token) {
+      if (state.failSeal) throw new Error("KMS_SEAL_UNAVAILABLE: key material failed");
+      return `${SEALED}${token}`;
+    },
     async unseal(sealed) { return sealed.startsWith(SEALED) ? sealed.slice(SEALED.length) : null; },
   };
   const host: Pick<DirectoryHost, "hubUrlFor" | "enrollment" | "enableHub" | "changed"> = {
@@ -295,22 +299,78 @@ test("finishL4esConnect revokes minted token and maps 409 l4es_in_use and 403 by
   assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "confirmed pre-commit byod_forbidden must revoke unstored token");
 });
 
-test("finishL4esConnect does not return HTTP 200 or leak raw SQLite error text on internal SQL failure", async (t) => {
+test("finishL4esConnect revokes minted token and returns generic HTTP 500 without leaking raw error text on pre-commit seal or SQL abort", async (t) => {
   const { db, compute, dir, env, state } = setup(t);
+
+  // 1. Pre-commit SQLite INSERT abort.
   compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-sql", "verifier-sql");
   state.failSqlOnConnectInsert = true;
 
-  await assert.rejects(
-    () => directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-sql", state: "st-sql" }, env)),
-    /SQLITE_IOERR/,
-  );
+  const sqlRes = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-sql", state: "st-sql" }, env));
+  assert.equal(sqlRes.status, 500);
+  const sqlBody = await sqlRes.text();
+  assert.deepEqual(JSON.parse(sqlBody), { error: "internal_error" });
+  assert.equal(sqlBody.includes("SQLITE_IOERR"), false, "raw SQLite error text must never leak in HTTP response");
   assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS), undefined);
+  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "pre-commit SQLite abort must revoke unstored token once");
+
+  // 2. Pre-commit sealer.seal() failure.
+  state.failSqlOnConnectInsert = false;
+  state.failSeal = true;
+  state.revokedTokens.length = 0;
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-seal", "verifier-seal");
+
+  const sealRes = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-seal", state: "st-seal" }, env));
+  assert.equal(sealRes.status, 500);
+  const sealBody = await sealRes.text();
+  assert.deepEqual(JSON.parse(sealBody), { error: "internal_error" });
+  assert.equal(sealBody.includes("KMS_SEAL_UNAVAILABLE"), false, "raw seal error text must never leak in HTTP response");
+  assert.equal(db.one("SELECT token FROM workspace_l4es WHERE workspace = ?", WS), undefined);
+  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "pre-commit seal failure must revoke unstored token once");
 });
 
-test("mixed-version: new Worker + old Directory returning { l4es } without saved keeps token live and returns 200", async (t) => {
+test("mixed-version: new Worker + old Directory returning { l4es } keeps token live, and old DO coded refusals still revoke once with 409/403", async (t) => {
   const { db, compute, dir, env, state } = setup(t);
-  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-mv-old-do", "verifier-mv1");
   state.legacyDirectoryReply = true;
+
+  // 1. Old DO throws 409 l4es_in_use (serialized over DO RPC as plain Error(code)): new Worker must revoke once and map 409.
+  db.run(
+    "INSERT INTO managed_stations (id, workspace, provider, name, size, created_by, created_at) VALUES ('m-old', ?, 'l4es', 'S1', 'standard', ?, ?)",
+    WS, OWNER, NOW,
+  );
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-mv-inuse", "verifier-mv-inuse");
+  const oldDoStub = {
+    ...dir,
+    l4esConnect: async (sub: string, workspace: string, granted: Parameters<DirectoryCompute["connect"]>[2]) => {
+      try {
+        return await compute.connect(sub, workspace, granted);
+      } catch (err) {
+        // Cloudflare DO RPC serializes thrown errors across isolate boundary as plain Error(message).
+        throw new Error(err instanceof Error ? err.message : String(err));
+      }
+    },
+  } as unknown as DurableObjectStub<Directory>;
+
+  const inUseRes = await directory(() => finishL4esConnect(oldDoStub, OWNER, WS, { code: "code-mv-inuse", state: "st-mv-inuse" }, env));
+  assert.equal(inUseRes.status, 409);
+  assert.deepEqual(await inUseRes.json(), { error: "l4es_in_use" });
+  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "old DO 409 l4es_in_use must revoke unstored token once");
+
+  // 2. Old DO throws 403 forbidden (demoted member between beginGrant and finish): must revoke once and map 403.
+  db.run("DELETE FROM managed_stations WHERE workspace = ?", WS);
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-mv-forbid", "verifier-mv-forbid");
+  db.run("UPDATE members SET role = 'member' WHERE workspace = ? AND sub = ?", WS, OWNER);
+  state.revokedTokens.length = 0;
+
+  const forbidRes = await directory(() => finishL4esConnect(oldDoStub, OWNER, WS, { code: "code-mv-forbid", state: "st-mv-forbid" }, env));
+  assert.equal(forbidRes.status, 403);
+  assert.deepEqual(await forbidRes.json(), { error: "forbidden" });
+  assert.deepEqual(state.revokedTokens, [NEW_TOKEN], "old DO 403 forbidden must revoke unstored token once");
+
+  // 3. Old DO commits and returns legacy { l4es } without saved: must keep live token and return 200.
+  db.run("UPDATE members SET role = 'owner' WHERE workspace = ? AND sub = ?", WS, OWNER);
+  state.revokedTokens.length = 0;
+  compute.beginGrant(OWNER, WS, L4ES_ORIGIN, "st-mv-old-do", "verifier-mv1");
 
   const res = await directory(() => finishL4esConnect(dir, OWNER, WS, { code: "code-mv1", state: "st-mv-old-do" }, env));
   assert.equal(res.status, 200);
