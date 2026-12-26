@@ -20,7 +20,7 @@ import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
 import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
 import { relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
-import { dirtyRelays, LOAD_SQL, pruneRollup, rolledToday, rolledView, rollUp, ROLLUP_TABLES, samplesGone } from "./relay-load-rollup";
+import { dirtyRelays, initRelayRollup, LOAD_SQL, pruneRollup, rolledToday, rolledView, rollUp, samplesGone } from "./relay-load-rollup";
 import { relayToTelemetry } from "./tracing";
 import { allRelayUrls, ownRelay, relayName } from "./relays";
 import { summarizeCnProbe, type CnProbeSummary, type HttpProbeLine, type ProbeLine } from "./probes";
@@ -44,7 +44,7 @@ export class RelayLoad extends DurableObject<Env> {
     ctx.storage.sql.exec("CREATE TABLE IF NOT EXISTS samples (relay TEXT NOT NULL, at INTEGER NOT NULL, load TEXT NOT NULL, PRIMARY KEY (relay, at))");
     ctx.storage.sql.exec("CREATE INDEX IF NOT EXISTS samples_at ON samples(at)");
     // What a view shows of each relay, kept as its samples come (relay-load-rollup.ts).
-    ctx.storage.sql.exec(ROLLUP_TABLES);
+    ctx.storage.transactionSync(() => initRelayRollup(ctx.storage.sql));
     initHubLoad(ctx.storage.sql);
     initClientMetrics(ctx.storage.sql);
     const { sql } = ctx.storage;
