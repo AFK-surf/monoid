@@ -148,6 +148,17 @@ fn mcm_has_sql(ran : Array[String], from : Int, needle : String) -> Bool {
   false
 }
 
+fn mcm_has_param(ran_params : Array[Array[base_codec::Json]], from : Int, needle : String) -> Bool {
+  for i in from..<ran_params.length() {
+    for p in ran_params[i] {
+      if p is base_codec::Json::Str(v) && v.contains(needle) {
+        return true
+      }
+    }
+  }
+  false
+}
+
 test "modelCache stations: matches choose_online across permissions, order, offline, and empty scope" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
@@ -527,7 +538,10 @@ test "modelCache memo: cache_ver bumps invalidate memo independently" {
     let (bh, bq) = model_cache_buckets(c.rt.now(), "h24")
     let key = model_cache_memo_key(OPS_WS, "h24")
     let empty = core_bus::TypedModelCacheView::{ rows: core_bus::Rows::of([]), hidden: 0 }
-    c.model_cache_memo_store(key, c.lang, bh, bq, [a], empty)
+    if !c.model_cache_memo.prepare(c.db) {
+      panic("modelCache memo: prepare failed")
+    }
+    c.model_cache_memo_insert(key, c.lang, bh, bq, [a], empty)
     let v0 = h.cache_ver
     let _ = c.pace_preload_cache(OPS_WS, [a])
     mcm_must(h.cache_text.is_some() && h.cache_ver == v0 + 1L, "pace_preload_cache bumped cache_ver")
@@ -552,7 +566,10 @@ test "modelCache memo: cache_ver bumps invalidate memo independently" {
     let (bh, bq) = model_cache_buckets(c.rt.now(), "h24")
     let key = model_cache_memo_key(OPS_WS, "h24")
     let empty = core_bus::TypedModelCacheView::{ rows: core_bus::Rows::of([]), hidden: 0 }
-    c.model_cache_memo_store(key, c.lang, bh, bq, [a], empty)
+    if !c.model_cache_memo.prepare(c.db) {
+      panic("modelCache memo: prepare failed")
+    }
+    c.model_cache_memo_insert(key, c.lang, bh, bq, [a], empty)
     let v0 = h.cache_ver
     c.pace_packed_caches([a])
     mcm_must(h.cache_text.is_some() && h.cache_ver == v0 + 1L, "pace_packed_caches bumped cache_ver")
@@ -950,7 +967,7 @@ test "modelCache memo: same-account switch_account_db during PROFILE_PACES_FOR d
   ])
   let _ = store::upsert_workspace(h2.db, OPS_WS, base_codec::json_stringify(ws_doc), confirmed=Some(1000L))
   let mut did = false
-  let st2 = FileStation::new()
+  let st2 = HeldStation::new()
   let orig_db = c.db
   let during = orig_db.with_read_trace(fn(q : String) -> Unit {
     if !did && q == store::PROFILE_PACES_FOR {
@@ -968,11 +985,21 @@ test "modelCache memo: same-account switch_account_db during PROFILE_PACES_FOR d
   let gen_after = c.station_gen(a)
   let fenced = c.observations_fenced(a)
   let held_after = c.pace_held_now(a)
+  let held_old = held_after is Some(h) && pace_has_value(h)
   let next = mcm_view(c, OPS_WS, "h24")
-  let diag = "did=" + did.to_string() + " gen=" + gen_before.to_string() + "->" + gen_after.to_string() + " fenced=" + fenced.to_string() + " heldSome=" + held_after.is_some().to_string() + " during=" + during.rows.length().to_string() + " next=" + next.rows.length().to_string()
+  c.read_profile_pace(a, force=true)
+  let _ = rt.run_ready()
+  let asked_new = sr_count(st2, "GET /profiles/pace")
+  if asked_new > 0 {
+    sr_answer(st2, "GET /profiles/pace", 200, base_codec::json_stringify(mcm_pace(2, "gemini-3-pro")))
+  }
+  let _ = rt.run_ready()
+  let after_200 = mcm_view(c, OPS_WS, "h24")
+  let diag = "did=" + did.to_string() + " gen=" + gen_before.to_string() + "->" + gen_after.to_string() + " fenced=" + fenced.to_string() + " heldSome=" + held_after.is_some().to_string() + " heldOld=" + held_old.to_string() + " during=" + during.rows.length().to_string() + " next=" + next.rows.length().to_string() + " askedNew=" + asked_new.to_string() + " after200=" + mcm_first_key(after_200)
   c.stop()
   mcm_must(did && gen_after > gen_before && fenced, diag)
-  mcm_must(held_after.is_none() && during.rows.length() == 0 && next.rows.length() == 0, diag)
+  mcm_must(!held_old && during.rows.length() == 0 && next.rows.length() == 0, diag)
+  mcm_must(asked_new > 0 && mcm_first_key(after_200) == "claude/gemini-3-pro", diag)
 }
 
 test "modelCache stations: host_silent tracks 15s from modelCache-only subscription including version=42" {
@@ -994,7 +1021,7 @@ test "modelCache stations: host_silent tracks 15s from modelCache-only subscript
     mcm_must(!c.station_host.hostless.contains(a), "not tracked before modelCache")
     let from_mc = s.ran.length()
     let _ = mcm_view(c, OPS_WS, "h24")
-    mcm_must(!mcm_has_sql(s.ran, from_mc, "memory\nhost"), "modelCache silent check runs 0 host SQL")
+    mcm_must(!mcm_has_param(s.ran_params, from_mc, "memory\nhost"), "modelCache silent check runs 0 host SQL")
     mcm_must(c.station_host.hostless.contains(a), "tracked by modelCache alone for initial=" + initial)
     at[0] = 1000L + SILENT_MS + 1L
     put_ws("\"0.1.20000\"", 3)
@@ -1005,6 +1032,11 @@ test "modelCache stations: host_silent tracks 15s from modelCache-only subscript
     }
     let problems = present::cj_arr(first_station, "problems")
     let diag = "initial=" + initial + " problems=" + base_codec::json_stringify(present::cj_at(first_station, "problems"))
+    if initial == "null" {
+      let from_obs = s.ran.length()
+      let _ = c.read_kept_station_memory(a, "host")
+      mcm_must(mcm_has_param(s.ran_params, from_obs, "memory\nhost"), "host SQL param check catches read_kept_station_memory")
+    }
     c.stop()
     mcm_must(problems.length() > 0 && present::cj_string(problems[0], "key") == Some("silent"), diag)
   }

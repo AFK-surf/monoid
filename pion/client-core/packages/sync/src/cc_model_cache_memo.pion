@@ -296,13 +296,6 @@ fn ClientCore::model_cache_memo_insert(self : ClientCore, key : String, lang : S
   memo.entries.set(key, ModelCacheEntry::{ lang, hour_bucket: h, quarter_bucket: q, stations: sigs, view })
 }
 
-fn ClientCore::model_cache_memo_store(self : ClientCore, key : String, lang : String, h : Double, q : Double, stations : Array[String], view : core_bus::TypedModelCacheView) -> Unit {
-  if !self.model_cache_memo.prepare(self.db) {
-    return
-  }
-  self.model_cache_memo_insert(key, lang, h, q, stations, view)
-}
-
 fn ClientCore::model_cache_pre_valid(self : ClientCore, pre_sigs : Array[ModelCacheStationSig]) -> Bool {
   for sig in pre_sigs {
     if sig.read_open != self.station_read_open(sig.station) { return false }

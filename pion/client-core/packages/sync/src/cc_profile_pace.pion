@@ -496,10 +496,11 @@ fn ClientCore::pace_held_checked(self : ClientCore, st : String, read_ok : Optio
     pre => {
       let db0 = self.db
       let pre_gen = self.station_gen(st)
+      let pre_fenced = self.observations_fenced(st)
       let pre_ver = match pre { Some(h) => h.cache_ver; None => 0L }
       let ok = [true]
       let kept = self.read_kept_profile_pace(st, read_ok=Some(ok))
-      if !physical_equal(db0, self.db) || self.station_gen(st) != pre_gen || !self.station_read_open(st) || self.observations_fenced(st) {
+      if !physical_equal(db0, self.db) || self.station_gen(st) != pre_gen || !self.station_read_open(st) || self.observations_fenced(st) != pre_fenced {
         if read_ok is Some(r) { r[0] = false }
         return pace_held_kept(pace_kept_none(), self.station_gen(st))
       }
@@ -558,10 +559,6 @@ fn ClientCore::schedule_legacy_pace_sweep(self : ClientCore, ws : String) -> Uni
   self.rt.after(0, fn() { () })
 }
 
-/// What is kept of the pace of `stations` (workspace `ws`'s) that none is held of yet, read in one statement (and one
-/// more where some are kept only as the legacy row), as `pace_held` reads each: none read again after, none held
-/// where a read fails (`pace_held` reads it then, as ever). `overview`: read for the overview alone, so what it reads
-/// of each is taken packed where it is kept so (`pace_preload_packed`), and the rest left to be packed (`pace_ov_due`).
 fn pace_fail_read(read_ok : Option[Array[Bool]]) -> Unit {
   if read_ok is Some(ok) { ok[0] = false }
 }
@@ -572,6 +569,10 @@ fn ClientCore::pace_db_same(self : ClientCore, db0 : sql::Sql, read_ok : Option[
   false
 }
 
+/// What is kept of the pace of `stations` (workspace `ws`'s) that none is held of yet, read in one statement (and one
+/// more where some are kept only as the legacy row), as `pace_held` reads each: none read again after, none held
+/// where a read fails (`pace_held` reads it then, as ever). `overview`: read for the overview alone, so what it reads
+/// of each is taken packed where it is kept so (`pace_preload_packed`), and the rest left to be packed (`pace_ov_due`).
 fn ClientCore::pace_preload(self : ClientCore, ws : String, stations : Array[String], overview : Bool = false, read_ok : Option[Array[Bool]] = None) -> Unit {
   if ws.length() == 0 {
     return
@@ -1342,7 +1343,7 @@ fn pace_read_document(db : sql::Sql, st : String, row : store::ProfilePaceRow, h
 }
 
 fn pace_materialize(h : PaceHeld, read_ok : Option[Array[Bool]] = None) -> Unit {
-  let start_ver = h.cache_ver
+  let start_ver = h.data_ver
   let pending = match h.pending { Some(x) => x; None => return }
   let doc_ok = [true]
   let kept = match pace_pending_row(pending, read_ok=Some(doc_ok)) {
@@ -1356,7 +1357,7 @@ fn pace_materialize(h : PaceHeld, read_ok : Option[Array[Bool]] = None) -> Unit 
     if read_ok is Some(ok) { ok[0] = false }
     return
   }
-  if h.cache_ver != start_ver || h.pending.is_none() {
+  if h.data_ver != start_ver || h.pending.is_none() {
     return
   }
   h.pending = None

@@ -355,16 +355,6 @@ pub fn station_version_listable(v : Option[base_codec::Json]) -> Bool {
   }
 }
 
-/// Whether a raw workspace station entry has the fields `StationRow` requires without building or
-/// querying a row (`id` must be a string; `version`, when present and non-null, must be a string).
-pub fn station_entry_listable_id(s : base_codec::Json) -> Option[String] {
-  let id = match cj_string(s, "id") {
-    Some(x) => x
-    None => return None
-  }
-  if station_version_listable(cj_get(s, "version")) { Some(id) } else { None }
-}
-
 /// `#stationsOf`'s `row` item for one station (`StationRow`, the `stations` topic): of nothing a row does not send, its
 /// overview's row part and its machine's line and meters (`HostRow`).
 pub fn station_row_view(input : StationRowIn, c : PresentClock) -> base_codec::Json {
