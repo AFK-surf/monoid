@@ -1,15 +1,29 @@
-// A background sync's short cooldown after a dial to its station timed out (station/src/mesh/peer.ts
-// `SYNC_OFFLINE_COOLDOWN_MS`, `isBackgroundSyncMethod`): each sync (ways, marks, records, memory, the lock, the mesh
-// directory) on its own timer, each workspace on its own, dialed a station that was off anew the moment the last dial
-// gave up, 78 dials of 30 s in 4.5 minutes to one station (2026-12-15). Kept by station, whatever the workspace; gone as
-// anything connects to it, either way.
+// Each workspace and each sync retries independently. Share the cost of a failed dial across them.
+// A connection in either direction clears the history. No timer starts a dial.
 
 let NOT_CONNECTED_ERR : String = "the other station did not answer: its connection timed out"
 let SYNC_OFFLINE_COOLDOWN_MS : Int64 = 30000L
+let SYNC_OFFLINE_MAX_MS : Int64 = 300000L
 
-// The requests stations send each other only to keep what they hold level, asked again on their own timers: what alone
-// waits out `SYNC_OFFLINE_COOLDOWN_MS` after a dial to its station timed out (peer.ts `BACKGROUND_SYNC_METHODS`, the
-// same list). Never a request a person or a task waits on, nor one with a retry gate of its own.
+struct SyncBackoff {
+  retry_at : Int64
+  delay : Int64
+  timed_out : Bool
+}
+
+// A clock reset must not turn a short delay into a long outage. A retry more than five
+// minutes past its deadline starts a new sequence.
+fn PeerPool::recent_sync_failure(self : PeerPool, peer : String, now : Int64) -> Option[SyncBackoff] {
+  let last = match self.sync_backoff.get(peer) { Some(v) => v; None => return None }
+  if now < last.retry_at - last.delay || now - last.retry_at >= SYNC_OFFLINE_MAX_MS {
+    let _ = self.sync_backoff.remove(peer)
+    return None
+  }
+  Some(last)
+}
+
+// Keep this list in sync with peer.ts BACKGROUND_SYNC_METHODS. Only include requests that
+// the sender retries without help from a person or a task.
 let BACKGROUND_SYNC_METHODS : ImmArray[String] = [
   "wsRecords.digest", "wsRecords.get", "wsRecords.put",
   "stationMarks.get", "stationMarks.put",
@@ -28,15 +42,30 @@ pub fn is_background_sync_method(method : String) -> Bool {
   false
 }
 
-// A dial to `peer` timed out: background syncs wait out the cooldown before dialing it again.
-fn Plane::sync_offline_note(self : Plane, peer : String, now : Int64) -> Unit {
-  self.net.pool.sync_offline_until.set(peer, now + SYNC_OFFLINE_COOLDOWN_MS)
+// A shared dial can outlive its first waiter. Count the dial only once.
+fn Plane::sync_dial_timeout(self : Plane, dial : DialState, now : Int64) -> Unit {
+  if dial.timed_out { return }
+  dial.timed_out = true
+  self.sync_offline_note(dial.peer, now)
 }
 
-// Whether anything goes to `peer` now: a pooled connection kept to it, or a dial (pooled, or a request's own) or a
-// request's own connection under way.
-fn Plane::peer_link_live(self : Plane, peer : String) -> Bool {
-  if self.net.pool.connected(peer) { return true }
+// Keep the first timeout at 30 s. Allow one immediate retry after a fast failure, for example
+// when a peer restarts. Foreground retries cannot extend an active wait.
+fn Plane::sync_offline_note(self : Plane, peer : String, now : Int64, timed_out : Bool = true) -> Unit {
+  let delay = match self.net.pool.recent_sync_failure(peer, now) {
+    Some(last) if now < last.retry_at => return
+    Some(last) => {
+      if last.delay == 0L { SYNC_OFFLINE_COOLDOWN_MS }
+      else if last.delay * 2L < SYNC_OFFLINE_MAX_MS { last.delay * 2L }
+      else { SYNC_OFFLINE_MAX_MS }
+    }
+    None => if timed_out { SYNC_OFFLINE_COOLDOWN_MS } else { 0L }
+  }
+  self.net.pool.sync_backoff.set(peer, SyncBackoff::{ retry_at: now + delay, delay: delay, timed_out: timed_out })
+}
+
+// Only one background dial tests recovery, even across workspaces and on single-stream peers.
+fn Plane::sync_dial_pending(self : Plane, peer : String) -> Bool {
   for k in self.net.pool.dialing.keys() {
     match self.net.pool.dialing.get(k) {
       Some(d) if d.peer == peer && !d.abandoned => return true
@@ -45,25 +74,33 @@ fn Plane::peer_link_live(self : Plane, peer : String) -> Bool {
   }
   for id in self.net.active.keys() {
     match self.net.active.get(id) {
-      Some(a) if a.peer == peer && a.answer.is_some() && !a.pooled => return true
+      Some(a) if a.peer == peer && a.answer.is_some() && !a.pooled && a.stage is Connect => return true
       _ => ()
+    }
+  }
+  if let Some(waiters) = self.ways_sync.peer_relays.waiters.get(peer) {
+    for waiter in waiters {
+      match waiter {
+        WaitAsk(q, _, _, _) if !q.pooled => return true
+        _ => ()
+      }
     }
   }
   false
 }
 
-// A background sync to a station whose dial timed out a moment ago: ended unreached at once, nothing dialed, until its
-// cooldown is over (peer.ts `ask`). One a connection or a dial already goes to is taken as any request is, and a
-// moved chain's or a rig's bootstrap ask is never held.
+// The plugin registry also checks its head in the background. Its own retry cannot see other syncs.
+fn Exchange::sync_can_wait(self : Exchange) -> Bool {
+  !self.allow_moved_offered && !self.bootstrap_peer &&
+  (is_background_sync_method(self.method) || self.method == "plugin.registry.head")
+}
+
+// Call only before a new dial. Matching requests already share the connection or its pending dial.
 fn Plane::sync_cooled(self : Plane, q : Exchange, now : Int64) -> Bool {
-  let until = match self.net.pool.sync_offline_until.get(q.peer) { Some(v) => v; None => return false }
-  if !is_background_sync_method(q.method) || q.allow_moved_offered || q.bootstrap_peer || self.peer_link_live(q.peer) {
-    return false
-  }
-  if now < until {
-    self.end_unreached(q, NOT_CONNECTED_ERR, now, stopped=false)
-    return true
-  }
-  let _ = self.net.pool.sync_offline_until.remove(q.peer)
-  false
+  let last = match self.net.pool.recent_sync_failure(q.peer, now) { Some(v) => v; None => return false }
+  if !q.sync_can_wait() { return false }
+  if now >= last.retry_at && !self.sync_dial_pending(q.peer) { return false }
+  let why = if last.timed_out { NOT_CONNECTED_ERR } else { NOT_REACHED_ERR + "background sync will retry" }
+  self.end_unreached(q, why, now, stopped=false)
+  true
 }

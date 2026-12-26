@@ -277,10 +277,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     self.answer_head(q, head, secs, now)
     return true
   }
-  if q.stage is Connect { q.connection=handle }
-  if q.stage is Connect && host_runtime::cancelled(q.cancel) {
-    let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
-    self.end_exchange(q, Err(why), now)
+  if q.stage is Connect {
+    self.single_dial_completed(q, d, handle, now)
     return true
   }
   if q.stage is AcceptStream {
@@ -325,8 +323,8 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   }
   // (an answer whose end went out late went out all the same)
   if q.connection<0L || d.error!="" || (q.deadline<=now && !(q.stage is End)) {
-    let pre_write = q.stage is Connect || q.stage is Open || q.stage is Path
-    if q.pooled && d.error != "" && q.deadline > now && !(q.stage is Connect) {
+    let pre_write = q.stage is Open || q.stage is Path
+    if q.pooled && d.error != "" && q.deadline > now {
       let why = if q.stage is Open { "the other station could not open stream before write: " + d.error } else { d.error }
       self.pool_handle_stream_error(q, why, now, pre_write, secs=secs)
       return true
@@ -337,12 +335,11 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
     }
     let was_connected = !pre_write && q.connection >= 0L
     let why = match q.stage {
-      Connect => NOT_REACHED_ERR + (if d.error!="" { d.error } else { "connect failed" })
       Open => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       Path => "the other station could not open stream before write: " + (if d.error!="" { d.error } else { "open stream failed" })
       _ => if q.deadline <= now && d.error == "" { peer_late_words(q.method) } else { "the other station's connection was gone: the request got no answer from it" }
     }
-    self.end_unreached(q, why, now, stopped=was_connected, dial_failed=(q.stage is Connect && d.error != ""))
+    self.end_unreached(q, why, now, stopped=was_connected)
     return true
   }
   if q.stage is Write || q.stage is WriteBody || (q.stage is Read && (q.answer.is_some() || q.listed.is_some())) {
@@ -350,17 +347,7 @@ fn Plane::peer_completed(self : Plane,d : host_shim::ShellDone,now : Int64,secs 
   }
   q.metered_write(q.c_writing)
   match q.stage {
-    Connect => {
-      let _ = self.net.pool.sync_offline_until.remove(q.peer)
-      self.probe_peer_rtt(q.connection, q.peer, now)
-      let alpn = self.conn_value(q.connection, "alpn")
-      if (q.body.is_some() || q.source.is_some()) && is_v1_peer_alpn(alpn) {
-        self.end_no_bytes(q, "that station takes files only in chunks (it is not updated yet)")
-        return true
-      }
-      if q.listed.is_none() { q.deadline=now+ANSWER_MS }
-      self.exchange(q,Open,mesh_door::direct_conn_open_bi(q.connection))
-    }
+    Connect => ()
     Open => {
       q.stream=handle
       if q.pooled { self.pool_note_heard(q.connection, now) }
@@ -762,26 +749,6 @@ fn Reply::tell_no_bytes_checked(self : Reply, why : String) -> Bool {
 
 // The peer speaks an ALPN that carries no trailing binary bytes (`stillfail/station/1`): tell the asker by type.
 pub fn Reply::tell_no_bytes(self : Reply, why : String) -> Unit { let _ = self.tell_no_bytes_checked(why) }
-
-fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
-  if q.connection >= 0L { self.inbox.peer_rtts.on_conn_close(q.connection) }
-  let delivered = match q.answer {
-    Some(reply) => {
-      q.answer = None
-      reply.tell_no_bytes_checked(why)
-    }
-    None => false
-  }
-  if q.keep_on_no_bytes && delivered {
-    q.source = None
-  }
-  q.let_go()
-  self.on_outbound_freed(q)
-  if q.connection >= 0L {
-    self.release_accepted_conn(q.connection)
-    let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "no bytes alpn"))
-  }
-}
 
 // A request's head written on the stream it opened (`Step::Write` next).
 fn Plane::write_head(self : Plane, q : Exchange, now : Int64, secs : Int64) -> Unit {

@@ -1,0 +1,270 @@
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "mesh_door"
+import "station_mesh"
+
+// Outbound peer dials. Reuse a matching pool entry before the per-station backoff checks a new dial.
+struct DialState {
+  dial_id : Int64
+  mux_gen : Int64
+  key : String
+  peer : String
+  workspace : String
+  outside : Bool
+  mut call_id : Int64
+  mut abandoned : Bool
+  mut timed_out : Bool
+  waiters : Array[Exchange]
+}
+
+fn Plane::pool_ask(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], now : Int64, secs : Int64) -> Unit {
+  if !self.net.pool.can_mux(q.peer) {
+    q.pooled = false
+    if self.sync_cooled(q, now) { return }
+    self.dial_peer_exchange(q, relays, ips, secs, now=now)
+    return
+  }
+  let key = pool_key(q.workspace, q.peer, q.outside)
+  q.reused = false
+  match self.net.pool.conns.get(key) {
+    Some(pc) if !pc.gone && !pc.closed_heard => {
+      q.reused = true
+      if pc.check_call_id != 0L {
+        // Connection is under an active liveness probe (e.g. peer restarted and opened a new
+        // inbound connection): hold brand-new requests pre-write until the probe finishes so
+        // they either reuse the proven-live conn or redial cleanly with zero PEER_GONE_ERR.
+        q.pooled = true
+        q.connection = -1L
+        pc.pending_probe.push(q)
+        return
+      }
+      self.pool_open_on(pc, q, now)
+      return
+    }
+    _ => ()
+  }
+  match self.net.pool.dialing.get(key) {
+    Some(dial) if !dial.abandoned => {
+      if dial.call_id != 0L && !self.net.active.contains(dial.call_id) {
+        let _ = self.net.pool.dialing.remove(key)
+        let _ = self.net.pool.dials_by_call.remove(dial.call_id)
+      } else if dial.timed_out && q.sync_can_wait() {
+        // Staggered syncs must not keep a stalled dial alive by adding a new waiter on each timeout.
+        self.end_unreached(q, NOT_CONNECTED_ERR, now)
+        return
+      } else {
+        q.pooled = true
+        q.call_id = dial.call_id
+        dial.waiters.push(q)
+        return
+      }
+    }
+    _ => ()
+  }
+  if self.sync_cooled(q, now) { return }
+  q.pooled = true
+  let did = self.net.pool.next_dial_id
+  self.net.pool.next_dial_id += 1L
+  let dial = DialState::{
+    dial_id: did,
+    mux_gen: self.net.pool.mux_gen_of(q.peer),
+    key: key,
+    peer: q.peer,
+    workspace: q.workspace,
+    outside: q.outside,
+    call_id: 0L,
+    abandoned: false,
+    timed_out: false,
+    waiters: [q],
+  }
+  self.net.pool.dialing.set(key, dial)
+  self.dial_peer_exchange(q, relays, ips, secs, dial_id=did, now=now)
+}
+
+fn Plane::pool_dial_connect(self : Plane, q : Exchange, relays : Array[String], ips : Array[String], use_per_dial : Bool, err : String, now : Int64, secs : Int64, dial_id : Int64 = 0L) -> Unit {
+  let key = pool_key(q.workspace, q.peer, q.outside)
+  let dial = match self.net.pool.dialing.get(key) {
+    Some(d) if d.dial_id == dial_id && !d.abandoned => d
+    _ => return
+  }
+  if err != "" {
+    let _ = self.net.pool.dialing.remove(key)
+    for w in dial.waiters {
+      w.connection = -1L
+      self.end_unreached(w, err, now, dial_failed=true)
+    }
+    dial.waiters.clear()
+    return
+  }
+  let off = if use_per_dial { self.dial_addr(q.workspace, q.peer, secs).disabled_relays } else { [] }
+  let mscope = self.mesh_scope_for(q.workspace, q.peer)
+  let serial = self.issue(mesh_door::direct_iroh_connect(self.net.endpoint, q.peer, station_mesh::PEER_BYTES_ALPN, [], relays, ips=ips, disabled_relays=off, mesh_scope=mscope))
+  dial.call_id = serial
+  for w in dial.waiters { w.call_id = serial }
+  if dial.waiters.length() > 0 {
+    dial.waiters[0].stage = Connect
+    self.net.active.set(serial, dial.waiters[0])
+  }
+  self.net.pool.dials_by_call.set(serial, dial)
+}
+
+fn Plane::pool_register_conn(self : Plane, dial : DialState, handle : Int64, now : Int64) -> PooledConn {
+  let closed_cid = self.issue(mesh_door::ShellEnvelope::{
+    op: "conn.closed",
+    args: base_codec::json_obj([("id", base_codec::json_int64(handle))]),
+    bytes: None,
+  })
+  let pc = PooledConn::{
+    key: dial.key,
+    peer: dial.peer,
+    workspace: dial.workspace,
+    outside: dial.outside,
+    conn: handle,
+    in_flight: 0,
+    idle_since: now,
+    last_heard: now,
+    closed_call_id: closed_cid,
+    check_call_id: 0L,
+    check_older: false,
+    stopping: false,
+    gone: false,
+    closed_heard: false,
+    front_closed_queued: false,
+    waiting_close: [],
+    pending_probe: [],
+  }
+  self.net.pool.conns.set(dial.key, pc)
+  self.net.pool.by_conn.set(handle, pc)
+  let _ = self.net.pool.sync_backoff.remove(dial.peer)
+  self.net.pool.by_call.set(closed_cid, handle)
+  pc
+}
+
+fn Plane::pool_dial_completed(self : Plane, d : host_shim::ShellDone, handle : Int64, now : Int64) -> Bool {
+  let dial = match self.net.pool.dials_by_call.get(d.id) { Some(v) => v; None => return false }
+  let _ = self.net.pool.dials_by_call.remove(d.id)
+  let _ = self.net.active.remove(d.id)
+  if !dial.abandoned {
+    match self.net.pool.dialing.get(dial.key) {
+      Some(cur) if cur.dial_id == dial.dial_id => { let _ = self.net.pool.dialing.remove(dial.key) }
+      _ => ()
+    }
+  }
+  if d.error != "" || handle < 0L {
+    self.net.pool.clear_mux_if_gen(dial.peer, dial.mux_gen)
+  }
+  if dial.abandoned || dial.waiters.length() == 0 {
+    if handle >= 0L && d.error == "" {
+      let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "too late"))
+    }
+    return true
+  }
+  let live : Array[Exchange] = []
+  for w in dial.waiters {
+    w.call_id = 0L
+    if host_runtime::cancelled(w.cancel) {
+      let why = if w.cancel_reason != "" { w.cancel_reason } else { "stream cancelled" }
+      self.end_exchange(w, Err(why), now)
+    } else if w.deadline <= now {
+      self.sync_dial_timeout(dial, now)
+      self.end_unreached(w, NOT_CONNECTED_ERR, now, stopped=false)
+    } else {
+      live.push(w)
+    }
+  }
+  dial.waiters.clear()
+  if live.length() == 0 {
+    if handle >= 0L && d.error == "" {
+      let _ = self.issue(mesh_door::direct_conn_close(handle, 0, "too late"))
+    }
+    return true
+  }
+  if d.error != "" || handle < 0L {
+    let why = NOT_REACHED_ERR + (if d.error != "" { d.error } else { "connect failed" })
+    if !dial.timed_out { self.sync_offline_note(dial.peer, now, timed_out=false) }
+    for w in live { self.end_unreached(w, why, now, stopped=false, dial_failed=true) }
+    return true
+  }
+  let pc = self.pool_register_conn(dial, handle, now)
+  self.probe_peer_rtt(handle, dial.peer, now)
+  for w in live { self.pool_open_on(pc, w, now) }
+  true
+}
+
+fn Plane::pool_tick_dials(self : Plane, now : Int64) -> Unit {
+  for key in self.net.pool.dialing.keys() {
+    let dial = match self.net.pool.dialing.get(key) { Some(d) => d; None => continue }
+    let kept : Array[Exchange] = []
+    for w in dial.waiters {
+      if host_runtime::cancelled(w.cancel) {
+        let why = if w.cancel_reason != "" { w.cancel_reason } else { "stream cancelled" }
+        self.end_exchange(w, Err(why), now)
+      } else if w.deadline <= now {
+        self.sync_dial_timeout(dial, now)
+        self.end_unreached(w, NOT_CONNECTED_ERR, now, stopped=false)
+      } else {
+        kept.push(w)
+      }
+    }
+    dial.waiters.clear()
+    for w in kept { dial.waiters.push(w) }
+    if dial.waiters.length() == 0 {
+      dial.abandoned = true
+      let _ = self.net.pool.dialing.remove(key)
+      if dial.call_id != 0L {
+        let _ = self.net.active.remove(dial.call_id)
+        self.give_up_dial(dial.call_id)
+      }
+    } else if dial.call_id != 0L {
+      self.net.active.set(dial.call_id, dial.waiters[0])
+    }
+  }
+}
+
+// A peer without multiplexing uses a separate connection for each request.
+fn Plane::single_dial_completed(self : Plane, q : Exchange, d : host_shim::ShellDone, handle : Int64, now : Int64) -> Unit {
+  q.connection = handle
+  if host_runtime::cancelled(q.cancel) {
+    let why = if q.cancel_reason != "" { q.cancel_reason } else { "stream cancelled" }
+    self.end_exchange(q, Err(why), now)
+    return
+  }
+  if handle < 0L || d.error != "" || q.deadline <= now {
+    // The deadline tick may already have answered this request and cancelled its dial.
+    if q.answer.is_some() { self.sync_offline_note(q.peer, now, timed_out=q.deadline <= now) }
+    let why = NOT_REACHED_ERR + (if d.error != "" { d.error } else { "connect failed" })
+    self.end_unreached(q, why, now, dial_failed=d.error != "")
+    return
+  }
+  q.metered_write(q.c_writing)
+  let _ = self.net.pool.sync_backoff.remove(q.peer)
+  self.probe_peer_rtt(handle, q.peer, now)
+  let alpn = self.conn_value(handle, "alpn")
+  if (q.body.is_some() || q.source.is_some()) && is_v1_peer_alpn(alpn) {
+    self.end_no_bytes(q, "that station takes files only in chunks (it is not updated yet)")
+    return
+  }
+  if q.listed.is_none() { q.deadline = now + ANSWER_MS }
+  self.exchange(q, Open, mesh_door::direct_conn_open_bi(handle))
+}
+
+fn Plane::end_no_bytes(self : Plane, q : Exchange, why : String) -> Unit {
+  if q.connection >= 0L { self.inbox.peer_rtts.on_conn_close(q.connection) }
+  let delivered = match q.answer {
+    Some(reply) => {
+      q.answer = None
+      reply.tell_no_bytes_checked(why)
+    }
+    None => false
+  }
+  if q.keep_on_no_bytes && delivered {
+    q.source = None
+  }
+  q.let_go()
+  self.on_outbound_freed(q)
+  if q.connection >= 0L {
+    self.release_accepted_conn(q.connection)
+    let _ = self.issue(mesh_door::direct_conn_close(q.connection, 0, "no bytes alpn"))
+  }
+}

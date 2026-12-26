@@ -16,7 +16,7 @@ between stations, and forwarded ports.
 - `PlaneInbox::stop` closes the endpoint and waits (bounded) for its close while `run_shell_side` still
   hands it the shell's answers: the main package stops the plane before the sessions actor, so peers and devices are told at
   once instead of waiting out QUIC's idle timeout.
-- `src/peer_rpc.pion`/`peer_pool.pion` (`stillfail/station/2`, peer.ts): `PeerReply.unreached`/`stopped`/`stopping`
+- `src/peer_rpc.pion`/`peer_pool.pion`/`peer_dial.pion` (`stillfail/station/2`, peer.ts): `PeerReply.unreached`/`stopped`/`stopping`
   type transport/drop/`STOPPING` failures; outbound pooling gates on `describe.peerPool: true`, asked or from the hub (legacy peers keep 1
   conn/req; 50 s client < 60 s Node / 120 s Pion server idle when `in_flight == 0`); inbound `acceptBi` never pauses
   (excess streams past 8/peer or 24/global reply `busy` immediately). `PlaneInbox::serve` queues admitted requests;
