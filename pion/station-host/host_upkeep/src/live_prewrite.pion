@@ -29,6 +29,60 @@ fn live_note_publish_err(cat : Catalog, prewrite : Option[LivePrewrite]) -> Unit
   }
 }
 
+/// Groups `b:s:` priors across `bundles` by bundle locator before `live_adopt_bundle` so
+/// each distinct pack is opened at most once even when a full 2048 cache uses one replay slot.
+fn live_precheck_adopt_small_priors(
+  cat : Catalog,
+  inv : LiveInventory,
+  bundles : Array[LiveStagedBundle],
+  contended : Bool,
+  prev_set : Map[String, Bool],
+) -> Result[Map[String, Bool], String] {
+  let seen : Map[String, Bool] = Map::new()
+  let by_loc : Map[String, Array[String]] = Map::new()
+  for b in bundles {
+    if prev_set.contains(b.path) { continue }
+    for stored in b.entries {
+      if inv.present.contains(stored) || (!contended && inv.broken.contains(stored)) || seen.contains(stored) {
+        continue
+      }
+      match cat.get("c:" + stored)? {
+        Some(prior) if prior == "b:s:" + stored => match cat.get(prior)? {
+          Some(loc) => match live_bundle_path(cat, loc) {
+            Ok(bp) if !prev_set.contains(bp) => {
+              seen.set(stored, true)
+              let group = by_loc.get(loc).unwrap_or([])
+              group.push(stored)
+              by_loc.set(loc, group)
+            }
+            _ => ()
+          }
+          None => ()
+        }
+        _ => ()
+      }
+    }
+  }
+  let checked_broken : Map[String, Bool] = Map::new()
+  for loc in by_loc.keys() {
+    let group = by_loc[loc]
+    match cat.open_pack(loc) {
+      Ok(pack) => {
+        let have : Map[String, Bool] = Map::new()
+        for e in pack.dir.entries { have.set(catalog_logical(e.hash, e.stored), true) }
+        for stored in group {
+          if have.contains("b:s:" + stored) { inv.present.set(stored, true) }
+          else { checked_broken.set(stored, true) }
+        }
+      }
+      Err(_) => {
+        for stored in group { checked_broken.set(stored, true) }
+      }
+    }
+  }
+  Ok(checked_broken)
+}
+
 fn live_prewrite_pass(
   level : S3Level,
   head : station_replica::Head,
@@ -62,9 +116,10 @@ fn live_prewrite_pass(
       if stop() { return Err(S3_STOPPED) }
       if !live_adopt_cas(snap, inv_copy, c, false, false, now_ms, dummy_carry, prev_set)? { pw.aborted = true; return Ok(Map::new()) }
     }
+    let pre_broken = live_precheck_adopt_small_priors(snap, inv_copy, stager.bundles, false, prev_set)?
     for b in stager.bundles {
       if stop() { return Err(S3_STOPPED) }
-      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set)? { pw.aborted = true; return Ok(Map::new()) }
+      if !live_adopt_bundle(snap, inv_copy, b, false, false, now_ms, dummy_carry, prev_set, checked_broken=Some(pre_broken))? { pw.aborted = true; return Ok(Map::new()) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
