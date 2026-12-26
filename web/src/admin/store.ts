@@ -93,8 +93,8 @@ type Entry = {
   readingEpoch: number;
   /** The read begun last, by `begun` (a socket opening reads again what was begun before it). */
   begun: number;
-  /** The read that supplied a report's status, including a read of the list. */
-  statusRead?: number;
+  /** On the feedback list, keyed by internal id even for reports outside the latest 500. */
+  reports?: Map<string, ReportStatus>;
   /** A list's pages: how many rows are shown, and whether the next read reads on from the last page (more asked). */
   want: number;
   extend: boolean;
@@ -242,51 +242,64 @@ function settle(e: Entry, epoch: number, all = false): void {
   e.waits = left;
 }
 
-/** A report can be open by id or by number. Share its status across those copies and keep
- * each copy's logs. For changes in the same second, prefer the read that started later. */
-function keepReportStatus(source: Entry, value: unknown): unknown {
-  const { feedback, item } = value as { feedback?: AdminFeedback[]; item?: AdminFeedback };
-  const latest = new Map<string, { row: AdminFeedback; read: number }>();
-  function consider(row: AdminFeedback | undefined, read: number) {
+type ReportStatus = {
+  fields: Pick<AdminFeedback, "status" | "fixed_in" | "told_at"> & { updated_at?: number };
+  read: number;
+  /** Reads already under way when the server confirmed the last change cannot undo it. */
+  written: number;
+};
+
+/** Use the same status for the list (also the fallback for an unopened alias) and each
+ * full copy. Only share the fields that describe the status, never the logs. */
+function syncReportStatus(source: Entry, write?: Pick<AdminFeedback, "id" | "status">): void {
+  const list = source.list === "feedback" ? source : entry(source.sub, "feedback");
+  const latest = list.reports ??= new Map<string, ReportStatus>();
+  const rows = (list.value as { feedback?: AdminFeedback[] } | undefined)?.feedback;
+  const item = (e: Entry) => (e.value as { item?: AdminFeedback } | undefined)?.item;
+  const read = source.begun;
+  function consider(row: AdminFeedback | undefined) {
     if (!row?.id || typeof row.status !== "string" || !Number.isFinite(row.updated_at)) return;
     const last = latest.get(row.id);
-    if (!last || row.updated_at > last.row.updated_at ||
-        (row.updated_at === last.row.updated_at && read > last.read)) latest.set(row.id, { row, read });
+    if (last && read <= last.written) return;
+    if (last && last.fields.updated_at !== undefined && (row.updated_at < last.fields.updated_at ||
+        (row.updated_at === last.fields.updated_at && read < last.read))) return;
+    const { status, updated_at, fixed_in = null, told_at = null } = row;
+    latest.set(row.id, { fields: { status, updated_at, fixed_in, told_at }, read, written: last?.written ?? 0 });
   }
 
-  if (source.list === "feedback") {
-    if (!Array.isArray(feedback)) return value;
-    source.statusRead = source.begun;
-    for (const row of feedback) consider(row, source.begun);
-  } else {
-    if (!item?.id) return value;
-    consider(item, source.begun);
-    // A status can change from the list before the first full report arrives.
-    const list = entries.get(keyOf(source.instance, "feedback"));
-    const rows = (list?.value as { feedback?: AdminFeedback[] } | undefined)?.feedback;
-    if (Array.isArray(rows)) consider(rows.find((row) => row?.id === item.id), list?.statusRead ?? 0);
-  }
+  if (write) {
+    // The acknowledgement carries no timestamp. Keep the last one until a fresh read.
+    const fields = { ...latest.get(write.id)?.fields, status: write.status };
+    latest.set(write.id, { fields, read: begun, written: begun });
+  } else if (source === list) {
+    if (!Array.isArray(rows)) return;
+    for (const row of rows) consider(row);
+  } else consider(item(source));
 
-  const copies = new Map<Entry, AdminFeedback>();
+  // Drop reports seen only on a previous list once they fall outside the latest 500.
+  const kept = source === list && !write ? new Set<string>() : null;
+  function sync(row: AdminFeedback): AdminFeedback {
+    const fields = latest.get(row?.id)?.fields;
+    if (!fields) return row;
+    kept?.add(row.id);
+    if (row.status === fields.status && row.updated_at === fields.updated_at &&
+        row.fixed_in === fields.fixed_in && row.told_at === fields.told_at) return row;
+    return { ...row, ...fields };
+  }
+  if (Array.isArray(rows)) list.value = { feedback: rows.map(sync) };
   for (const e of entries.values()) {
     if (e.instance !== source.instance || !e.list.startsWith("feedback/")) continue;
-    const cached = (e.value as { item?: AdminFeedback } | undefined)?.item;
-    if (!cached || !latest.has(cached.id)) continue;
-    consider(cached, e.statusRead ?? 0);
-    copies.set(e, cached);
+    const cached = item(e);
+    if (!cached) continue;
+    const next = sync(cached);
+    if (next !== cached) e.value = { item: next };
   }
-  if (item) copies.set(source, item);
-  for (const [e, copy] of copies) {
-    const status = latest.get(copy.id);
-    if (!status) continue;
-    e.statusRead = status.read;
-    const { status: next, updated_at } = status.row;
-    if (copy.status === next && copy.updated_at === updated_at) continue;
-    const updated = { item: { ...copy, status: next, updated_at } };
-    if (e === source) value = updated;
-    else e.value = updated;
-  }
-  return value;
+  if (kept) for (const [id, state] of latest) if (!state.written && !kept.has(id)) latest.delete(id);
+}
+
+export function confirmReportStatus(sub: string, id: string, status: AdminFeedback["status"]): void {
+  syncReportStatus(entry(sub, "feedback"), { id, status });
+  changed();
 }
 
 /** Reads `list` as `sub`: once at a time; asked again meanwhile, once more after. */
@@ -326,7 +339,8 @@ export function read(sub: string, list: string): Promise<void> {
         if (serves(e)) throw new ApiError("invalid_response", "invalid_response");
         return seenBefore(e, value === NOT_PAGES ? "pages" : "overview");
       }
-      e.value = list === "feedback" || list.startsWith("feedback/") ? keepReportStatus(e, value) : value;
+      e.value = value;
+      if (list === "feedback" || list.startsWith("feedback/")) syncReportStatus(e);
       e.error = null;
       e.readAt = Date.now();
       if (!extend) e.fullEpoch = epoch;

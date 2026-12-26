@@ -6,7 +6,7 @@ import { lang as current, t } from "../../ui/src/words.ts";
 import { NAME } from "../channel.ts";
 import { accessToken, AuthError, sessionOfSub } from "./auth.ts";
 import { getAdminEnterprise } from "./enterprise.ts";
-import { afterWrite } from "./store.ts";
+import * as store from "./store.ts";
 import type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView } from "../../../cloud/src/types.ts";
 
 export type { AdminHubConfig, AdminHubMode, AdminKeyScope, AdminKeyView, FeedbackStatus, InviteCodeView };
@@ -142,7 +142,7 @@ export async function call<T = unknown>(sub: string, method: string, path: strin
 
 /** A write as `sub`: answered once the lists it changed are read again. One whose answer did not come whole may have
  * been done: never made again, the lists read again all the same (so the page shows what the cloud has), and said. */
-export async function write<T>(sub: string, method: string, path: string, body?: unknown, whole: (answer: Record<string, unknown>) => boolean = () => true): Promise<T> {
+export async function write<T>(sub: string, method: string, path: string, body?: unknown, whole: (answer: Record<string, unknown>) => boolean = () => true, confirmed?: () => void): Promise<T> {
   // (made as one sign-in: answered, and its lists read again, only while that sign-in is the account's; else signed out)
   const session = sessionOfSub(sub);
   const same = () => {
@@ -155,11 +155,12 @@ export async function write<T>(sub: string, method: string, path: string, body?:
     if (!whole(answer as Record<string, unknown>)) throw new ApiError("invalid_response", `${t("core-logic.choose.error.place_unread")} (HTTP 200)`, 200);
   } catch (e) {
     same();
-    if (e instanceof ApiError && (e.code === "network" || e.code === "invalid_response")) void afterWrite(sub, method, path).catch(() => undefined);
+    if (e instanceof ApiError && (e.code === "network" || e.code === "invalid_response")) void store.afterWrite(sub, method, path).catch(() => undefined);
     throw e;
   }
   same();
-  await afterWrite(sub, method, path);
+  confirmed?.();
+  await store.afterWrite(sub, method, path);
   same();
   return answer;
 }
@@ -235,7 +236,8 @@ export const admin = {
   enroll: (sub: string, workspace: string, name: string) =>
     post<{ token: string; expires_at: number; install: string; installWindows?: string; installDocker?: string; command: string }>(sub, `/v1/admin/workspaces/${at(workspace)}/enrollments`, { name, lang: current() }, (a) => text(a.command)),
   /** Where a bug report stands. */
-  feedbackStatus: (sub: string, id: string, status: FeedbackStatus) => post<{ ok: true }>(sub, `/v1/admin/feedback/${at(id)}/status`, { status }),
+  feedbackStatus: (sub: string, id: string, status: FeedbackStatus) =>
+    write<{ ok: true }>(sub, "POST", `/v1/admin/feedback/${at(id)}/status`, { status }, (a) => a.ok === true, () => store.confirmReportStatus(sub, id, status)),
   /** The team's reply to the chat a report came from (shown to its people, never to a station or its agents). */
   feedbackReply: (sub: string, id: string, text: string) => post<{ id: string; delivery: "pending" }>(sub, `/v1/admin/feedback/${at(id)}/reply`, { text }),
   /** A token for a relay to put itself on the cloud's list with, and the command its machine runs. */

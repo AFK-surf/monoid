@@ -1377,6 +1377,50 @@ test("a workspace made with operator provisioning sends the switch, and one with
   await store.settledForTests();
 });
 
+test("a report outside the latest 500 can be changed back after its detail refresh fails", async (t) => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const row = (number: number) => ({
+    id: String(number).padStart(26, "0"), number, channel: "stable", station: null, workspace: null, account: null,
+    title: "Report", body: "Details", area: "web", reporter: "", context: null, logs: null, has_logs: false,
+    status: "new", fixed_in: null, told_at: null, created_at: number, updated_at: number, replies: [],
+  });
+  const feedback = Array.from({ length: 500 }, (_, i) => row(501 - i));
+  const item = { ...row(1), logs: "original logs", has_logs: true };
+  const topic = { topic: "adminItem", account: "op", list: "feedback", id: "FB-1" };
+  const read = () => store.viewOf<{ id: string; status: string; logs: string }>(topic).value!;
+  const list = to("/v1/admin/feedback"), one = to("/v1/admin/feedback/FB-1");
+  const path = `/v1/admin/feedback/${item.id}/status`;
+  const normal = (c: Call) => {
+    if (c.method === "POST" && to(path)(c)) return json({ ok: true });
+    if (list(c)) return json({ feedback });
+    return one(c) ? json({ item }) : json({}, 404);
+  };
+  answer = normal;
+  const stops = store.listsOf(topic).map((key) => store.show("op", key));
+  t.after(() => { for (const stop of stops) stop(); });
+  await store.settledForTests();
+  assert.equal(read().status, "new");
+
+  const held = holding();
+  answer = (c) => one(c) ? held.answer(c) : normal(c);
+  const write = api.admin.feedbackStatus("op", read().id, "fixed");
+  const release = await held.take(one);
+  await write;
+  release(json({ error: "http_503" }, 503));
+  await store.settledForTests();
+  assert.equal(calls.filter(list).length, 2);
+  const saved = read();
+
+  // The menu only sends a change when it differs from the status shown.
+  answer = (c) => one(c) ? json({ item: { ...item, updated_at: 600 } }) : normal(c);
+  if (saved.status !== "new") await api.admin.feedbackStatus("op", saved.id, "new");
+  await store.settledForTests();
+  assert.deepEqual(calls.filter((c) => c.method === "POST").map((c) => [new URL(c.url).pathname, c.body]),
+    [[path, { status: "fixed" }], [path, { status: "new" }]]);
+  assert.deepEqual([saved.status, saved.logs, read().status], ["fixed", item.logs, "new"]);
+});
+
 test("a report keeps its logs and shows the status from the list if the detail refresh fails", async (t) => {
   const { idb } = browser();
   const { store, api } = await signedIn(idb, [account()]);
@@ -1437,6 +1481,51 @@ test("a report opened from the list keeps a change made before the first detail 
   next(json({ error: "http_503" }, 503));
   await store.settledForTests();
   assert.deepEqual([beforeFailure, read().status, read().logs], ["triaged", "triaged", "full logs"]);
+});
+
+test("a late list keeps the numbered report's fix when its first read by id fails", async (t) => {
+  const { idb } = browser();
+  const { store, api } = await signedIn(idb, [account()]);
+  const { t: word } = await import("../web/ui/src/words.ts");
+  const held = holding();
+  const list = to("/v1/admin/feedback"), one = to("/v1/admin/feedback/FB-1");
+  const id = "01J00000000000000000000001";
+  const old = {
+    id, number: 1, title: "t", station: { id: "01J00000000000000000000002", name: "Desk" }, logs: null, has_logs: true,
+    status: "new", updated_at: 100, fixed_in: 18700, told_at: null,
+  };
+  const fixed = { ...old, status: "fixed", updated_at: 101, fixed_in: 18701, told_at: 102 };
+  const topic = { topic: "adminItem", account: "op", list: "feedback", id: "FB-1" };
+  const page = (ref: string) => store.viewOf<{ id: string; status: string; updated_at: number; text: string }>({ ...topic, id: ref }).value!;
+  answer = (c) => list(c) ? json({ feedback: [old] }) : json({ item: { ...old, logs: "full logs" } });
+  const stops = store.listsOf(topic).map((key) => store.show("op", key));
+  t.after(() => { for (const stop of stops) stop(); });
+  await store.settledForTests();
+
+  answer = (c) => c.method === "POST" ? json({ ok: true }) : held.answer(c);
+  const reading = store.read("op", "feedback");
+  const late = await held.take(list);
+  const write = api.admin.feedbackStatus("op", page("FB-1").id, "fixed");
+  // The refreshed detail also knows the newer release and its notification.
+  (await held.take(one))(json({ item: { ...fixed, logs: "full logs" } }));
+  late(json({ feedback: [old] }));
+  await reading;
+  const next = await held.take(list);
+
+  // Open the row by id before the post-write list can mask the stale fallback.
+  const byId = to(`/v1/admin/feedback/${id}`);
+  answer = (c) => byId(c) ? json({ error: "http_503" }, 503) : json({}, 404);
+  await store.read("op", `feedback/${id}`);
+  const numbered = page("FB-1"), fallback = page(id);
+  next(json({ feedback: [fixed] }));
+  await write;
+  assert.deepEqual(calls.filter(to(`/v1/admin/feedback/${id}/status`)).map((c) => [c.method, c.body]), [["POST", { status: "fixed" }]]);
+  assert.equal(calls.filter(byId).length, 1);
+  assert.equal(numbered.status, "fixed");
+  assert.deepEqual([fallback.id, fallback.status, fallback.updated_at], [id, fixed.status, fixed.updated_at]);
+  const version = `0.1.${fixed.fixed_in} · ${word("core-views.admin.feedback.told")}`;
+  assert.ok(numbered.text.includes(version), numbered.text);
+  assert.ok(fallback.text.includes(version), fallback.text);
 });
 
 test("a report uses the later read for changes in the same second, even when it finishes first", async () => {
