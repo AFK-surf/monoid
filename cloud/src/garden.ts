@@ -242,7 +242,7 @@ export async function finishGardenConnect(
       return reply({ status: "pending", reason: "slow_down" }, 202);
     }
     if (err === "expired_token") {
-      await dir.gardenDeleteGrant(workspace, sub, grant.sealed);
+      // Keep the row so a concurrent finish that just received a token can still consume it.
       return reply({ error: "garden_expired" }, 409);
     }
     if (err === "access_denied") {

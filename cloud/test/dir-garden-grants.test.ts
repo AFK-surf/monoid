@@ -75,9 +75,11 @@ function makeFixture(opts?: { unsealGrant?: (sealed: string) => Promise<string |
 
   function addWorkspace(id: string, name: string, managers: string[]): void {
     db.run("INSERT INTO workspaces (id, name, created_by, created_at) VALUES (?, ?, ?, ?)", id, name, managers[0]!, 100);
-    for (const sub of managers) {
+    for (let i = 0; i < managers.length; i += 1) {
+      const sub = managers[i]!;
+      const role = i === 0 ? "owner" : "admin";
       db.run("INSERT OR IGNORE INTO users (sub, email, name, created_at) VALUES (?, ?, ?, ?)", sub, `${sub}@example.test`, sub, 100);
-      db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, 'owner', ?)", id, sub, 100);
+      db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?)", id, sub, role, 100);
     }
   }
 
@@ -150,6 +152,7 @@ test("cross-workspace beginGrant does not sweep another workspace's in-flight gr
   });
   assert.equal(bound.saved, true);
   assert.equal(f.garden.stationGarden("ws_a")?.token, "mg_tok_a");
+  assert.deepEqual(f.changedCalls, [{ workspace: "ws_a", list: true, stations: "full" }]);
 });
 
 test("same-workspace expired readGrant poll does not delete an in-flight connect grant and keeps returning garden_expired", async (t) => {
@@ -193,6 +196,7 @@ test("same-workspace expired readGrant poll does not delete an in-flight connect
   });
   assert.equal(bound.saved, true);
   assert.equal(f.garden.stationGarden("ws_a")?.handle, "alpha-bot");
+  assert.deepEqual(f.changedCalls, [{ workspace: "ws_a", list: true, stations: "full" }]);
 });
 
 test("retrying beginGrant after an already-expired grant ignores expired cipher and survives cross-workspace sweep", async (t) => {
@@ -314,6 +318,7 @@ test("CAS still blocks stale beginGrant when a newer live grant or disconnect ra
   t.after(() => f.sqlite.close());
 
   f.addWorkspace("ws_a", "Alpha", ["owner_a", "admin_a"]);
+  assert.equal(f.db.one("SELECT role FROM members WHERE workspace = 'ws_a' AND sub = 'admin_a'")?.role, "admin");
   f.addWorkspace("ws_b", "Beta", ["owner_b"]);
   f.addWorkspace("ws_c", "Gamma", ["owner_c"]);
 
@@ -365,6 +370,7 @@ test("CAS still blocks stale beginGrant when a newer live grant or disconnect ra
   const beforeDisconnect = f.garden.workspaceName("owner_a", "ws_a");
   assert.equal(beforeDisconnect.expected_grant, "sealed1:grant:dev_fast");
   await f.garden.disconnect("admin_a", "ws_a");
+  assert.deepEqual(f.changedCalls, []);
   assert.deepEqual(
     await f.garden.beginGrant("owner_a", "ws_a", {
       origin: "https://monoid.garden",
@@ -442,7 +448,8 @@ test("CAS still blocks stale beginGrant when a newer live grant or disconnect ra
     { saved: false },
   );
 
-  // 5. Bound workspace with an expired grant: disconnect clears the binding and rejects a stale reconnect beginGrant.
+  // 5. Bound workspace with an expired reconnect grant: disconnect clears both binding and expired grant,
+  //    and rejects a stale reconnect beginGrant captured before disconnect.
   const readNewer = await f.garden.readGrant("admin_a", "ws_a");
   const bound = await f.garden.connect("admin_a", "ws_a", {
     origin: "https://monoid.garden",
@@ -455,16 +462,41 @@ test("CAS still blocks stale beginGrant when a newer live grant or disconnect ra
     expected_sealed: readNewer.sealed,
   });
   assert.equal(bound.saved, true);
+  assert.deepEqual(f.changedCalls, [{ workspace: "ws_a", list: true, stations: "full" }]);
+
+  // Seed a reconnect grant on the bound workspace and let it expire.
+  const prepReconnect = f.garden.workspaceName("owner_a", "ws_a");
+  assert.equal(prepReconnect.expected_grant, null);
+  assert.equal(prepReconnect.expected_token_id, "tok_bound");
+  assert.deepEqual(
+    await f.garden.beginGrant("owner_a", "ws_a", {
+      origin: "https://monoid.garden",
+      device_code: "dev_bound_expired",
+      user_code: "EXP1-1111",
+      expires_at: 6400,
+      expected_grant: prepReconnect.expected_grant,
+      expected_token_id: prepReconnect.expected_token_id,
+    }),
+    { saved: true },
+  );
+  setSec(6500);
+  assert.ok(f.db.one("SELECT 1 AS x FROM garden_grants WHERE workspace = 'ws_a'"));
+
   const prepBound = f.garden.workspaceName("owner_a", "ws_a");
   assert.equal(prepBound.expected_grant, null);
   assert.equal(prepBound.expected_token_id, "tok_bound");
   await f.garden.disconnect("admin_a", "ws_a");
+  assert.equal(f.db.one("SELECT 1 AS x FROM garden_grants WHERE workspace = 'ws_a'"), undefined);
+  assert.deepEqual(f.changedCalls, [
+    { workspace: "ws_a", list: true, stations: "full" },
+    { workspace: "ws_a", list: true, stations: "full" },
+  ]);
   assert.deepEqual(
     await f.garden.beginGrant("owner_a", "ws_a", {
       origin: "https://monoid.garden",
       device_code: "dev_after_disconnect_bound",
       user_code: "BND1-1111",
-      expires_at: 6300,
+      expires_at: 7100,
       expected_grant: prepBound.expected_grant,
       expected_token_id: prepBound.expected_token_id,
     }),

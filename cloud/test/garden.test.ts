@@ -177,7 +177,7 @@ test("Garden connect, finish, pending/denied/expired/initiator checks, disconnec
   assert.equal(((await denied.json()) as { error: string }).error, "garden_denied");
   assert.equal((await owner("POST", `${root}/garden/finish`)).status, 409);
 
-  // expired_token clears the grant and returns 409 garden_expired.
+  // expired_token returns 409 garden_expired without deleting an in-flight grant.
   assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
   garden.state.tokenStatus = 400;
   garden.state.tokenBody = { error: "expired_token" };
@@ -522,4 +522,114 @@ test("Garden device access: upgrade check, missing required grant revokes withou
   // Admin's fast grant is still the active one (admin can poll 202, owner gets 403).
   assert.equal((await admin("POST", `${root}/garden/finish`)).status, 202);
   assert.equal((await owner("POST", `${root}/garden/finish`)).status, 403);
+});
+
+test("Concurrent finish expiry race keeps in-flight grant consumable without revoking approved token, while disconnect still blocks", async (t) => {
+  const garden = fakeGarden();
+  const h = await harness({ garden: { respond: garden.respond } });
+  t.after(() => h.close());
+
+  const owner = h.as(await h.login("alice"));
+  const ws = ((await (await owner("POST", "/v1/workspaces", { name: "RaceTest" })).json()) as { id: string }).id;
+  const root = `/v1/workspaces/${ws}`;
+
+  // 1. Two concurrent finish calls A and B read the same grant. B gets upstream expired_token first;
+  //    A receives a newly minted token moments later and must still bind cleanly with zero revocations.
+  garden.state.startBody.device_code = "dev_code_race";
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+
+  let releaseA!: () => void;
+  const gateA = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  let seenA!: () => void;
+  const waitSeenA = new Promise<void>((resolve) => {
+    seenA = resolve;
+  });
+  let tokenCalls = 0;
+  garden.state.onToken = async () => {
+    tokenCalls += 1;
+    if (tokenCalls === 1) {
+      seenA();
+      await gateA;
+      garden.state.tokenStatus = 200;
+      garden.state.tokenBody = {
+        access_token: TOKEN_1,
+        tenant_id: "ten_race",
+        tenant_slug: "race-org",
+        principal_id: "prn_race",
+        handle: "race-bot",
+        token_id: "tok_race_1",
+        granted_access: [{ scope: { kind: "workspace" }, permissions: [{ action: "chat.create" }] }],
+      };
+      return;
+    }
+    garden.state.tokenStatus = 400;
+    garden.state.tokenBody = { error: "expired_token" };
+  };
+
+  const finishAPromise = owner("POST", `${root}/garden/finish`);
+  await waitSeenA;
+
+  const finishB = await owner("POST", `${root}/garden/finish`);
+  assert.equal(finishB.status, 409);
+  assert.equal(((await finishB.json()) as { error: string }).error, "garden_expired");
+
+  releaseA();
+  const finishA = await finishAPromise;
+  garden.state.onToken = null;
+  assert.equal(finishA.status, 200);
+  assert.equal(((await finishA.json()) as { garden: { handle: string } }).garden.handle, "race-bot");
+
+  const view = (await (await owner("GET", root)).json()) as { garden?: { handle: string } };
+  assert.equal(view.garden?.handle, "race-bot");
+  const revocations = garden.calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/api/v1/tokens/"));
+  assert.equal(revocations.length, 0);
+
+  // 2. Explicit disconnect during an in-flight finish still cancels the grant and revokes the late token.
+  garden.state.startBody.device_code = "dev_code_disc";
+  assert.equal((await owner("POST", `${root}/garden/connect`)).status, 200);
+
+  let releaseLate!: () => void;
+  const gateLate = new Promise<void>((resolve) => {
+    releaseLate = resolve;
+  });
+  let seenLate!: () => void;
+  const waitSeenLate = new Promise<void>((resolve) => {
+    seenLate = resolve;
+  });
+  garden.state.onToken = async () => {
+    seenLate();
+    await gateLate;
+    garden.state.tokenStatus = 200;
+    garden.state.tokenBody = {
+      access_token: TOKEN_2,
+      tenant_id: "ten_race",
+      tenant_slug: "race-org",
+      principal_id: "prn_late",
+      handle: "late-bot",
+      token_id: "tok_late_2",
+      granted_access: [{ scope: { kind: "workspace" }, permissions: [{ action: "chat.create" }] }],
+    };
+  };
+
+  const lateFinishPromise = owner("POST", `${root}/garden/finish`);
+  await waitSeenLate;
+
+  const disc = await owner("DELETE", `${root}/garden`);
+  assert.equal(disc.status, 200);
+
+  releaseLate();
+  const lateFinish = await lateFinishPromise;
+  garden.state.onToken = null;
+  assert.equal(lateFinish.status, 409);
+  assert.equal(((await lateFinish.json()) as { error: string }).error, "garden_not_started");
+
+  const lateRevoke = garden.calls.at(-1)!;
+  assert.equal(lateRevoke.method, "DELETE");
+  assert.equal(lateRevoke.path, "/api/v1/tokens/tok_late_2");
+  assert.equal(lateRevoke.auth, `Bearer ${TOKEN_2}`);
+
+  const afterDisc = (await (await owner("GET", root)).json()) as { garden?: unknown };
+  assert.equal(afterDisc.garden, undefined);
 });
