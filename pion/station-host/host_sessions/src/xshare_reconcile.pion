@@ -1,5 +1,84 @@
 import "base_codec"
+import "sql_db"
 import "station_store"
+
+struct CachedShares {
+  gen : Int
+  ext_token : (String, Int)
+  min_now : Int64
+  next_lapse_at : Int64
+  may_need_index : Bool
+  rows : Array[(String, station_store::ChatShare)]
+}
+
+fn clone_share_rows(rows : Array[(String, station_store::ChatShare)]) -> Array[(String, station_store::ChatShare)] {
+  let out : Array[(String, station_store::ChatShare)] = []
+  for item in rows { out.push(item) }
+  out
+}
+
+fn XShares::maybe_prepare_chat_share_index(self : XShares, may_need_index : Bool, known_ext~ : Option[(String, Int)] = None) -> Unit {
+  if may_need_index {
+    let _ = prepare_chat_share_index(self.data)
+    return
+  }
+  let ext_opt = match known_ext { Some(e) => Some(e); None => self.db.external_write_token() }
+  match (self.db.chat_shares_cache_gen(), ext_opt) {
+    (Some(cur_gen), Some(cur_ext)) => {
+      if cur_gen == self.prepared_shares_gen && self.prepared_shares_ext == Some(cur_ext) {
+        return
+      }
+      if prepare_chat_share_index(self.data) && self.db.chat_shares_cache_gen() == Some(cur_gen) {
+        self.prepared_shares_gen = cur_gen
+        self.prepared_shares_ext = Some(cur_ext)
+      }
+    }
+    _ => { let _ = prepare_chat_share_index(self.data) }
+  }
+}
+
+fn XShares::shares_checked(self : XShares) -> (Array[(String, station_store::ChatShare)], Bool, Option[(String, Int)]) {
+  let now = self.now()
+  match self.cached_shares {
+    Some(c) if !sql_db::chat_shares_committing() &&
+    sql_db::chat_shares_write_gen() == c.gen &&
+    now >= c.min_now &&
+    (c.next_lapse_at < 0L || now < c.next_lapse_at) => {
+      match self.db.check_external_stamp(c.ext_token.0, c.ext_token.1) {
+        sql_db::ExternalStampCheck::Unchanged => {
+          self.maybe_prepare_chat_share_index(c.may_need_index, known_ext=Some(c.ext_token))
+          return (clone_share_rows(c.rows), true, Some(c.ext_token))
+        }
+        sql_db::ExternalStampCheck::InFlight => {
+          // Skip `maybe_prepare_chat_share_index` while a write wave is in flight so neither small nor >32-row tables enqueue KEY_CHAT_SHARE.
+          match station_store::chat_shares_with_meta(self.db, now) {
+            Ok((rows, _, _)) => return (rows, true, None)
+            Err(e) => { self.log("xshare: shares not read: " + e.message); return ([], false, None) }
+          }
+        }
+        sql_db::ExternalStampCheck::Changed => ()
+      }
+    }
+    _ => ()
+  }
+  self.reach_dirty = true
+  self.cached_shares = None
+  let gen0 = self.db.chat_shares_cache_gen()
+  let ext0 = self.db.external_write_token()
+  match station_store::chat_shares_with_meta(self.db, now) {
+    Ok((rows, may_need_index, next_lapse_at)) => {
+      match (gen0, ext0) {
+        (Some(g), Some(ext)) if now >= 0L && self.db.chat_shares_cache_gen() == gen0 => {
+          self.cached_shares = Some(CachedShares::{ gen: g, ext_token: ext, min_now: now, next_lapse_at: next_lapse_at, may_need_index: may_need_index, rows: rows })
+          self.maybe_prepare_chat_share_index(may_need_index, known_ext=ext0)
+          (clone_share_rows(rows), true, Some(ext))
+        }
+        _ => { self.maybe_prepare_chat_share_index(true); (rows, true, None) }
+      }
+    }
+    Err(e) => { self.log("xshare: shares not read: " + e.message); self.maybe_prepare_chat_share_index(true); ([], false, None) }
+  }
+}
 
 // What is told and asked brought in line (index.ts `reconcile`): re-entrant while slow peers are still in flight so
 // unresponsive targets never head-of-line block other stations; each per-target helper skips already-in-flight asks
@@ -8,7 +87,8 @@ import "station_store"
 // was not told is told again later.
 
 fn XShares::reconcile(self : XShares) -> Unit {
-  prepare_chat_share_index(self.data)
+  self.reach_dirty = true
+  self.maybe_prepare_chat_share_index(match self.cached_shares { Some(c) => c.may_need_index; None => true })
   if self.home() == "" || self.world.station == "" { return }
   // Re-enter even while an earlier round still has slow/unresponsive peers in flight: each per-target helper skips
   // already-in-flight asks (and sets `again = true` so those targets are re-checked once their ask settles), preventing

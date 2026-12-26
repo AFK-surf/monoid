@@ -297,7 +297,7 @@ fn XShares::roster_of(self : XShares, peer : String, workspace : String, request
   let mut prev_legacy : Option[(String, Array[(String, String)])] = None
   if self.state.guest_has(workspace, peer) {
     let mut has_legacy_share = false
-    for pair in station_store::chat_shares(self.db, self.now()).unwrap_or([]) {
+    for pair in self.shares() {
       let (chat, share) = pair
       let has_per_chat = match self.state.hosted.get(chat) { Some(h) => h.guests.get(workspace).is_some(); None => false }
       if share.with(workspace) && !has_per_chat { has_legacy_share = true; break }

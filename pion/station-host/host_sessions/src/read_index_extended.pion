@@ -325,11 +325,11 @@ fn ReadIndexBuilder::begin_work_key(self : ReadIndexBuilder, k : String) -> Unit
   })
 }
 
-fn prepare_chat_share_index(data : String) -> Unit {
-  if data == "" { return }
+fn prepare_chat_share_index(data : String) -> Bool {
+  if data == "" { return false }
   match active_read_index_builder_for(data + "/stillfail.db") {
-    Some(b) => b.enqueue_keys([KEY_CHAT_SHARE])
-    None => ()
+    Some(b) => { b.enqueue_keys([KEY_CHAT_SHARE]); true }
+    None => false
   }
 }
 
