@@ -16,6 +16,7 @@ pub struct CatalogPending {
 pub struct CatalogReplay {
   pub sync : (station_replica::FencePin,CatalogPending,Bool) -> Result[Unit,String]
   pub stage : (CatalogPending) -> Unit
+  pub clear_deferred : (String,CatalogPending) -> Result[Unit,String]
   pub observe : (Array[station_replica::S3Tombstone]) -> Result[Unit,String]
   pub submit : () -> Result[Unit,String]
 }
@@ -541,6 +542,19 @@ fn update_pending(t : sql_db::Db, target : station_replica::NormalizedS3Target, 
   Ok(())
 }
 
+fn clear_deferred_pending_if_pin(db : sql_db::Db, target : station_replica::NormalizedS3Target, ws : String,
+  origin : String, expected_pin_hash : String, base_pending : CatalogPending) -> Result[Unit,String] {
+  if expected_pin_hash == "" { return Ok(()) }
+  let target_scope = delete_target_scope(target)
+  catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
+    let args = [base_codec::json_str(target_scope),base_codec::json_str(ws),base_codec::json_str(origin),base_codec::json_str(expected_pin_hash)]
+    if t.first("SELECT 1 FROM cloud_fence_pins WHERE target_scope=?1 AND ws=?2 AND origin=?3 AND hash=?4",args)?.is_some() {
+      update_pending(t,target,ws,origin,base_pending)?
+    }
+    Ok(())
+  }))
+}
+
 fn save_catalog_pin(db : sql_db::Db, domain : String, expected : Option[station_replica::FencePin], pin : station_replica::FencePin,
   clear : Bool, ws : String, origin : String, target : station_replica::NormalizedS3Target, pending : Option[CatalogPending]) -> Result[Unit, String] {
   let res = catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -731,6 +745,7 @@ pub fn catalog_access(db : sql_db::Db, target : station_replica::NormalizedS3Tar
       let mut tags : Option[Map[String,CatalogSession]] = None
       CatalogReplay::{
         stage: fn(flag) { pending = Some(flag) },
+        clear_deferred: fn(hash,flag) { clear_deferred_pending_if_pin(db,target,ws,origin,hash,flag) },
         sync: fn(pin,flag,reserve) {
           check()?
           catalog_sql(db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {

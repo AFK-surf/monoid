@@ -11,6 +11,7 @@ struct CatalogDeferredDelete {
   state : station_replica::FenceState
   keys : Array[String]
   seq : Int64
+  clear_pending : () -> Result[Unit, String]
 }
 
 struct CatalogConfirmedDeleted {
@@ -69,10 +70,6 @@ fn catalog_alloc_confirm_seq() -> Int64 {
     c.next_seq += 1L
     c.next_seq
   })
-}
-
-fn catalog_deferred_pack(state : station_replica::FenceState, keys : Array[String]) -> CatalogDeferredDelete {
-  CatalogDeferredDelete::{ state: state, keys: keys, seq: catalog_alloc_confirm_seq() }
 }
 
 fn catalog_imm_sorted_contains(sorted : ImmArray[String], target : String) -> Bool {
@@ -163,6 +160,29 @@ fn catalog_unconfirmed_previous(
   }
 }
 
+fn Catalog::base_pending_work(self : Catalog) -> CatalogPending {
+  let mut compact = false
+  for key in self.root_rows.keys() { if key.starts_with("d:") { compact = true; break } }
+  CatalogPending::{ legacy: self.root_rows.contains("v:pending"), compaction: compact }
+}
+
+fn Catalog::pending_work(self : Catalog) -> CatalogPending {
+  let base = self.base_pending_work()
+  let has_unconf = match self.state {
+    Some(s) => catalog_unconfirmed_previous(self.client.target, self.ws, self.origin, s.pin.hash, self.previous).length() > 0
+    None => false
+  }
+  CatalogPending::{ legacy: base.legacy, compaction: base.compaction || has_unconf }
+}
+
+fn Catalog::arm_deferred_delete(self : Catalog, state : station_replica::FenceState, keys : Array[String],
+  base_pending : CatalogPending) -> Unit {
+  let hash = state.pin.hash
+  let clr = self.clear_deferred
+  let clear_fn : () -> Result[Unit, String] = if keys.length() > 0 { fn() { clr(hash, base_pending) } } else { fn() { Ok(()) } }
+  self.deferred_delete = Some(CatalogDeferredDelete::{ state: state, keys: keys, seq: catalog_alloc_confirm_seq(), clear_pending: clear_fn })
+}
+
 /// Runs post-commit `delete_retired` after `with_catalog_write_lock` has been released.
 /// Failure is safe because the retired paths remain persisted in the new root's `"-"` rows.
 fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
@@ -174,10 +194,12 @@ fn Catalog::flush_deferred_delete(self : Catalog) -> Result[Unit, String] {
         catalog_note_confirmed_deleted(self.client.target, self.ws, self.origin, dd.state.pin.hash, [], seq=dd.seq)
         return Ok(())
       }
+      catalog_s3(self.fence.ensure_conditions_probed())?
       let t0 = clock_monotonic_us() / 1000L
       let res = self.delete_retired(dd.state, dd.keys)
       self.last_stats.flush_delete_ms = self.last_stats.flush_delete_ms + (clock_monotonic_us() / 1000L - t0)
       if res.is_ok() {
+        (dd.clear_pending)()?
         let obj_keys : Array[String] = []
         for k in dd.keys {
           if self.valid_object(k) { obj_keys.push(k) }
