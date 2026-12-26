@@ -98,6 +98,7 @@ export class DirectoryGarden {
     expected_token_id: string | null;
   } {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one("SELECT name FROM workspaces WHERE id = ?", workspace);
     if (!row) fail(404, "workspace_not_found");
     return {
@@ -121,8 +122,10 @@ export class DirectoryGarden {
     },
   ): Promise<{ saved: true } | { saved: false }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const sealed = await this.#sealer.sealGrant(input.device_code);
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const now = nowSeconds();
     const current = this.#db.one(
       "SELECT device_code, expires_at FROM garden_grants WHERE workspace = ?",
@@ -161,6 +164,7 @@ export class DirectoryGarden {
     workspace: string,
   ): Promise<{ origin: string; device_code: string; sealed: string }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one(
       "SELECT sub, origin, device_code, expires_at FROM garden_grants WHERE workspace = ?",
       workspace,
@@ -203,8 +207,10 @@ export class DirectoryGarden {
     | { saved: false; error: "forbidden" | "garden_not_started" }
   > {
     if (!this.#isManager(sub, workspace)) return { saved: false, error: "forbidden" };
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const sealed = await this.#sealer.sealToken(granted.token);
     if (!this.#isManager(sub, workspace)) return { saved: false, error: "forbidden" };
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const updated_at = nowSeconds();
     const tx = this.#db.ctx.storage.transactionSync((): { oldRow: Row | null } | null => {
       const consumed = this.#db.one(
@@ -276,6 +282,7 @@ export class DirectoryGarden {
     workspace: string,
   ): Promise<{ garden: null; revoke: { origin: string; token_id: string; token: string } | null }> {
     this.#db.role(sub, workspace, MANAGERS);
+    this.#db.enterprise.checkWorkspaceWritable(workspace);
     const row = this.#db.one("SELECT origin, token_id, token FROM workspace_garden WHERE workspace = ?", workspace);
     this.#db.ctx.storage.transactionSync(() => {
       this.#db.run("DELETE FROM workspace_garden WHERE workspace = ?", workspace);

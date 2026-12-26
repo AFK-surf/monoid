@@ -269,16 +269,22 @@ export async function finishGardenConnect(
     await revokeGardenToken(obtained);
     return reply({ error: "garden_access_missing" }, 409);
   }
-  const result = await dir.gardenConnect(sub, workspace, {
-    origin: grant.origin,
-    tenant_id,
-    tenant_slug,
-    principal_id,
-    handle,
-    token_id,
-    token: access_token,
-    expected_sealed: grant.sealed,
-  });
+  let result: Awaited<ReturnType<typeof dir.gardenConnect>>;
+  try {
+    result = await dir.gardenConnect(sub, workspace, {
+      origin: grant.origin,
+      tenant_id,
+      tenant_slug,
+      principal_id,
+      handle,
+      token_id,
+      token: access_token,
+      expected_sealed: grant.sealed,
+    });
+  } catch (error) {
+    await revokeGardenToken(obtained);
+    throw error;
+  }
   if (!result.saved) {
     await revokeGardenToken(obtained);
     return reply({ error: result.error }, result.error === "forbidden" ? 403 : 409);
