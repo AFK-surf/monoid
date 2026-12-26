@@ -992,6 +992,23 @@ test "scheduler rejects invalid actions and selections before admission" {
   }
 }
 
+test "scheduler rejects sandbox targets for chats and empty accounts on turn route" {
+  let base = "{\"policy\":{\"version\":1,\"defaultScheduler\":\"example.router\",\"onSchedulerFault\":\"reject\"},\"request\":{\"kind\":\"KIND\",\"stationId\":\"here\",\"runtime\":\"claude\",\"currentAccountId\":\"a\"},\"world\":{\"targets\":[{\"id\":\"here\"},{\"id\":\"sbx\",\"kind\":\"sandbox\"},{\"id\":\"weird\",\"kind\":\"unknown\"}],\"accounts\":[{\"id\":\"a\",\"hostStationId\":\"here\",\"runtime\":\"claude\"}]}}"
+  let handoff_sbx = decide_json_with_hooks(parse(base.replace("KIND", "session_handoff")), plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("handoff", "sbx", "", "test") })))
+  sched_must(path_str(handoff_sbx, "decision.why") == "scheduler_fault", form::json_stringify(handoff_sbx))
+  let chat_sbx = decide_json_with_hooks(parse(base.replace("KIND", "chat_placement")), plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", "sbx", "", "test") })))
+  sched_must(path_str(chat_sbx, "decision.why") == "scheduler_fault", form::json_stringify(chat_sbx))
+  let task_sbx = decide_json_with_hooks(parse(base.replace("KIND", "compute_task")), plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", "sbx", "", "test") })))
+  sched_must(path_str(task_sbx, "decision.selected.targetId") == "sbx" && path_str(task_sbx, "decision.why") == "test", form::json_stringify(task_sbx))
+  let task_weird = decide_json_with_hooks(parse(base.replace("KIND", "compute_task")), plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("place", "weird", "", "test") })))
+  sched_must(path_str(task_weird, "decision.why") == "scheduler_fault", form::json_stringify(task_weird))
+  let stay_empty = plugin_hooks_v2(None, None, Some(fn(_) { DecideVerdict::Decided("stay", "", "", "test") }))
+  let route_reject = decide_json_with_hooks(parse(base.replace("KIND", "turn_account_route")), stay_empty)
+  sched_must(path_str(route_reject, "decision.why") == "scheduler_fault", form::json_stringify(route_reject))
+  let route_fallback = decide_json_with_hooks(parse(base.replace("KIND", "turn_account_route").replace("\"reject\"", "\"fallback\"")), stay_empty)
+  sched_must(path_str(route_fallback, "decision.selected.accountId") == "a" && path_str(route_fallback, "decision.why") == "null", form::json_stringify(route_fallback))
+}
+
 test "scheduler fallback keeps the matched rule and its station-only mode" {
   let input = parse("{\"policy\":{\"version\":1,\"rules\":[{\"id\":\"entry\",\"scheduler\":\"example.router\",\"stationOnly\":true}]},\"world\":{\"targets\":[{\"id\":\"a\"}]},\"request\":{\"kind\":\"chat_placement\"}}")
   for verdict in [DecideVerdict::Pass, DecideVerdict::MissingPlugin, DecideVerdict::Fault("trap", "test")] {
