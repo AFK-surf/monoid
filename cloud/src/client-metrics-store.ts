@@ -5,6 +5,31 @@ type SlotRow = { slot: number; data: string };
 type DimRow = { bucket: number; kind: Dimension; dim: string; data: string };
 const DIM_CAP = 128;
 
+const isPlainObject = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+
+function parseMetrics(raw: string): Metrics | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed) || !isPlainObject(parsed.counts) || !isPlainObject(parsed.histograms)) return null;
+    return parsed as unknown as Metrics;
+  } catch {
+    return null;
+  }
+}
+
+function parseDim(raw: string): DimMetrics | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!isPlainObject(parsed)) return null;
+    if (typeof parsed.samples !== "number" || !Number.isFinite(parsed.samples)) return null;
+    if (typeof parsed.bytes !== "number" || !Number.isFinite(parsed.bytes)) return null;
+    if (typeof parsed.ms !== "number" || !Number.isFinite(parsed.ms)) return null;
+    return parsed as unknown as DimMetrics;
+  } catch {
+    return null;
+  }
+}
+
 export function initClientMetrics(sql: SqlStorage): void {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS client_metrics_slots (slot INTEGER PRIMARY KEY, data TEXT NOT NULL);
@@ -31,7 +56,7 @@ function sanitizeVia(dim: string, officialRelays?: ReadonlySet<string>): string 
 export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now: number, officialRelays?: ReadonlySet<string>): void {
   const slot = slotOf(now, CLIENT_SLOT), bucket = slotOf(now, DIM_SLOT);
   const previous = sql.exec<SlotRow>("SELECT data FROM client_metrics_slots WHERE slot = ?", slot).toArray()[0];
-  const metrics = previous ? JSON.parse(previous.data) as Metrics : emptyMetrics();
+  const metrics = (previous ? parseMetrics(previous.data) : null) ?? emptyMetrics();
   mergeMetrics(metrics, delta.metrics);
   sql.exec("INSERT OR REPLACE INTO client_metrics_slots (slot, data) VALUES (?, ?)", slot, JSON.stringify(metrics));
 
@@ -47,13 +72,14 @@ export function putClientMetrics(sql: SqlStorage, delta: ClientMetricsDelta, now
         "SELECT COUNT(*) AS n FROM client_metrics_dims WHERE bucket = ? AND kind = ? AND dim <> 'other'", bucket, kind,
       ).one().n;
       if (size >= DIM_CAP) {
+        sizes.set(kind, size);
         name = "other";
         row = read(name);
       } else {
         sizes.set(kind, size + 1);
       }
     }
-    const totals = row ? JSON.parse(row.data) as DimMetrics : emptyDim();
+    const totals = (row ? parseDim(row.data) : null) ?? emptyDim();
     mergeDim(totals, added);
     sql.exec("INSERT OR REPLACE INTO client_metrics_dims (bucket, kind, dim, data) VALUES (?, ?, ?, ?)", bucket, kind, name, JSON.stringify(totals));
   }
@@ -63,10 +89,14 @@ export function readClientMetrics(sql: SqlStorage, now: number, officialRelays?:
   const slots = sql.exec<SlotRow>("SELECT slot, data FROM client_metrics_slots WHERE slot >= ?", windowOf(now, "week").start).toArray();
   const dims = sql.exec<DimRow>("SELECT bucket, kind, dim, data FROM client_metrics_dims WHERE bucket >= ?", dimsStart(now, "week")).toArray();
   return clientMetricsView(now,
-    slots.map(({ slot, data }) => ({ slot, metrics: JSON.parse(data) as Metrics })),
-    dims.map(({ bucket, kind, dim, data }) => ({
-      bucket, kind, dim: kind === "via" ? sanitizeVia(dim, officialRelays) : dim, metrics: JSON.parse(data) as DimMetrics,
-    })),
+    slots.flatMap(({ slot, data }) => {
+      const metrics = parseMetrics(data);
+      return metrics ? [{ slot, metrics }] : [];
+    }),
+    dims.flatMap(({ bucket, kind, dim, data }) => {
+      const metrics = parseDim(data);
+      return metrics ? [{ bucket, kind, dim: kind === "via" ? sanitizeVia(dim, officialRelays) : dim, metrics }] : [];
+    }),
   );
 }
 

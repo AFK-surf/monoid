@@ -20,24 +20,33 @@ export function dimsStart(now: number, range: Range) {
   return slotOf(now, DIM_SLOT) - DIM_SLOT * (range === "day" ? 3 : 27);
 }
 
+const binCount = (v: unknown): number => (typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0);
+
+function sumBins(bins: readonly number[] | undefined): number {
+  if (!bins) return 0;
+  let total = 0;
+  for (let i = 0; i < bins.length; i++) total += binCount(bins[i]);
+  return total;
+}
+
 function percentile(kind: Histogram, bins: number[] | undefined, share: number): number | null {
   if (!bins) return null;
-  const total = bins.reduce((a, b) => a + b, 0);
+  const total = sumBins(bins);
   if (total === 0) return null;
   const target = total * share;
   let cumulative = 0;
   const bounds = HISTOGRAMS[kind];
   for (let i = 0; i < bins.length; i++) {
-    const n = bins[i] ?? 0;
+    const n = binCount(bins[i]);
+    if (n === 0) continue;
     const prev = cumulative;
     cumulative += n;
     if (cumulative >= target) {
-      // The final bucket has no upper bound. The extra unit encodes an open-ended result for the view.
-      if (bounds[i] === Infinity) return bounds[i - 1]! + 1;
+      // The final bucket (and any legacy longer tail) has no upper bound; the extra unit encodes open-ended results.
       const upper = bounds[i];
-      if (upper === undefined) return null;
+      if (upper === Infinity || upper === undefined) return bounds[bounds.length - 2]! + 1;
       const lower = i === 0 ? 0 : bounds[i - 1]!;
-      const fraction = n > 0 ? (target - prev) / n : 1;
+      const fraction = (target - prev) / n;
       return Math.round(lower + (upper - lower) * fraction);
     }
   }
@@ -46,7 +55,7 @@ function percentile(kind: Histogram, bins: number[] | undefined, share: number):
 
 function percentiles(kind: Histogram, bins: number[] | undefined) {
   return {
-    samples: bins?.reduce((a, b) => a + b, 0) ?? 0,
+    samples: sumBins(bins),
     p50: percentile(kind, bins, 0.5),
     p95: percentile(kind, bins, 0.95),
     p99: percentile(kind, bins, 0.99),
@@ -56,11 +65,11 @@ function percentiles(kind: Histogram, bins: number[] | undefined) {
 const HIST_KEYS = Object.keys(HISTOGRAMS) as Histogram[];
 const DIM_KEYS = Object.keys(DIM_LIMITS) as Dimension[];
 
-function aggregateDims(rows: DimSample[], start: number) {
+function aggregateDims(rows: DimSample[], start: number, end: number) {
   return Object.fromEntries(DIM_KEYS.map((kind) => {
     const byName = new Map<string, DimMetrics>();
     for (const row of rows) {
-      if (row.bucket < start || row.kind !== kind) continue;
+      if (row.bucket < start || row.bucket >= end || row.kind !== kind) continue;
       const totals = byName.get(row.dim) ?? emptyDim();
       mergeDim(totals, row.metrics);
       byName.set(row.dim, totals);
@@ -84,7 +93,7 @@ function aggregateDims(rows: DimSample[], start: number) {
 /** Merge trailing buckets when per-slot sample density is too low for a stable percentile curve. */
 function rollingHistogramSeries(kind: Histogram, buckets: (Metrics | null)[], range: Range): (number | null)[] {
   const share = kind === "mesh_speed" ? 0.5 : 0.95;
-  const counts = buckets.map((m) => m?.histograms[kind]?.reduce((a, b) => a + b, 0) ?? 0);
+  const counts = buckets.map((m) => sumBins(m?.histograms[kind]));
   const active = counts.filter((n) => n > 0).sort((a, b) => a - b);
   if (active.length === 0) return buckets.map(() => null);
   const median = active[Math.floor(active.length / 2)]!;
@@ -111,7 +120,7 @@ function rollingHistogramSeries(kind: Histogram, buckets: (Metrics | null)[], ra
       const bins = buckets[j]?.histograms[kind];
       if (!bins) continue;
       merged ??= [];
-      for (let k = 0; k < bins.length; k++) merged[k] = (merged[k] ?? 0) + (bins[k] ?? 0);
+      for (let k = 0; k < bins.length; k++) merged[k] = (merged[k] ?? 0) + binCount(bins[k]);
     }
     return percentile(kind, merged, share);
   });
@@ -141,7 +150,7 @@ function rangeView(now: number, range: Range, samples: Sample[], dims: DimSample
       ...Object.fromEntries((["hang_windows", "back_unreached_30s"] as const)
         .map((key) => [key, buckets.map((m) => m ? m.counts[key] ?? 0 : null)])),
     },
-    dims: aggregateDims(dims, dimsStart(now, range)),
+    dims: aggregateDims(dims, dimsStart(now, range), slotOf(now, DIM_SLOT) + DIM_SLOT),
   };
 }
 
