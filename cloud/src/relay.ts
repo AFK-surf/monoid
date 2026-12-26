@@ -5,7 +5,7 @@ import { clock, nowSeconds } from "./auth";
 // A bounded shared service budget, never a Mesh membership authority.
 import { LIMITS } from "./limits";
 export { LIMITS };
-import { relayCounters, type Counters } from "./relay-metrics";
+import { hasValidRelayCounters, relayCounters, type Counters } from "./relay-metrics";
 /** What a refused connect was held to (admit). */
 export type Refusal = { open: number; dialing: number; connects: number; bytes: number; frames: number; running: boolean };
 /** Today's traffic as the budget counts it, and the limits it holds it to (standing). */
@@ -109,7 +109,7 @@ export class RelayBudget extends DurableObject<Env> {
     let result: ReadResult;
     try {
       const text = await this.env.RELAY.getByName("primary").metrics();
-      result = text === null ? { status: "stopped" } : { status: "ok", counters: relayCounters(text) };
+      result = text === null ? { status: "stopped" } : hasValidRelayCounters(text) ? { status: "ok", counters: relayCounters(text) } : { status: "error" };
     } catch {
       result = { status: "error" };
     }

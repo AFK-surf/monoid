@@ -18,7 +18,7 @@ import { initHubLoad, nextHubRefresh, pruneHubLoad, putHubLoad, readHubLoad } fr
 import { HUB_SLOT, hubSlot, type HubLoadView } from "./hub-load-view";
 import { LIMITS } from "./limits";
 import type { BudgetStanding, RelayBudget } from "./relay";
-import { hasMetricSample, hasRelayCounterSample, relayConns, relayLoad, type Load } from "./relay-metrics";
+import { hasMetricSample, hasRelayCounterSample, hasValidRelayCounters, relayConns, relayLoad, type Load } from "./relay-metrics";
 import { relayMinute, type RelayLoadView, type RelayMinute } from "./relay-load-view";
 import { dirtyRelays, initRelayRollup, LOAD_SQL, pruneRollup, rolledToday, rolledView, rollUp, samplesGone } from "./relay-load-rollup";
 import { relayToTelemetry } from "./tracing";
@@ -29,6 +29,40 @@ import type { RelayHealthSnapshot } from "./relay-registry";
 /** How long samples are kept: the week the console shows, and a day more. */
 const KEEP = 8 * 86_400;
 const CLIENT_REFRESH = 60;
+
+const NUMERIC_PROBE_FIELDS = [
+  "probe_asn",
+  "rtt_avg",
+  "rtt_min",
+  "rtt_max",
+  "total_ms",
+  "loss",
+  "status_code",
+  "dns_ms",
+  "tcp_ms",
+  "tls_ms",
+  "first_byte_ms",
+  "rtt_ms",
+] as const;
+
+function parseProbeLines<T>(raw: string): T[] | null {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    const valid = parsed.filter((line): line is T => {
+      if (typeof line !== "object" || line === null || Array.isArray(line)) return false;
+      const record = line as Record<string, unknown>;
+      if (typeof record.status !== "string") return false;
+      return NUMERIC_PROBE_FIELDS.every((field) => {
+        const value = record[field];
+        return value === undefined || (typeof value === "number" && Number.isFinite(value));
+      });
+    });
+    return valid.length > 0 ? valid : null;
+  } catch {
+    return null;
+  }
+}
 
 /** Every relay's samples, in one object ("primary"). */
 export class RelayLoad extends DurableObject<Env> {
@@ -147,7 +181,7 @@ export class RelayLoad extends DurableObject<Env> {
       return due.map(({ kind }) => kind);
     });
     await this.#scheduleAlarm();
-    if (lists.length > 0) await this.env.DIRECTORY.getByName("primary").tellAdmins({ type: "admin", lists });
+    if (lists.length > 0) await this.env.DIRECTORY.getByName("primary").tellAdmins({ type: "admin", lists }).catch(() => undefined);
   }
 
   #keepDue(kind: Extract<AdminList, "hub/load" | "client-metrics">, due: number): void {
@@ -167,24 +201,30 @@ export class RelayLoad extends DurableObject<Env> {
   /** What the probes found now, by relay: each relay's latest kept, those older than KEEP gone. */
   recordProbes(found: Record<string, ProbeLine[]>): void {
     const now = nowSeconds();
-    for (const [relay, lines] of Object.entries(found)) {
-      if (lines.length > 0) {
-        this.#noteOfficialRelay(relay);
-        this.ctx.storage.sql.exec("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+    const recorded: string[] = [];
+    this.ctx.storage.transactionSync(() => {
+      for (const [relay, lines] of Object.entries(found)) {
+        if (lines.length > 0) {
+          this.ctx.storage.sql.exec("INSERT OR REPLACE INTO probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+          recorded.push(relay);
+        }
       }
-    }
-    this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
-    // (no HTTP probes come once every relay reports again: theirs go with the round's TCP probes)
-    this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+      this.ctx.storage.sql.exec("DELETE FROM probes WHERE at < ?", now - KEEP);
+      // (no HTTP probes come once every relay reports again: theirs go with the round's TCP probes)
+      this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+    });
+    for (const relay of recorded) this.#noteOfficialRelay(relay);
   }
 
   /** What the `GET /ping` probes found now, by relay: each relay's latest kept, those older than KEEP gone. */
   recordHttpProbes(found: Record<string, HttpProbeLine[]>): void {
     const now = nowSeconds();
-    for (const [relay, lines] of Object.entries(found)) {
-      if (lines.length > 0) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
-    }
-    this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+    this.ctx.storage.transactionSync(() => {
+      for (const [relay, lines] of Object.entries(found)) {
+        if (lines.length > 0) this.ctx.storage.sql.exec("INSERT OR REPLACE INTO http_probes (relay, at, lines) VALUES (?, ?, ?)", relay, now, JSON.stringify(lines));
+      }
+      this.ctx.storage.sql.exec("DELETE FROM http_probes WHERE at < ?", now - KEEP);
+    });
   }
 
   /**
@@ -193,9 +233,8 @@ export class RelayLoad extends DurableObject<Env> {
    */
   record(relay: string, load: Load): RelayMinute | null {
     const now = nowSeconds();
-    this.#noteOfficialRelay(relay);
     const { sql } = this.ctx.storage;
-    return this.ctx.storage.transactionSync(() => {
+    const minute = this.ctx.storage.transactionSync(() => {
       const before = sql.exec<{ at: number; load: string }>("SELECT at, load FROM samples WHERE relay = ? ORDER BY at DESC LIMIT 1", relay).toArray()[0];
       const dirty = dirtyRelays(sql);
       sql.exec("INSERT OR REPLACE INTO samples (relay, at, load) VALUES (?, ?, ?)", relay, now, JSON.stringify(load));
@@ -210,6 +249,8 @@ export class RelayLoad extends DurableObject<Env> {
       }
       return relayMinute(before ? { at: before.at, load: JSON.parse(before.load) as Load } : null, { at: now, load });
     });
+    this.#noteOfficialRelay(relay);
+    return minute;
   }
 
   /** What a relay has carried since midnight UTC, as its budget counts (relay.ts): from its samples since then. */
@@ -233,9 +274,11 @@ export class RelayLoad extends DurableObject<Env> {
     for (const url of relays) {
       lastSampled[url] = this.lastSampled(url);
       const p = probed.get(url);
-      if (p) probes[url] = { at: p.at, lines: JSON.parse(p.lines) as ProbeLine[] };
+      const parsedP = p ? parseProbeLines<ProbeLine>(p.lines) : null;
+      if (p && parsedP) probes[url] = { at: p.at, lines: parsedP };
       const h = httpProbed.get(url);
-      if (h) httpProbes[url] = { at: h.at, lines: JSON.parse(h.lines) as HttpProbeLine[] };
+      const parsedH = h ? parseProbeLines<HttpProbeLine>(h.lines) : null;
+      if (h && parsedH) httpProbes[url] = { at: h.at, lines: parsedH };
     }
     return { lastSampled, probes, httpProbes };
   }
@@ -249,7 +292,8 @@ export class RelayLoad extends DurableObject<Env> {
       const view = this.ctx.storage.transactionSync(() => rolledView(this.ctx.storage.sql, url, now));
       const p = probed.get(url);
       if (!p) return view;
-      const lines = JSON.parse(p.lines) as ProbeLine[];
+      const lines = parseProbeLines<ProbeLine>(p.lines);
+      if (!lines) return view;
       const cn = summarizeCnProbe(lines);
       return { ...view, probes: { at: p.at, lines, ...(cn ? { cn } : {}) } };
     });
@@ -331,6 +375,10 @@ export async function sampleOwnRelay(env: Env): Promise<string[]> {
   } catch (e) {
     // A scrape timeout/RPC error is not evidence the container stopped (its `metrics()` returns null when not running).
     scrapeError = ((e instanceof Error ? e.message : String(e)).trim() || "metrics_failed").slice(0, 200);
+  }
+  if (text !== null && !hasValidRelayCounters(text)) {
+    scrapeError = "invalid_metrics";
+    text = null;
   }
   const url = ownRelay(env);
   const loads = env.RELAY_LOAD.getByName("primary");
