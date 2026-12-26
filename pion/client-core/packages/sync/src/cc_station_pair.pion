@@ -79,6 +79,11 @@ struct StationPairing {
   /// The machine joined and is to be signed for once the workspace lists it.
   mut to_sign : Bool
   mut error : String
+  /// How its installer gets on (`cc_station_install.pion`), heard by the mailbox's `id` past the mailbox itself; ""
+  /// once no more is heard.
+  mut install_id : String
+  mut installing : Option[StationInstall]
+  mut install_reading : Bool
   /// The windows showing it.
   holders : Map[String, Bool]
 }
@@ -230,6 +235,7 @@ fn ClientCore::station_pair_value(self : ClientCore, ws : String) -> base_codec:
     _ => ()
   }
   if p.error.length() > 0 { out.push(("error", base_codec::json_str(p.error))) }
+  for f in self.station_install_fields(p) { out.push(f) }
   // (in safe mode, on a device that signs for no station: said before a machine is asked to come)
   if self.vault_safe(ws) && !self.station_pair_signs(p) { out.push(("unsigned", base_codec::json_bool(true))) }
   base_codec::json_obj(out)
@@ -282,7 +288,7 @@ fn ClientCore::call_station_pair(self : ClientCore, id : Int64, name : String, p
       Some(p) if self.station_pair_stands(p) && p.stage is StationPairStage::Asking => {
         // (called what the person typed, where they changed it)
         let typed = rig_text(params, "name", true)
-        if typed.length() > 0 && typed != p.name { p.name = station_pair_name(typed, self.station_pair_names(p.ws)) }
+        if typed.length() > 0 && typed != p.name { p.name = station_pair_name(typed, self.station_pair_names(p)) }
         // (what it is for, theirs to say as they see it: one that only runs tasks, or a whole station)
         match base_codec::json_get(params, "tasks") {
           Some(base_codec::Json::Bool(t)) => p.tasks = t
@@ -369,6 +375,9 @@ fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, 
     name: "",
     to_sign: false,
     error: "",
+    install_id: "",
+    installing: None,
+    install_reading: false,
     holders,
   }
   if here {
@@ -388,6 +397,7 @@ fn ClientCore::station_pair_begin(self : ClientCore, ws : String, tasks : Bool, 
       match r {
         Ok(v) => {
           p.id = j_str(v, "id")
+          p.install_id = p.id
           p.slot = j_str(v, "slot")
           p.install = j_str(v, "install")
           p.install_windows = j_str(v, "installWindows")
@@ -436,7 +446,11 @@ fn ClientCore::station_pair_failed(self : ClientCore, p : StationPairing, why : 
 }
 
 fn station_pair_path(p : StationPairing) -> String {
-  "/v1/workspaces/" + present::encode_uri_component(p.ws) + "/pairings/" + p.slot + "/" + p.id
+  station_mailbox_path(p, p.id)
+}
+
+fn station_mailbox_path(p : StationPairing, id : String) -> String {
+  "/v1/workspaces/" + present::encode_uri_component(p.ws) + "/pairings/" + p.slot + "/" + id
 }
 
 /// One request about the mailbox: it changes no workspace, so nothing is read again after it.
@@ -504,8 +518,9 @@ fn ClientCore::station_pair_told(self : ClientCore, sub : String, ev : base_code
 /// `/v1/events` opened again: what was told meanwhile is read.
 pub fn ClientCore::station_pair_opened(self : ClientCore) -> Unit {
   for p in self.station_pairs() {
-    if p.id.length() > 0 && self.station_pair_stands(p) {
-      self.station_pair_read(p)
+    if self.station_pair_stands(p) {
+      if p.id.length() > 0 { self.station_pair_read(p) }
+      self.station_install_read(p)
     }
   }
 }
@@ -597,7 +612,11 @@ fn ClientCore::station_pair_said(self : ClientCore, p : StationPairing, conn : I
       p.os = station_pair_line(m.os)
       p.about = station_pair_line(m.about)
       p.user = station_pair_line(m.user)
-      p.name = station_pair_name(m.host, self.station_pair_names(p.ws))
+      // (one there already, its installer run again with another code say, stays what it is called)
+      p.name = match self.station_pair_called(p.ws, m.station) {
+        "" => station_pair_name(m.host, self.station_pair_names(p))
+        called => called
+      }
       // (a person sees which machine it is, names it and says what it is for; one added here was asked about as it was pressed)
       if !p.here {
         p.stage = StationPairStage::Asking
@@ -623,12 +642,23 @@ fn ClientCore::station_pair_said(self : ClientCore, p : StationPairing, conn : I
   }
 }
 
-/// The names the workspace's stations and rigs have.
-fn ClientCore::station_pair_names(self : ClientCore, ws : String) -> Array[String] {
-  let out : Array[String] = []
+/// What the workspace calls the station of key `station`: "" where it is none of its.
+fn ClientCore::station_pair_called(self : ClientCore, ws : String, station : String) -> String {
   for list in ["stations", "rigs"] {
     for s in self.joinable_listed(ws, list).unwrap_or([]) {
-      out.push(j_str(s, "name"))
+      if j_str(s, "id") == station { return j_str(s, "name") }
+    }
+  }
+  ""
+}
+
+/// The names the workspace's other stations and rigs have: the machine's own is its to keep.
+fn ClientCore::station_pair_names(self : ClientCore, p : StationPairing) -> Array[String] {
+  let own = match p.machine { Some(m) => m.station; None => "" }
+  let out : Array[String] = []
+  for list in ["stations", "rigs"] {
+    for s in self.joinable_listed(p.ws, list).unwrap_or([]) {
+      if j_str(s, "id") != own { out.push(j_str(s, "name")) }
     }
   }
   out

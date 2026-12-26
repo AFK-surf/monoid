@@ -30,6 +30,7 @@ import { registerBatchTest } from "./live-contract-batch.mjs";
 import { registerArchiveTest } from "./live-contract-archive.mjs";
 import { registerMultiAccountTests } from "./live-contract-multi-account.mjs";
 import { registerHubTests } from "./live-contract-hub.mjs";
+import { registerPairingTest } from "./live-contract-pairing.mjs";
 import { digest as rowDigest } from "../../../shared/digest.ts";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -586,6 +587,8 @@ class Loopback {
     this.projectsOld = false;
     this.chatResponses = new Map();
     this.sse = new Set(); // { res, send }
+    this.events = new Set(); // the `/v1/events` sockets open
+    this.pairings = null; // a test's own answers of a workspace's pairings: (method, path, body) => [status, body]
     this.posted = [];
     this.sockets = new Set();
     this.server = http.createServer((req, res) => this.#take(req, res));
@@ -987,6 +990,8 @@ class Loopback {
         stations: [{ id: STATION_ID, name: "Contract Station", online: true }],
       });
     }
+    const paired = p.includes("/pairings") && this.pairings?.(method, p, raw ? this.#readJson(req, raw) : null);
+    if (paired) return this.#json(res, ...paired);
     return this.#json(res, 404, { error: "not_found" });
   }
   // `api.ts` `socketToken`: `stillfail-events` beside `stillfail-token.<access>`
@@ -1011,6 +1016,20 @@ class Loopback {
     const accept = createHash("sha1").update(`${req.headers["sec-websocket-key"]}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\nSec-WebSocket-Protocol: ${protocol}\r\n\r\n`);
     socket.on("error", () => {});
+    if (new URL(req.url, this.origin).pathname !== "/v1/events") return;
+    this.events.add(socket);
+    socket.on("close", () => this.events.delete(socket));
+  }
+  /// `message` on every `/v1/events` open.
+  tellEvents(message) {
+    const body = Buffer.from(JSON.stringify(message));
+    assert.ok(body.length < 65_536 && this.events.size > 0, "a socket to say it on");
+    const head = body.length < 126 ? Buffer.from([0x81, body.length]) : Buffer.from([0x81, 126, body.length >> 8, body.length & 255]);
+    for (const socket of this.events) socket.write(Buffer.concat([head, body]));
+  }
+  /// Every `/v1/events` cut: the core opens it again.
+  dropEvents() {
+    for (const socket of this.events) socket.destroy();
   }
   // A station's own routes (host_mesh's member door), each answer saying the station's build
   #station(req, res, { method, path: p, url, raw }) {
@@ -3131,4 +3150,6 @@ registerBatchTest({ Loopback, Core, signedIn, onAbort, readAccountDb, STATION_ID
 registerArchiveTest({ Loopback, Core, signedIn, onAbort, STATION_ID, WS, BUILD, viewOf });
 registerMultiAccountTests({ Loopback, Core, signedIn, signedInToo, keepStorage, viewOf, onAbort, readAccountDb, settle, WS, WS_COMPANY, STATION_ID, BUILD });
 registerHubTests({ Core, viewOf, WS, BUILD });
+const pairingSource = read("cloud/src/pairing.ts");
+registerPairingTest({ Loopback, Core, signedIn, viewOf, onAbort, WS, BUILD, INSTALL: { steps: listOf(pairingSource, "cloud/src/pairing.ts", "INSTALL_STEPS"), reasons: listOf(pairingSource, "cloud/src/pairing.ts", "INSTALL_REASONS") } });
 });

@@ -115,7 +115,8 @@ test("a pairing code nobody waits with stops the install before the download, an
   const m = machine("linux");
   try {
     const curl = join(m.root, "stub", "curl");
-    writeFileSync(curl, readFileSync(curl, "utf8").replace("#!/bin/sh\n", '#!/bin/sh\ncase "$*" in */v1/pair/arrived*) echo "curl $*" >> "$HOME/said"; printf 404; exit 0 ;; esac\n'), { mode: 0o755 });
+    writeFileSync(curl, readFileSync(curl, "utf8").replace("#!/bin/sh\n", '#!/bin/sh\ncase "$*" in */v1/pair/arrived*) echo "curl $*" >> "$HOME/said"; printf " 404"; exit 0 ;; esac\n'), { mode: 0o755 });
+    // (a space before the status, as the installer asks curl to write it)
     // (setsid: no terminal to ask another code at, whatever runs the test)
     const wrong = spawnSync("setsid", ["-w", "sh", "-c", installScript("https://ember.test"), "sh", "K7M4X2"], { env: { HOME: m.home, PATH: `${join(m.root, "stub")}:/usr/bin:/bin:/usr/sbin:/sbin` } as unknown as NodeJS.ProcessEnv, encoding: "utf8" });
     assert.equal(wrong.status, 3, wrong.stdout + wrong.stderr);

@@ -593,6 +593,93 @@ test "添加 station by a code: too old, 获取新的配对码 asks for another;
 }
 
 ///|
+test "添加 station by a code: its installer fails before it asks, the same command stays to be run again; run again, it installs" {
+  for screen in sa_screens {
+    let (platform, wide) = screen
+    let at = "platform \{platform} wide \{wide}"
+    let calls : Array[sfapptest::Made] = []
+    let t = sa_open(calls, platform=platform, wide=wide)
+    t.run_for(ui::move_most_ms)
+    settings::fixture_station_pair("arrived", case="install:waiting")
+    t.run_for(ui::move_most_ms)
+    if !sa_drawn(t, "那台机器上还有另一个安装，等它结束会自动继续") { panic("\{at}: waiting for another") }
+    for one in [("network", "安装中断了：那台机器连不上下载服务器，请检查网络"), ("unwritable", "安装中断了：安装目录写不进去，请照那台机器终端里的提示处理"), ("busy", "安装中断了：那台机器上的另一个安装一直没结束，请等它结束"), ("other", "安装没有完成，原因显示在那台机器的终端里")] {
+      settings::fixture_station_pair("arrived", case="install:failed:" + one.0)
+      t.run_for(ui::move_most_ms)
+      for w in [one.1, "处理好后，在那台机器上把上面的命令再运行一次", "curl https://still.fail/i | sh -s K7M-4X2", "等待重新运行", "其他方式", "取消"] {
+        if !sa_drawn(t, w) { panic("\{at}: failed for \{one.0}: not drawn: \{w}") }
+      }
+      for w in ["正在安装 station", "获取新的配对码", "等待连接"] { if sa_drawn(t, w) { panic("\{at}: failed for \{one.0}: drawn: \{w}") } }
+      if !t.audit().is_empty() { panic("\{at}: failed for \{one.0}: " + t.audit().join(" | ")) }
+    }
+    settings::fixture_station_pair("arrived", case="install:installing")
+    t.run_for(ui::move_most_ms)
+    if !sa_drawn(t, "正在安装 station") || sa_drawn(t, "等待连接") || sa_drawn(t, "等待重新运行") { panic("\{at}: run again") }
+    if collections::arr_filter(calls, fn(m) { m.name == "station.pair" }).length() != 1 { panic("\{at}: one code all along") }
+  }
+}
+
+///|
+test "添加 station by a code: joined, how its installer gets on till the station is up; failed or gone quiet, another code is one press away" {
+  for screen in sa_screens {
+    let (platform, wide) = screen
+    let at = "platform \{platform} wide \{wide}"
+    let calls : Array[sfapptest::Made] = []
+    let t = sa_open(calls, platform=platform, wide=wide)
+    t.run_for(ui::move_most_ms)
+    for one in [("installing", "正在安装，装好后会自动上线"), ("waiting", "那台机器上还有另一个安装，等它结束会自动继续"), ("done", "已装好，正在等它上线")] {
+      settings::fixture_station_pair("joined", case="install:" + one.0)
+      t.run_for(ui::move_most_ms)
+      for w in ["已加入：", "studio", one.1, "关闭"] { if !sa_drawn(t, w) { panic("\{at}: \{one.0}: not drawn: \{w}") } }
+      for w in ["获取新的配对码", "完成"] { if sa_drawn(t, w) { panic("\{at}: \{one.0}: not done, and nothing to do of it: \{w}") } }
+      if !t.audit().is_empty() { panic("\{at}: \{one.0}: " + t.audit().join(" | ")) }
+    }
+    // up, or an installer, a cloud or a core from before, which say none of it: joined, as ever
+    settings::fixture_station_pair("joined")
+    t.run_for(ui::move_most_ms)
+    if !sa_drawn(t, "已加入：") || !sa_drawn(t, "完成") || sa_drawn(t, "关闭") || sa_drawn(t, "正在安装，装好后会自动上线") || sa_drawn(t, "已装好，正在等它上线") { panic("\{at}: joined, nothing more said") }
+    for one in [("over", "还没等到它上线。看看那台机器的终端，如果安装停了，就用新的配对码重新安装"), ("failed:unwritable", "处理好后，获取新的配对码，在那台机器上运行新的命令")] {
+      settings::fixture_station_pair("joined", case="install:" + one.0)
+      t.run_for(ui::move_most_ms)
+      for w in [one.1, "关闭", "获取新的配对码"] { if !sa_drawn(t, w) { panic("\{at}: \{one.0}: not drawn: \{w}") } }
+      if !t.audit().is_empty() { panic("\{at}: \{one.0}: " + t.audit().join(" | ")) }
+    }
+    t.click(.Button, label="获取新的配对码")
+    t.run_for(ui::move_most_ms)
+    if !sa_drawn(t, "curl https://still.fail/i | sh -s K7M-4X2") || !sa_drawn(t, "等待连接") { panic("\{at}: another code") }
+    if collections::arr_filter(calls, fn(m) { m.name == "station.pair" }).length() != 2 { panic("\{at}: asked for once") }
+    settings::fixture_motion(0)
+  }
+}
+
+///|
+test "添加 station by a code: closed while it installs, and opened again: another code, nothing of the one before" {
+  for screen in sa_screens {
+    let (platform, wide) = screen
+    for was in [("joined", "install:installing", "关闭"), ("joined", "install:failed:unwritable", "关闭"), ("arrived", "install:failed:network", "取消")] {
+      let at = "platform \{platform} wide \{wide} \{was.0} \{was.1}"
+      let calls : Array[sfapptest::Made] = []
+      let t = sa_open(calls, platform=platform, wide=wide)
+      t.run_for(ui::move_most_ms)
+      settings::fixture_station_pair(was.0, case=was.1)
+      t.run_for(ui::move_most_ms)
+      t.tap_text(was.2)
+      t.run_for(ui::move_most_ms)
+      if sf::presenter_visible() { panic("\{at}: closed") }
+      calls.clear()
+      t.click(.Button, label="添加 station")
+      t.run_for(ui::move_most_ms)
+      for w in ["curl https://still.fail/i | sh -s K7M-4X2", "等待连接"] { if !sa_drawn(t, w) { panic("\{at}: another code: \{w}") } }
+      for w in ["已加入：", "等待重新运行", "安装中断了：那台机器连不上下载服务器，请检查网络", "安装中断了：安装目录写不进去，请照那台机器终端里的提示处理", "正在安装，装好后会自动上线"] {
+        if sa_drawn(t, w) { panic("\{at}: of the one before: \{w}") }
+      }
+      if collections::arr_filter(calls, fn(m) { m.name == "station.pair" }).length() != 1 { panic("\{at}: asked for once as it opened") }
+      settings::fixture_motion(0)
+    }
+  }
+}
+
+///|
 test "添加 station: 其他方式 pressed on a phone, the sheet grows to it, as soon as it is up or later" {
   for wait in [0.0, 60.0] {
     let calls : Array[sfapptest::Made] = []

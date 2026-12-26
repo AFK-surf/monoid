@@ -127,7 +127,7 @@ test("the addresses a person types serve the installers that ask for a code, on 
   }
 });
 
-/** Opens the signed-in account's `/v1/events` socket and records `station_pairing` frames. */
+/** Opens the signed-in account's `/v1/events` socket and records `station_pairing` frames, and `station_install` ones. */
 async function eventsSocket(h: Harness, accessToken: string) {
   const response = await h.fetch("/v1/events", {
     headers: { upgrade: "websocket", "sec-websocket-protocol": `stillfail-events, stillfail-token.${accessToken}` },
@@ -135,13 +135,15 @@ async function eventsSocket(h: Harness, accessToken: string) {
   assert.equal(response.status, 101);
   const ws = response.webSocket!;
   const frames: any[] = [];
+  const installs: any[] = [];
   ws.addEventListener("message", (e: any) => {
     if (e.data === "pong") return;
     const msg = JSON.parse(String(e.data));
     if (msg.type === "station_pairing") frames.push(msg);
+    if (msg.type === "station_install") installs.push(msg);
   });
   ws.accept();
-  return { ws, frames };
+  return { ws, frames, installs };
 }
 
 test("arrived persists before setAlarm so a concurrent connect and CPace message are not clobbered", async () => {
@@ -272,6 +274,130 @@ test("arrived finishing after end and slot reuse preserves the newer pairing and
     assert.equal(nextView.status, 200);
     assert.deepEqual(((await nextView.json()) as any).events, []);
     assert.equal(await pairing.getAlarm(), next.expires_at * 1000);
+  } finally {
+    await h.close();
+  }
+});
+
+/** A pairing of alice's, and its installer's calls. */
+async function installing(h: Harness) {
+  const who = await setUp(h);
+  const open = async () => (await (await who.alice("POST", `/v1/workspaces/${who.ws}/pairings`, {})).json()) as { slot: string; id: string; expires_at: number };
+  const made = await open();
+  const sock = await eventsSocket(h, who.tokens.access_token);
+  const arrive = async (more: object = { says: true }) => (await (await post(h, "/v1/pair/arrived", { slot: made.slot, host: "studio", os: "macOS", ...more })).json()) as { ok?: boolean; install?: string };
+  const say = async (install: string | undefined, k: number, step: string, more: object = {}) => (await post(h, "/v1/pair/install", { slot: made.slot, install, k, step, ...more })).status;
+  const path = `/v1/workspaces/${who.ws}/pairings/${made.slot}/${made.id}`;
+  const heard = async () => (await h.heard(sock.ws), sock.installs.splice(0).map(({ type: _, id, ...told }) => (assert.equal(id, made.id), told)));
+  const pairing = await h.object("PAIRINGS", made.slot);
+  return { ...who, made, open, sock, arrive, say, path, heard, pairing };
+}
+
+test("an app hears how the install gets on, after the machine joined too, and reads it where it was away", async () => {
+  const h = await harness();
+  try {
+    const { alice, bob, arrive, say, path, heard, pairing, made, ws } = await installing(h);
+    const { install } = await arrive();
+    assert.match(install!, /^[0-9a-f]{32}$/);
+    assert.deepEqual(await heard(), [{ run: 1, k: 0, step: "installing" }]);
+    // The machine joined: the app ends the pairing at once.
+    assert.equal((await alice("DELETE", path)).status, 200);
+    assert.equal(await say(install, 1, "waiting"), 200);
+    assert.deepEqual(await heard(), [{ run: 1, k: 1, step: "waiting" }]);
+    assert.deepEqual(await (await alice("GET", `${path}/install`)).json(), { run: 1, k: 1, step: "waiting" });
+    assert.equal((await bob("GET", `${path}/install`)).status, 404);
+    assert.equal(await say(install, 3, "failed", { reason: "busy" }), 200);
+    // One that comes late, or after the end, changes nothing.
+    assert.equal(await say(install, 2, "installing"), 200);
+    assert.equal(await say(install, 4, "done"), 200);
+    assert.deepEqual(await heard(), [{ run: 1, k: 3, step: "failed", reason: "busy" }]);
+    assert.deepEqual(await (await alice("GET", `${path}/install`)).json(), { run: 1, k: 3, step: "failed", reason: "busy" });
+    // Every step is in the log by its workspace, and nothing that says who, which machine or what code.
+    assert.deepEqual(await pairing.logged(), [
+      { ws, pairing: made.id, run: 1, os: "macOS", step: "installing", reason: undefined, sec: 0 },
+      { ws, pairing: made.id, run: 1, os: "macOS", step: "waiting", reason: undefined, sec: 0 },
+      { ws, pairing: made.id, run: 1, os: "macOS", step: "failed", reason: "busy", sec: 0 },
+    ]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("of a pairing's installs the last to come is shown, by the cloud's own order", async () => {
+  const h = await harness();
+  try {
+    const { alice, arrive, say, path, heard, pairing } = await installing(h);
+    const first = (await arrive()).install;
+    const second = (await arrive()).install;
+    assert.notEqual(first, second);
+    assert.deepEqual(await heard(), [{ run: 1, k: 0, step: "installing" }, { run: 2, k: 0, step: "installing" }]);
+    assert.equal(await say(second, 1, "waiting"), 200);
+    assert.equal(await say(first, 900, "failed", { reason: "network" }), 200);
+    assert.deepEqual(await heard(), [{ run: 2, k: 1, step: "waiting" }]);
+    assert.deepEqual(await (await alice("GET", `${path}/install`)).json(), { run: 2, k: 1, step: "waiting" });
+    assert.deepEqual((await pairing.logged()).map((l: any) => [l.run, l.step]), [[1, "installing"], [2, "installing"], [2, "waiting"], [1, "failed"]]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("an installer from before says nothing more, and only a known one is heard", async () => {
+  const h = await harness();
+  try {
+    const { alice, arrive, say, path, heard, sock } = await installing(h);
+    assert.deepEqual(await arrive({}), { ok: true });
+    assert.deepEqual(await heard(), []);
+    assert.deepEqual(sock.frames.map((f) => f.event), ["arrived"]);
+    assert.equal((await alice("GET", `${path}/install`)).status, 404);
+    assert.equal(await say("0".repeat(32), 1, "failed"), 404);
+    const { install } = await arrive();
+    assert.equal(await say(install, 1, "paused"), 400);
+    assert.equal(await say("k7m4x2", 1, "failed"), 400);
+    // A later installer's reason, which this cloud does not know.
+    assert.equal(await say(install, 1, "failed", { reason: "the disk is on fire" }), 200);
+    assert.deepEqual((await heard()).at(-1), { run: 1, k: 1, step: "failed", reason: "other" });
+  } finally {
+    await h.close();
+  }
+});
+
+test("a pairing takes eight installs, and one that says too much only its end", async () => {
+  const h = await harness();
+  try {
+    const { pairing, heard } = await installing(h);
+    const keys: (string | undefined)[] = [];
+    for (let i = 0; i < 9; i++) keys.push((await pairing.arrived("studio", "macOS", true)).install);
+    assert.deepEqual(keys.map((k) => typeof k), [...Array(8).fill("string"), "undefined"]);
+    await heard();
+    for (let k = 1; k <= 20; k++) await pairing.installSaid(keys[7], k, k % 2 ? "waiting" : "installing", undefined);
+    await pairing.installSaid(keys[7], 21, "done", undefined);
+    assert.deepEqual((await heard()).map((t) => t.k), [...Array.from({ length: 16 }, (_, i) => i + 1), 21]);
+  } finally {
+    await h.close();
+  }
+});
+
+test("how an install gets on is let go of at the pairing's deadline, and a new pairing in the slot keeps its own", async () => {
+  const h = await harness();
+  try {
+    const { alice, arrive, say, path, heard, pairing, tokens, ws, made } = await installing(h);
+    const { install } = await arrive();
+    await heard();
+    assert.equal((await alice("DELETE", path)).status, 200);
+    const ends = made.expires_at + 30 * 60;
+    assert.equal(await pairing.getAlarm(), ends * 1000);
+    const later = async (seconds: number) => void (await post(h, "/__test/later", { seconds }));
+    await later(35 * 60);
+    const next = (await pairing.open("b".repeat(32), tokens.subject, ws, false)) as { expires_at: number };
+    assert.equal(await pairing.getAlarm(), ends * 1000, "the install's, sooner");
+    assert.equal(await say(install, 1, "waiting"), 200);
+    assert.deepEqual(await heard(), [{ run: 1, k: 1, step: "waiting" }]);
+    await later(10 * 60);
+    await pairing.rings();
+    assert.deepEqual(await heard(), [{ run: 1, step: "over" }]);
+    assert.equal(await say(install, 2, "done"), 404);
+    assert.equal(await pairing.getAlarm(), next.expires_at * 1000);
+    assert.equal((await pairing.read(tokens.subject, "b".repeat(32))).expires_at, next.expires_at);
   } finally {
     await h.close();
   }

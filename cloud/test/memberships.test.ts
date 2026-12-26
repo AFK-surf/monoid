@@ -961,3 +961,25 @@ test("updating a missing, removed, or foreign-workspace station fails 404 withou
     await h.close();
   }
 });
+
+test("a station whose installer failed after it joined, run again with a new code, is the same station, listed once", async () => {
+  const h = await harness();
+  try {
+    const alice = h.as(await h.login("alice"));
+    const home = await create(alice, "Home");
+    const x = await key(), y = await key();
+    assert.equal((await enroll(h, y, await token(alice, home, "nas"))).status, 200);
+    assert.equal((await enroll(h, x, await token(alice, home, "studio"))).status, 200);
+    const listed = async () => (await view(alice, home)).stations.map((s: any) => [s.id, s.name]).sort();
+    const once = [[x.id, "studio"], [y.id, "nas"]].sort();
+    assert.deepEqual(await listed(), once);
+    // (joined already, it joins again: `enroll --stay`; its data half gone, it enrolls)
+    assert.equal((await enroll(h, x, await token(alice, home, "studio"), true)).status, 200);
+    assert.deepEqual(await listed(), once);
+    assert.equal((await enroll(h, x, await token(alice, home, "studio"))).status, 200);
+    assert.deepEqual(await listed(), once);
+    assert.equal(await count(alice, home), 2);
+  } finally {
+    await h.close();
+  }
+});

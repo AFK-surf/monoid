@@ -463,6 +463,17 @@ let words_keys : String =
 "android-settings.station.image\u{1e}" +
 "android-settings.station.imageAnother\u{1e}" +
 "android-settings.station.imageFailed\u{1e}" +
+"android-settings.station.installAgain\u{1e}" +
+"android-settings.station.installBusy\u{1e}" +
+"android-settings.station.installComing\u{1e}" +
+"android-settings.station.installDone\u{1e}" +
+"android-settings.station.installNetwork\u{1e}" +
+"android-settings.station.installOther\u{1e}" +
+"android-settings.station.installQuiet\u{1e}" +
+"android-settings.station.installRenew\u{1e}" +
+"android-settings.station.installRetry\u{1e}" +
+"android-settings.station.installUnwritable\u{1e}" +
+"android-settings.station.installWaiting\u{1e}" +
 "android-settings.station.joined\u{1e}" +
 "android-settings.station.joinedBare\u{1e}" +
 "android-settings.station.joinedWindowsGitNote\u{1e}" +
@@ -2723,6 +2734,17 @@ let zh_packed : String =
 "上传图片\u{1e}" +
 "更换图片\u{1e}" +
 "无法读取此图片，或无法压缩到足够小\u{1e}" +
+"等待重新运行\u{1e}" +
+"安装中断了：那台机器上的另一个安装一直没结束，请等它结束\u{1e}" +
+"正在安装，装好后会自动上线\u{1e}" +
+"已装好，正在等它上线\u{1e}" +
+"安装中断了：那台机器连不上下载服务器，请检查网络\u{1e}" +
+"安装没有完成，原因显示在那台机器的终端里\u{1e}" +
+"还没等到它上线。看看那台机器的终端，如果安装停了，就用新的配对码重新安装\u{1e}" +
+"处理好后，获取新的配对码，在那台机器上运行新的命令\u{1e}" +
+"处理好后，在那台机器上把上面的命令再运行一次\u{1e}" +
+"安装中断了：安装目录写不进去，请照那台机器终端里的提示处理\u{1e}" +
+"那台机器上还有另一个安装，等它结束会自动继续\u{1e}" +
 "「{name}」已加入，现在可以打开\u{1e}" +
 "「{name}」已加入\u{1e}" +
 "如果这台 Windows 电脑尚未安装 Git for Windows（git-scm.com），请先安装，否则远程任务和命令无法运行。\u{1e}" +
@@ -4983,6 +5005,17 @@ let zh_tw_packed : String =
 "上傳圖片\u{1e}" +
 "更換圖片\u{1e}" +
 "無法讀取此圖片，或無法壓縮到足夠小\u{1e}" +
+"等待重新執行\u{1e}" +
+"安裝中斷了：那台機器上的另一個安裝一直沒結束，請等它結束\u{1e}" +
+"正在安裝，裝好後會自動上線\u{1e}" +
+"已裝好，正在等它上線\u{1e}" +
+"安裝中斷了：那台機器連不上下載伺服器，請檢查網路\u{1e}" +
+"安裝沒有完成，原因顯示在那台機器的終端機裡\u{1e}" +
+"還沒等到它上線。看看那台機器的終端機，如果安裝停了，就用新的配對碼重新安裝\u{1e}" +
+"處理好後，取得新的配對碼，在那台機器上執行新的指令\u{1e}" +
+"處理好後，在那台機器上把上面的指令再執行一次\u{1e}" +
+"安裝中斷了：安裝目錄無法寫入，請依那台機器終端機裡的提示處理\u{1e}" +
+"那台機器上還有另一個安裝，等它結束會自動繼續\u{1e}" +
 "「{name}」已加入，現在可以開啟\u{1e}" +
 "「{name}」已加入\u{1e}" +
 "如果這台 Windows 電腦尚未安裝 Git for Windows（git-scm.com），請先安裝，否則遠端任務和命令無法執行。\u{1e}" +
@@ -7243,6 +7276,17 @@ let en_packed : String =
 "Upload image\u{1e}" +
 "Another image\u{1e}" +
 "Couldn't read this image or make it small enough\u{1e}" +
+"Waiting for you to run it again\u{1e}" +
+"The install stopped: another install on that machine is still going. Wait for it to end\u{1e}" +
+"Installing. It comes online by itself when it’s ready\u{1e}" +
+"Installed. Waiting for it to come online\u{1e}" +
+"The install stopped: that machine can’t reach the download server. Check its network\u{1e}" +
+"The install didn’t finish. That machine’s terminal shows why\u{1e}" +
+"It hasn’t come online yet. Check that machine’s terminal. If the install stopped, install again with a new code\u{1e}" +
+"Then get a new code and run the new command on that machine\u{1e}" +
+"Then run the command above on that machine again\u{1e}" +
+"The install stopped: its folder can’t be written to. Follow the steps in that machine’s terminal\u{1e}" +
+"Another install is running on that machine. This one continues when it ends\u{1e}" +
 "“{name}” joined. You can open it now.\u{1e}" +
 "“{name}” joined.\u{1e}" +
 "If Git for Windows (git-scm.com) isn't installed on this Windows PC yet, install it now — jobs and commands require it.\u{1e}" +
@@ -9503,6 +9547,17 @@ let ja_packed : String =
 "画像をアップロード\u{1e}" +
 "別の画像に変更\u{1e}" +
 "この画像を読み込めないか、十分なサイズに圧縮できませんでした\u{1e}" +
+"再実行を待っています\u{1e}" +
+"インストールが中断しました：そのマシンで別のインストールがまだ続いています。終わるまでお待ちください\u{1e}" +
+"インストール中です。完了すると自動でオンラインになります\u{1e}" +
+"インストールしました。オンラインになるのを待っています\u{1e}" +
+"インストールが中断しました：そのマシンからダウンロードサーバーに接続できません。ネットワークを確認してください\u{1e}" +
+"インストールが完了しませんでした。理由はそのマシンのターミナルに表示されています\u{1e}" +
+"まだオンラインになっていません。そのマシンのターミナルを確認し、インストールが止まっていたら、新しいコードでもう一度インストールしてください\u{1e}" +
+"対処したら、新しいコードを取得し、そのマシンで新しいコマンドを実行してください\u{1e}" +
+"対処したら、そのマシンで上のコマンドをもう一度実行してください\u{1e}" +
+"インストールが中断しました：インストール先に書き込めません。そのマシンのターミナルの案内に従ってください\u{1e}" +
+"そのマシンで別のインストールが実行中です。終わると自動で続行します\u{1e}" +
 "「{name}」が参加しました。今すぐ開けます\u{1e}" +
 "「{name}」が参加しました\u{1e}" +
 "この Windows PC に Git for Windows（git-scm.com）がまだインストールされていない場合は、先にインストールしてください。リモートタスクやコマンドの実行に必要です。\u{1e}" +
@@ -11763,6 +11818,17 @@ let ko_packed : String =
 "이미지 업로드\u{1e}" +
 "이미지 변경\u{1e}" +
 "이 이미지를 읽을 수 없거나 충분히 작게 압축할 수 없습니다\u{1e}" +
+"다시 실행하기를 기다리는 중\u{1e}" +
+"설치가 중단되었습니다: 그 컴퓨터에서 다른 설치가 아직 진행 중입니다. 끝날 때까지 기다리세요\u{1e}" +
+"설치 중입니다. 완료되면 자동으로 온라인이 됩니다\u{1e}" +
+"설치했습니다. 온라인이 되기를 기다리는 중입니다\u{1e}" +
+"설치가 중단되었습니다: 그 컴퓨터가 다운로드 서버에 연결할 수 없습니다. 네트워크를 확인하세요\u{1e}" +
+"설치가 완료되지 않았습니다. 이유는 그 컴퓨터의 터미널에 표시됩니다\u{1e}" +
+"아직 온라인이 되지 않았습니다. 그 컴퓨터의 터미널을 확인하고, 설치가 멈췄다면 새 코드로 다시 설치하세요\u{1e}" +
+"해결한 뒤 새 코드를 받아 그 컴퓨터에서 새 명령을 실행하세요\u{1e}" +
+"해결한 뒤 그 컴퓨터에서 위 명령을 다시 실행하세요\u{1e}" +
+"설치가 중단되었습니다: 설치 폴더에 쓸 수 없습니다. 그 컴퓨터의 터미널 안내를 따르세요\u{1e}" +
+"그 컴퓨터에서 다른 설치가 실행 중입니다. 끝나면 자동으로 계속됩니다\u{1e}" +
 "‘{name}’ 참여 완료. 지금 열 수 있습니다.\u{1e}" +
 "‘{name}’ 참여 완료.\u{1e}" +
 "이 Windows PC에 Git for Windows(git-scm.com)가 아직 설치되어 있지 않다면 먼저 설치하세요. 원격 작업과 명령어 실행에 필요합니다.\u{1e}" +

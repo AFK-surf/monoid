@@ -31,6 +31,8 @@ struct SpWorld {
   mut at : Int
   mut conn : Int
   mut key : Bytes
+  /// The mailbox what the machine says comes by.
+  mut pairing : String
 }
 
 fn sp_pairing(core : ClientCore) -> base_codec::Json {
@@ -68,7 +70,7 @@ fn SpWorld::refuses(self : SpWorld, what : String) -> Unit {
 
 fn SpWorld::tell(self : SpWorld, fields : String) -> Unit {
   self.n = self.n + 1
-  self.core.on_cloud_event("u-alice", CloudEvent::Other("station_pairing", rg_json("{\"type\":\"station_pairing\",\"id\":\"p1\",\"n\":" + self.n.to_string() + "," + fields + "}")))
+  self.core.on_cloud_event("u-alice", CloudEvent::Other("station_pairing", rg_json("{\"type\":\"station_pairing\",\"id\":\"" + self.pairing + "\",\"n\":" + self.n.to_string() + "," + fields + "}")))
   let _ = self.rt.run_ready()
 }
 
@@ -79,7 +81,7 @@ fn SpWorld::says(self : SpWorld, data : String) -> Unit {
 fn sp_begun(rt : effect::Runtime, core : ClientCore, tasks : Bool) -> SpWorld {
   let cloud = ro_cloud(core)
   core.set_pair_random(sp_random(3))
-  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64) }
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p1" }
   rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\"" + (if tasks { ",\"tasks\":true" } else { "" }) + "}").is_none(), "answered later")
   let _ = rt.run_ready()
   rg_must(sp_stage(w) == "making", "a code is being made")
@@ -252,7 +254,7 @@ test "station pairing: what was told while the events socket was closed is read 
   let w = sp_begun(rt, core, false)
   core.station_pair_opened()
   let _ = rt.run_ready()
-  let line = w.answer("GET /v1/workspaces/" + LW_WS + "/pairings/K7/p1", "{\"expires_at\":1,\"events\":[{\"n\":1,\"event\":\"arrived\",\"host\":\"studio\",\"os\":\"Linux\"}]}")
+  let line = w.answer("GET /v1/workspaces/" + LW_WS + "/pairings/K7/p1 ", "{\"expires_at\":1,\"events\":[{\"n\":1,\"event\":\"arrived\",\"host\":\"studio\",\"os\":\"Linux\"}]}")
   rg_must(line.ends_with("/pairings/K7/p1 "), "a read says nothing: " + line)
   rg_must(sp_stage(w) == "arrived", "caught up: " + sp_stage(w))
   // the same told again changes nothing; one ahead has all read
@@ -261,7 +263,7 @@ test "station pairing: what was told while the events socket was closed is read 
   w.n = 4
   w.tell("\"event\":\"expired\"")
   rg_must(sp_stage(w) == "arrived", "one missed: read first")
-  let _ = w.answer("GET /v1/workspaces/", "{\"expires_at\":1,\"events\":[{\"n\":5,\"event\":\"expired\"}]}")
+  let _ = w.answer("/pairings/K7/p1 ", "{\"expires_at\":1,\"events\":[{\"n\":5,\"event\":\"expired\"}]}")
   rg_must(sp_stage(w) == "over", "then too old")
 }
 
@@ -273,7 +275,7 @@ test "station pairing: this machine is asked about as it is pressed, joins with 
   core.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { held.push(k) })
   let cloud = ro_cloud(core)
   core.set_pair_random(sp_random(5))
-  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64) }
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p1" }
   let _ = lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"here\":true,\"name\":\"Studio\"}")
   let _ = rt.run_ready()
   rg_must(held.length() == 1 && cloud.asked.length() == 0, "asked before anything else")

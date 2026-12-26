@@ -360,17 +360,36 @@ fi
 # systemd is off unless /etc/wsl.conf turns it on; and it runs only while Windows keeps it up (keep_wsl).
 wsl=""
 [ "$os" = Linux ] && grep -qi microsoft /proc/sys/kernel/osrelease 2>/dev/null && wsl=yes
-# The app that shows the code is told the machine is here before the download (its name and system, shown while it waits;
-# only what the station proves later counts), which finds a code mistyped or too old at once.
-while is_code "$token"; do
+# The app that shows the code is told the machine is here (its name and system, shown while it waits; only what the
+# station proves later counts): not 0 for a code mistyped or too old. A cloud that shows how an install gets on answers
+# this one's key, by which tell_app says it.
+install_key="" install_slot="" install_said=0 fail_why=other
+arrive() {
+  install_key=""
+  is_code "$token" || return 0
   case "$os" in Darwin) os_name=macOS ;; *) os_name=$os ;; esac
   here_name=$(uname -n 2>/dev/null | cut -d. -f1 | tr -cd 'A-Za-z0-9_-' | cut -c1-60)
   slot=$(printf '%s' "$token" | tr -d ' -' | tr 'abcdefghijklmnopqrstuvwxyz' 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' | cut -c1-2 | tr -cd 'A-Z0-9')
-  heard=$(curl -sS -m 10 -o /dev/null -w '%{http_code}' -H 'content-type: application/json' -d "{\\"slot\\":\\"$slot\\",\\"host\\":\\"$here_name\\",\\"os\\":\\"$os_name\\"}" "$origin/v1/pair/arrived" 2>/dev/null) || heard=""
-  case "$heard" in 400|404) ;; *) break ;; esac
+  heard=$(curl -sS -m 10 -w ' %{http_code}' -H 'content-type: application/json' -d "{\\"slot\\":\\"$slot\\",\\"host\\":\\"$here_name\\",\\"os\\":\\"$os_name\\",\\"says\\":true}" "$origin/v1/pair/arrived" 2>/dev/null) || heard=""
+  case "$heard" in *" 400"|*" 404") return 1 ;; esac
+  install_key=$(printf '%s' "$heard" | sed -n 's/.*"install":"\\([0-9a-f]*\\)".*/\\1/p')
+  install_slot=$slot install_said=0
+}
+# Where this install is ($1: installing, waiting, failed for $2, done), for that app to show. Said in the background and
+# never waited for: the install takes as long, and ends the same, with a cloud that does not answer. (HUP: the last word
+# goes on where the terminal closes as this ends.)
+tell_app() {
+  [ -n "$install_key" ] || return 0
+  install_said=$((install_said + 1))
+  ( trap '' HUP; exec curl -sS -m 5 -o /dev/null -H 'content-type: application/json' -d "{\\"slot\\":\\"$install_slot\\",\\"install\\":\\"$install_key\\",\\"k\\":$install_said,\\"step\\":\\"$1\\"\${2:+,\\"reason\\":\\"$2\\"}}" "$origin/v1/pair/install" ) </dev/null >/dev/null 2>&1 &
+}
+# (first in every EXIT trap below, with the code this ends with)
+tell_end() { if [ "$1" = 0 ]; then tell_app done; else tell_app failed "$fail_why"; fi; }
+until arrive; do
   echo "${say("cloud.install.code.wrong")}" >&2
   ask_code || exit 3
 done
+trap 'tell_end $?' EXIT
 app="$data/app"
 unit_dir="\${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"
 # Whether this install manages an OS service (launchd on macOS, user systemd on Linux).
@@ -435,6 +454,7 @@ if use_launchd; then writable "$(dirname "$plist")"; elif user_systemd; then wri
 if [ -n "$unwritable" ]; then
   owner=$(ls -ld "$unwritable" | awk '{print $3}')
   me=$(id -un)
+  fail_why=unwritable
   echo "${say("cloud.install.unwritable", { dir: "${unwritable}", owner: "${owner}", user: "${me}" })}" >&2
   exit 1
 fi
@@ -455,7 +475,9 @@ keep_wsl() {
   pgrep -fx "sleep $keeper_sleep" >/dev/null 2>&1 || (cd / && cmd.exe /c wscript.exe "$keeper_win" >/dev/null 2>&1) || return 1
 }
 tmp=$(mktemp -d)
-trap 'rm -rf "$tmp"' EXIT
+# (a Node made ready below, until it is put in its place)
+part=""
+trap 'tell_end $?; rm -rf "$tmp" \${part:+"$part"}' EXIT
 
 channel="\${STILLFAIL_CHANNEL:-__CHANNEL__}"
 # (Said once: not again by the release's own installer, handed the download below.)
@@ -814,6 +836,7 @@ if [ -z "\${STILLFAIL_RELEASE_SHA256:-}" ]; then
 fi
 # Handed a release already downloaded (by the installer of the release before, below, or by the station, which made it
 # from a delta: station/src/updates/release.ts): taken, its directory removed.
+fail_why=network
 case "\${STILLFAIL_ARCHIVE:-}" in
   */stillfail-handed.*/stillfail.tar.gz)
     mv "$STILLFAIL_ARCHIVE" "$tmp/stillfail.tar.gz"
@@ -851,6 +874,7 @@ case "\${STILLFAIL_ARCHIVE:-}" in
       download "$origin/releases/$release" "$tmp/stillfail.tar.gz" -fL --progress-bar
     fi ;;
 esac
+fail_why=other
 # A station updating itself says what the release must hash to, as its signed words say (station/src/updates/signed.ts):
 # anything else is not installed.
 if [ -n "\${STILLFAIL_RELEASE_SHA256:-}" ] && [ "$(sha256_of "$tmp/stillfail.tar.gz")" != "$STILLFAIL_RELEASE_SHA256" ]; then
@@ -921,6 +945,7 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
       node_file="node-v$node_version-$platform.tar.gz"
       echo "${say("cloud.install.node.download", { version: "${node_version}" })}"
       if ! download "$origin/releases/node/$node_file" "$tmp/$node_file" -fL --progress-bar; then
+        fail_why=network
         echo "${say("cloud.install.node.failed", { version: "${node_version}", origin: "${origin}" })}" >&2
         exit 1
       fi
@@ -934,6 +959,7 @@ if [ -f "$tmp/stillfail/NODE_VERSION" ]; then
       node_file="node-v$node_version-$platform.tar.gz"
       echo "${say("cloud.install.node.download", { version: "${node_version}" })}"
       if ! download "$origin/releases/node/$node_file" "$tmp/$node_file" -fL --progress-bar || ! download "$origin/releases/node/$node_file.sha256" "$tmp/$node_file.sha256" -fsSL; then
+        fail_why=network
         echo "${say("cloud.install.node.failed", { version: "${node_version}", origin: "${origin}" })}" >&2
         exit 1
       fi
@@ -1126,7 +1152,7 @@ join_station() {
     shift
     STILLFAIL_LANG="\${STILLFAIL_LANG:-__LANG__}" STILLFAIL_DATA="$data" "$cli" station enroll "$origin" "$@" --stay \${lock:+--lock "$lock"} \${rig:+--rig "\${rig#rig:}"} || enrolled=$?
     [ "$enrolled" = 0 ] && return 0
-    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
+    { [ "$enrolled" = 3 ] && is_code "$token" && ask_code && { arrive || true; }; } || { [ "$enrolled" = 3 ] && return 3; return 1; }
     set -- "$cli" "$token"
   done
 }
@@ -1157,7 +1183,7 @@ if [ -n "$token" ] || [ -n "$token_file" ]; then
       if [ -d "$left" ] && ! lock_alive "\${left##*.}"; then rm -rf "$left" 2>/dev/null || true; fi
     done
     new="$data/joining.$$"
-    trap 'rm -rf "$tmp" "$data/joining.$$"' EXIT
+    trap 'tell_end $?; rm -rf "$tmp" "$data/joining.$$" \${part:+"$part"}' EXIT
     rm -rf "$new"
     cp -R "$tmp/stillfail" "$new"
   fi
@@ -1189,6 +1215,7 @@ lock_mtime() {
 }
 cur_boot=$(lock_boot_id)
 lock_failed() {
+  fail_why=unwritable
   echo "${say("cloud.install.lockFailed", { product: "\${product}", dir: "\${cur}/run", why: "\${lock_why}" })}" >&2
 }
 # (a lock nobody holds, taken away; tried again where another installer is at the same)
@@ -1242,9 +1269,11 @@ acquire_install_lock() {
       fi
       if [ -z "$told_wait" ]; then
         told_wait=yes
+        tell_app waiting
         echo "${say("cloud.install.waiting", { pid: "\${holder}" })}" >&2
       fi
       if [ "$waited" -ge 900 ]; then
+        fail_why=busy
         echo "${say("cloud.install.busy", { product: "\${product}", pid: "\${holder}" })}" >&2
         return 1
       fi
@@ -1256,6 +1285,7 @@ acquire_install_lock() {
         continue
       fi
       if [ "$waited" -ge 900 ]; then
+        fail_why=busy
         echo "${say("cloud.install.busyHere", { product: "\${product}" })}" >&2
         return 1
       fi
@@ -1268,7 +1298,8 @@ acquire_install_lock() {
   printf '%s\\n' "$lock_self" > "$lock_dir/pid.tmp" && mv "$lock_dir/pid.tmp" "$lock_dir/pid"
 }
 acquire_install_lock "$$" || exit 1
-trap 'rm -rf "$tmp"; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+trap 'tell_end $?; rm -rf "$tmp" \${part:+"$part"}; [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$$" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+[ -z "$told_wait" ] || tell_app installing
 stand_down
 if [ -n "$node_dir" ]; then
   put_node
@@ -2262,7 +2293,7 @@ if [ -z "$handed" ] && [ -n "$pid" ] && inside_station; then
   ( trap '' HUP
     for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do [ -f "$lock_dir/bg" ] && break; sleep 0.1 2>/dev/null || sleep 1; done
     my_lock_pid=$(cat "$lock_dir/pid" 2>/dev/null || true)
-    trap 'rm -rf "$tmp"; [ -n "\${my_lock_pid:-}" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$my_lock_pid" ] && rm -rf "$app.new" "$lock_dir"' EXIT
+    trap 'tell_end $?; rm -rf "$tmp"; [ -n "\${my_lock_pid:-}" ] && [ "$(cat "$lock_dir/pid" 2>/dev/null || true)" = "$my_lock_pid" ] && rm -rf "$app.new" "$lock_dir"' EXIT
     restart_and_finish
   ) > "$cur/run/update.log" 2>&1 < /dev/null &
   bg_pid=$!

@@ -4,13 +4,13 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
 import { installScript } from "../src/install.ts";
 import { machine, running } from "./_install-helpers.ts";
 
 const os = process.platform === "darwin" ? "mac" : "linux";
-const script = installScript("https://ember.test", "stable", "en");
 const ASKS = /Enter the 6-character code/;
 const WAITS = /Another installer \(pid \d+\) is at work/;
 
@@ -27,12 +27,18 @@ sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:], says)))`;
  * A machine with no station yet. Its `station enroll`: OVER42 is over (exit 3); ASK234 waits for the test's word
  * (`answer`), as it does for the yes in the app; NO2345 is refused (4); any other joins. `held` has the one that starts the service wait
  * for `letGo`, under the installer's lock. `noWaits` has an installer that sleeps (it waits for another) end there.
+ * `cloud`: where its pairing calls go, really asked; else nobody answers them.
  */
-function twoAt(context: TestContext) {
+function twoAt(context: TestContext, cloud?: string) {
+  const script = installScript(cloud ?? "https://ember.test", "stable", "en");
   const m = machine(os);
   const stub = join(m.root, "stub");
   const file = join(m.root, "install.sh");
   writeFileSync(file, script.replaceAll("/etc/systemd/system", m.sysEtc).replaceAll("/run/systemd/system", m.sysRun).replaceAll("/usr/lib/systemd/system", m.sysLib));
+  if (cloud) {
+    const downloads = readFileSync(join(stub, "curl"), "utf8").replace("#!/bin/sh\n", "");
+    writeFileSync(join(stub, "curl"), `#!/bin/sh\ncase "$*" in *"${cloud}/v1/pair/"*) exec /usr/bin/curl "$@" ;; esac\n[ ! -f "$HOME/offline" ] || exit 6\n${downloads}`, { mode: 0o755 });
+  }
   const fifo = (name: string) => (execFileSync("mkfifo", [join(m.root, name)]), join(m.root, name));
   const [answer, go] = [fifo("answer"), fifo("go")];
   writeFileSync(
@@ -45,6 +51,8 @@ case "$4" in
   ASK234) echo "confirm in the app"; read -r said < "${answer}"; [ "$said" = yes ] || exit 4 ;;
 esac
 mkdir -p "$STILLFAIL_DATA/mesh"
+[ -f "$STILLFAIL_DATA/mesh/secret.key" ] || echo "made by $PPID" > "$STILLFAIL_DATA/mesh/secret.key"
+echo "$4 $(cat "$STILLFAIL_DATA/mesh/secret.key")" >> "$HOME/joined"
 printf '{"workspace":"w1"}' > "$STILLFAIL_DATA/mesh/cloud.json"
 `,
     { mode: 0o755 },
@@ -62,7 +70,7 @@ exit 0
 `,
     { mode: 0o755 },
   );
-  const env = { HOME: m.home, PATH: `${stub}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_START_WAIT: "0" } as unknown as NodeJS.ProcessEnv;
+  const env = { HOME: m.home, PATH: `${stub}:/usr/bin:/bin:/usr/sbin:/sbin`, STILLFAIL_START_WAIT: "0", STILLFAIL_DOWNLOAD_PAUSES: "" } as unknown as NodeJS.ProcessEnv;
   const under: (() => void)[] = [];
   context.after(() => { for (const end of under) end(); m.done(); });
   /** An installer in a terminal of its own; `closed` closes that terminal's window. */
@@ -91,7 +99,8 @@ exit 0
       }),
     };
   };
-  const said = () => (existsSync(join(m.home, "said")) ? readFileSync(join(m.home, "said"), "utf8") : "");
+  // (what it asks the cloud, and the machine its name, is no change to the machine)
+  const said = () => (existsSync(join(m.home, "said")) ? readFileSync(join(m.home, "said"), "utf8").replace(/^(curl|uname) .*\n/gm, "") : "");
   const data = join(m.home, ".stillfail");
   /** One whole station: the release in place, joined, started, nothing of an installer's left. */
   const whole = () => {
@@ -103,7 +112,7 @@ exit 0
     assert.match(said(), new RegExp(`${service} .*${starts.replaceAll("*", ".*")}`));
   };
   return {
-    m, data, at, said, whole, stub,
+    m, data, at, said, whole, stub, file,
     noWaits: () => writeFileSync(join(stub, "sleep"), '#!/bin/sh\necho "waits for another"\nkill "$PPID"\n', { mode: 0o755 }),
     waits: () => rmSync(join(stub, "sleep")),
     hold: () => writeFileSync(join(m.home, "hold"), ""),
@@ -215,13 +224,15 @@ test("a run directory that cannot be written ends the install and says whose it 
 });
 
 test("a lock that cannot be made says why, and one let go of between two looks is no such thing", async (at) => {
-  const t = twoAt(at);
+  const cloud = await hearing(at);
+  const t = twoAt(at, cloud.url);
   const mkdir = (body: string) => writeFileSync(join(t.stub, "mkdir"), `#!/bin/sh\ncase "$*" in *install.lock) ${body} ;; esac\nexec /bin/mkdir "$@"\n`, { mode: 0o755 });
   t.noWaits();
   mkdir('echo "mkdir: $1: No space left on device" >&2; exit 1');
   const full = t.at("K7M4X2");
   assert.equal(await full.end, 1, full.out());
   assert.match(full.out(), /can't make or clear the install lock in .*No space left on device/);
+  assert.deepEqual(await cloud.said(1, 1), ["K7 1 failed unwritable"]);
   // Held as this one asked, gone as it looked.
   mkdir('if [ ! -f "$HOME/seen" ]; then : > "$HOME/seen"; echo "mkdir: $1: File exists" >&2; exit 1; fi');
   const next = t.at("K7M4X2");
@@ -269,4 +280,164 @@ test("what an installer cut off left behind, not this user's to remove, ends no 
   chmodSync(join(left, "bin"), 0o755);
   rmSync(left, { recursive: true });
   t.whole();
+});
+
+test("an installer that ends before its turn takes the Node it made ready away with it", async (at) => {
+  const t = twoAt(at);
+  writeFileSync(join(t.m.root, "release", "stillfail", "NODE_VERSION"), "1.2.3\n");
+  execFileSync("tar", ["-czf", join(t.m.root, "release.tar.gz"), "-C", join(t.m.root, "release"), "stillfail"]);
+  writeFileSync(join(t.stub, "node"), "#!/bin/sh\necho v1.2.3\n", { mode: 0o755 });
+  const first = t.at("ASK234");
+  await first.says(/confirm in the app/);
+  assert.match(readdirSync(join(t.data, "node")).join(), /^\.part-v1\.2\.3\.\d+$/);
+  t.answer("no");
+  assert.equal(await first.end, 1, first.out());
+  assert.deepEqual(readdirSync(join(t.data, "node")), []);
+});
+
+/**
+ * The cloud an installer tells how it gets on: each `arrived` gives it a key (`k1`, `k2` … as hex) unless `old`, and what is
+ * said by a key is kept, in the order the installer counted it. `silent` never answers that. `ends` waits for an end said.
+ */
+async function hearing(context: TestContext, { old = false, silent = false } = {}) {
+  const arrived: Record<string, unknown>[] = [];
+  const told: { slot: string; install: string; k: number; step: string; reason?: string }[] = [];
+  let answered = 0;
+  let look = () => {};
+  const server = createServer((req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const said = JSON.parse(body);
+      if (req.url === "/v1/pair/arrived") {
+        arrived.push(said);
+        return void res.end(JSON.stringify(old ? { ok: true } : { ok: true, install: `${arrived.length}`.padStart(32, "0") }));
+      }
+      assert.equal(req.url, "/v1/pair/install");
+      told.push(said);
+      look();
+      if (silent) return;
+      answered++;
+      res.end('{"ok":true}');
+    });
+  });
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  context.after(() => { server.closeAllConnections(); server.close(); });
+  const steps = (run: number) => told.filter((t) => Number(t.install) === run).sort((a, b) => a.k - b.k).map((t) => [t.slot, t.k, t.step, ...(t.reason ? [t.reason] : [])].join(" "));
+  return {
+    url: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    arrived, told, steps,
+    answered: () => answered,
+    /** What run `run` said, once it said `count` things. */
+    said: (run: number, count: number) => new Promise<string[]>((resolve) => {
+      look = () => { if (steps(run).length >= count) resolve(steps(run)); };
+      look();
+    }),
+  };
+}
+
+test("an installer tells the app that it waits for another, goes on, and is done", async (at) => {
+  const cloud = await hearing(at);
+  const t = twoAt(at, cloud.url);
+  t.hold();
+  const holder = t.at("K7M4X2");
+  await holder.says(/holding the lock/);
+  const first = t.at("H3M4X3");
+  await first.says(WAITS);
+  t.letGo();
+  assert.equal(await holder.end, 0, holder.out());
+  assert.equal(await first.end, 0, first.out());
+  assert.deepEqual(cloud.arrived.map((a) => [a.slot, a.says]), [["K7", true], ["H3", true]]);
+  assert.deepEqual(await cloud.said(1, 1), ["K7 1 done"]);
+  assert.deepEqual(await cloud.said(2, 3), ["H3 1 waiting", "H3 2 installing", "H3 3 done"]);
+  t.whole();
+});
+
+test("an installer that fails tells the app why, where a person can do something about it", async (at) => {
+  const cloud = await hearing(at);
+  const t = twoAt(at, cloud.url);
+  const fails = async (code: string) => {
+    const one = t.at(code);
+    assert.notEqual(await one.end, 0, one.out());
+    return (await cloud.said(cloud.arrived.length, 1)).join();
+  };
+  assert.equal(await fails("NO2345"), "NO 1 failed other");
+  writeFileSync(join(t.m.home, "offline"), "");
+  assert.equal(await fails("K7M4X2"), "K7 1 failed network");
+  rmSync(join(t.m.home, "offline"));
+  if (process.getuid?.() !== 0) {
+    mkdirSync(join(t.data, "run"), { recursive: true });
+    chmodSync(join(t.data, "run"), 0o555);
+    assert.equal(await fails("K7M4X2"), "K7 1 failed unwritable");
+    chmodSync(join(t.data, "run"), 0o755);
+  }
+});
+
+test("an installer that gave up on another says so to the app", async (at) => {
+  const cloud = await hearing(at);
+  const t = twoAt(at, cloud.url);
+  // (its fifteen minutes passed at the first look)
+  writeFileSync(t.file, readFileSync(t.file, "utf8").replaceAll("-ge 900", "-ge 0"));
+  t.hold();
+  const holder = t.at("K7M4X2");
+  await holder.says(/holding the lock/);
+  const second = t.at("H3M4X3");
+  assert.equal(await second.end, 1, second.out());
+  assert.deepEqual(await cloud.said(2, 2), ["H3 1 waiting", "H3 2 failed busy"]);
+  t.letGo();
+  assert.equal(await holder.end, 0, holder.out());
+  assert.deepEqual(await cloud.said(1, 1), ["K7 1 done"]);
+});
+
+test("a machine that joined and then failed to install joins with the same key by another code", async (at) => {
+  const cloud = await hearing(at);
+  const t = twoAt(at, cloud.url);
+  const script = readFileSync(t.file, "utf8");
+  writeFileSync(t.file, script.replaceAll("-ge 900", "-ge 0"));
+  t.hold();
+  const holder = t.at("K7M4X2");
+  await holder.says(/holding the lock/);
+  // (it joins, then gives up on the one at work)
+  const failed = t.at("H3M4X3");
+  assert.equal(await failed.end, 1, failed.out());
+  assert.deepEqual(await cloud.said(2, 2), ["H3 1 waiting", "H3 2 failed busy"]);
+  t.letGo();
+  assert.equal(await holder.end, 0, holder.out());
+  const again = t.at("P9M4X4");
+  assert.equal(await again.end, 0, again.out());
+  assert.deepEqual(await cloud.said(3, 1), ["P9 1 done"]);
+  // A station's key is who it is.
+  const joined = readFileSync(join(t.m.home, "joined"), "utf8").trim().split("\n").map((l) => [l.slice(0, 6), l.slice(7)]);
+  assert.deepEqual(joined.map(([code]) => code), ["K7M4X2", "H3M4X3", "P9M4X4"]);
+  assert.equal(new Set(joined.map(([, key]) => key)).size, 1, "one key by every code");
+  t.whole();
+});
+
+test("an installer given another code tells the app that shows that one", async (at) => {
+  const cloud = await hearing(at);
+  const t = twoAt(at, cloud.url);
+  const first = t.at("OVER42");
+  await first.says(ASKS);
+  first.types("k7m-4x3");
+  assert.equal(await first.end, 0, first.out());
+  assert.deepEqual(cloud.arrived.map((a) => a.slot), ["OV", "K7"]);
+  assert.deepEqual(await cloud.said(2, 1), ["K7 1 done"]);
+  assert.deepEqual(cloud.steps(1), []);
+});
+
+test("a cloud that never answers how the install gets on costs it no time, and one from before is told nothing", async (at) => {
+  const silent = await hearing(at, { silent: true });
+  const t = twoAt(at, silent.url);
+  const one = t.at("K7M4X2");
+  assert.equal(await one.end, 0, one.out());
+  t.whole();
+  assert.deepEqual(await silent.said(1, 1), ["K7 1 done"]);
+  assert.equal(silent.answered(), 0, "ended with nothing answered");
+
+  const old = await hearing(at, { old: true });
+  const u = twoAt(at, old.url);
+  const two = u.at("K7M4X2");
+  assert.equal(await two.end, 0, two.out());
+  u.whole();
+  assert.deepEqual([old.arrived.length, old.told], [1, []]);
 });

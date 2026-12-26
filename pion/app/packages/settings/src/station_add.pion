@@ -326,7 +326,8 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, fl
     } else {
       last_stage.v
     }
-    (station_joined(core, here, flow) is Some(_), stage)
+    let install = if pair_active.get() { pair_install(core, here) } else { "" }
+    (station_joined(core, here, flow) is Some(_), stage, install)
   }, fn(_) { sf::panel_reshaped_node(v) }) |> ignore
   // the rest, after what most come for, once asked for (pair_code_node's 其他方式): each pushed as a native step
   v.show(fn() { flow.ways.get() && !made() }, fn(r) {
@@ -420,7 +421,7 @@ fn add_ways_node(s : view::View, core : Core, here : Here, flow : Adding, close 
     if other { manual(m) } else { pair_steps_node(m, core, here, flow, close, foot) }
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   if foot { return }
-  s.show(fn() { flow.made.get() is Option::None && !pair_met(core, here) && (flow.manual.get() || pair_stage(core, here) != "waiting") }, at_once=true, fn(r) {
+  s.show(fn() { flow.made.get() is Option::None && !pair_met(core, here) && (flow.manual.get() || !pair_waits(core, here)) }, at_once=true, fn(r) {
     sf::style_node(r, fn() { own_step_line() }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::button_node(r, fn() { tr(if flow.manual.get() { "android-settings.station.waysBack" } else { "android-settings.station.otherWays" }) }, fn() {
       let was_manual = flow.manual.untracked()
@@ -465,9 +466,14 @@ fn joined_foot_nodes(v : view::View, core : Core, here : Here, flow : Adding, cl
     sf::button_node(p, fn() { tr("common.done") }, fn() { close() }, tone=.Primary, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   // (joined, not in safe mode: 跳过 beside the step that protects it, joined_foot_kind)
-  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) > 0 }, fn(p) {
+  sf::foot_place_node(v, fn() { active() && (match joined_foot_kind(core, here, flow) { 1 | 2 => true, _ => false }) }, fn(p) {
     sf::button_node(p, fn() { tr("android-settings.station.protectSkip") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  // (not up yet: 关闭, which stops nothing on that machine; alone, or where its installer failed beside another code)
+  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) >= 3 }, fn(p) {
+    sf::button_node(p, fn() { sf::t("common.close") }, fn() { close() }, loc="src/sfapp/settings/station_add.pion@stillfail") |> ignore
+  }, loc="src/sfapp/settings/station_add.pion@stillfail")
+  sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 3 }, fn(p) { pair_act_node(p, core, here, flow) }, loc="src/sfapp/settings/station_add.pion@stillfail")
   sf::foot_place_node(v, fn() { active() && joined_foot_kind(core, here, flow) == 2 }, fn(p) {
     let s = fn() { station_joined(core, here, flow) }
     let joining = fn() { is_doing(core, ["lock.joinStation"], [("workspace", here.workspace), ("station", text(s(), "id"))]) }
@@ -1566,11 +1572,15 @@ fn joined_safe_node(b : view::View, core : Core, here : Here, flow : Adding) -> 
 ///|
 /// What the foot offers once the machine joined: 完成; or, while it is not in safe mode and the viewer is an owner,
 /// 跳过 beside the step that protects it, the primary: 加入安全模式 (`lock.joinStation`, its confirm) on a device that
-/// signs, else 前往设置 › 安全. 2, 1 and 0 as these.
+/// signs, else 前往设置 › 安全. 2, 1 and 0 as these; 3 where its installer failed before its station was up
+/// (pair_renews): 获取新的配对码, the primary, beside 关闭; 4 while its station is not up yet: 关闭 alone.
 fn joined_foot_kind(core : Core, here : Here, flow : Adding) -> Int {
+  let paired = !flow.manual.get() && flow.made.get() is Option::None
+  if paired && pair_renews(core, here) { return 3 }
   match joined_unprotected(core, here, flow) {
     Some(s) if flag(Some(s), "protect") => 2
     Some(_) if text(workspace_view(core, here).value, "role") == "owner" => 1
+    _ if paired && pair_install(core, here) != "" => 4
     _ => 0
   }
 }

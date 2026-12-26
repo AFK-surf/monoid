@@ -43,7 +43,7 @@ import { cloudEnterprise } from "./enterprise";
 
 /** Directory errors travel over RPC as their code; this gives each its status. */
 const STATUS: Record<string, number> = {
-  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
+  workspace_not_found: 404, member_not_found: 404, request_not_found: 404, user_not_found: 404, station_not_found: 404, install_not_found: 404, invitation_not_found: 404, enrollment_not_found: 404, pairing_not_found: 404, pairing_busy: 503,
   forbidden: 403, invitation_for_other_email: 403, handover_disabled: 403,
   already_member: 409, invalid_name: 400, invalid_emoji: 400, invalid_icon: 400, invalid_role: 400, invalid_email: 400, invalid_relay: 400, invalid_relays: 400, invalid_way: 400, last_relay: 409,
   last_owner: 409, sole_owner: 409, locked_workspace: 409, not_before_owner: 409, rig_enrollment: 409, station_enrollment: 409, station_in_others: 409, last_station: 409, not_alone: 409, stations_changed: 409,
@@ -897,6 +897,11 @@ export async function api(request: Request, env: Env, url: URL, ctx?: Pick<Execu
     if (method === "GET") return directory(() => pairing.read(sub, action));
     if (method === "POST") return directory(() => pairing.say(sub, action, input.conn, input.data));
     if (method === "DELETE") return directory(() => pairing.end(sub, action));
+  }
+  // Where the installer that came with that code is: asked after the pairing's end too, as it goes on once the machine joined.
+  if (kind === "pairings" && target && action && parts[4] === "install" && parts.length === 5 && method === "GET") {
+    if (!validSlot(target)) return reply({ error: "not_found" }, 404);
+    return directory(() => env.PAIRINGS.getByName(target).install(sub, action));
   }
   // The workspace's provisioning keys (directory/stations.ts), its owners' and admins': listed, one made ({ name,
   // days? }, the key in this answer alone), one revoked.

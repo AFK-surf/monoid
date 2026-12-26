@@ -103,7 +103,7 @@
   a device signs it there, lest the cloud's roster part from the stations'; leaving, and a managed station its provider
   deleted, go at once. Once a chain moved (`moved` its last entry) whether it is on is said in its root's log: its
   `locked` stays true, only an invitation raising a member's role refused by it (as by any lock).
-- `src/pairing.ts` only passes on a station's pairing. Never take or log its code's last four characters.
+- `src/pairing.ts` only passes on a station's pairing and how its install gets on, the stage alone logged. Never take or log its code's last four characters.
 - Admin API keys (`sfa_`, `src/admin.ts`) default to `["read"]` on `POST /v1/admin/keys`, require explicit `scopes` on
   `POST /v1/admin/keys/scoped` (used by scoped consoles so older rolled-back servers fail 404 before writing), reject
   `/v1/admin/keys*` unconditionally for API keys, and fail closed (`403 insufficient_scope`) for any route not
