@@ -147,6 +147,34 @@ test "handover marks pending messages before and after ANALYZE and without the i
   db.close()
 }
 
+test "a chat handed over takes along what was put aside, as it is, and asks for it no more here" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("aside")
+  let schema = fn() -> sql_db::Db {
+    let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+    ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+    db
+  }
+  let state = fn(db : sql_db::Db) -> String {
+    match db.first("SELECT group_concat(v,', ') AS v FROM (SELECT n || CASE WHEN delivered_at IS NULL THEN ' waits' WHEN delivered_at<0 THEN ' aside' ELSE ' given' END AS v FROM deliveries ORDER BY n)", []) { Ok(Some(r)) => row_text(r, "v"); _ => panic("no row") }
+  }
+  let (a, b) = (schema(), schema())
+  ho_check(a.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:s','chat','thread','claude','cc','/a','t',1,1,'w1');INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:s');INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','p','given',1),(1,2,'message','1.2','person','p','aside',2),(1,3,'message','1.3','person','p','waits',3);INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:s',5),(1,2,'chat:s',-1),(1,3,'chat:s',NULL)").is_ok(), "seed")
+  let mut came = station_store::HandoverImportState::new("st-a", "/a", "/b", "coming:w1", here_station=Some("st-b"))
+  for page in [("sessions", base_codec::json_str("chat:s")), ("threads", base_codec::json_int(1)), ("entries", base_codec::json_int(1)), ("deliveries", base_codec::json_str("chat:s"))] {
+    let (table, of) = page
+    let rows = match station_store::chat_page(a, table, of) { Ok(r) => r; Err(e) => panic(table + ": " + e.message) }
+    came = match station_store::import_rows_tx(b, came, table, rows) { Ok(v) => v.1; Err(e) => panic(table + ": " + e.message) }
+  }
+  ho_check(state(b) == "2 aside, 3 waits", "there: " + state(b))
+  let o = HandOut::{ data, here: "st-a", home: "w1", id: "ho-aside", to: "st-b", to_name: "B", ws: "w1", keys: ["chat:s"], lang: config_lang(w, data), stopped_for: "", no_history: true }
+  let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: base_codec::json_null(), given: [] }
+  ho_check(given_there(w, o, a, sent).is_ok() && state(a) == "1 given, 2 given, 3 given", "here: " + state(a))
+  a.close()
+  b.close()
+  ch_upkeep_cleanup(data)
+}
+
 test "hand_chat_out refuses to overwrite an existing handed_over row at commit time" (w : World) {
   station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("no-overwrite")

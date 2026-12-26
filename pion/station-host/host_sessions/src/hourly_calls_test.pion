@@ -223,3 +223,33 @@ test "hourly_calls: mid-turn stop checks matching (account, turn) and posts stop
   }
   engine.close()
 }
+
+test "hourly_calls: a turn let begin past the limit is stopped as calls are made, not as calls leave the hour" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-fell", "{\"profiles\":[]}")
+  let _ = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  hc_seed_profiles(db, now_ms)
+  hc_set_policy(db, "w1", "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "run1", 1L, "p1", 0)
+  sched_must(db.run("UPDATE sessions SET ws='w1' WHERE key='run1'", []).is_ok(), "set ws")
+  let hourly = owner.failover.hourly_calls
+  // (counted in one round of the actor's: how often that says it changed)
+  let counted = fn(calls : Array[Int]) -> Int {
+    let mut woke = 0
+    for n in calls {
+      let counts : Map[String, Int] = Map::new()
+      counts.set(account_of("claude", "acct-a"), n)
+      if hourly.set_ready(now_ms, counts) { woke += 1 }
+    }
+    enforce_hourly_cap_running(w, db, owner, now_ms)
+    woke
+  }
+  let _ = hourly.enable_and_request(now_ms)
+  let _ = counted([12])
+  owner.active.set("run1", Running::{ ..nac_fake_running("p1", "run1", 1L), turn: "t-1" })
+  sched_must(counted([11]) == 1 && !owner.stopping.contains("run1"), "calls left the hour: none was made")
+  sched_must(counted([12, 11]) == 2 && owner.stopping.get("run1") == Some("t-1"), "a call was made, and another left since")
+  engine.close()
+}

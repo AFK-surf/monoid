@@ -993,18 +993,18 @@ fn turn_gone(owner : TurnOwner, key : String, turn : String) -> Bool {
 fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, hub_action_key~ : Option[(station_store::HubInboxScope, Int, String)] = None, replayed~ : Bool = false) -> Result[RetryFailedOutcome, RetryFailedErr] {
   if owner.leaving() { return Err(RetryFailedErr::RetryTransient(503, STATION_STOPPING)) }
   let about = retry_failed_preflight_checked(db, owner, key, raw_body)?
-  hold_now(db, owner, key)
-  owner.failover.pressed = key
-  let mut taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, hub_action_key, replayed)
-  // (written only as it is taken: refused, or its chat told why none can start, what waits for a person stays so)
-  if !(taken is Err(_) || taken is Ok(RetryFailedOutcome::TerminalNotice)) && left_asked(db, key) is Err(err) {
-    // (kept for its login it goes on as that comes; else the next look at the inbox holds it again, so the person is told,
-    // and no turn is to take the place its account's lender was asked for)
-    if owner.active.contains(key) { io_eprintln(w, err.message) } else { owner.release_slot(key); taken = Err(RetryFailedErr::RetryTransient(500, err.message)) }
+  // (written before anything else: where the store does not take it, the person is told, and nothing was let go of)
+  let turn = sql_db::row_val(about.2, "id")
+  let left = if was_left(about.2) {
+    match left_asked(db, key, turn) { Ok(back) => Some(back); Err(err) => return Err(RetryFailedErr::RetryTransient(500, err.message)) }
+  } else { None }
+  let taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, hub_action_key, replayed)
+  if taken is Err(_) || taken is Ok(RetryFailedOutcome::TerminalNotice) {
+    // (refused, or its chat told why none can start: what waits for a person stays so. Not written, it goes by itself after all)
+    if left is Some(back) && !owner.active.contains(key) && left_refused(db, key, turn, back) is Err(err) { io_eprintln(w, err.message) }
+    // (the place let go of with it may be what a notice beside it waited for)
+    owner.inbox_changed = true
   }
-  // (no turn begun: the place let go of with it may be what a notice beside it waited for)
-  if taken is Err(_) || taken is Ok(RetryFailedOutcome::TerminalNotice) { owner.inbox_changed = true }
-  owner.failover.pressed = ""
   keep_own_try(db, owner, key)
   taken
 }
@@ -1019,6 +1019,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   // now does, and is told where there is none)
   let past_cap = cap_paused && (text_column(last, "profile") == "" || text_column(last, "profile") == text_column(srow, "profile"))
   let auth_failed = outcome == Some("failed") && declared is None && match detail { Some(d) => d.starts_with("auth:"); None => false }
+  hold_now(db, owner, key)
   // (tried again by itself: a person's press makes that try now. A Hub card, which offers it for a full account alone
   // (cap_action.pion), is settled by the turn it starts or a login it waits for, neither of which this is)
   if is_retrying_wait(last) && hub_action_key.is_none() {

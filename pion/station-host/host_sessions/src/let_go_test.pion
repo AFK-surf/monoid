@@ -40,8 +40,12 @@ fn lg_calls(w : World, db : sql_db::Db, owner : TurnOwner, calls : Int) -> Unit 
   let _ = owner.failover.hourly_calls.set_ready(owner.wall_ms(w), counts)
 }
 
+fn lg_policy(db : sql_db::Db, limit : Int, epoch : Int64, mode~ : String = "enforce") -> Unit {
+  hc_set_policy(db, BPR_WS, "{\"version\":1,\"mode\":\"" + mode + "\",\"accountResilience\":{\"maxCallsPerHour\":" + limit.to_string() + "},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}", epoch~)
+}
+
 fn lg_spent(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
-  hc_set_policy(db, BPR_WS, "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  lg_policy(db, 10, 1L)
   lg_calls(w, db, owner, 12)
 }
 
@@ -53,6 +57,28 @@ fn lg_hour(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
   fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
   // (what the station's own try held asks for its place anew as that try gives it)
   for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+}
+
+// The actor for so many minutes with nobody to tell it anything: it comes back only as it says itself, and the calls written
+// down here are counted only as they are asked for. How often it came.
+fn lg_alone(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, minutes : Int64) -> Int {
+  let until = clock.now_mono() + minutes * 60000L
+  let hourly = owner.failover.hourly_calls
+  let mut rounds = 0
+  while true {
+    rounds += 1
+    debug_assert(rounds < 1000, "round and round")
+    enforce_hourly_cap_running(w, db, owner, owner.wall_ms(w))
+    let _ = lg_round(w, s, engine, db, owner)
+    fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+    // (counted beside the actor, which is woken where they are others)
+    if hourly.take_refresh_needed() && refresh_hourly_calls_into(hourly, db, owner.data, owner.wall_ms(w)) { continue }
+    let left = waiting_delay_ms(owner, clock.now_mono())
+    if left < 0L || clock.now_mono() + left > until { break }
+    clock.advance(left)
+  }
+  clock.advance(until - clock.now_mono())
+  rounds
 }
 
 // How often s1's chat was told that it is queued for fewer calls.
@@ -72,8 +98,26 @@ fn lg_compacted(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, o
   jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs-1' WHERE key='s1'", [])
   debug_assert(compact_chat(w, s, engine, db, owner, "s1").is_ok() && owner.active.contains("s1"), at + ": at work on it")
   debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && !owner.failover.cap_queue.is_queued("s1"), at + ": out of the queue meanwhile")
+  lg_compaction_over(w, s, engine, db, owner, told)
+}
+
+fn lg_compaction_over(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, told : Channel[String]) -> Unit {
   let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", owner.active["s1"].turn, None, owner.data, owner.wall_ms(w), owner.mono_ms())
   let _ = bpr_launched(told)
+}
+
+// The commands said in the threads here, done as the actor does them, their chats looked at after each: how many.
+fn lg_commands(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> Int {
+  let mut done = 0
+  while owner.rooms.take_pending_thread_command() is Some((key, cmd, thread, n)) {
+    thread_command_asked(s, db, key, thread, n, owner.wall_ms(w), fn(s : Scope) -> Unit {
+      do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] {
+        stop_session_at(db, owner, key, waiting_jobs(owner.data), owner.wall_ms(w), fn() { Ok(()) }, upto=thread_command_bound(db, thread, n))
+      }, fn(s : Scope) -> Result[Unit, CompactRefusal] { br_ready(owner); compact_chat(w, s, engine, db, owner, key) })
+      done += 1
+    }, fn(s : Scope) -> Unit { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at as it is done") }, owner=Some(owner))
+  }
+  done
 }
 
 // s1's message is given by one launch, and nothing of it waits or is held once that is written.
@@ -87,6 +131,7 @@ fn lg_given(w : World, db : sql_db::Db, owner : TurnOwner, told : Channel[String
 }
 
 test "let go: a message that asks its place goes by itself once its chat is cleared, put on another account, or a try cancelled beside it" (w : World) {
+  // ("cancelled": a notice, told while that try was to come)
   for how in ["nothing", "cleared", "other account", "cancelled"] {
     bpr_run(w, "let-go-asked-" + how, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
@@ -94,8 +139,7 @@ test "let go: a message that asks its place goes by itself once its chat is clea
       rn_other_account(db, owner)
       if how == "cancelled" {
         rk_waits(db, owner, "network")
-        rk_said_since(db, clock)
-        clock.advance(10L)
+        ln_told(w, db, owner, clock)
         debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how)
       } else { lg_says(w, s, engine, db, owner) }
       debug_assert(owner.borrow.slot_asking.contains("s1") && bpr_launched(told).length() == 0, how + ": its place is asked")
@@ -113,7 +157,7 @@ test "let go: a message that asks its place goes by itself once its chat is clea
       debug_assert(lg_round(w, s, engine, db, owner) == (how != "nothing"), how + ": looked at anew")
       lg_lent(w, s, engine, db, owner)
       let sent = bpr_launched(told)
-      debug_assert(sent.length() == 1 && sent[0].contains(if how == "cancelled" { "add this too" } else { "hi" }), how + ": given, once: " + sent.join("|"))
+      debug_assert(sent.length() == 1 && sent[0].contains(if how == "cancelled" { "the late job ended" } else { "hi" }), how + ": given, once: " + sent.join("|"))
       owner.active["s1"].input.release(w)
     })
   }
@@ -204,6 +248,8 @@ test "let go: what waits by itself for the calls of its account's hour is taken 
       match how {
         "started" => {
           restore_waiting_timers(db, owner, Map::new(), clock.now_wall(), clock.now_mono())
+          // (a message takes its place as the inbox is looked at)
+          debug_assert(what == "message" || owner.failover.cap_queue.rate_cap_kind("s1") == Some("rate_cap"), at + ": in line for fewer calls, as it was told")
           owner.failover.catch_up.begin(owner.mono_ms())
           lg_calls(w, db, owner, 12)
         }
@@ -227,6 +273,81 @@ test "let go: what waits by itself for the calls of its account's hour is taken 
       debug_assert(owner.failover.cap_queue.rate_cap_kind("s1").is_some() && bpr_launched(told).length() == 0 && lg_told(db) == 1, at + ": queued again, told once: " + bpr_said(db, 1L).join("|"))
       lg_hour(w, s, engine, db, owner, clock)
       if what == "message" { lg_given(w, db, owner, told, at) } else { rk_begun(w, owner, told, at) }
+    })
+  } }
+}
+
+test "let go: a message paused for the calls of its account's hour goes once that is over, its limit is raised, its policy is off or they can be counted, no turn here to tell it" (w : World) {
+  // ("stopped": a turn was stopped for them, and nothing waits: nobody comes back for it, and what a person says goes at once)
+  for how in ["over", "raised", "off", "counted", "stopped"] {
+    bpr_run(w, "let-go-alone-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let queue = owner.failover.cap_queue
+      let alone = fn(s : Scope, minutes : Int64) -> Int { lg_alone(w, s, engine, db, owner, clock, minutes) }
+      let waits = fn(what : String) -> Unit {
+        let kind = queue.rate_cap_kind("s1").unwrap_or("none")
+        debug_assert(kind == (if how == "counted" { "rate_unavailable" } else { "rate_cap" }) && lg_told(db) == 1 && bpr_launched(told).length() == 0, how + ": " + what + ": waits for " + kind + ", told " + lg_told(db).to_string())
+      }
+      lg_policy(db, 10, 1L)
+      hc_insert_usage(db, "u-1", clock.now_wall(), "s2", BPR_PROFILE, "codex", if how == "counted" { 3 } else { 12 }, 0)
+      owner.failover.hourly_calls.request_refresh(enable=true)
+      if how == "counted" { jno_must_run(db, "ALTER TABLE usage RENAME TO usage_away", []) }
+      let _ = alone(s, 1L)
+      if how == "stopped" {
+        rate_cap_pause_after_stop(w, db, owner, "s1", 1L, BPR_PROFILE, 12, 10, clock.now_wall())
+        let came = alone(s, 20L)
+        debug_assert(came < 5 && queue.is_queued("s1") && waiting_delay_ms(owner, clock.now_mono()) == -1L, how + ": nothing said, nothing counted for it: came " + came.to_string())
+        // (its place and login at hand)
+        br_ready(owner)
+      }
+      lg_says(w, s, engine, db, owner)
+      if how != "stopped" {
+        waits("said")
+        let came = alone(s, 30L)
+        waits("later")
+        debug_assert(came < 100, how + ": looked at once a minute: " + came.to_string())
+        match how {
+          "raised" => lg_policy(db, 100, 2L)
+          "off" => lg_policy(db, 10, 2L, mode="off")
+          "counted" => jno_must_run(db, "ALTER TABLE usage_away RENAME TO usage", [])
+          _ => { let _ = alone(s, 28L); waits("the hour not over yet") }
+        }
+        let _ = alone(s, 2L)
+      }
+      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+      lg_given(w, db, owner, told, how)
+      debug_assert(!queue.is_queued("s1") && waiting_delay_ms(owner, clock.now_mono()) == -1L, how + ": nothing waits, nobody comes back")
+    })
+  }
+}
+
+test "let go: a message the store does not take the pause of stays in line, is told as it does, and goes as any other there" (w : World) {
+  // ("hour": for fewer calls, "room": for room on its account; "told": looked at again before that came)
+  for what in ["hour", "room"] { for how in ["told", "untold"] {
+    bpr_run(w, "let-go-untold-" + what + "-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = what + ", " + how
+      let queued = fn() -> Int { bpr_said(db, 1L).length() }
+      if what == "hour" { lg_spent(w, db, owner) } else { let _ = rn_fill(owner) }
+      let before = queued()
+      rn_store_full(db)
+      lg_says(w, s, engine, db, owner)
+      rn_store_mended(db)
+      debug_assert(owner.failover.cap_queue.is_queued("s1") && queued() == before && bpr_launched(told).length() == 0, at + ": in line, its chat told nothing")
+      clock.advance(1000L)
+      if how == "told" {
+        for _ in 0..<2 { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at") }
+        debug_assert(owner.failover.cap_queue.is_queued("s1") && queued() == before + 1 && bpr_launched(told).length() == 0, at + ": in line, told once: " + bpr_said(db, 1L).join("|"))
+      }
+      if what == "hour" { lg_hour(w, s, engine, db, owner, clock) } else {
+        rk_room(w, owner)
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at as that turn is over")
+        lg_lent(w, s, engine, db, owner)
+      }
+      lg_given(w, db, owner, told, at)
+      debug_assert(!owner.failover.cap_queue.is_queued("s1"), at + ": out of the line")
     })
   } }
 }
@@ -323,14 +444,7 @@ test "let go: what is said beside a press or a compaction that waits for its log
       if how == "stopped" { hs_say(db, 30, "-stop") }
       hs_say(db, 31, "do this instead")
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": heard")
-      if how == "stopped" {
-        let (key, cmd, thread, n) = match owner.rooms.take_pending_thread_command() { Some(asked) => asked; None => panic("its stop is asked") }
-        thread_command_asked(s, db, key, thread, n, owner.wall_ms(w), fn(s : Scope) -> Unit {
-          do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] {
-            stop_session_at(db, owner, key, waiting_jobs(owner.data), owner.wall_ms(w), fn() { Ok(()) }, upto=thread_command_bound(db, thread, n))
-          }, fn(_s : Scope) -> Result[Unit, CompactRefusal] { panic("no compaction") })
-        }, fn(s : Scope) -> Unit { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at as it is stopped") }, owner=Some(owner))
-      }
+      debug_assert(lg_commands(w, s, engine, db, owner) == (if how == "stopped" { 1 } else { 0 }), how + ": its stop is done")
       debug_assert(owner.active.contains("s1") && !owner.inbox_changed && bpr_launched(told).length() == 0, how + ": its place is held still")
       if how == "stopped" {
         drain_waiting_login_starts(w, s, owner, fn(_ : Scope, _ : String, _ : String, _ : Option[String], _ : TurnFailKind) -> Unit { panic("no turn of it ends") })

@@ -793,9 +793,10 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   }
   if !(is_retrying_wait(last) || is_rate_limit_refill(last)) || int_column(last,"about_thread") != thread || int_column(last,"about_n") != seq { return Ok(()) }
   hold_now(db,owner,key)
-  // (written first: one the store does not take is said, that retry still to come. What waited for it is left for a person's 重试, though a notice came since)
-  let held = owner.failed_input.contains(key) || owner.failover.held_said.contains(key) || (match said_last(db,key) { Ok(said) => said is Some(at) && at <= int_column(last,"ended_at"); Err(e) => return Err((500,e.message)) })
-  let stopped = match stop_wait_in_db(db,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
+  // (written first: one the store does not take is said, that retry still to come. What was said and waits, though a notice
+  // came since, is left for a person's 重试)
+  let held = owner.failed_input.contains(key) || (match station_store::has_pending_db(db,key) { Ok(b) => b; Err(e) => return Err((500,e.message)) })
+  let stopped = match wait_stopped(db,owner,key,held~) { Ok(b) => b; Err(e) => return Err((500,e.message)) }
   wait_let_go(owner,key)
   if stopped { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }

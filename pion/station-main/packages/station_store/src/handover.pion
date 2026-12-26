@@ -515,7 +515,7 @@ pub fn chat_page(
   if table == "deliveries" {
     let (t, n) = cursor_i64_i64(after_cursor, -1.to_int64(), -1.to_int64())
     return db.all(
-      "SELECT * FROM deliveries INDEXED BY deliveries_pending WHERE session = ?1 AND delivered_at IS NULL AND (thread > ?2 OR (thread = ?2 AND n > ?3)) ORDER BY thread, n LIMIT ?4",
+      "SELECT * FROM (" + NOT_GIVEN_SQL + ") WHERE +thread > ?2 OR (+thread = ?2 AND n > ?3) ORDER BY thread, n LIMIT ?4",
       [target_id, sql_db::int64_to_json(t), sql_db::int64_to_json(n), base_codec::json_int(limit)],
     )
   }
@@ -1741,7 +1741,8 @@ fn import_other_row(
       Some(rn) => { let v = sql_db::int64_to_json(map_entry_n(tm, rn)); copy.set("n", v); v }
       None => sql_db::row_val(copy, "n")
     }
-    if table == "deliveries" {
+    // (waiting here too, or aside still)
+    if table == "deliveries" && row_i64(r, "delivered_at", 0L) >= 0L {
       copy.set("delivered_at", base_codec::json_null())
     }
     let chg = match insert_row_tolerant(db, table, copy, or_ignore=true) { Ok(c) => c, Err(e) => return Err(e) }

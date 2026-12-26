@@ -610,7 +610,7 @@ fn context_cleared(db : sql_db::Db, owner : TurnOwner, key : String, read_back :
     hold_now(db,owner,key)
     let (left, gives) = held_as_wait_ends(db,owner,key)
     wait_let_go(owner,key)
-    let _ = stop_wait_in_db(db,key,held=left)
+    let _ = wait_stopped(db,owner,key,held=left)
     if gives { clear_failed_input(owner,key) }
   }
   let _ = owner.nudging.remove(key)

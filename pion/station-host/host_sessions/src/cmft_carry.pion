@@ -139,6 +139,8 @@ fn cmft_inbound_frame(db : sql_db::Db, key : String, thread_key : String, frame_
   let tok = CmftFrameToken::{ frame_id, thread: row_int(dr, "thread"), n: row_int(dr, "n"), metadata: meta, source_message_id: field(meta, "source_message_id").trim(), cft_url, cft_headers }
   match sql_db::row_val(dr, "delivered_at") {
     Null => Some((tok, None))
+    // (put aside: station_store `put_aside_in_tx`)
+    Num(at, _) if at < 0.0 => Some((tok, None))
     Num(_, _) => Some((tok, Some((row_int(dr, "delivered_at"), row_int(dr, "rid")))))
     _ => None
   }

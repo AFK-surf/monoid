@@ -279,7 +279,7 @@ fn person_name_in(connect : String, author : String, data : String, people : Opt
 
 // Whether the session was handed anything of `thread` before (store.ts `heardThreads`, `HEARD_IN`).
 fn heard_thread(db : sql_db::Db, key : String, thread : base_codec::Json) -> Bool {
-  match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND thread = ?2 AND delivered_at IS NOT NULL LIMIT 1", [base_codec::json_str(key), thread]) {
+  match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND thread = ?2 AND delivered_at > 0 LIMIT 1", [base_codec::json_str(key), thread]) {
     Ok(None) => false
     // (unread: as heard, so no hint is said that may be untrue)
     _ => true
@@ -583,6 +583,8 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 
 let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,COALESCE(m.client,'') AS incoming_client,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
 
+// What waits, a batch a chat, and whether some waits for an index yet. What 取消 put aside in a chat waits again with the
+// next thing a person says there (retry_now.pion): from the look that finds that on.
 fn pending_batches_read(
   db : sql_db::Db,
   notices : InboxNotices,
@@ -592,6 +594,25 @@ fn pending_batches_read(
   data~ : String = "",
   people~ : Option[host_connects::PeopleNames] = None,
   held~ : Map[String, HeldRunner] = Map::new(),
+) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
+  let found = inbox_batches(db, notices, on_said, active, bots, data, people, held)?
+  let mut back = false
+  for b in found.0 {
+    // (not written: their words go alone)
+    if b.person.is_some() && station_store::put_back(db, text_column(b.session, "key")).unwrap_or([]).length() > 0 { back = true }
+  }
+  if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
+}
+
+fn inbox_batches(
+  db : sql_db::Db,
+  notices : InboxNotices,
+  on_said : Option[() -> Unit],
+  active : Map[String, Running],
+  bots : Map[String, (String, String)],
+  data : String,
+  people : Option[host_connects::PeopleNames],
+  held : Map[String, HeldRunner],
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -946,6 +967,8 @@ fn deliver_pending_with(
   on_steered~ : Option[(String, Int64, String) -> Unit] = None,
   // (what waited as the station began to serve, given a step at a time: catch_up.pion)
   step~ : Option[CatchUpStep] = None,
+  // (the chat a person pressed 重试 in, retry_now.pion)
+  pressed~ : String = "",
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
@@ -991,8 +1014,7 @@ fn deliver_pending_with(
       continue
     }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
-    // (what 取消 left waits for a person, retry_now.pion; so does what a turn given up on may have read, held_said.pion)
-    if hold_left(db, owner, key, batch) is Err(_) { continue }
+    // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()
     // (a notice come since joins what is held with a turn given up on, as long as that one may be at work: `turn_gone`.
@@ -1006,6 +1028,8 @@ fn deliver_pending_with(
       }
       _ => ()
     }
+    // (what 取消 left waits for a person: retry_now.pion)
+    if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
     hydrate_restored_retry_wait(db, owner, key, newest)
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
@@ -1233,7 +1257,7 @@ fn pending_failover_started(e : SessionEngine, keyarg : base_codec::Json) -> Res
   Ok(true)
 }
 
-fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None) -> Result[Unit,String] {
+fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, only_keys~ : Option[Array[String]] = None, pressed~ : String = "") -> Result[Unit,String] {
   // (each session's local Claude login as `on_login` looked at it, the one its start is then made with: never read twice)
   let looked : Map[String, ClaudeLogin] = Map::new()
   // Lazily load config.json and home workspace once per pass, only when an idle session runs preturn_prepare_turn.
@@ -1361,13 +1385,14 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=owner.failover.pressed == key)
+      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed)
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {
       working_steered(db, owner, key, thread, ts, fn(k : String) -> String { host_upkeep::config_lang(w, owner.data).tr(k, []) })
     }),
     step~,
+    pressed~,
   ) }) }
   if only_keys.is_some() { return give(s, None) }
   owner.inbox_changed = false

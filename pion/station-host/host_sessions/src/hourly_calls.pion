@@ -23,6 +23,8 @@ struct HourlyCallsSnapshot {
   as_of_ms : Int64
   by_account : Map[String, Int]
   rev : Int64
+  // The `rev` an account's calls last rose at, or began to be known.
+  rose : Int64
 }
 
 struct UsageWakeFlag {
@@ -56,6 +58,7 @@ struct HourlyCallsInner {
   mut as_of_ms : Int64
   mut by_account : Map[String, Int]
   mut rev : Int64
+  mut rose : Int64
   mut refresh_needed : Bool
   mut last_ask_ms : Int64
 }
@@ -74,6 +77,7 @@ fn HourlyCalls::new() -> HourlyCalls {
       as_of_ms: 0L,
       by_account: Map::new(),
       rev: 0L,
+      rose: 0L,
       refresh_needed: false,
       last_ask_ms: 0L,
     }),
@@ -89,19 +93,26 @@ fn hourly_maps_equal(a : Map[String, Int], b : Map[String, Int]) -> Bool {
   true
 }
 
+fn hourly_calls_rose(before : Map[String, Int], after : Map[String, Int]) -> Bool {
+  for k in after.keys() {
+    if after[k] > before.get(k).unwrap_or(0) { return true }
+  }
+  false
+}
+
 fn HourlyCalls::is_enabled(self : HourlyCalls) -> Bool {
   self.state.with_lock(fn(st) { st.enabled })
 }
 
 fn HourlyCalls::snapshot(self : HourlyCalls) -> HourlyCallsSnapshot {
-  let (enabled, ready, error, as_of_ms, rev, entries) = self.state.with_lock(fn(st) {
+  let (enabled, ready, error, as_of_ms, rev, rose, entries) = self.state.with_lock(fn(st) {
     let es : Array[(String, Int)] = []
     for k in st.by_account.keys() { es.push((k, st.by_account[k])) }
-    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, es.to_imm())
+    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, st.rose, es.to_imm())
   })
   let by_account : Map[String, Int] = Map::new()
   for pair in entries { by_account.set(pair.0, pair.1) }
-  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
+  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev, rose }
 }
 
 fn HourlyCalls::take_refresh_needed(self : HourlyCalls) -> Bool {
@@ -123,7 +134,7 @@ fn HourlyCalls::request_refresh(self : HourlyCalls, enable~ : Bool = false) -> U
 // Enables background counting on first sight of `maxCallsPerHour` and requests a refresh when not yet ready.
 // Retries failed refreshes after a 5s cooldown to prevent wake/refresh spin loops.
 fn HourlyCalls::enable_and_request(self : HourlyCalls, now_ms : Int64) -> HourlyCallsSnapshot {
-  let (enabled, ready, error, as_of_ms, rev, entries, ask) = self.state.with_lock(fn(st) {
+  let (enabled, ready, error, as_of_ms, rev, rose, entries, ask) = self.state.with_lock(fn(st) {
     let mut ask = false
     if !st.enabled {
       st.enabled = true
@@ -137,12 +148,12 @@ fn HourlyCalls::enable_and_request(self : HourlyCalls, now_ms : Int64) -> Hourly
     }
     let es : Array[(String, Int)] = []
     for k in st.by_account.keys() { es.push((k, st.by_account[k])) }
-    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, es.to_imm(), ask)
+    (st.enabled, st.ready, st.error, st.as_of_ms, st.rev, st.rose, es.to_imm(), ask)
   })
   if ask { self.wake.tell() }
   let by_account : Map[String, Int] = Map::new()
   for pair in entries { by_account.set(pair.0, pair.1) }
-  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev }
+  HourlyCallsSnapshot::{ enabled, ready, error, as_of_ms, by_account, rev, rose }
 }
 
 fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map[String, Int]) -> Bool {
@@ -150,12 +161,14 @@ fn HourlyCalls::set_ready(self : HourlyCalls, as_of_ms : Int64, by_account : Map
     let next : Map[String, Int] = Map::new()
     for k in by_account.keys() { next.set(k, by_account[k]) }
     let changed = !st.ready || st.error != "" || !hourly_maps_equal(st.by_account, next)
+    let rose = !st.ready || hourly_calls_rose(st.by_account, next)
     st.as_of_ms = as_of_ms
     st.ready = true
     st.error = ""
     st.by_account.clear()
     for k in next.keys() { st.by_account.set(k, next[k]) }
     if changed { st.rev = st.rev + 1L }
+    if rose { st.rose = st.rev }
     changed
   })
   if changed { wake() }
@@ -324,11 +337,11 @@ fn rate_cap_kind_of(detail : String) -> String {
   if detail == RATE_CAP_UNAVAILABLE_DETAIL { "rate_unavailable" } else if detail == RATE_CAP_DETAIL { "rate_cap" } else { "" }
 }
 
-// The pause `key` stands by already, told in its chat as queued for fewer calls on `profile`. None: for something else, or it
-// was told that its turn was stopped, which says nothing of what waits since.
-fn rate_cap_told(db : sql_db::Db, key : String, profile : String) -> Option[CapPausedInfo] {
+// The pause `key` stands by already, told in its chat as queued on `profile` for that same `detail`. None: for something else,
+// or it was told that its turn was stopped, which says nothing of what waits since.
+fn rate_cap_told(db : sql_db::Db, key : String, profile : String, detail : String) -> Option[CapPausedInfo] {
   match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
-    Ok(Some(r)) if text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail")) && text_column(r, "profile") == profile => {
+    Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == detail && text_column(r, "profile") == profile => {
       let notice = match base_codec::json_parse(text_column(r, "notice")) { Ok(j) => station_ops::notice_key(j); Err(_) => None }
       if notice == Some("station.notice.accountRateCapStopped") { None } else { Some(cap_restored_pause(db, key, profile, r)) }
     }
@@ -399,7 +412,7 @@ fn rate_cap_pause_and_notice(
   if !queue.enqueue(key, info) { return }
   queue.set_rate_cap_kind(key, queue_kind)
   // (its place there let go of, or lost with the process before, but not its pause: back to that one, told once)
-  if kind != "stopped" && rate_cap_told(db, key, prof_id) is Some(told) {
+  if kind != "stopped" && rate_cap_told(db, key, prof_id, detail) is Some(told) {
     queue.queued.set(key, told)
     return
   }
@@ -424,7 +437,8 @@ fn rate_cap_pause_and_notice(
     } else {
       told_rows(owner, [comma_session_row(key), comma_thread_row(sql_db::int64_to_json(thread_id))])
     }
-    Err(_) => { let _ = queue.remove(key) }
+    // (left in line untold, its `turn` "": the next look asks again, and tells it then)
+    Err(_) => queue.queued.set(key, CapPausedInfo::{ ..info, turn: "" })
   }
 }
 
@@ -453,7 +467,8 @@ fn rate_cap_pause_after_stop(
 // Verifies the session's stored profile and active turn still match before stopping mid-turn.
 fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now_ms : Int64) -> Unit {
   let hsnap = owner.failover.hourly_calls.snapshot()
-  if !hsnap.enabled || hsnap.rev == owner.failover.hourly_calls_seen_rev { return }
+  let seen = owner.failover.hourly_calls_seen_rev
+  if !hsnap.enabled || hsnap.rev == seen { return }
   owner.failover.hourly_calls_seen_rev = hsnap.rev
   if !hsnap.ready {
     if hsnap.error != "" { io_eprintln(w, "RATE_CAP_PROTECTION_UNAVAILABLE: " + hsnap.error) }
@@ -464,7 +479,8 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
   let raw = match prop(cfg, "profiles") { Arr(xs) => xs; _ => [] }
   let positions = Some(first_profile_positions(raw))
   let snap = ProfileStatusSnapshot::load(db)
-  if owner.active.length() > 0 {
+  // (where calls only left the hour none was made: a turn a person let begin past the limit is not stopped before its first)
+  if hsnap.rose > seen && owner.active.length() > 0 {
     let keys = owner.active.keys()
     for key in keys {
       let run = match owner.active.get(key) { Some(r) => r; None => continue }
@@ -529,4 +545,32 @@ fn enforce_hourly_cap_running(w : World, db : sql_db::Db, owner : TurnOwner, now
     }
   }
   let _ = now_ms
+}
+
+// timer: a deadline, set only while a chat waits for fewer calls in the hour: how long until they are counted anew and it is
+// looked at. Else they are counted only as a turn here makes one, and an hour is over, a limit is raised and a policy is
+// turned off without any.
+let HOURLY_LOOK_MS : Int64 = 60000L
+
+// How long until then (0: now, -1: none waits so).
+fn hourly_look_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
+  if owner.failover.cap_queue.rate_cap_kind.length() == 0 { owner.failover.hourly_look_at = -1L; return -1L }
+  if owner.failover.hourly_look_at < 0L { owner.failover.hourly_look_at = now_mono_ms + HOURLY_LOOK_MS }
+  let left = owner.failover.hourly_look_at - now_mono_ms
+  if left > 0L { left } else { 0L }
+}
+
+// Whether that is now: they are being counted, and what waits is to be looked at by the policy there is.
+fn hourly_look_due(db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Bool {
+  if hourly_look_delay_ms(owner, now_mono_ms) != 0L { return false }
+  owner.failover.hourly_look_at = -1L
+  let queue = owner.failover.cap_queue
+  // (nothing waits where a turn was stopped for them and nobody said more: what is said there is judged as it comes)
+  for key in queue.rate_cap_keys() {
+    if queue.get(key) is Some(info) && info.queued_auto.is_some() { continue }
+    if has_pending_delivery_checked(db, key, notices=Some(owner.notices)) is Ok(false) { queue.set_rate_cap_kind(key, "") }
+  }
+  if queue.rate_cap_kind.length() == 0 { return false }
+  owner.failover.hourly_calls.request_refresh()
+  true
 }

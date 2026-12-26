@@ -1104,7 +1104,7 @@ fn handle_pre_turn_exhausted_failed(
   owner.failover.handoff_skip_preturn.set(key, "skip")
   if retain_in_flight { return }
   let has_pending = match station_store::has_pending_db(db, key) {
-    Ok(v) => v && can_give(db, owner, key)
+    Ok(v) => v
     Err(_) => true
   }
   if has_pending {

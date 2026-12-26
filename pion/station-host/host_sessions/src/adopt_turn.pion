@@ -295,21 +295,19 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
   let mut pending_input : Option[PendingInput] = None
   match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
     Ok(batches) => {
-      for all in batches {
-        if text_column(all.session, "key") != key { continue }
-        // (what was said and waits for a person's word is not given with it, as by no look at the inbox: held_said.pion)
-        if hold_left(db, owner, key, all) is Err(_) { break }
-        let b = match past_held_said(db, owner, key, all, all.session) { Some((rest, _)) if rest.messages.length() > 0 => rest; _ => break }
-        words = words + "\n\n" + b.messages.join("\n\n")
-        pending_input = Some(PendingInput::{
-          deliveries: b.deliveries,
-          notices_upto: b.notices_upto,
-          choices: [],
-          widgets: [],
-          moved: false,
-          newest: b.newest(),
-        })
-        break
+      for b in batches {
+        if text_column(b.session, "key") == key && b.messages.length() > 0 {
+          words = words + "\n\n" + b.messages.join("\n\n")
+          pending_input = Some(PendingInput::{
+            deliveries: b.deliveries,
+            notices_upto: b.notices_upto,
+            choices: [],
+            widgets: [],
+            moved: false,
+            newest: b.newest(),
+          })
+          break
+        }
       }
     }
     Err(_) => ()

@@ -236,10 +236,8 @@ fn CapQueue::enqueue_and_notice(
   })
   match res {
     Ok(_) => Ok(true)
-    Err(e) => {
-      let _ = self.remove(key)
-      Err(e.message)
-    }
+    // (left in line untold, its `turn` "": the next look asks again, and tells it then)
+    Err(e) => { self.queued.set(key, CapPausedInfo::{ ..info, turn: "" }); Err(e.message) }
   }
 }
 
@@ -742,9 +740,9 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
   // (one with nothing to give takes no automatic wake's place: `past_held_said` or a retry-held requeue would start nothing for it)
   for b in batches {
     let key = text_column(b.session, "key")
-    let newest = match free_newest(db, owner, key, b) { Some(n) => n; None => continue }
+    let newest = b.newest()
     hydrate_restored_retry_wait(db, owner, key, newest)
-    if !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
+    if !only_held(owner, key, b) && !retry_wait_holds_input(db, owner, key, newest) { live.set(key, b) }
   }
   if f.in_flight_claims.length() > 0 {
     for k in f.in_flight_claims.keys() {
