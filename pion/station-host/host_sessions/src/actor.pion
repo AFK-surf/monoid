@@ -1431,13 +1431,13 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
               let ask = match admit_member_write(w, db, owner, ask) { Some(a) => a; None => { actor_read_done(owner.data, db, read_mark); continue } }
               let view = fn() -> OverviewBuild { overview_for(Some(ask.viewer)) }
               let _ = profiles.flush_status_writes(db, owner.mono_ms())
-              run_member_fg_guarded(db_path, ask.method, fn() -> Unit {
+              let route = fn() -> Unit {
                 match local_given_route(w, data, ask) {
                   Some((r, to)) => { if to.is_some() { local_to[0] = to }; ask.answer(r.status, "application/json", r.body); return }
                   None => ()
                 }
                 if answered_now(ask,link_route(w,db,jobs,owner,profiles,remoting,connects,passwords,devices,ask)) { return }
-                if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { if owner.inbox_changed { owner.inbox_changed = false; let _ = deliver_pending(w,s,engine,db,owner) }; return }
+                if answered_now(ask,profiles.route(w,db,owner,ask,view,publish=publish,pool=Some(waits),machine_logins=machine_logins,connects=connects)) { return }
                 if answered_now(ask,ops_route(w,s,db,owner,waits,remoting.plane,ops,ask,view,publish,profiles.pending_overviews,share=profiles.share)) { return }
                 if answered_now(ask,connects_door.route(w,s,engine,db,owner,ask,profiles.pending_overviews,member_events=Some(remoting.events))) { return }
                 if answered_now(ask,machine.route(w,owner,waits,ask)) { return }
@@ -1446,8 +1446,14 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 // (what an archived session forwarded closed before it is answered: told the plane first, in order)
                 drain_archived(w,db,owner,remoting,passwords,connects,devices=devices)
                 answer_member_s1a_or_projected(ask, raw_r, if shared_etags.length() > 0 { Some(shared_etags[0]) } else { None })
-                // (and what a member's request queued for an agent, a card decided told it: hub.ts `notify` delivers at once)
-                if (raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages")) || owner.inbox_changed { owner.inbox_changed = false; match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
+                if raw_r.status == 200 && ask.method == "POST" && ask.path.contains("/messages") { owner.inbox_changed = true }
+              }
+              run_member_fg_guarded(db_path, ask.method, fn() -> Unit {
+                route()
+                // (what a member's request queued for an agent, a card decided told it: hub.ts `notify` delivers at once, in
+                // the request's own turn whoever answers it, a read lane or a pool too: left for the next one to look at, an
+                // agent's call that comes first would drop it)
+                if owner.inbox_changed { owner.inbox_changed = false; match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () } }
               })
               actor_read_done(owner.data, db, read_mark)
             }
