@@ -544,6 +544,7 @@ fn live_publish(
   let light = head.light()
   let gen = head.gen
   let ws = head.workspace
+  let prefetched_logs = live_prefetch_tail_logs(data, head)
   let tf = if level.client.target.include_transcripts { s3_step("manifest",fn() { own_transcripts(data,head,stopped=fn() { host_runtime::cancelled(level.stop) }) })?.unwrap_or(Map::new()) } else { Map::new() }
   // (one file both an attachment and a chunk is one length, or it is not that chunk: one kept from before too)
   for hash in head.files.keys() {
@@ -634,7 +635,7 @@ fn live_publish(
         // Phase 1B (cont.): unlocked log upload first (if incomplete, step without touching h:<gen> or write lock),
         // then file reads, compression, encryption, and immutable S3 PUTs (+ pacing).
         let mut retained_complete = true
-        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged) {
+        let stager = match live_run_stage(level,data,head,tf,plan,sources,carry,step_ms,step_staged,prefetched_logs=Some(prefetched_logs)) {
           Ok(s) => {
             retained_complete = match retained_logs {
               Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)

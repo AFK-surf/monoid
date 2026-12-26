@@ -4,6 +4,7 @@ import "host_runtime"
 import "sql_db"
 import "station_replica"
 import "station_store"
+import "station_sys"
 
 // What a sync the stop, or a change of the settings, cut short answers.
 let S3_STOPPED : String = "S3 backup cancelled"
@@ -19,6 +20,55 @@ let LIVE_VERIFIED_PACKS_MAX : Int = 4096
 let LIVE_VERIFIED_PACKS_MAX_ENTRIES : Int = 65536
 
 let LIVE_INVENTORY_YIELD_MS : Int64 = 20000L
+
+let LIVE_PREFETCH_LOG_FILE_MAX : Int64 = 1048576L
+
+let LIVE_PREFETCH_LOG_TOTAL_MAX : Int64 = 8388608L
+
+fn live_prefetch_tail_logs(data : String, head : station_replica::Head) -> Map[String, Bytes] {
+  let out : Map[String, Bytes] = Map::new()
+  let mut total = 0L
+  let mut i = head.batches.length()
+  while i > 0 {
+    i -= 1
+    let batch = head.batches[i]
+    if !station_replica::is_batch(batch) || out.contains(batch) { continue }
+    let path = data + "/replica/own/" + head.workspace + "/" + head.gen + "/log/" + batch
+    let info = station_sys::entry_info(path)
+    if info.kind != 1 || info.size <= 0L || info.size > LIVE_PREFETCH_LOG_FILE_MAX || total + info.size > LIVE_PREFETCH_LOG_TOTAL_MAX {
+      continue
+    }
+    match read_own(path, LIVE_PREFETCH_LOG_FILE_MAX.to_int()) {
+      Ok(Some(bytes)) => {
+        let n = bytes.length().to_int64()
+        if n > 0L && total + n <= LIVE_PREFETCH_LOG_TOTAL_MAX {
+          out.set(batch, bytes)
+          total += n
+        }
+      }
+      Ok(None) => ()
+      Err(_) => ()
+    }
+  }
+  out
+}
+
+fn live_take_prefetched_log(
+  prefetched_logs : Option[Map[String, Bytes]],
+  batch : String,
+  path : String,
+) -> Result[Bytes, String] {
+  if let Some(pf) = prefetched_logs {
+    if let Some(bytes) = pf.get(batch) {
+      let _ = pf.remove(batch)
+      return Ok(bytes)
+    }
+  }
+  match s3_step("files", fn() { s3_replica_bytes(path) }) {
+    Ok(b) => Ok(b)
+    Err(e) => Err(e.why)
+  }
+}
 
 struct LiveVerifiedPack {
   entries : Map[String, Bool]

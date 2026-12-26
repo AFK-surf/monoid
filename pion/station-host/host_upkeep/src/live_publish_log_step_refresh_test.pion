@@ -27,9 +27,12 @@ fn w8h_batch(from : Int64, to : Int64, bytes : Bytes) -> String {
 
 fn w8h_bytes(label : String, size : Int) -> Bytes {
   let sb = StringBuilder::new()
+  let mut cur = 0
   let mut i = 0
-  while sb.to_string().to_bytes().length() < size {
-    sb.write_string(label + ":" + i.to_string() + "\n")
+  while cur < size {
+    let part = label + ":" + i.to_string() + "\n"
+    sb.write_string(part)
+    cur += part.length()
     i += 1
   }
   sb.to_string().to_bytes().slice(0, size)
@@ -391,7 +394,8 @@ test "same-gen compaction interrupted mid-logs preserves exact old head and old 
 
   // Compact to [c, d] and interrupt after uploading c (step_ms=0L stops after 1st new batch).
   let c = rig.write_batch(1L, 2L, "new-c", 10240)
-  let d = rig.write_batch(3L, 3L, "new-d", 10240)
+  // Exceed LIVE_PREFETCH_LOG_FILE_MAX so d is read from disk on pass 2 (small tail batches are prefetched).
+  let d = rig.write_batch(3L, 3L, "new-d", 1048577)
   let compacted = test_head(3L, [c, d], Map::new())
   let mut opened = 0
   let err = live_publish(
@@ -466,7 +470,8 @@ test "retained_logs reuses uploaded batches across compaction local-change refre
   let rig = W8hRig::new("w8h-retained-logs")
   let a = rig.write_batch(1L, 1L, "keep-a", 10240)
   let b = rig.write_batch(2L, 2L, "keep-b", 10240)
-  let c = rig.write_batch(3L, 3L, "old-c", 10240)
+  // Exceed LIVE_PREFETCH_LOG_FILE_MAX so c is read from disk on pass 2 (small tail batches are prefetched).
+  let c = rig.write_batch(3L, 3L, "old-c", 1048577)
   let d = rig.write_batch(4L, 4L, "old-d", 10240)
   let h1 = test_head(4L, [a, b, c, d], Map::new())
   let retained : Map[String, LiveStagedLog] = Map::new()

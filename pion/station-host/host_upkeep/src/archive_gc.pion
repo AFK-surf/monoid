@@ -126,6 +126,7 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
     for attempt in 0..<3 {
       if self.is_stopping() { return Err("Archive cancelled") }
       if try_only && catalog_is_write_locked(t,first.ws,origin) { return Err(catalog_busy) }
+      let mod_seq0 = catalog_mod_seq(t,first.ws,origin)
       let sweep_seq0 = catalog_sweep_seq(t,first.ws,origin)
       let warm = dcu_warm_delete_batch(self,db,t,first.ws,origin,jobs,defer_shared=defer_shared)?
       let stopping = fn() { self.is_stopping() }
@@ -137,7 +138,8 @@ fn CloudArchive::delete_batch(self : CloudArchive,db : sql_db::Db,jobs : Array[s
       let lock_res = with_catalog_write_lock(t,first.ws,origin,stopping,fn() -> Result[Unit,String] {
         let cat = self.catalog(db,t,first.ws,origin)?
         del_cat = Some(cat)
-        if attempt < 2 && catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+        let contended = dcu_catalog_changed(t,first.ws,origin,mod_seq0,warm.cat,cat)
+        if attempt < 2 && ((contended && warm.prewrite_aborted) || catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
           cat.release_caches()
           return Err(DCU_RETRY_PREWRITE)
         }
@@ -266,7 +268,8 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
           cmp_contended = catalog_mod_seq(t, pair.0, pair.1) != mod_seq0
           let cat = self.catalog(db,t,pair.0,pair.1)?
           locked_cat = Some(cat)
-          if attempt < 2 && catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN {
+          cmp_contended = dcu_catalog_changed(t, pair.0, pair.1, mod_seq0, warm.cat, cat)
+          if attempt < 2 && ((cmp_contended && warm.prewrite_aborted) || catalog_stale_prewritten_count(cat, warm.prewritten) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
             cat.release_caches()
             return Err(DCU_RETRY_PREWRITE)
           }

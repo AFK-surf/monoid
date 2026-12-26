@@ -298,7 +298,7 @@ fn LiveStagedPass::verify_log_keys(self : LiveStagedPass, check : Map[String, Bo
 
 fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : String,
   head : station_replica::Head, plan : LivePlan, carry : LiveCarry,
-  step_at : Int64, step_staged : Int64) -> Result[Unit, String] {
+  step_at : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None) -> Result[Unit, String] {
   let available = if plan.base.is_none() {
     self.verify_log_keys(plan.log_check, plan.log_required)?
   } else {
@@ -335,10 +335,7 @@ fn LiveStagedPass::upload_logs(self : LiveStagedPass, level : S3Level, data : St
     let key = self.allocate("log")
     if plan.prior_objects.contains(key) { return Err("Duplicate S3 log key") }
     let id = head.gen + "/" + batch
-    let bytes = match s3_step("files", fn() { s3_replica_bytes(data + "/replica/own/" + head.workspace + "/" + head.gen + "/log/" + batch) }) {
-      Ok(b) => b
-      Err(e) => return Err(e.why)
-    }
+    let bytes = live_take_prefetched_log(prefetched_logs, batch, data + "/replica/own/" + head.workspace + "/" + head.gen + "/log/" + batch)?
     self.uploaded_paths.push(key)
     self.put_log_bytes(key, "log/" + id, bytes)?
     let staged = LiveStagedLog::{ batch: batch, path: key, uploaded_at_ms: self.client.catalog_time() }
@@ -386,7 +383,7 @@ struct LivePlan {
 
 fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   tf : Map[String, Int64], plan : LivePlan, sources : (Array[String]) -> Result[Map[String, String], String],
-  carry : LiveCarry, step_ms : Int64, step_staged : Int64) -> Result[LiveStagedPass, String] {
+  carry : LiveCarry, step_ms : Int64, step_staged : Int64, prefetched_logs : Option[Map[String, Bytes]] = None) -> Result[LiveStagedPass, String] {
   let stager = LiveStagedPass::new(plan.view)?
   for h in plan.inv.present.keys() { stager.present.set(h, true) }
   let paths : Map[String, String] = Map::new()
@@ -400,7 +397,7 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   let mut shared_at = 0
   let mut small = 0
   let step_at = clock_monotonic_us() + step_ms * 1000L
-  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged)?
+  stager.upload_logs(level, data, head, plan, carry, step_at, step_staged, prefetched_logs=prefetched_logs)?
   if stager.logs_left { return Ok(stager) }
   for i in 0..<plan.need.length() {
     if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
