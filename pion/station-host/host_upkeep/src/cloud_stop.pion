@@ -67,9 +67,7 @@ fn with_store_stop(w : World, stop : host_runtime::CancelToken, f : (CloudStoreS
     spawn(s, fn() -> Unit {
       if host_runtime::wait_for_done(w, ended, stop) { return }
       store.say()
-      let never : Channel[Unit] = Channel::new(1)
-      let _ = host_runtime::wait_until(never, ended, CLOUD_SETTLE_MS)
-      if !host_runtime::cancelled(ended) { store.say_now() }
+      if !host_runtime::CancelToken::wait_ms(ended, CLOUD_SETTLE_MS) { store.say_now() }
     })
     f(store)
     host_runtime::cancel(ended)

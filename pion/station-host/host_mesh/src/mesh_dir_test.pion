@@ -198,7 +198,7 @@ test "mesh directory: relay records and announcements brought level between two 
   let last = b.configures[b.configures.length() - 1]
   debug_assert(base_codec::json_stringify(last).contains(md_id(md_seed(98))), "B's endpoint told A's neighbor key")
   // B revokes R through A, its issuer: A signs the revocation, both keep it.
-  let reply : Channel[Result[String, String]] = Channel::new(1)
+  let reply : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
   b.dir.tool("revoke", MD_WS, relay, "", "", reply)
   md_carry([a, b])
   let got = match reply.recv_timeout(0L) { Ok(Some(Ok(t))) => t; Ok(Some(Err(e))) => panic(e); _ => panic("no revoke answer") }

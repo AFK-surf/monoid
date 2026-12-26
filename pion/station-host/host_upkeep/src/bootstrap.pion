@@ -568,6 +568,6 @@ pub fn bootstrap_put(
   on_config_changed : () -> Unit,
 ) -> host_http::Reply {
   bootstrap_put_with(state, data, text, share, updates, on_config_changed, fn(u : UpdatesDoor, id : String) -> Result[Unit, (Int, String, Option[String])] {
-    u.ask(BOOTSTRAP_ASK_MS, fn(r : Channel[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk { UpdatesAsk::UpdateOne(id, None, false, "en", r) })
+    u.ask(BOOTSTRAP_ASK_MS, fn(r : host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]) -> UpdatesAsk { UpdatesAsk::UpdateOne(id, None, false, "en", r) })
   })
 }

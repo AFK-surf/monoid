@@ -29,18 +29,18 @@ pub enum XshareMsg {
   // What the sessions program said changed in the store (a shared chat's name, a session gone).
   XStore(String)
   // A page's request (xshare_pages.pion): what it asks, the answer.
-  XPageAsk(XPage, Channel[(Int, String)])
+  XPageAsk(XPage, host_runtime::WaitChan[(Int, String)])
   // One of the station's own door (`/admin-api`), answered when it is.
   XPageLater(XPage, host_http::Pending)
   // A session's message to another workspace's chat begun (pending: its answers taken from memory), and ended (its
   // grant kept, on disk, once that station took it, then told): session, `<workspace>/<station>`, taken.
-  XSending(String, String, Channel[Bool])
-  XSent(String, String, Bool, Channel[Bool])
+  XSending(String, String, host_runtime::WaitChan[Bool])
+  XSent(String, String, Bool, host_runtime::WaitChan[Bool])
   // An answer under a reply grant kept when it came was taken: session, `<as>/<station>`.
   XAnswered(String, String)
   // How a request to a station goes (index.ts `address`): the station, the request; the request as it goes and the
   // workspace it is asked in ("": as before).
-  XAddress(String, String, Channel[(String, String)])
+  XAddress(String, String, host_runtime::WaitChan[(String, String)])
 }
 
 pub struct XshareHandle {

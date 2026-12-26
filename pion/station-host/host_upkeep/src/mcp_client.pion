@@ -104,7 +104,7 @@ pub struct McpCallReply {
 }
 
 pub enum StdioAsk {
-  Call(String, String, Channel[McpCallReply])
+  Call(String, String, host_runtime::WaitChan[McpCallReply])
   Close
 }
 
@@ -138,7 +138,7 @@ pub fn tools_of_json(raw : String) -> Array[McpTool] {
 enum Waiting {
   // The handshake's and tools' own requests.
   Inner(String)
-  Outer(Channel[McpCallReply], Int64)
+  Outer(host_runtime::WaitChan[McpCallReply], Int64)
 }
 
 struct Stdio {

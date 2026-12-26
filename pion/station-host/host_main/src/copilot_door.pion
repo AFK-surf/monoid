@@ -419,7 +419,7 @@ fn handle_copilot_hijack(
 ) -> Unit {
   let cfd = host_runtime::subscribe(stop)
   let ask_lease = fn(rejected : String) -> Result[host_upkeep::CopilotLease, String] {
-    let ch : Channel[Result[host_upkeep::CopilotLease, String]] = Channel::new(1)
+    let ch : host_runtime::WaitChan[Result[host_upkeep::CopilotLease, String]] = host_runtime::WaitChan::new(1)
     if !share.send(host_upkeep::ShareMsg::CopilotLease(parsed.profile, rejected, ch)) {
       return Err("station stopping")
     }

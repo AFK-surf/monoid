@@ -483,7 +483,7 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
   let usable_here = host_upkeep::account_usable_here(matched_profile, here)
   let dep_chats = if usable_here { [] } else { live_chats_on_profile(data, home, ws, matched_pid) }
   self.set("moving", base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(matched_label)), ("progress", base_codec::json_null()), ("ws", base_codec::json_str(ws))]))
-  let ch : Channel[Result[(String, String), String]] = Channel::new(1)
+  let ch : host_runtime::WaitChan[Result[(String, String), String]] = host_runtime::WaitChan::new(1)
   if !share.send(host_upkeep::ShareMsg::MoveHost(matched_pid, to, ws, ch, restore_id)) {
     return failed_item("accounts", item, move_words(lang, "station.move.why.stopping", []))
   }

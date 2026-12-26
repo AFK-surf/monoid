@@ -20,7 +20,7 @@ pub struct UpkeepConfig {
 }
 
 pub enum UpkeepMessage {
-  Route(UpkeepRequest,Channel[Result[String,String]])
+  Route(UpkeepRequest,host_runtime::WaitChan[Result[String,String]])
   Mark(String,String,Int64,ImmArray[HandedToken],Channel[Result[Int,String]])
   Confirm(String,String,Channel[Result[Int,String]])
   Borrowed(ImmArray[BorrowedProfile],Channel[Result[Unit,String]])
@@ -384,8 +384,8 @@ pub fn UpkeepHandle::stop(self : UpkeepHandle) -> Unit {
   self.input.close()
 }
 
-pub fn UpkeepHandle::request(self : UpkeepHandle,req : UpkeepRequest) -> Result[Channel[Result[String,String]],String] {
-  let reply : Channel[Result[String,String]] = Channel::new(1)
+pub fn UpkeepHandle::request(self : UpkeepHandle,req : UpkeepRequest) -> Result[host_runtime::WaitChan[Result[String,String]],String] {
+  let reply : host_runtime::WaitChan[Result[String,String]] = host_runtime::WaitChan::new(1)
   if !self.input.send(Route(req,reply)) { return Err("upkeep stopped") }
   Ok(reply)
 }

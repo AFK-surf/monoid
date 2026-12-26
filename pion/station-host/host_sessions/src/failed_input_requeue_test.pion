@@ -576,7 +576,7 @@ test "requeue + failover: unreachable borrowed host switches to eligible alt on 
     debug_assert(handle_turn_written(db, owner, key, turn1, clock.now_wall()) is Ok(_), "written 1")
 
     // Wait via a round-trip ShareMsg::Status probe so ShareHandle has processed the timeout and marked peer unreachable.
-    let probe : Channel[Result[String, String]] = Channel::new(1)
+    let probe : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
     debug_assert(share.send(host_upkeep::ShareMsg::Status("copy", false, "", probe)), "send status probe")
     let _ = probe.recv_timeout(10000L)
     debug_assert(owner.borrow.is_host_unreachable("peer"), "peer marked unreachable")

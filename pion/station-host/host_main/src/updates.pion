@@ -221,10 +221,10 @@ struct Updates {
   // An update ended: the station's feed is read as soon as no check goes on (`on_follow_finished`).
   mut station_check_due : Bool
   // Those waiting for the check under way, and for the one after it.
-  waiters : Array[Channel[Result[Unit, (Int, String, Option[String])]]]
-  waiters_again : Array[Channel[Result[Unit, (Int, String, Option[String])]]]
+  waiters : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
+  waiters_again : Array[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
   // An update of the station being planned: who asked, to be answered once it started or was refused.
-  mut planning : Option[Channel[Result[Unit, (Int, String, Option[String])]]]
+  mut planning : Option[host_runtime::WaitChan[Result[Unit, (Int, String, Option[String])]]]
   mut latest_release : Option[station_cli::SignedRelease]
   mut latest_included : Option[Included]
   mut tried : Option[String]
