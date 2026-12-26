@@ -492,7 +492,7 @@ test "retry now: what waits for the station's own try as the station starts is h
       let at = how + ", " + detail
       rn_waits(db, owner, detail)
       let _ = rn_said(db, owner)
-      net_waits_taken(db, owner)
+      net_waits_taken(db, owner, owner.wall_ms(w), owner.mono_ms())
       overload_inputs_taken(db, owner)
       debug_assert(!owner.failed_input.contains("s1"), at + ": not looked at yet")
       let notice = rn_notice(db)

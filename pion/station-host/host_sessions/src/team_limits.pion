@@ -114,6 +114,19 @@ fn team_holds_input(w : Option[World], db : sql_db::Db, owner : TurnOwner, key :
   true
 }
 
+// What `team_holds_input` holds is given now. True where there was any.
+fn team_waits_over(owner : TurnOwner, now_mono_ms : Int64) -> Bool {
+  let mut any = false
+  for key in owner.retries.sessions.keys() {
+    let s = owner.retries.sessions[key]
+    match s.net_redeliver {
+      Some(r) if r.runtime == TEAM_WAITS && r.due_mono_ms > now_mono_ms => { s.net_redeliver = Some(NetRedeliver::{ ..r, due_mono_ms: now_mono_ms }); any = true }
+      _ => ()
+    }
+  }
+  any
+}
+
 /// Where chat `key` runs instead of a Team account whose mark stands: any account of its own here with something left,
 /// asked last. An ordinary move wants a share worth moving for (`room_to_move`), since the account left comes back at a
 /// known time; Google refuses this one for as long as it likes, so little is better than none.
@@ -167,6 +180,6 @@ fn team_recovered(w : Option[World], db : sql_db::Db, owner : TurnOwner, on_wake
     let ids = team_profiles(w, db, owner, account)
     if ids.length() > 0 { let _ = allowance_reset_wake_waiting(w, db, owner, ids[0], account_key=account, on_wake~) }
   }
-  if net_redeliver_soon(owner, TEAM_WAITS, "", owner.mono_ms()) { on_wake() }
+  if team_waits_over(owner, owner.mono_ms()) { on_wake() }
   account_summary_due()
 }

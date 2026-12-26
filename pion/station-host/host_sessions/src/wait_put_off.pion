@@ -2,12 +2,11 @@ import "base_codec"
 import "sql_db"
 
 // When the station tries a turn again by itself (`is_retrying_wait`) is said to people by that turn alone, here and on
-// every device: `wait_seconds` after it ended, for `wait_for`. So a try put off as it came due, or brought forward, is
+// every device: `wait_seconds` after it ended, by the wall clock. So a try put off as it came due, or brought forward, is
 // written there too: a row whose time is long past tells nobody when its chat goes on, and a restart, a move or a
 // station about to sleep reads the same time.
 
-// The wait of `key`, by its turn `last`, is over in `ms` from now; `words`: what it waits for from now on, where that
-// changed. `seconds`: the wait it was armed with, handed on.
+// The wait of `key`, by its turn `last`, is over in `ms` from now. `seconds`: the wait it was armed with, handed on.
 fn put_wait_off(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -17,32 +16,42 @@ fn put_wait_off(
   seconds : Int64,
   now_ms : Int64,
   now_mono_ms : Int64,
-  words~ : Option[String] = None,
 ) -> Unit {
   owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ms, seconds: if seconds > 0L { seconds } else { 1L } })
-  tell_wait(db, owner, key, last, at_ms=Some(now_ms + ms), words~)
+  tell_wait(db, owner, key, last, now_ms + ms)
 }
 
-// The chat of `key` told when its turn `last` is tried again, or what it waits for. A store not written now leaves what
-// it said: the timer stands by itself.
-fn tell_wait(
-  db : sql_db::Db,
-  owner : TurnOwner,
-  key : String,
-  last : Map[String, base_codec::Json],
-  at_ms~ : Option[Int64] = None,
-  words~ : Option[String] = None,
-) -> Unit {
+// The chat of `key` told that its turn `last` is tried again at `at_ms`. A store not written now leaves what it said: the
+// timer stands by itself.
+fn tell_wait(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json], at_ms : Int64) -> Unit {
   let ended = int_column(last, "ended_at")
   if !is_retrying_wait(last) || ended <= 0L { return }
-  let secs = match at_ms {
-    Some(at) => { let s = (at - ended + 999L) / 1000L; base_codec::json_int64(if s < 1L { 1L } else { s }) }
-    None => base_codec::json_null()
-  }
-  let what = match words { Some(said) => base_codec::json_str(said); None => base_codec::json_null() }
-  let sql = "UPDATE turns SET wait_seconds=COALESCE(?3,wait_seconds),wait_for=COALESCE(?4,wait_for) WHERE id=?1 AND session_key=?2 AND declared='waiting' AND ended_at IS NOT NULL"
-  match db.run_outflow_session(sql, [base_codec::json_str(text_column(last, "id")), base_codec::json_str(key), secs, what], key) {
+  let secs = (at_ms - ended + 999L) / 1000L
+  match db.run_outflow_session("UPDATE turns SET wait_seconds=?3 WHERE id=?1 AND session_key=?2 AND declared='waiting' AND ended_at IS NOT NULL", [base_codec::json_str(text_column(last, "id")), base_codec::json_str(key), base_codec::json_int64(if secs < 1L { 1L } else { secs })], key) {
     Ok(n) if n > 0 => told_session(owner, key)
     _ => ()
+  }
+}
+
+// Every wait here brought forward by as long as the computer slept since the last look: where the monotonic clock stood
+// still meanwhile (Linux), so did the timers, while the time each chat was told went by. Looked at after each wait of the
+// actor, before anything of what woke it is taken in, or a wait armed since would be brought forward too.
+fn waits_slept(owner : TurnOwner, now_ms : Int64, now_mono_ms : Int64) -> Unit {
+  let slept = match owner.retries.clocks { Some((ms, mono)) if now_mono_ms >= mono => (now_ms - ms) - (now_mono_ms - mono); _ => 0L }
+  owner.retries.clocks = Some((now_ms, now_mono_ms))
+  if slept < WAKE_JUMP_MS { return }
+  for key in owner.waiting.keys() {
+    let t = owner.waiting[key]
+    owner.waiting.set(key, WaitingTimer::{ ..t, due_mono_ms: t.due_mono_ms - slept })
+  }
+  let sooner = fn(r : Option[BorrowRetry]) -> Option[BorrowRetry] {
+    match r { Some(b) => Some(BorrowRetry::{ ..b, due_mono_ms: b.due_mono_ms - slept }); None => None }
+  }
+  for key in owner.retries.sessions.keys() {
+    let s = owner.retries.sessions[key]
+    match s.net_wait { Some(n) => s.net_wait = Some(NetWait::{ ..n, least_mono_ms: n.least_mono_ms - slept }); None => () }
+    match s.net_redeliver { Some(r) => s.net_redeliver = Some(NetRedeliver::{ ..r, due_mono_ms: r.due_mono_ms - slept, least_mono_ms: r.least_mono_ms - slept }); None => () }
+    s.borrow_redeliver = sooner(s.borrow_redeliver)
+    s.borrow_auto_resume_queue = sooner(s.borrow_auto_resume_queue)
   }
 }

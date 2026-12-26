@@ -1,7 +1,7 @@
 // Per-session runtime retry and wait state owned by the sessions actor (`TurnOwner.retries`).
 // Consolidates all 13 maps that previously lived as process-global `Mutex[Map[String, ...]]` statics
 // behind the former owner-prefix isolation:
-//   - `net_retry.pion`: `NET_RETRIES`, `SILENT_RETRIES`, `SILENT_WAITING`, `NET_STARTS`, `NET_PROBES`, `NET_REDELIVER`
+//   - `net_retry.pion`: `NET_RETRIES`, `SILENT_RETRIES`, `SILENT_WAITING`, `NET_STARTS`, `NET_REDELIVER`
 //   - `borrow_retry.pion`: `BORROW_RETRIES`, `BORROW_STARTS`, `BORROW_AUTO_RESUMES`, `BORROW_TRIED`,
 //     `BORROW_REDELIVER`, `BORROW_AUTO_RESUME_QUEUE`
 //   - `waiting_timers.pion`: the former process-global mid-turn waits map (now `mid_waits : MidTurnWaits`,
@@ -13,6 +13,17 @@ struct NetRedeliver {
   runtime : String
   due_mono_ms : Int64
   // Its model reached meanwhile brings it forward to no sooner than this (`NET_WAKE_LEAST_MS`).
+  least_mono_ms : Int64
+  // A person pressed 重试: made at once, whatever else is tried just then.
+  asked : Bool
+}
+
+// What a try to come of a turn whose model was not reached, or that was ended for silence, goes by, beside the timer it
+// waits by (`owner.waiting`, by which alone it waits at all).
+struct NetWait {
+  // The runtime whose model reached again brings that try forward, to no sooner than `least_mono_ms`. "" where none does:
+  // one has already, or the turn was silent.
+  runtime : String
   least_mono_ms : Int64
 }
 
@@ -45,9 +56,8 @@ struct SessionRetryState {
   mut silent_retries : Int
   mut silent_waiting : Bool
   mut net_starts : Int
-  // Its due wait was put off for another chat's try (`net_try_now`), once until it tries again: that chat, "" once that
-  // try is over.
-  mut net_behind : Option[String]
+  // (kept while that try is made, until a turn reaches its model)
+  mut net_wait : Option[NetWait]
   // A person pressed 重试 during its wait (`retry_wait_now`): kept as long as that wait is, let go of with it.
   mut asked_now : Bool
   mut net_redeliver : Option[NetRedeliver]
@@ -65,7 +75,7 @@ fn SessionRetryState::new() -> SessionRetryState {
     silent_retries: 0,
     silent_waiting: false,
     net_starts: 0,
-    net_behind: None,
+    net_wait: None,
     asked_now: false,
     net_redeliver: None,
     borrow_retries: 0,
@@ -82,7 +92,7 @@ fn SessionRetryState::is_empty(self : SessionRetryState) -> Bool {
   self.silent_retries == 0 &&
   !self.silent_waiting &&
   self.net_starts == 0 &&
-  self.net_behind.is_none() &&
+  self.net_wait.is_none() &&
   !self.asked_now &&
   self.net_redeliver.is_none() &&
   self.borrow_retries == 0 &&
@@ -102,8 +112,10 @@ struct RetryHandoverSnapshot {
 
 struct SessionRetries {
   sessions : Map[String, SessionRetryState]
-  // Runtime -> session key holding the active model-reachability probe ("" when waiting with no active probe).
-  net_probes : Map[String, String]
+  // When the station last tried a model not reached by itself (`net_put_off`).
+  mut tried_mono_ms : Option[Int64]
+  // The wall and the monotonic clock as last looked at (`waits_slept`).
+  mut clocks : Option[(Int64, Int64)]
   // Per-owner mid-turn waiting timers shared with runner threads via `RunnerInput.mid_turn_waits`.
   mid_waits : MidTurnWaits
 }
@@ -111,7 +123,8 @@ struct SessionRetries {
 fn SessionRetries::new() -> SessionRetries {
   SessionRetries::{
     sessions: Map::new(),
-    net_probes: Map::new(),
+    tried_mono_ms: None,
+    clocks: None,
     mid_waits: MidTurnWaits::new(),
   }
 }
@@ -206,13 +219,9 @@ fn SessionRetries::take_asked_now(self : SessionRetries, key : String) -> Bool {
   }
 }
 
-fn SessionRetries::net_behind_of(self : SessionRetries, key : String) -> Option[String] {
-  match self.sessions.get(key) { Some(s) => s.net_behind; None => None }
-}
-
-fn SessionRetries::set_net_behind(self : SessionRetries, key : String, other : Option[String]) -> Unit {
-  if other.is_none() && !self.sessions.contains(key) { return }
-  self.entry_or_new(key).net_behind = other
+fn SessionRetries::set_net_wait(self : SessionRetries, key : String, wait : Option[NetWait]) -> Unit {
+  if wait.is_none() && !self.sessions.contains(key) { return }
+  self.entry_or_new(key).net_wait = wait
   self.prune(key)
 }
 
@@ -289,14 +298,6 @@ fn SessionRetries::borrow_queue_items(self : SessionRetries, queue : BorrowQueue
   items
 }
 
-fn SessionRetries::clear_net_probe_holder(self : SessionRetries, key : String) -> Unit {
-  for rt in self.net_probes.keys() {
-    if self.net_probes.get(rt) == Some(key) {
-      self.net_probes.set(rt, "")
-    }
-  }
-}
-
 fn SessionRetries::drop_borrow_resume(self : SessionRetries, key : String) -> Unit {
   match self.sessions.get(key) {
     Some(s) => {
@@ -331,21 +332,19 @@ fn SessionRetries::forget_net(self : SessionRetries, key : String) -> Unit {
       s.silent_retries = 0
       s.silent_waiting = false
       s.net_starts = 0
-      s.net_behind = None
+      s.net_wait = None
       s.asked_now = false
       s.net_redeliver = None
       self.prune(key)
     }
     None => ()
   }
-  self.clear_net_probe_holder(key)
 }
 
-// Single-shot cleanup for deleting/archiving/handing off a session: removes every retry/wait entry,
-// releases any held probe, and cancels any active mid-turn wait.
+// Single-shot cleanup for deleting/archiving/handing off a session: removes every retry/wait entry, and cancels any
+// active mid-turn wait.
 fn SessionRetries::forget_session(self : SessionRetries, key : String) -> Unit {
   let _ = self.sessions.remove(key)
-  self.clear_net_probe_holder(key)
   self.mid_waits.cancel(key)
 }
 

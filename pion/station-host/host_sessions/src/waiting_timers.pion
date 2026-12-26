@@ -523,14 +523,15 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let db_secs = wait_seconds_of(last)
     let eff_secs = if secs > 0L { secs } else { db_secs }
     if eff_secs <= 0L { continue }
-    let left_ms = if ms > 0L { ms } else { 0L }
-    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left_ms, seconds: eff_secs })
+    // (one the station tries again by itself is due when its chat was told, however long the station took to come back)
+    let told_ms = int_column(last, "ended_at") + db_secs * 1000L - now_wall_ms
+    let left_ms = if is_retrying_wait(last) && told_ms < ms { told_ms } else { ms }
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + (if left_ms > 0L { left_ms } else { 0L }), seconds: eff_secs })
   }
   for row in waits_in_store(db) {
     restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
   }
-  // (waits on a model not reached among them: one of a runtime tries at a time, net_retry.pion)
-  net_waits_taken(db, owner)
+  net_waits_taken(db, owner, now_wall_ms, now_mono_ms)
 }
 
 // The last turn of every chat here that waits by it, as the store has it.
@@ -721,7 +722,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   for item in borrow_due(Some(w), db, owner, BorrowQueueKind::AutoResume, now_mono_ms) {
     launch_auto_resume_turn(w, s, e, db, owner, item.key, item.turn, item.tid)
   }
-  let again = net_redeliver_due(owner, now_mono_ms)
+  let again = net_redeliver_due(db, owner, owner.wall_ms(w), now_mono_ms)
   for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { again.push(k) }
   if again.length() > 0 { give_due(w, s, e, db, owner, again) }
   // (what waits in the store as the station begins to serve goes before the waits that are over, and before nothing else here)
@@ -748,6 +749,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     tried = tried + 1
     let (key, timer) = item
     if begins_held(owner, key) || moving_here(owner,key) { continue }
+    if net_put_off(db, owner, key, owner.wall_ms(w), now_mono_ms) { continue }
+    let net = net_try_of(owner, key).is_some()
     // Fire-once: clear before starting the follow-up turn so it can never repeat.
     let _ = owner.waiting.remove(key)
     let asked = owner.retries.take_asked_now(key)
@@ -775,6 +778,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     if !held_unanswered(owner, key) && model_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
     if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
+      if net { owner.retries.tried_mono_ms = Some(now_mono_ms) }
       untaken.push(key)
       continue
     }
@@ -795,6 +799,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     let secs = if timer.seconds > 0L { timer.seconds } else { db_secs }
     if !refill && secs <= 0L { continue }
     let waits_yet = run_waiting_wake(w, s, e, db, owner, key, srow, last, secs, now_mono_ms, asked~)
+    if net && !waits_yet { owner.retries.tried_mono_ms = Some(now_mono_ms) }
     // (a login or usage it waits for: still what a person asked for as it comes)
     if waits_yet && asked && owner.waiting.contains(key) { owner.retries.entry_or_new(key).asked_now = true }
   }
@@ -857,7 +862,7 @@ fn waiting_wake_held(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
 }
 
 // True only while this wake still needs admission or launch preparation. `asked`: a person's 重试 brought it
-// (`retry_wait_now`), so it goes as what a person says does: past another chat's try, a circuit or a limit, and the cap.
+// (`retry_wait_now`), so it goes as what a person says does: past a circuit or a limit, and the cap.
 fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, srow : Map[String, base_codec::Json], last : Map[String, base_codec::Json], secs : Int64, now_mono_ms : Int64, asked~ : Bool = false) -> Bool {
   let k = base_codec::json_str(key)
   let refill = is_rate_limit_refill(last)
@@ -893,7 +898,6 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     borrow_retry_wait_ready(owner, srow, int_column(last, "ended_at"))
   }
-  if net_put_off(Some(w), db, owner, key, srow, last, secs, now_ms, now_mono_ms, asked~) { return true }
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let held = if asked && retrying { 0L } else { waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w)) }

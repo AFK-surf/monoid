@@ -317,7 +317,7 @@ fn waits_back(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
     hold_now(db, owner, key)
     restore_wait_row(owner, row, owner.wall_ms(w), owner.mono_ms())
   }
-  net_waits_taken(db, owner)
+  net_waits_taken(db, owner, owner.wall_ms(w), owner.mono_ms())
 }
 
 // Handles `Ended` for a turn suspended by `WorkspaceLeft` (`hub.ts` `leftWorkspace` / `mb-actor.ts` `suspend`):

@@ -529,11 +529,10 @@ pub struct RunSides {
 }
 
 ///|
-/// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), or to as another
-/// chat of its runtime, trying first, gets through (`behind`, `at` at the latest), for the station that lends its account
-/// (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's calls of the hour to drop
-/// (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words; or `stopped`, till a person
-/// has it go on (`at`: when what stopped it is over).
+/// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), for the station
+/// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's
+/// calls of the hour to drop (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words;
+/// or `stopped`, till a person has it go on (`at`: when what stopped it is over).
 
 #derive(Eq)
 pub struct NoticeStanding {

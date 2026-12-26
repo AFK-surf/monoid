@@ -53,15 +53,13 @@ fn StandingAct::words(self : StandingAct) -> String {
 }
 
 ///|
-/// What is counted down after what happened: till it tries again, till it does at the latest where another chat tries
-/// first (`Follows`: it goes on as that one gets through), till it goes on, or till its quota is there again (it goes on
-/// by itself in none of the last).
+/// What is counted down after what happened: till it tries again, goes on, or its quota is there again (it goes on by
+/// itself in none of the last).
 
 #derive(Eq)
 enum StandingClock {
   NoClock
   Retries(Double)
-  Follows(Double)
   GoesOn(Double)
   Refills(Double)
 }
@@ -134,24 +132,17 @@ fn standing_left_words(left : Double, seconds : Option[(Int) -> String], minutes
 }
 
 ///|
-/// When it tries again, `left` ms from now, in the words of the key `seconds` within the minute, else of `minutes`; once
-/// that is there, that it does now, for as long as it may take to show (standing_due_for), then nothing: a time gone by
-/// says no more when it does.
-fn standing_try_words(left : Double, seconds : String, minutes : String) -> String {
-  if left <= -standing_due_for { return "" }
-  if left <= 0.0 { return sf::t("web-main.chat.standing.retryDue") }
-  let says = fn(key : String, n : Int) { sf::t(key, args=[("n", n.to_string())]) }
-  standing_left_words(left, Some(fn(s) { says(seconds, s) }), fn(m) { says(minutes, m) }, fn(h, m) { says(minutes, h * 60 + m) }, fn(d, h) { says(minutes, (d * 24 + h) * 60) })
-}
-
-///|
-/// What a row's clock says at `now` (StandingClock): nothing once that is past, but of a try for a while (standing_try_words).
+/// What a row's clock says at `now` (StandingClock), nothing once that is past; but of a retry that it tries now, for as
+/// long as that may take to show (standing_due_for).
 fn standing_clock_words(clock : StandingClock, now : Double) -> String {
   let n = fn(x : Int) { x.to_string() }
   match clock {
     .NoClock => ""
-    .Retries(at) => standing_try_words(at - now, "web-main.chat.standing.retrySeconds", "web-main.chat.standing.retryMinutes")
-    .Follows(at) => standing_try_words(at - now, "web-main.chat.standing.behindSeconds", "web-main.chat.standing.behindMinutes")
+    .Retries(at) => {
+      if at <= now { return if now - at < standing_due_for { sf::t("web-main.chat.standing.retryDue") } else { "" } }
+      let minutes = fn(m : Int) { sf::t("web-main.chat.standing.retryMinutes", args=[("n", n(m))]) }
+      standing_left_words(at - now, Some(fn(s) { sf::t("web-main.chat.standing.retrySeconds", args=[("n", n(s))]) }), minutes, fn(h, m) { minutes(h * 60 + m) }, fn(d, h) { minutes((d * 24 + h) * 60) })
+    }
     .GoesOn(at) => {
       if at <= now { return "" }
       standing_left_words(at - now, Option::None, fn(m) { sf::t("web-main.chat.standing.resumeMinutes", args=[("m", n(m))]) }, fn(h, m) { sf::t("web-main.chat.standing.resumeHours", args=[("h", n(h)), ("m", n(m))]) }, fn(d, h) { sf::t("web-main.chat.standing.resumeDays", args=[("d", n(d)), ("h", n(h))]) })
@@ -302,7 +293,7 @@ fn standing_row_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
   let open = fn() { notice is Some(of) && of.opened.get(n().ts).unwrap_or(false) }
   let tick = agent_card_seconds(v, src, fn() {
     match s().clock {
-      .Retries(at) | .Follows(at) => Some((at - standing_retry_clock_from, Some(standing_retry_clock_from + standing_due_for)))
+      .Retries(at) => Some((at - standing_retry_clock_from, Some(standing_retry_clock_from + standing_due_for)))
       .GoesOn(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
       .Refills(at) => Some((at - refill_clock_from, Some(refill_clock_from)))
       .NoClock => Option::None

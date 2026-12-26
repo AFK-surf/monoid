@@ -49,7 +49,6 @@ fn st_line(s : Standing) -> String {
   let clock = match s.clock {
     .NoClock => ""
     .Retries(at) => " (retries \{at.to_int()})"
-    .Follows(at) => " (follows \{at.to_int()})"
     .GoesOn(at) => " (goes on \{at.to_int()})"
     .Refills(at) => " (refills \{at.to_int()})"
   }
@@ -76,7 +75,6 @@ fn st_table() -> Array[(sfbase::Message, Option[sfbase::ChatSwitchStation], Stri
     (nt_msg(words="连不上模型服务", failed=true, state="retry", then="连上后自动重试", retry=true, again=true), Option::None, "waits: 连不上模型服务, 连上后自动重试 立即重试 停止重试"),
     // (what it does then stands by, said once its clock says nothing)
     (nt_msg(words="连不上模型服务", failed=true, state="retry", at=42000.0, then="连上后自动重试", retry=true), Option::None, "waits: 连不上模型服务, 连上后自动重试 (retries 42000) 停止重试"),
-    (nt_msg(words="连不上模型服务", failed=true, state="behind", at=42000.0, then="连上后自动重试", retry=true, again=true), Option::None, "waits: 连不上模型服务, 连上后自动重试 (follows 42000) 立即重试 停止重试"),
     (nt_msg(words="Willow 离线了", failed=true, state="host", then="连上后接着做", retry=true, reassign=true), Option::None, "waits: Willow 离线了, 连上后接着做 换账号 停止等待"),
     (quota("refill", 7200000.0, ""), Option::None, "waits: 额度用完了 (goes on 7200000) 立即重试 停止等待"),
     (quota("refill", 0.0, "恢复后接着做"), Option::None, "waits: 额度用完了, 恢复后接着做 立即重试 停止等待"),
@@ -285,10 +283,6 @@ test "a row's clock counts seconds to a retry, then minutes and hours, says once
     (.Retries(now), "正在重试", "Retrying now"),
     (.Retries(now - 9.0 * second), "正在重试", "Retrying now"),
     (.Retries(now - 10.0 * second), "", ""),
-    (.Follows(now + 42.0 * second), "等另一个对话先连上，最晚 42 秒后重试", "Retrying after another chat, within 42s"),
-    (.Follows(now + 9.5 * minute), "等另一个对话先连上，最晚 10 分钟后重试", "Retrying after another chat, within 10m"),
-    (.Follows(now), "正在重试", "Retrying now"),
-    (.Follows(now - hour), "", ""),
     (.GoesOn(now + 30.0 * second), "1 分钟后接着做", "Continues in 1m"),
     (.GoesOn(now + 3.0 * hour + 2.0 * minute), "3 小时 2 分钟后接着做", "Continues in 3h 2m"),
     (.GoesOn(now + 26.0 * hour), "1 天 2 小时后接着做", "Continues in 1d 2h"),
@@ -518,24 +512,21 @@ test "what failed folds under 详情 as it was said, copied there and reported; 
 }
 
 ///|
-test "how soon it tries again counts down on the page's clock, by itself or after another chat; past it, soon only that it does" {
+test "how soon it tries again counts down on the page's clock, then that it does now, and soon only that it does" {
   let begun = 1700000000000.0
-  for one in [("retry", ["42 秒后重试", "41 秒后重试", "40 秒后重试"]), ("behind", ["等另一个对话先连上，最晚 42 秒后重试", "等另一个对话先连上，最晚 41 秒后重试", "等另一个对话先连上，最晚 40 秒后重试"])] {
-    let (state, counts) = one
-    let now = signals::signal(begun)
-    let t = nt_new(390.0, nt_src(now=fn() { now.get() }), fn() { nt_msg(words="连不上模型服务", failed=true, state=state, at=begun + 42000.0, then="稍后自动重试", retry=true) }, platform=2)
-    // (`more` of the page's time on, `ms` after it began)
-    let after = fn(ms : Double, more : Double, words : String) {
-      now.set(begun + ms)
-      t.run_for(more)
-      if nt_drawn(t) != "连不上模型服务 | " + words + " | 停止重试" { panic(state + ", after \{ms}: " + nt_drawn(t)) }
-    }
-    after(0.0, 0.0, counts[0])
-    after(1000.0, 1100.0, counts[1])
-    after(2000.0, 1100.0, counts[2])
-    after(43000.0, 1100.0, "正在重试")
-    after(52100.0, 9100.0, "稍后自动重试")
+  let now = signals::signal(begun)
+  let t = nt_new(390.0, nt_src(now=fn() { now.get() }), fn() { nt_msg(words="连不上模型服务", failed=true, state="retry", at=begun + 42000.0, then="稍后自动重试", retry=true) }, platform=2)
+  // (`more` of the page's time on, `ms` after it began)
+  let after = fn(ms : Double, more : Double, words : String) {
+    now.set(begun + ms)
+    t.run_for(more)
+    if nt_drawn(t) != "连不上模型服务 | " + words + " | 停止重试" { panic("after \{ms}: " + nt_drawn(t)) }
   }
+  after(0.0, 0.0, "42 秒后重试")
+  after(1000.0, 1100.0, "41 秒后重试")
+  after(2000.0, 1100.0, "40 秒后重试")
+  after(43000.0, 1100.0, "正在重试")
+  after(52100.0, 9100.0, "稍后自动重试")
 }
 
 ///|

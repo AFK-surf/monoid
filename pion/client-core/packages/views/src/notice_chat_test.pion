@@ -3,7 +3,6 @@
 
 import "base_codec"
 import "core_bus"
-import "i18n"
 import "json"
 import "session_state"
 import "sql"
@@ -201,30 +200,6 @@ test "the notice a turn names says how its agent stands: when it goes on by itse
     let (n, st) = nc_standing_of(code, turn, more~)
     nc_must(st is base_codec::Json::Null && base_codec::json_get(n, "then").is_none() && !j_str(n, "words").contains("重试"), "only what happened: " + base_codec::json_stringify(n))
     for mk in ["retrySession", "againSession", "continueSession", "compactSession", "reassignSession"] { nc_must(base_codec::json_get(n, mk).is_none(), "nothing offered: " + mk) }
-  }
-}
-
-test "an agent waiting to try again says so when another chat tries before it, in whichever language its station says it" {
-  let waits_for = fn(detail : String, words : String) -> String { nc_waiting(detail, 240).replace("\"waitSeconds\"", "\"waitFor\":" + base_codec::json_stringify(base_codec::json_str(words)) + ",\"waitSeconds\"") }
-  let takes = "{\"features\":[\"authActions\",\"retryWaiting\"]}"
-  let said : Array[String] = []
-  for lang in ["zh", "zh-TW", "en", "ja", "ko"] {
-    let words = i18n::tr(lang, "station.wait.networkOther")
-    nc_must(words != "" && !said.contains(words), "words of its own: " + lang)
-    said.push(words)
-    let (n, st) = nc_standing_of(nc_code("station.notice.networkRetrying"), waits_for("network: reset", words), overview=takes)
-    nc_must(j_str(st, "state") == "behind" && j_opt_int(st, "at") == Some(241000) && j_str(st, "then") == "稍后自动重试", lang + ": " + base_codec::json_stringify(n))
-    nc_must(j_opt_str(n, "retrySession") == Some("k") && j_opt_str(n, "againSession") == Some("k"), "stopped or tried at once as any: " + lang)
-    // (its page says the same words for what it waits for)
-    let page = nc_chat([nc_msg(1, "hi", 1000), nc_msg(2, "⚠️ text", 2000, extra=",\"noticeCode\":" + nc_code("station.notice.networkRetrying"))], nc_agent(waits_for("network: reset", words)), "{}")
-    nc_must(nc_agent_shown(page, "k").contains(words), lang + ", its agent: " + nc_agent_shown(page, "k"))
-  }
-  // Said in any other words, or waiting for something else, it is told as before.
-  for case in [("network: reset", "连接恢复", "retry"), ("network: reset", "the connection to come back", "retry"), ("network: reset", "", "retry"), ("borrow_not_lent: offline", said[0], "host")] {
-    let (detail, words, state) = case
-    let code = if state == "host" { nc_code("station.notice.borrowNotLentRetrying") } else { nc_code("station.notice.networkRetrying") }
-    let (n, st) = nc_standing_of(code, waits_for(detail, words), overview=takes)
-    nc_must(j_str(st, "state") == state, words + ": " + base_codec::json_stringify(n))
   }
 }
 
