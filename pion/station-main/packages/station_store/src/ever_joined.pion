@@ -1,0 +1,44 @@
+import "base_codec"
+import "sql_db"
+
+// An agent goes by its number in its chat (`#2`) while another there runs the same model: its place among all who ever
+// joined that chat, in the order `thread_sessions` has them. A session deleted for good leaves no row there, and every
+// one after it would go by the number of the one before. So from the first such deletion on, a chat that others stay in
+// keeps who ever joined it (`threads.ever_joined`, a JSON array of session keys), read as its `everJoined`; whoever joined
+// since comes after them, and a chat handed back here takes its own number again.
+
+// More than this in one chat, and it is not kept (nobody tells that many apart by number).
+let EVER_JOINED_MOST : Int = 100
+
+fn ever_joined_keys(v : String) -> Array[String] {
+  let keys : Array[String] = []
+  match base_codec::json_parse(v) {
+    Ok(base_codec::Json::Arr(xs)) => { for x in xs { match x { base_codec::Json::Str(s) if s != "" => keys.push(s); _ => () } } }
+    _ => ()
+  }
+  keys
+}
+
+/// Session `key` is to be deleted for good: who ever joined each of `threads` that others stay in is kept, `key` too.
+fn keep_ever_joined_in_tx(t : sql_db::Db, key : String, threads : Array[Int64]) -> Result[Unit, sql_db::SqlError] {
+  if threads.length() == 0 || !t.has_column("threads", "ever_joined")? { return Ok(()) }
+  for tid in threads {
+    let tid_j = sql_db::int64_to_json(tid)
+    let members = t.all("SELECT session FROM thread_sessions WHERE thread = ?1 ORDER BY joined_at, rowid", [tid_j])?
+    if members.length() < 2 { continue }
+    let kept = match t.first("SELECT ever_joined FROM threads WHERE id = ?1", [tid_j])? { Some(r) => row_str(r, "ever_joined", ""); None => continue }
+    let keys = ever_joined_keys(kept)
+    for m in members {
+      let k = row_str(m, "session", "")
+      if k != "" && !keys.contains(k) { keys.push(k) }
+    }
+    if keys.length() > EVER_JOINED_MOST { continue }
+    let out : Array[base_codec::Json] = []
+    for k in keys { out.push(base_codec::json_str(k)) }
+    let now = base_codec::json_stringify(base_codec::json_arr(out))
+    if now != kept {
+      let _ = t.run_outflow_thread("UPDATE threads SET ever_joined = ?1 WHERE id = ?2", [base_codec::json_str(now), tid_j], tid)?
+    }
+  }
+  Ok(())
+}

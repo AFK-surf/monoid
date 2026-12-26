@@ -2,8 +2,9 @@
 // same model, by its number in the chat (`GPT-6.3 Astra · high #2`). What a message, a wait and the button that stops it
 // are said to be of is told by that name alone.
 //
-// An agent's number is its own for good: its place among all who ever joined the chat, those who left and those nothing
-// is known of here counted. A model or an effort changed, or an agent come or gone, only says whether it is shown.
+// An agent's number is its own for good: its place among all who ever joined the chat, those who left, those deleted and
+// those nothing is known of here counted. A model or an effort changed, or an agent come or gone, only says whether it is
+// shown.
 
 import "core_bus"
 import "i18n"
@@ -33,14 +34,16 @@ pub fn AgentNames::of(joined : Array[String], running : Array[(String, String)])
   if agents.length() < 2 { None } else { Some(AgentNames::{ agents }) }
 }
 
-/// The number agent `key` goes by where it is said to run `model`: 0 where no other agent of the chat runs that.
+/// The number agent `key` goes by where it is said to run `model`: 0 where no other agent of the chat runs that, nor what
+/// it runs itself now (one that goes by a number goes by it in what it said before its model was changed too).
 pub fn AgentNames::number(self : AgentNames, key : String, model : String) -> Int {
   let mut own = 0
-  let mut shared = false
+  let mut now = ""
+  for a in self.agents { if a.0 == key { own = a.1; now = a.2 } }
   for a in self.agents {
-    if a.0 == key { own = a.1 } else if a.2 == model { shared = true }
+    if a.0 != key && a.2 != "" && (a.2 == model || a.2 == now) { return own }
   }
-  if shared { own } else { 0 }
+  0
 }
 
 /// `label` (an agent's `agentText`, as it runs now or ran as it said something) with the number `key` goes by where it is

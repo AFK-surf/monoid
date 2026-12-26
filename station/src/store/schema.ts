@@ -1998,6 +1998,8 @@ export function addProjectColumns(db: DatabaseSync): void {
   if (!has(db, "threads", "tags")) db.exec("ALTER TABLE threads ADD COLUMN tags TEXT");
   // (how often its project was written: one more each write, so a device tells a newer word on it from an older one)
   if (!has(db, "threads", "project_rev")) db.exec("ALTER TABLE threads ADD COLUMN project_rev INTEGER NOT NULL DEFAULT 0");
+  // (who ever joined it, those deleted for good too: written by the Pion station alone, station_store `ever_joined.pion`)
+  if (!has(db, "threads", "ever_joined")) db.exec("ALTER TABLE threads ADD COLUMN ever_joined TEXT");
   if (!has(db, "entries", "proposal")) db.exec("ALTER TABLE entries ADD COLUMN proposal TEXT");
   if (!has(db, "entries", "from_bot")) {
     db.exec("ALTER TABLE entries ADD COLUMN from_bot INTEGER");
