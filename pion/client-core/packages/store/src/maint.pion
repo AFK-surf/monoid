@@ -731,6 +731,9 @@ pub fn maint_remake(db : sql::Sql, b : Option[sql::Budget], n : Int) -> MaintSte
 }
 
 fn maint_prune_unbudgeted(db : sql::Sql, state : JobPruneState, limit : Int, spared : (String, String) -> Bool) -> MaintStepped {
+  if !state.same_db(db) {
+    state.reset_all()
+  }
   match db.flush_soon() {
     sql::SqlResult::Err(e) => return maint_failed(e)
     sql::SqlResult::Ok(_) => ()
@@ -774,6 +777,9 @@ pub fn maint_prune_step(db : sql::Sql, b : Option[sql::Budget], state : JobPrune
   let budget = match b {
     Some(budget) => budget
     None => return maint_prune_unbudgeted(db, state, limit, spared)
+  }
+  if !state.same_db(db) {
+    state.reset_all()
   }
   // Flush pending `soon` writes before checking `DbGuard` in Phase 3 so a `within_step` rollback refresh can never
   // mask a queued write to `job` that `within_step` itself would have flushed first.

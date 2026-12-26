@@ -337,8 +337,20 @@ test "jobs kept: clamp_prune_limit caps at CLOSED_JOBS_STEP (500) and avoids neg
   let never_spared = fn(_ : String, _ : String) -> Bool { false }
   jpb_must(store::clamp_prune_limit(-5) == 1 && store::clamp_prune_limit(0) == 1 && store::clamp_prune_limit(512) == store::CLOSED_JOBS_STEP, "clamp_prune_limit bounds")
   match store::closed_past(db, 0L, -5) {
-    sql::SqlResult::Ok(Some(rows)) => jpb_must(rows.length() == 1, "negative LIMIT clamped to 1")
-    _ => panic("jobs_kept_prune_batch: negative LIMIT failed")
+    sql::SqlResult::Ok(Some(rows)) => jpb_must(rows.length() == 600, "closed_past passes negative LIMIT through, got " + rows.length().to_string())
+    _ => panic("jobs_kept_prune_batch: closed_past negative LIMIT failed")
+  }
+  match store::closed_past(db, 0L, 0) {
+    sql::SqlResult::Ok(None) => ()
+    _ => panic("jobs_kept_prune_batch: closed_past LIMIT 0 must return None")
+  }
+  match store::closed_past(db, 0L, 512) {
+    sql::SqlResult::Ok(Some(rows)) => jpb_must(rows.length() == 512, "closed_past passes LIMIT 512 through, got " + rows.length().to_string())
+    _ => panic("jobs_kept_prune_batch: closed_past LIMIT 512 failed")
+  }
+  match store::closed_past_within(db, Some(sql::budget(steps=Some(10000L))), 0L, -5) {
+    sql::Within::Done(Some(rows)) => jpb_must(rows.length() == 1, "closed_past_within clamps negative LIMIT to 1")
+    _ => panic("jobs_kept_prune_batch: closed_past_within negative LIMIT failed")
   }
   let st = store::JobPruneState::new()
   let b = store::maint_budget_of(false, false, false)
@@ -692,4 +704,58 @@ test "jobs kept: closed_past_within keeps non-no_budgets refusals and falls back
   }
   jpb_must(refused[0] == 1, "edge refusal fell back to closed_past once, got " + refused[0].to_string())
   sh.dispose()
+}
+
+test "jobs kept: cross-handle reuse with matching db.id and generations resets state" {
+  let never_spared = fn(_ : String, _ : String) -> Bool { false }
+  let b = store::maint_budget_of(false, false, false)
+
+  // Case 1 (budgeted and unbudgeted): A has 201 closed, B has 200 closed + 1 open with identical db.id/gen/rollback.
+  for unbudgeted in [false, true] {
+    let (sh_a, _, _, _, db_a) = jpb_tracked_db("jpb-same-id-a")
+    let (sh_b, _, _, _, db_b) = jpb_tracked_db("jpb-same-id-b")
+    jpb_fill_mixed(db_a, 201, 0, 0)
+    jpb_fill_mixed(db_b, 200, 1, 0)
+    jpb_must(db_a.id == db_b.id, "expected matching db.id: " + db_a.id.to_string() + " vs " + db_b.id.to_string())
+    jpb_must(db_a.table_generation("job") == db_b.table_generation("job"), "expected matching job gen")
+    jpb_must(db_a.soon_rollback_count() == db_b.soon_rollback_count(), "expected matching rollback count")
+
+    let st = store::JobPruneState::new()
+    jpb_must(store::maint_prune_step(db_a, b, st, 100, never_spared) is store::MaintStepped::More(true), "A phase 1")
+    jpb_must(store::maint_prune_step(db_a, b, st, 100, never_spared) is store::MaintStepped::More(true), "A phase 2")
+    jpb_must(st.found.is_some() && db_a.has_table_watch("job"), "A cached found with watch")
+
+    let step_b = if unbudgeted { None } else { b }
+    let r = store::maint_prune_step(db_b, step_b, st, 100, never_spared)
+    jpb_must(r is store::MaintStepped::More(false), "B reset instead of deleting stale rowid 1")
+    jpb_must(!db_a.has_table_watch("job"), "A watch released on handle switch")
+    jpb_must(jpb_count(db_b, 0) == store::CLOSED_JOBS_KEPT && jpb_count(db_b, 1) == 1, "B kept 200 closed + 1 open")
+    sh_a.dispose()
+    sh_b.dispose()
+  }
+
+  // Case 2 (prefix skip): A advances delete_after=100; B has 301 closed with matching db.id/gen/rollback, then runs None.
+  let (sh_c, _, _, _, db_c) = jpb_tracked_db("jpb-same-id-c")
+  let (sh_d, _, _, _, db_d) = jpb_tracked_db("jpb-same-id-d")
+  jpb_fill_mixed(db_c, 350, 0, 0)
+  jpb_fill_mixed(db_d, 301, 0, 0)
+  let st2 = store::JobPruneState::new()
+  jpb_must(store::maint_prune_step(db_c, b, st2, 100, never_spared) is store::MaintStepped::More(true), "C phase 1")
+  jpb_must(store::maint_prune_step(db_c, b, st2, 100, never_spared) is store::MaintStepped::More(true), "C phase 2")
+  jpb_must(store::maint_prune_step(db_c, b, st2, 100, never_spared) is store::MaintStepped::More(true), "C phase 3")
+  jpb_must(st2.delete_after == 100L && db_c.has_table_watch("job"), "C delete_after=100 with watch")
+  for i in 0..<200 {
+    if db_d.table_generation("job") >= db_c.table_generation("job") { break }
+    let _ = db_d.run("UPDATE job SET json = '{\"v\":" + i.to_string() + "}' WHERE rowid = 301")
+  }
+  jpb_must(db_c.id == db_d.id, "expected matching db.id for prefix case: " + db_c.id.to_string() + " vs " + db_d.id.to_string())
+  jpb_must(db_c.table_generation("job") == db_d.table_generation("job"), "expected matching gen for prefix case: " + db_c.table_generation("job").to_string() + " vs " + db_d.table_generation("job").to_string())
+  jpb_must(db_c.soon_rollback_count() == db_d.soon_rollback_count(), "expected matching rollback count for prefix case")
+
+  jpb_must(store::maint_prune_step(db_d, None, st2, store::CLOSED_JOBS_STEP, never_spared) is store::MaintStepped::More(true), "D unbudgeted delete")
+  jpb_must(!db_c.has_table_watch("job"), "C watch released on switch to D")
+  jpb_must(jpb_count(db_d, 0) == store::CLOSED_JOBS_KEPT, "D converged to exact 200 closed, got " + jpb_count(db_d, 0).to_string())
+  jpb_must(store::maint_prune_step(db_d, None, st2, store::CLOSED_JOBS_STEP, never_spared) is store::MaintStepped::More(false), "D finished")
+  sh_c.dispose()
+  sh_d.dispose()
 }

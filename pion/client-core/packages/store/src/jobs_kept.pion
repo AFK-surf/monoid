@@ -132,6 +132,7 @@ pub struct JobPruneState {
   pub mut delete_after : Int64
   pub mut scan_after : Int64
   guard_ : DbGuard
+  mut db_ref : Option[sql::Sql]
   mut watch : Option[sql::WatchLease]
   pub mut out_shrank : Bool
   pub mut edge : Option[Int64]
@@ -149,6 +150,7 @@ pub fn JobPruneState::new() -> JobPruneState {
     delete_after: 0L,
     scan_after: 0L,
     guard_: DbGuard::new(["job"], require_trusted=false),
+    db_ref: None,
     watch: None,
     out_shrank: false,
     edge: None,
@@ -173,7 +175,14 @@ fn JobPruneState::has_scan_state(self : JobPruneState) -> Bool {
   self.edge.is_some() || self.edge_fallback || self.range_fallback || self.found.is_some()
 }
 
-fn JobPruneState::release_watch(self : JobPruneState) -> Unit {
+fn JobPruneState::same_db(self : JobPruneState, db : sql::Sql) -> Bool {
+  match self.db_ref {
+    Some(prev) => physical_equal(prev, db)
+    None => true
+  }
+}
+
+pub fn JobPruneState::release_watch(self : JobPruneState) -> Unit {
   match self.watch {
     Some(w) => {
       w.release()
@@ -187,12 +196,16 @@ fn JobPruneState::pin_guard(self : JobPruneState, db : sql::Sql) -> Unit {
   self.release_watch()
   match self.guard_.settle(db) {
     DbSettle::Unusable => self.reset_scan()
-    _ => self.watch = Some(db.watch_table("job", JOB_PRUNE_WATCH_KEY, false))
+    _ => {
+      self.db_ref = Some(db)
+      self.watch = Some(db.watch_table("job", JOB_PRUNE_WATCH_KEY, false))
+    }
   }
 }
 
 fn JobPruneState::reset_scan(self : JobPruneState) -> Unit {
   self.release_watch()
+  self.db_ref = None
   self.out_shrank = false
   self.edge = None
   self.edge_fallback = false
@@ -230,11 +243,10 @@ fn JobPruneState::note_scan_out(self : JobPruneState) -> Unit {
 }
 
 fn closed_past_range(db : sql::Sql, after : Int64, edge : Int64, most : Int) -> sql::SqlResult[Option[Array[ClosedFound]]] {
-  let limit = clamp_prune_limit(most)
   match rows_typed(db, CLOSED_PAST_RANGE_SQL, [
     sql::SqlParam::Int64(after),
     sql::SqlParam::Int64(edge),
-    sql::SqlParam::Int(limit),
+    sql::SqlParam::Int(most),
   ], fn(r : sql::SqlRow) -> ClosedFound { ClosedFound::{ rowid: r.col_int64(0), station: r.col_text(1), id: r.col_text(2) } }) {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
     sql::SqlResult::Ok(rows) => sql::SqlResult::Ok(if rows.length() == 0 { None } else { Some(rows) })
@@ -256,21 +268,20 @@ fn closed_past_range_whole(db : sql::Sql, after : Int64, edge : Int64, most : In
 }
 
 /// `closedPast`: what one step of letting go of the jobs over past the latest `CLOSED_JOBS_KEPT` written (by `rowid`)
-/// looks at: the oldest first, of those after `after` (the `rowid` the step before reached), at most `most` (clamped to
-/// `[1, CLOSED_JOBS_STEP]`); none where none is left past them. Its reads walk the table's own order from either end,
-/// no index, and stop at once: of a database within them, one short look, and nothing written.
+/// looks at: the oldest first, of those after `after` (the `rowid` the step before reached), at most `most`; none
+/// where none is left past them. Its reads walk the table's own order from either end, no index, and stop at once: of
+/// a database within them, one short look, and nothing written.
 pub fn closed_past(db : sql::Sql, after : Int64, most : Int) -> sql::SqlResult[Option[Array[ClosedFound]]] {
   // (a newer core's database, held read-only: nothing let go of)
   if db.is_read_only() {
     return sql::SqlResult::Ok(None)
   }
-  let limit = clamp_prune_limit(most)
   let edge = match kept_num(db, CLOSED_PAST_EDGE_SQL, [sql::SqlParam::Int(CLOSED_JOBS_KEPT - 1)]) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(Some(v)) => v
     sql::SqlResult::Ok(None) => return sql::SqlResult::Ok(None)
   }
-  closed_past_range(db, after, edge, limit)
+  closed_past_range(db, after, edge, most)
 }
 
 /// `closed_past` as a step of the register reads it under `b` (outside any write transaction): both `NOT INDEXED`

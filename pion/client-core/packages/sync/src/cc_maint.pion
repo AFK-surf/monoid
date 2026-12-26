@@ -211,7 +211,7 @@ pub fn ClientCore::maint_has(self : ClientCore, name : String) -> Bool {
 /// and `chat_tag` made again, the large tables' indexes, the `slack_said` backfill), the jobs over let go of, the room
 /// given back. A database only read keeps nothing up.
 pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
-  self.maint.pending = []
+  self.maint_clear_pending()
   self.maint.sizes.clear()
   self.maint.kept.clear()
   self.maint.saved.clear()
@@ -465,6 +465,8 @@ pub fn ClientCore::maint_only(self : ClientCore, name : String) -> Unit {
   for p in self.maint.pending {
     if p.name == name {
       left.push(p)
+    } else {
+      p.prune.release_watch()
     }
   }
   self.maint.pending = left
@@ -548,13 +550,23 @@ fn ClientCore::maint_cooling(self : ClientCore, name : String, quiet : Option[st
   }
 }
 
+fn ClientCore::maint_clear_pending(self : ClientCore) -> Unit {
+  for p in self.maint.pending {
+    p.prune.release_watch()
+  }
+  self.maint.pending = []
+}
+
 fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
   let left : Array[MaintTask] = []
   for p in self.maint.pending {
     if p.name != t.name {
       left.push(p)
+    } else {
+      p.prune.release_watch()
     }
   }
+  t.prune.release_watch()
   self.maint.pending = left
   self.maint.sizes.remove(t.name)
   if t.job is MaintJob::Prune { self.jobs_kept.pruning = false }
@@ -667,7 +679,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
     return None
   }
   if self.db.is_closed() || self.db.is_read_only() || self.membership.is_unauthenticated() {
-    self.maint.pending = []
+    self.maint_clear_pending()
     return None
   }
   // (a database within its room runs no `room.keep`: the chats' messages an older core let go of are kept again here,

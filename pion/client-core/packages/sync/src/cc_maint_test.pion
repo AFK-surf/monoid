@@ -1631,3 +1631,66 @@ test "jobs.prune backoff distinguishes fallback halving from max and delete path
     s.dispose()
   }
 }
+
+test "jobs.prune releases watch lease on done, refused, failed, cancel, open, and clear" {
+  let range_sql = "SELECT rowid, station, id FROM job NOT INDEXED WHERE rowid > ? AND rowid < ? AND open = 0 ORDER BY rowid LIMIT ?"
+  for mode in ["done", "refused", "failed", "cancel", "open", "readonly"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let wrapped = shell::Shell::stood_in(
+      rt,
+      fn(_, _, _, _) {},
+      fn(op : String, args : base_codec::Json) -> shell::AskResult {
+        let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(x)) => x; _ => "" }
+        if op == "sql.all" && base_codec::json_get(args, "budget").is_some() && q == range_sql {
+          if mode == "refused" {
+            return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_REFUSED + "boom" })
+          }
+          if mode == "failed" {
+            return shell::AskResult::Err(shell::ShellError::{ message: "boom" })
+          }
+        }
+        s.sh.ask(op, args)
+      },
+      fn(n : Int) -> Bytes { Bytes::new(n) },
+    )
+    seed_empty_account(s, MT_ACCT)
+    let h = match store::open_account_db(wrapped, MT_ACCT) {
+      sql::SqlResult::Ok(h) => h
+      sql::SqlResult::Err(e) => panic("maint: open watch-release " + mode + ": " + e.message)
+    }
+    let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit { })
+    let _ = core.set_db_account_sub("u-alice")
+    mt_run(core.db, "INSERT INTO job (station, id, open, json) SELECT 'w/a', 'h' || i, 0, '{}' FROM (WITH RECURSIVE r(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM r WHERE i < 250) SELECT i FROM r)")
+    core.maint.pending = []
+    core.maint_prune()
+    core.maint_only("jobs.prune")
+    core.maint_begin()
+
+    // Phase 1 arms the job watch lease.
+    let _ = core.maint_turn(rt.now(), None, false)
+    mt_must(core.db.has_table_watch("job"), mode + ": watch armed after phase 1")
+
+    if mode == "done" {
+      for _ in 0..<10 {
+        if !core.maint_has("jobs.prune") { break }
+        let _ = core.maint_turn(rt.now(), None, false)
+      }
+      mt_must(!core.maint_has("jobs.prune"), "done dropped task")
+    } else if mode == "refused" || mode == "failed" {
+      let _ = core.maint_turn(rt.now(), None, false)
+      mt_must(!core.maint_has("jobs.prune"), mode + " dropped task")
+    } else if mode == "cancel" {
+      core.maint_only("other")
+      mt_must(!core.maint_has("jobs.prune"), "cancel dropped task")
+    } else if mode == "open" {
+      core.maint_open()
+    } else if mode == "readonly" {
+      core.db.set_read_only(true)
+      let _ = core.maint_turn(rt.now(), None, false)
+      mt_must(core.maint_pending() == 0, "readonly cleared pending")
+    }
+    mt_must(!core.db.has_table_watch("job"), mode + ": watch lease released")
+    s.dispose()
+  }
+}
