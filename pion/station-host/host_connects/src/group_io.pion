@@ -437,7 +437,7 @@ pub fn group_topic_of_thread(space : String, thread_ts : String) -> String {
 }
 
 fn truncate_str(s : String, max_len : Int) -> String {
-  if s.length() <= max_len { s } else { s.slice(0, max_len) }
+  group_cut_chars(s, max_len)
 }
 
 // Matches `decisionBody(text, card)` in `station/src/group/surface.ts:121-133`.
