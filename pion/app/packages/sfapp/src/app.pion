@@ -574,11 +574,6 @@ pub fn view(c : ui::Ctx, src : sfbase::Source) -> Unit {
   sfbase::held_build()
   c.after_build("held/end", fn() { sfbase::held_end() })
   sfbase::shell_set(pages_shell(src, sfdesk::is_wide(c), c.window_size().0, fn() { c.moment() }))
-  // the Mac's menu bar, in the app's words (menu_bar.mbt); an item of the pages' chosen is done as its action is, at
-  // that moment (@settings.ask_action)
-  if host {
-    sfbase::menu_bar(c, src)
-  }
   sfdesk::window_zoom_keys(c, src)
   sfbase::appearance(c, src, page_dark(src))
   sfbase::faces(src, sfdesk::is_wide(c))
@@ -1166,6 +1161,7 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       })
     })
   }
+  sfbase::menu_bar_follow(root, src, wid)
   // QCC's token asked again as its account's station comes up, whichever workspace is in view.
   host_reacts(root, wid, fn() {
     let s = settings::skydive_state()
@@ -2021,6 +2017,8 @@ pub fn lone_window_tree(src : sfbase::Source, wid : Int) -> (view::View) -> Unit
       root_prefs_lone_keymap_runs.v = root_prefs_lone_keymap_runs.v + 1
       settings::keymap_of_json(keymap_json.get(), window_id=wid)
     })) |> ignore
+    sfbase::menu_bar_follow(root, src, wid)
+    sfbase::shell_actions(root)
     ui::set_tree_theme(sf::ui_theme_now)
     root.sides(.By(fn() { sides_room() }), loc="src/sfapp/app.pion@stillfail") |> ignore
     root.transitions_only() |> ignore

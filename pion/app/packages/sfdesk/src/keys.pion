@@ -19,16 +19,15 @@ import "view"
 ///|
 /// The full-page browser is a modal input scope, so it also needs the shell's switch action.
 pub fn switcher_action(v : view::View, src : sfbase::Source) -> Unit {
-  v.on_action("chat.switch", fn(_) {
-    guard sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+  sfbase::menu_action(v, "chat.switch", fn() {
+    guard sfbase::workspace_in_view(src).0 is Some(w) else { return }
     if !(sf::layout(v.window_w()) is sf::Layout::Small) || sf::native_able() {
       switcher_toggle(fn() { v.focus_let_go() })
       attention_set(false)
     } else {
       sfpages::search_summon(fn() { switcher_offered(src, w, false) }, sfbase::app.nav.top() != .Home)
     }
-    true
-  }) |> ignore
+  }, can=fn() { sfbase::workspace_in_view(src).0 is Some(_) })
 }
 
 ///|
@@ -50,6 +49,10 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     })
     |> ignore
   }
+  // (one of the menu bar's too, `f` done while `can`)
+  let menu = fn(action : String, can : () -> Bool, f : (sfbase::Workspace) -> Unit) {
+    sfbase::menu_action(v, action, fn() { if sfbase::workspace_in_view(src).0 is Some(w) { f(w) } }, can=fn() { sfbase::workspace_in_view(src).0 is Some(_) && can() })
+  }
   // (the search's field over the lists pressed with a mouse: ⌘K's panel where its window has it, as the key there,
   // one search to a window, not the finger's page in the side column and the panel over it both; a finger's, and
   // laid out Small, the search's page from the field. By the window the field is in, whichever shell's keys said it)
@@ -62,28 +65,11 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
     panel
   }
   switcher_action(v, src)
-  act("chat.new", fn(_) {
-    // Home's board takes this action itself, including when the focus is elsewhere in the frame.
-    if sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home {
-      false
-    } else {
-      new_chat()
-      true
-    }
-  })
-  act("sidebar.toggle", fn(_) {
-    guard framed() && !side_stays() else { return false }
-    sidebar_toggle()
-    true
-  })
-  act("settings", fn(_) {
-    open_settings()
-    true
-  })
-  act("shortcuts", fn(_) {
-    wide.keys_open.set(!wide.keys_open.untracked())
-    true
-  })
+  // (Home's board takes this action itself, including when the focus is elsewhere in the frame)
+  menu("chat.new", fn() { !(sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home) }, fn(_) { new_chat() })
+  menu("sidebar.toggle", fn() { framed() && !side_stays() }, fn(_) { sidebar_toggle() })
+  menu("settings", fn() { true }, fn(_) { open_settings() })
+  menu("shortcuts", fn() { true }, fn(_) { wide.keys_open.set(!wide.keys_open.untracked()) })
   // ⌘[ / ⌘] back and forward (history.forward): back as the system's back is, whose it is deciding (@ui.go_back; the
   // hosts' own Alt+← and a mouse's back button come so); forward what back took off put back (sfbase's app history:
   // go_forward), also from a mouse's forward button and Alt+→ (the hosts' key_forward: the keymap's nav.forward)
@@ -110,12 +96,18 @@ pub fn frame_actions(v : view::View, src : sfbase::Source) -> Unit {
   }
   // ⌥↑ / ⌥↓ the chat before or after, in the list beside (待处理's: its row before or after, attention_neighbour)
   for way in [-1, 1] {
-    act(if way < 0 { "chat.prev" } else { "chat.next" }, fn(w) {
+    let action = if way < 0 { "chat.prev" } else { "chat.next" }
+    // (the key taken at the list's ends too, where the menu bar's item is quiet)
+    act(action, fn(w) {
       guard framed() else { return false }
       if !attention_neighbour(src, w, way) {
         neighbour(src, w, way)
       }
       true
+    })
+    sfbase::menu_lit(v, action, fn() {
+      guard framed() && sfbase::workspace_in_view(src).0 is Some(w) else { return false }
+      if attention_steps() { attention_step(src, w, way) is Some(_) } else { neighbour_of(src, w, way) is Some(_) }
     })
   }
   // ⌘⇧A 待处理: opened (its first beside it), or where it is open, back to the chat before it (when `inbox` is ON)
@@ -219,42 +211,35 @@ fn side_escape_blocked() -> Bool {
 }
 
 ///|
-/// The chat before (-1) or after (1) the one open, in the list as it shows. A list can
-/// hold its rows in place while its core view changes, so use the order last drawn, not the core's current order.
-pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit {
-  let open = match sfbase::app.nav.top() {
-    .Chat(r) => r
-    _ => return
+/// The row of `rows` before (`way` -1) or after (1) the one `open`; None past either end.
+fn row_beside[T](rows : Array[T], open : (T) -> Bool, way : Int) -> Option[T] {
+  for i, row in rows {
+    if open(row) { return if i + way >= 0 && i + way < rows.length() { Some(rows[i + way]) } else { None } }
   }
+  None
+}
+
+///|
+/// What opens the chat before (`way` -1) or after (1) the one open, in the list as it shows (a list can hold its rows in
+/// place while its core view changes: the order last drawn, not the core's current order); None where there is none.
+/// Followed.
+fn neighbour_of(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Option[() -> Unit] {
+  guard sfbase::app.nav.top() is .Chat(open) else { return None }
   let place = side_place()
   if place == "archive" {
     let rows : Array[core_bus::TypedArchiveItem] = []
-    for day in sfbase::archive_days_of(archive_side.last) { rows.extend(day.items.items.to_array()) }
-    let mut at : Option[Int] = Option::None
-    for i, item in rows {
-      if item.station == open.station && (item.session == open.session || item.id == open.session) {
-        at = Some(i)
-        break
-      }
-    }
-    match at {
-      Some(i) if i + way >= 0 && i + way < rows.length() => archive_open(rows[i + way])
-      _ => ()
-    }
-    return
+    for day in sfbase::archive_days_of(archive_side_view(w.id)) { rows.extend(day.items.items.to_array()) }
+    let to = row_beside(rows, fn(item) { item.station == open.station && (item.session == open.session || item.id == open.session) }, way)
+    return collections::opt_map(to, fn(item) { fn() { archive_open(item) } })
   }
-  if place != "chats" && place != "mine" && place != "watching" && place != "hidden" {
-    return
-  }
+  guard ["chats", "mine", "watching", "hidden"].contains(place) else { return None }
   let rows : Array[sfbase::ChatItem] = []
-  let key = sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id))
   // (the Arc list: a collapsed folder steps only through the chat open in it)
-  let ds = collections::ordered_map_get_mapkey(sfbase::shown_days, key).unwrap_or([])
+  let ds = sfbase::days_shown(sfbase::pane_scroll_key(src, w.id, sfbase::filter_of(src, w.id)))
   for d in ds {
     let lone_bare = d.key == "unclassified" && ds.length() == 1 && d.label == ""
     if lone_bare || !sfbase::group_collapsed(src, w.id, d.key) {
       rows.extend(d.items)
-
     } else {
       for it in d.items {
         if sfbase::row_is(it, open) {
@@ -264,20 +249,15 @@ pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit
       }
     }
   }
-  let mut found : Option[Int] = Option::None
-  for i, item in rows {
-    if sfbase::row_is(item, open) {
-      found = Some(i)
-      break
-    }
-  }
-  match found {
-    Some(i) if i + way >= 0 && i + way < rows.length() => {
-      let item = rows[i + way]
-      sfbase::open_page(.Chat(sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name }))
-    }
-    _ => ()
-  }
+  collections::opt_map(row_beside(rows, fn(item) { sfbase::row_is(item, open) }, way), fn(item) {
+    fn() { sfbase::open_page(.Chat(sfbase::ChatRef::{ station: item.station, session: item.session, title: item.title, station_name: item.station_name })) }
+  })
+}
+
+///|
+/// The chat before (-1) or after (1) the one open, opened.
+pub fn neighbour(src : sfbase::Source, w : sfbase::Workspace, way : Int) -> Unit {
+  if signals::untracked(fn() { neighbour_of(src, w, way) }) is Some(go) { go() }
 }
 
 ///|

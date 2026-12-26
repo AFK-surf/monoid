@@ -1355,9 +1355,6 @@ pub let screen_made_stream : signals::Ref[(codec::Json, (codec::Json, Option[Byt
 /// screen_fixture.pion: a Mac's curtain put up or down said back as its station would), given as the app starts.
 pub let screen_made_input : signals::Ref[(codec::Json) -> Unit] = signals::ref_new(fn(_) { })
 
-// origin: menu_bar.mbt:20:5:40:52
-pub let menu_bar_given : signals::Ref[String] = signals::ref_new("")
-
 // origin: message_words.mbt:8:5:50:50
 pub let absolute_times : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
 

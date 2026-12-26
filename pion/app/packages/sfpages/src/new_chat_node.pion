@@ -151,13 +151,9 @@ pub fn new_chat_node(v : view::View, src : sfbase::Source, w : sfbase::Workspace
     sfbase::draft_given(draft)
     true
   })
-  // (⌘U as on a chat's page: the system's file picker for its draft, as its ＋ does, not while it is being sent)
-  .on_action("composer.file", fn(_) {
-    guard !signals::untracked(going) && !signals::untracked(fn() { wr.starting.get() }) else { return false }
-    pick_files(wr)
-    true
-  })
   |> ignore
+  // (⌘U as on a chat's page: the system's file picker for its draft, as its ＋ does, not while it is being sent)
+  sfbase::menu_action(v, "composer.file", fn() { pick_files(wr) }, can=fn() { !going() && !wr.starting.get() })
   let topic = fn() { src.topic("newChat", new_chat_asked(w.id)).get() }
   // (as it was sent while it leaves: what the core says of it since is the chat's)
   let view = fn() {

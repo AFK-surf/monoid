@@ -38,48 +38,22 @@ fn chat_body_nodes(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, ti
     held.v = Some(n)
     composer(n)
   })
-  // ⌘F (chat.find, the keymap's Chat, taken while the tree gives the page keys): the chat's find opened in its bar
-  // (wide_bar_of's), as the old page's chat_page took it, but in a chat not made yet
-  v.on_action("chat.find", fn(_) {
-    match (match sfbase::chat_view_now(src, r) { Option::Some(at) => if ((match at.thread { Some(_) => true, _ => false })) { Option::Some(()) } else { Option::None }, _ => Option::None }) { Option::Some(_) => (), Option::None => { return false } }
-    chat_find_open(r)
-    true
-  })
-  |> ignore
-  // the rest of the chat's own keys that act beyond its list, as the old page's chat_keys took them and by what it
-  // did: ⌘⇧E into the archive, ⌘⇧H its first agent's history beside it, ⌘. its agents at work stopped, ⌘⇧J its
-  // services and jobs, ⌘⇧D its station's own display; what it cannot do now passes the key on
-  // (its head alone: sfbase's chat_view_now)
-  let chat_view = fn() { sfbase::chat_view_now(src, r) }
-  // (its station offline too: the core holds the archive till the station is reached, as the bar's button does)
-  v.on_action("chat.archive", fn(_) {
-    guard chat_view() is Some(cv) && !cv.archived else { return false }
-    let w = signals::untracked(fn() { sfbase::chat_workspace(src, r) })
-    archive_asked(src, w, r, cv, sfbase::chat_head_raw(src, r))
-    true
-  })
-  .on_action("chat.history", fn(_) {
-    guard chat_view() is Some(cv) && cv.agents.length() > 0 else { return false }
-    history_toggle(src, r, cv)
-    true
-  })
-  .on_action("chat.stop", fn(_) {
-    guard chat_view() is Some(cv) else { return false }
-    stop_agents(src, r, cv)
-    true
-  })
-  .on_action("chat.jobs", fn(_) {
-    guard chat_view() is Some(cv) && sfbase::jobs_allowed_at(sfbase::chat_thread_station(r, cv)) else { return false }
-    jobs_pressed(src, r)
-    true
-  })
-  .on_action("chat.screen", fn(_) {
-    // (none where the chat's workspace's org hid 远程 from the person)
-    guard chat_view() is Some(cv) && sfbase::remote_allowed_at(sfbase::chat_thread_station(r, cv)) else { return false }
-    sfbase::chat_remote_first(sfbase::chat_remote_ref(r, cv), cv.screens, cv.can_terminal())
-    true
-  })
-  .key_context("Chat")
+  // the chat's own keys that act beyond its list (the keymap's Chat, taken while the tree gives the page keys): what it
+  // cannot do now (sfbase's chat_can, by its head alone: chat_view_now) passes the key on
+  let does = fn(action : String, f : (sfbase::ChatView) -> Unit) {
+    sfbase::menu_action(v, action, fn() { if sfbase::chat_view_now(src, r) is Some(cv) { f(cv) } }, can=fn() { sfbase::chat_view_now(src, r) is Some(cv) && sfbase::chat_can(r, cv, action) })
+  }
+  // ⌘F its find opened in its bar (wide_bar_of's)
+  does("chat.find", fn(_) { chat_find_open(r) })
+  // ⌘⇧E into the archive (its station offline too: the core holds it till the station is reached, as the bar's button
+  // does), ⌘⇧H its first agent's history beside it, ⌘. its agents at work stopped, ⌘⇧J its services and jobs, ⌘⇧D its
+  // station's own display
+  does("chat.archive", fn(cv) { archive_asked(src, signals::untracked(fn() { sfbase::chat_workspace(src, r) }), r, cv, sfbase::chat_head_raw(src, r)) })
+  does("chat.history", fn(cv) { history_toggle(src, r, cv) })
+  does("chat.stop", fn(cv) { stop_agents(src, r, cv) })
+  does("chat.jobs", fn(_) { jobs_pressed(src, r) })
+  does("chat.screen", fn(cv) { sfbase::chat_remote_first(src, r, cv) })
+  v.key_context("Chat")
   .on_action("panel.tab.close", fn(_) { side_close_front(src, r) })
   .on_action("panel.tab.reopen", fn(_) { side_reopen_key(src, r) })
   .on_action("panel.tab.prev", fn(_) { side_step(src, r, -1) })

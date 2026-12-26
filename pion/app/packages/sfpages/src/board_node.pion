@@ -480,10 +480,7 @@ pub fn board_node(v : view::View, src : sfbase::Source, tips : sf::TipLayer, wor
     }
   })
   // The frame passes its new action here while Home is the board; the person's keymap still chooses its keys.
-  v.on_action("chat.new", fn(_) {
-    board_new(own)
-    true
-  }, can=fn() { sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home }) |> ignore
+  sfbase::menu_action(v, "chat.new", fn() { board_new(own) }, can=fn() { sfbase::board_on_now(src) && sfbase::app.nav.top() is sfbase::Page::Home })
   v.grow(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/board_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/board_node.pion@stillfail").ground(.By(ground), loc="src/sfpages/board_node.pion@stillfail") |> ignore
   // (the workspace's stations read as long as the board shows, as its opening asked them (sfbase's board_opens): the
   // line to write a draft in, and its choice of a station, whole as it comes, whichever column shows)
