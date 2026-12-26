@@ -341,14 +341,16 @@ fn target_chat(t : LinkTarget) -> Option[ChatRef] {
 
 ///|
 /// What a link opens, opened in the window that shows its workspace, else in this shell's: false when it opens nothing
-/// here. Pressed in window `by` (window_asks_first's): what the window it opens in asks is answered before anything of it
-/// is done, a page's path said to it too.
+/// here. Pressed in window `by` (window_asks_first's): what the window it opens in asks, or the one that shows the web
+/// service's page it names, is answered before anything of it is done.
 fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Double], notice : Bool, claimed : Bool, by : Int) -> Bool {
   let ws = t.workspace
   let address = ws + "/" + t.station
   let current = link_workspace.v
   // A registered chat can still fail to come forward. In that case, continue in its workspace.
   if target_chat(t) is Some(r) && chat_window_front_at(r, at) { return true }
+  // (before its workspace's window comes to the front: a page in a window of its own is asked alone)
+  if t.service != "" && service_asks_first(address, t.service, t.path, by) { return true }
   if ws != "" && t.opens != "history" && t.opens != "invite" {
     if in_workspace_window(ws, fn() {
       let route = fn() { history_act(fn() { open_target_now(src, t, outside, at, notice, false, by) |> ignore }) }
@@ -360,7 +362,7 @@ fn open_target_now(src : Source, t : LinkTarget, outside : Bool, at : Option[Dou
     // nothing of it put down nor left before. A login of the workspace in view is asked in the window it is pressed in)
     if (t.opens != "login" || ws != current) && window_asks_first(current_shell(), by=by) { return true }
   }
-  if t.service != "" && !service_opens_at(address, t.service, t.path, by) { return true }
+  if t.service != "" { service_opens_at(address, t.service, t.path, by) }
   // No window took the tap. Restore the first window if the host left that to us.
   if claimed { first_window_back() }
   let notice_chat = if !outside { signals::untracked(fn() { (shell.v.notice_sheet_chat)() }) } else { Option::None }

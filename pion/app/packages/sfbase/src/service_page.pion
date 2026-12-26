@@ -318,12 +318,11 @@ fn service_page_close(src : Source, p : ServicePage) -> Unit {
 ///|
 /// Where the page of `station`'s `job` opens (a link that names a path of it, pressed in window `by`): its view made
 /// there, or one made or kept already sent there; the root says no place, so a page there already stays where it is. One
-/// of another window: what that window asks is answered first (window_asks_first; false: nothing more of the link is
-/// done), and with notes on it not put in its chat yet it stays where it is too, to be seen with them: they are of the
-/// document it shows, and would go with it.
-fn service_opens_at(station : String, job : String, path : String, by : Int) -> Bool {
+/// of another window, with notes on it not put in its chat yet, stays where it is too, to be seen with them: they are of
+/// the document it shows, and would go with it.
+fn service_opens_at(station : String, job : String, path : String, by : Int) -> Unit {
   if path == "" || path == "/" {
-    return true
+    return
   }
   let key = service_key(station, job)
   // (the window it is of: the one that shows it, or, closed and kept, the one it opens in again)
@@ -332,13 +331,16 @@ fn service_opens_at(station : String, job : String, path : String, by : Int) -> 
     None => (collections::opt_map(service_kept.get(key), fn(k) { k.page }), current_shell())
   }
   match page {
-    Some(p) if p.site is Some(v) => {
-      if window_asks_first(wid, by=by) { return false }
-      if wid == by || p.marks.marks.is_empty() { v.load(path) }
-    }
+    Some(p) if p.site is Some(v) => if wid == by || p.marks.marks.is_empty() { v.load(path) }
     _ => service_starts.set(key, path)
   }
-  true
+}
+
+///|
+/// Whether the window that shows the page of `station`'s `job` asks something, to be answered before a link pressed in
+/// window `by` sends that page to `path` (service_opens_at): that window to the front then (window_asks_first).
+fn service_asks_first(station : String, job : String, path : String, by : Int) -> Bool {
+  path != "" && path != "/" && service_pages.get(service_key(station, job)) is Some(p) && window_asks_first(p.shown_in, by=by)
 }
 
 ///|

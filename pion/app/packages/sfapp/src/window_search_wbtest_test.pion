@@ -695,38 +695,40 @@ fn MenuDesk::app_window(self : MenuDesk, own : Bool) -> Int {
 }
 
 ///|
-test "a link to a page of a chat's web service pressed in another chat's window while the app's window it opens in (the first, its workspace's own), or the window that shows the service, asks something: that one alone to the front, what is asked left, the service at the page it was, one not open yet at its first as it is opened after; pressed again once answered, it is at that page" {
+test "a link to a page of a chat's web service pressed in another chat's window, or in the first showing another workspace, while the app's window it opens in (the first, its workspace's own), or the window that shows the service, asks something: that one alone to the front, what is asked left, the service at the page it was, one not open yet at its first as it is opened after; pressed again once answered, it is at that page" {
   for what in what_asks() {
     for own in [false, true] {
       for place in ["not open", "beside its chat", "in a window of its own"] {
-        let at = "\{what.0}, the workspace in a window of its own \{own}, the service \{place}"
-        let d = menu_desk()
-        let home = d.app_window(own)
-        let chat = d.window(sfbase::chat_ref("ws1/st1", "s-c3"))
-        d.front(home)
-        if place != "not open" { d.service_open(home) }
-        let asked = if place == "in a window of its own" { d.service_window(home) } else { home }
-        let was = d.service_shows()
-        if was != (if place == "not open" { "" } else { "/" }, 0) { panic("\{at}: at [\{was.0}] before") }
-        (what.1)(d, asked)
-        let stood = d.stands(home)
-        d.service_link(chat)
-        if d.fronted != [asked] || d.service_shows() != was { panic("\{at}: to the front \{d.came()}, not \{asked}, the service at [\{d.service_shows().0}]") }
-        if !(what.2)(d, asked) || d.stands(home) != stood { panic("\{at}: asked there still \{(what.2)(d, asked)}, the app's window at [\{d.stands(home)}], not [\{stood}]") }
-        d.answered(asked)
-        d.service_open(home)
-        if d.service_shows() != ("/", 0) { panic("\{at}: opened after, at [\{d.service_shows().0}]") }
-        d.service_link(chat)
-        if d.service_shows() != ("/docs?x=1", 0) { panic("\{at}, pressed again: at [\{d.service_shows().0}]") }
+        for first in if own { [false, true] } else { [false] } {
+          let at = "\{what.0}, the workspace in a window of its own \{own}, the service \{place}, pressed in the first \{first}"
+          let d = menu_desk()
+          let home = d.app_window(own)
+          let from = if first { 0 } else { d.window(sfbase::chat_ref("ws1/st1", "s-c3")) }
+          d.front(home)
+          if place != "not open" { d.service_open(home) }
+          let asked = if place == "in a window of its own" { d.service_window(home) } else { home }
+          let was = d.service_shows()
+          if was != (if place == "not open" { "" } else { "/" }, 0) { panic("\{at}: at [\{was.0}] before") }
+          (what.1)(d, asked)
+          let stood = d.stands(home)
+          d.service_link(from)
+          if d.fronted != [asked] || d.service_shows() != was { panic("\{at}: to the front \{d.came()}, not \{asked}, the service at [\{d.service_shows().0}]") }
+          if !(what.2)(d, asked) || d.stands(home) != stood { panic("\{at}: asked there still \{(what.2)(d, asked)}, the app's window at [\{d.stands(home)}], not [\{stood}]") }
+          d.answered(asked)
+          d.service_open(home)
+          if d.service_shows() != ("/", 0) { panic("\{at}: opened after, at [\{d.service_shows().0}]") }
+          d.service_link(from)
+          if d.service_shows() != ("/docs?x=1", 0) { panic("\{at}, pressed again: at [\{d.service_shows().0}]") }
+        }
       }
     }
   }
 }
 
 ///|
-test "a link to another page of a chat's web service with a note on the one it shows: pressed in another window it brings the service to the front as it is, the note on it, beside its chat (in the first window, in its workspace's own), another chat on top there by then or not, or in a window of its own; pressed in its window, it goes to that page" {
+test "a link to another page of a chat's web service with a note on the one it shows: pressed in another window it brings the service to the front as it is, the note on it, beside its chat (in the first window, in its workspace's own), another chat on top there by then or not, back there from a window of its own, or in one; pressed in its window, it goes to that page" {
   for own in [false, true] {
-    for place in ["beside its chat", "beside its chat, another on top by then", "in a window of its own"] {
+    for place in ["beside its chat", "beside its chat, another on top by then", "back beside its chat", "in a window of its own"] {
       let at = "the workspace in a window of its own \{own}, the service \{place}"
       let alone = place == "in a window of its own"
       let d = menu_desk()
@@ -735,20 +737,29 @@ test "a link to another page of a chat's web service with a note on the one it s
       d.front(home)
       d.service_open(home)
       let wid = if alone { d.service_window(home) } else { home }
+      if place == "back beside its chat" {
+        let away = d.service_window(home)
+        if !cw_press(d.t, away, sf::t("web-main.preview.moveBeside")) { panic("\{at}: no way back") }
+        d.t.run_for(ui::move_most_ms)
+        if d.beside().contains(away) { panic("\{at}: its window there still") }
+      }
       guard sfbase::service_pages.get(sfbase::service_key("ws1/st1", "j-web")) is Some(p) else { panic("\{at}: not open") }
       guard codec::parse_json("{\"event\":\"picked\",\"mark\":{\"n\":1,\"rect\":{\"x\":20,\"y\":40,\"width\":100,\"height\":30}}}") is Ok(note) else { panic("no note") }
       d.t.in_window(wid, fn() { sfbase::service_marked(p, note) })
       d.t.run_for(ui::move_most_ms)
       // (another chat on top of the app's window: the service beside the one before is closed, and kept)
       let another = fn() {
-        if place == "beside its chat" { return }
+        if !place.contains("another") && !alone { return }
         d.t.in_window(home, fn() { sfbase::open_page(.Chat(sfbase::chat_ref("ws1/st1", "s-c2"))) })
         d.t.run_for(ui::move_most_ms)
         if sfbase::service_pages.contains(sfbase::service_key("ws1/st1", "j-web")) != alone { panic("\{at}: open still \{!alone}") }
       }
-      another()
-      let others = if alone { [chat, home] } else { [chat] }
+      // (where else it is pressed: in the first too where that shows another workspace, in the app's where it is not there)
+      let others = [chat]
+      if own { others.push(0) }
+      if alone { others.push(home) }
       for from in others {
+        another()
         d.service_link(from)
         if d.service_shows() != ("/", 1) || collections::arr_last(d.fronted) != Some(wid) { panic("\{at}, pressed in window \{from}: at [\{d.service_shows().0}] with \{d.service_shows().1} notes, to the front \{d.came()}, not \{wid}") }
         if !alone && !d.there(home, fn() { chat_on_top("s-c1") }) { panic("\{at}, pressed in window \{from}: the app's window at [\{d.stands(home)}]") }
@@ -757,6 +768,24 @@ test "a link to another page of a chat's web service with a note on the one it s
       d.service_link(wid)
       if d.service_shows().0 != "/docs?x=1" { panic("\{at}, pressed there: at [\{d.service_shows().0}]") }
     }
+  }
+}
+
+///|
+test "a login's link pressed in a chat's own window while the app's window asks something: its sheet over that chat at once, no window to the front, what is asked left" {
+  let login = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), opens: "login", workspace: "ws1", station: "st1", login: "l-1" }
+  for what in what_asks() {
+    let d = menu_desk()
+    let chat = d.window(sfbase::chat_ref("ws1/st1", "s-c3"))
+    d.front(0)
+    (what.1)(d, 0)
+    let stood = d.stands(0)
+    d.fronted.clear()
+    d.t.in_window(chat, fn() { if !sfbase::open_target(d.src, login, false, None) { panic("\{what.0}: the link opens nothing") } })
+    d.t.run_for(ui::move_most_ms)
+    let over = sheet_host.kind == .LoginLink && d.there(chat, sf::presenting_modal)
+    if !over || !d.fronted.is_empty() { panic("\{what.0}: its sheet over the chat \{over}, to the front \{d.came()}") }
+    if !(what.2)(d, 0) || d.stands(0) != stood { panic("\{what.0}: asked there still \{(what.2)(d, 0)}, the first at [\{d.stands(0)}], not [\{stood}]") }
   }
 }
 
