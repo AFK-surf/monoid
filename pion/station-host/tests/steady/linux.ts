@@ -43,6 +43,26 @@ export function io(pid: number) {
   return { ms: performance.now(), rchar: get("rchar"), syscr: get("syscr"), readBytes: get("read_bytes") };
 }
 
+/// The bytes each thread of a pool read so far, by thread (one not there yet reads as none). A worker is `<pool>:<kind>`
+/// while it has a job (`host_upkeep::sessions_pool_job`).
+export function threadReads(pid: number, pool: string) {
+  assert.ok(Number.isSafeInteger(pid) && pid > 0);
+  const reads = new Map<string, number>();
+  for (const tid of readdirSync(`/proc/${pid}/task`)) {
+    const dir = `/proc/${pid}/task/${tid}`;
+    try {
+      if (readFileSync(`${dir}/comm`, "utf8").trim().split(":")[0] !== pool) continue;
+      const n = Number(readFileSync(`${dir}/io`, "utf8").match(/^rchar:\s+(\d+)/m)?.[1]);
+      assert.ok(Number.isSafeInteger(n), pool);
+      reads.set(tid, n);
+    } catch (e) {
+      // (a thread that ended since the directory was listed)
+      if (!["ENOENT", "ESRCH"].includes((e as NodeJS.ErrnoException).code ?? "")) throw e;
+    }
+  }
+  return reads;
+}
+
 // A bound on every thread (including host_sessions) without guessing a TID by CPU rank.
 export function cpu(first: ReturnType<typeof sample>, last: ReturnType<typeof sample>) {
   return (last.ticks - first.ticks) * 100000 / (hz * (last.ms - first.ms));
