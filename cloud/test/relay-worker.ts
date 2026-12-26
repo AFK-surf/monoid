@@ -44,6 +44,7 @@ export default {
       const body = (await request.json()) as { gen?: string; adminToken?: string };
       testGen = body.gen ?? "";
       adminTokenOverride = body.adminToken ?? null;
+      if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
       return new Response('{"ok":true}', { headers: { "content-type": "application/json" } });
     }
     return worker.fetch(request, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as Parameters<typeof worker.fetch>[1]);
@@ -53,11 +54,27 @@ export default {
 declare const TEST_NOW_MS: number | null;
 if (TEST_NOW_MS !== null) clock.now = () => TEST_NOW_MS;
 
+let nextBudgetInstance = 0;
+
 export class RelayBudget extends ProductionRelayBudget {
+  readonly #instanceId = ++nextBudgetInstance;
   constructor(ctx: DurableObjectState, env: ConstructorParameters<typeof ProductionRelayBudget>[1]) {
     super(ctx, isolatedRelayEnv(env as unknown as Record<string, unknown>) as unknown as ConstructorParameters<typeof ProductionRelayBudget>[1]);
   }
   protected override connections = TEST_CONNECTIONS;
+  instanceId(): number {
+    return this.#instanceId;
+  }
+  /** Forces workerd to evict this DO instance while keeping committed SQLite/KV storage and alarms intact. */
+  evict(): void {
+    this.ctx.abort("test-evict");
+  }
+  /** Advances this test Worker's shared clock without waiting for wall time. */
+  advanceClock(secs: number) {
+    const now = clock.now() + secs * 1000;
+    clock.now = () => now;
+    return nowSeconds();
+  }
   exhaustBudget(kind: "bytes" | "frames" = "bytes") {
     // The budget is counted in memory and written now and then: exhausting it means both.
     const q = this.load();
@@ -123,11 +140,44 @@ export class Relay extends DurableObject<{ TEST_RELAY?: Fetcher }> {
   private sockets = new Set<WebSocket>();
   /** Whether the process runs: a connection starts it, destroy() stops it. */
   private running = true;
-  destroy() {
+  private destroySlow = false;
+  private destroyZeroCounters = false;
+  private destroyHeld: (() => void)[] = [];
+  private destroyWaiters: (() => void)[] = [];
+  /** Holds the next `destroy()` before stopping the process until `releaseDestroy()` is called. */
+  slowDestroy(zeroCounters = false) {
+    this.destroySlow = true;
+    this.destroyZeroCounters = zeroCounters;
+  }
+  waitDestroyStarted() {
+    if (this.destroyHeld.length > 0) return Promise.resolve();
+    return new Promise<void>((resolve) => this.destroyWaiters.push(resolve));
+  }
+  releaseDestroy() {
+    for (const go of this.destroyHeld.splice(0)) go();
+  }
+  async destroy() {
+    if (this.destroySlow) {
+      this.destroySlow = false;
+      await new Promise<void>((go) => {
+        this.destroyHeld.push(go);
+        for (const w of this.destroyWaiters.splice(0)) w();
+      });
+    }
     this.destroyed++;
     this.running = false;
     // Like the process going away: every connection drops.
     for (const socket of this.sockets) socket.close(1012, "restarted");
+    if (this.destroyZeroCounters) {
+      this.destroyZeroCounters = false;
+      this.sockets.clear();
+      this.bytes = 0;
+      this.recvBytes = 0;
+      this.frames = 0;
+      this.accepts = 0;
+      this.disconnects = 0;
+      return;
+    }
     this.disconnects += this.sockets.size;
     this.sockets.clear();
   }

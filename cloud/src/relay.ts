@@ -11,6 +11,9 @@ export type Refusal = { open: number; dialing: number; connects: number; bytes: 
 /** Today's traffic as the budget counts it, and the limits it holds it to (standing). */
 export type BudgetStanding = { bytes: number; frames: number; limitBytes: number; limitFrames: number; exhausted: boolean };
 
+/** An admitted connection waiting to be reconciled against a confirmed relay accept count. */
+export type PendingDial = { at: number; accepts: number };
+
 export type Quota = {
   minute: number;
   connects: number;
@@ -21,10 +24,14 @@ export type Quota = {
   balance?: number;
   frameBalance?: number;
   frames?: number;
-  /** The relay process's own counters when last read (relayCounters): traffic since then is what they grew by. */
+  /** Relay process counter baseline (lifecycle bound to the container process, never reset on UTC midnight rollover). */
   seen?: Counters;
   /** How the day's traffic was counted (COUNTING); a count from before it is not believed. */
   counting?: number;
+  /** Monotonic process generation incremented on each observed stop, restart, or destroy of the relay process. */
+  processGen?: number;
+  /** FIFO reservations admitted since the last confirmed sample (`accepts` = relay's accept baseline when reconciled). */
+  pending?: PendingDial[];
 };
 
 /** 5: only bytes sent are counted (what Containers charge for, 2026-11-20). A running process's new count is below the
@@ -42,6 +49,8 @@ type ReadResult =
   | { status: "stopped" }
   | { status: "error" };
 
+const ZERO_COUNTERS: Counters = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
+
 /** How often traffic is read from the relay process while connections are open; the daily budget may overshoot by what flows in this time. */
 const POLL_MS = 60_000;
 /** An admitted connection may take this long to reach the relay process (the Worker's dial timeout plus the handshake). */
@@ -57,15 +66,17 @@ export class RelayBudget extends DurableObject<Env> {
   protected quota: Quota | undefined;
   /** Connections open at once at most (LIMITS.connections; the tests' fewer, not to open thousands). */
   protected connections = LIMITS.connections;
-  /** Connections admitted in the last DIAL_MS, with the relay's accept count then: those not yet accepted still count. */
-  private pending: { at: number; accepts: number }[] = [];
 
+  /** Loads UTC minute/day quota counters while keeping the relay process baseline (`seen`, `processGen`) and `pending` intact across midnight. */
   protected load(): Quota {
     const now = nowSeconds();
     const minute = Math.floor(now / 60),
       day = Math.floor(now / 86400);
     const kept = (this.quota ??= this.ctx.storage.kv.get<Quota>("quota"));
-    const q = (this.quota = kept?.counting === COUNTING ? kept : { minute, connects: 0, day, bytes: 0, at: now, frames: 0, counting: COUNTING });
+    const q = (this.quota =
+      kept?.counting === COUNTING
+        ? kept
+        : { minute, connects: 0, day, bytes: 0, at: now, frames: 0, counting: COUNTING, processGen: 0, pending: [] });
     if (q.minute !== minute) {
       q.minute = minute;
       q.connects = 0;
@@ -76,6 +87,8 @@ export class RelayBudget extends DurableObject<Env> {
       q.frames = 0;
     }
     q.frames ??= 0;
+    q.processGen ??= 0;
+    q.pending ??= [];
     q.at = now;
     return q;
   }
@@ -89,6 +102,71 @@ export class RelayBudget extends DurableObject<Env> {
   standing(): BudgetStanding {
     const q = this.load();
     return { bytes: q.bytes, frames: q.frames ?? 0, limitBytes: LIMITS.bytesPerDay, limitFrames: LIMITS.framesPerDay, exhausted: this.exhausted(q) };
+  }
+
+  /**
+   * Reconciles confirmed `accepts` against the full FIFO reservation queue before pruning expired entries,
+   * then rebases surviving reservations to `accepts`. On scrape error, retains all unconfirmed reservations
+   * past `DIAL_MS` until a confirmed sample or explicit stop clears them.
+   */
+  private reconcilePending(q: Quota, read: ReadResult, now: number): number {
+    const pending = (q.pending ??= []);
+    if (read.status === "ok") {
+      if (pending.length === 0) return 0;
+      const delta = Math.max(0, read.counters.accepts - pending[0]!.accepts);
+      const remaining = pending.slice(delta).filter((p) => now - p.at < DIAL_MS);
+      q.pending = remaining.map((p) => ({ at: p.at, accepts: read.counters.accepts }));
+      return q.pending.length;
+    }
+    if (read.status === "stopped") {
+      q.pending = pending.filter((p) => now - p.at < DIAL_MS).map((p) => ({ at: p.at, accepts: 0 }));
+      return q.pending.length;
+    }
+    const accepts = (q.seen ?? ZERO_COUNTERS).accepts;
+    return pending.length ? Math.min(pending.length, Math.max(0, pending.length - (accepts - pending[0]!.accepts))) : 0;
+  }
+
+  /** Updates the relay process baseline and credits today's quota delta; process lifecycle is independent of UTC day rollovers. */
+  private applyProcessSample(q: Quota, result: ReadResult): void {
+    // A read that fails keeps `seen`, `processGen`, and `pending`: the process may still be running.
+    if (result.status === "ok") {
+      const { counters } = result;
+      // A restarted process counts from zero again (check all four monotonic counters). Nothing seen yet (the first
+      // observation of an already-running process): do not count pre-observation traffic against today.
+      const restarted =
+        q.seen !== undefined &&
+        (counters.bytes < q.seen.bytes ||
+          counters.frames < q.seen.frames ||
+          counters.accepts < q.seen.accepts ||
+          counters.disconnects < q.seen.disconnects);
+      if (restarted) {
+        q.processGen = (q.processGen ?? 0) + 1;
+        // Re-anchor the full queue to zero without pruning first so reconcilePending() matches post-restart accepts
+        // against older reservations before expiring them.
+        q.pending = (q.pending ?? []).map((p) => ({ at: p.at, accepts: 0 }));
+      }
+      const baseline = !q.seen ? counters : restarted ? ZERO_COUNTERS : q.seen;
+      q.bytes += counters.bytes - baseline.bytes;
+      q.frames = (q.frames ?? 0) + counters.frames - baseline.frames;
+      q.seen = counters;
+    } else if (result.status === "stopped") {
+      // A stopped container has no live process; advance process generation and zero the baseline.
+      q.processGen = (q.processGen ?? 0) + 1;
+      q.seen = { ...ZERO_COUNTERS };
+      this.reconcilePending(q, result, clock.now());
+    }
+  }
+
+  /** Resets the process baseline for `destroyGen` after `destroy()` resolves, without clobbering a newer process or wiping in-flight dials. */
+  private resetDestroyedProcess(destroyGen: number, now: number): Quota {
+    const after = this.load();
+    if ((after.processGen ?? 0) === destroyGen) {
+      after.seen = { ...ZERO_COUNTERS };
+      after.processGen = destroyGen + 1;
+      after.pending = (after.pending ?? []).filter((p) => now - p.at < DIAL_MS).map((p) => ({ at: p.at, accepts: 0 }));
+      this.ctx.storage.kv.put("quota", after);
+    }
+    return after;
   }
 
   /** The read of the relay's counters under way, which those asked meanwhile take the answer of. */
@@ -113,22 +191,7 @@ export class RelayBudget extends DurableObject<Env> {
     } catch {
       result = { status: "error" };
     }
-    const q = this.load();
-    // A read that fails keeps `seen`: the process may well go on (busy, not answering in time), and what it counted
-    // until then is in today's traffic already.
-    if (result.status === "ok") {
-      const { counters } = result;
-      // A restarted process counts from zero again. Nothing seen yet (the first read, a day counted anew): what the
-      // process counted until now is not known to be today's, and is not counted. 2026-10-30, up for days, it had
-      // counted 14.8 GB and 78.5M frames in all, every connect refused for the day once a count begun anew added them.
-      const seen = !q.seen ? counters : counters.bytes >= q.seen.bytes && counters.frames >= q.seen.frames ? q.seen : { bytes: 0, frames: 0 };
-      q.bytes += counters.bytes - seen.bytes;
-      q.frames = (q.frames ?? 0) + counters.frames - seen.frames;
-      q.seen = counters;
-    } else if (result.status === "stopped") {
-      // A stopped container has no live process; when it starts again, its counters start at zero.
-      q.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
-    }
+    this.applyProcessSample(this.load(), result);
     return result;
   }
 
@@ -137,46 +200,45 @@ export class RelayBudget extends DurableObject<Env> {
    * the relay's own counters far from every limit, with nothing saying which it was held to). */
   async admit(): Promise<Refusal | null> {
     const read = await this.read();
-    const counters = read.status === "ok" ? read.counters : null;
     const q = this.load();
     const now = clock.now();
-    this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
-    const accepts = counters?.accepts ?? 0;
-    const open = counters ? Math.max(0, counters.accepts - counters.disconnects) : 0;
-    const dialing = this.pending.length ? Math.min(this.pending.length, Math.max(0, this.pending.length - (accepts - this.pending[0].accepts))) : 0;
+    const known = read.status === "ok" ? read.counters : read.status === "error" ? (q.seen ?? ZERO_COUNTERS) : ZERO_COUNTERS;
+    const accepts = known.accepts;
+    const open = Math.max(0, known.accepts - known.disconnects);
+    const dialing = this.reconcilePending(q, read, now);
     const admitted = open + dialing < this.connections && q.connects < LIMITS.connectsPerMinute && !this.exhausted(q);
     if (admitted) {
       q.connects++;
-      this.pending.push({ at: now, accepts });
+      (q.pending ??= []).push({ at: now, accepts });
     }
     this.ctx.storage.kv.put("quota", q);
     if (admitted && (await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now() + POLL_MS);
-    return admitted ? null : { open, dialing, connects: q.connects, bytes: q.bytes, frames: q.frames ?? 0, running: counters !== null };
+    return admitted ? null : { open, dialing, connects: q.connects, bytes: q.bytes, frames: q.frames ?? 0, running: read.status === "ok" };
   }
 
   override async alarm(): Promise<void> {
     const read = await this.read();
     const q = this.load();
-    this.ctx.storage.kv.put("quota", q);
     if (this.exhausted(q)) {
       // Dropping every connection keeps reconnects from spending past the budget; admit() refuses them until tomorrow.
-      this.pending = [];
+      const destroyGen = q.processGen ?? 0;
+      q.pending = [];
+      this.ctx.storage.kv.put("quota", q);
       await this.env.RELAY.getByName("primary").destroy();
-      const after = this.load();
-      after.seen = { bytes: 0, frames: 0, accepts: 0, disconnects: 0 };
-      this.ctx.storage.kv.put("quota", after);
+      const after = this.resetDestroyedProcess(destroyGen, clock.now());
+      if ((after.pending?.length ?? 0) > 0 && (await this.ctx.storage.getAlarm()) === null) {
+        await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while post-destroy dials remain pending
+      }
       return;
     }
+    const dialing = this.reconcilePending(q, read, clock.now());
+    this.ctx.storage.kv.put("quota", q);
     if (read.status === "ok") {
-      const now = clock.now();
-      this.pending = this.pending.filter((p) => now - p.at < DIAL_MS);
-      const dialing = this.pending.length ? Math.min(this.pending.length, Math.max(0, this.pending.length - (read.counters.accepts - this.pending[0].accepts))) : 0;
-      if (dialing === 0) this.pending = [];
       if (read.counters.accepts > read.counters.disconnects || dialing > 0) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: sample relay container counters while connections are open
       }
     } else if (read.status === "error") {
-      if ((q.seen && q.seen.accepts > q.seen.disconnects) || this.pending.length > 0) {
+      if ((q.seen && q.seen.accepts > q.seen.disconnects) || dialing > 0) {
         await this.ctx.storage.setAlarm(Date.now() + POLL_MS); // timer: retry relay counter sample after transient scrape failure
       }
     }
