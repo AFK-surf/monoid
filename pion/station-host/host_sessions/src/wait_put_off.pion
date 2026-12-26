@@ -3,10 +3,12 @@ import "sql_db"
 
 // When the station tries a turn again by itself (`is_retrying_wait`) is said to people by that turn alone, here and on
 // every device: `wait_seconds` after it ended, by the wall clock. So a try put off as it came due, or brought forward, is
-// written there too: a row whose time is long past tells nobody when its chat goes on, and a restart, a move or a
-// station about to sleep reads the same time.
+// written there too: a row whose time is long past tells nobody when its chat goes on. That time is the one there is: the
+// timer here (`owner.waiting`) is armed to it, and a station that starts, a chat that comes here and a computer that slept
+// arm it to the same time again (`wait_left_ms`).
 
-// The wait of `key`, by its turn `last`, is over in `ms` from now. `seconds`: the wait it was armed with, handed on.
+// The wait of `key`, by its turn `last`, is over in `ms` from now, or as soon after as such a try may be made (`net_place`).
+// `seconds`: the wait it was armed with, handed on.
 fn put_wait_off(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -17,8 +19,24 @@ fn put_wait_off(
   now_ms : Int64,
   now_mono_ms : Int64,
 ) -> Unit {
-  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + ms, seconds: if seconds > 0L { seconds } else { 1L } })
-  tell_wait(db, owner, key, last, now_ms + ms)
+  let from = now_mono_ms + ms
+  let due = if is_net_wait(last) { net_place(owner, key, now_mono_ms - (now_ms - int_column(last, "ended_at")), from) } else { from }
+  wait_till(db, owner, key, last, due, seconds, now_ms, now_mono_ms)
+}
+
+// The wait of `key`, by its turn `last`, is over at `due_mono_ms`, and its chat told so.
+fn wait_till(
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  last : Map[String, base_codec::Json],
+  due_mono_ms : Int64,
+  seconds : Int64,
+  now_ms : Int64,
+  now_mono_ms : Int64,
+) -> Unit {
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms, seconds: if seconds > 0L { seconds } else { 1L } })
+  tell_wait(db, owner, key, last, now_ms + due_mono_ms - now_mono_ms)
 }
 
 // The chat of `key` told that its turn `last` is tried again at `at_ms`. A store not written now leaves what it said: the
@@ -33,25 +51,39 @@ fn tell_wait(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String
   }
 }
 
-// Every wait here brought forward by as long as the computer slept since the last look: where the monotonic clock stood
-// still meanwhile (Linux), so did the timers, while the time each chat was told went by. Looked at after each wait of the
-// actor, before anything of what woke it is taken in, or a wait armed since would be brought forward too.
-fn waits_slept(owner : TurnOwner, now_ms : Int64, now_mono_ms : Int64) -> Unit {
+// How long at `now_ms` the wait the turn `row` ended with has yet to go, as its chat was told it. A limit says no time of
+// its own there: it is looked at now, and waited for again where it stands. None: it waits for nothing.
+fn wait_left_ms(row : Map[String, base_codec::Json], now_ms : Int64) -> Option[Int64] {
+  let refill = is_rate_limit_refill(row)
+  if !wait_outcome_eligible(row) || !(refill || text_column(row, "declared") == "waiting") { return None }
+  let secs = wait_seconds_of(row)
+  match sql_db::row_val(row, "ended_at") {
+    Num(e, _) if secs > 0L => { let left = e.to_int64() + secs * 1000L - now_ms; Some(if left > 0L { left } else { 0L }) }
+    _ => if refill { Some(0L) } else { None }
+  }
+}
+
+// The computer slept since the last look: where the monotonic clock stood still meanwhile (Linux) so did every timer here,
+// while the time each chat was told went by. Each is armed again to that time, never later than it stood, so one armed
+// since the computer woke stays as it is. A store not read now is asked again with the next look.
+fn waits_slept(db : sql_db::Db, owner : TurnOwner, now_ms : Int64, now_mono_ms : Int64) -> Unit {
   let slept = match owner.retries.clocks { Some((ms, mono)) if now_mono_ms >= mono => (now_ms - ms) - (now_mono_ms - mono); _ => 0L }
+  if slept >= WAKE_JUMP_MS {
+    let told = fn(key : String, due_mono_ms : Int64) -> Result[Int64, sql_db::SqlError] {
+      match standing_turn(db, key)? {
+        Some(last) if wait_left_ms(last, now_ms) is Some(left) && now_mono_ms + left < due_mono_ms => Ok(now_mono_ms + left)
+        _ => Ok(due_mono_ms)
+      }
+    }
+    for key in owner.waiting.keys() {
+      let t = owner.waiting[key]
+      match told(key, t.due_mono_ms) { Ok(due_mono_ms) => owner.waiting.set(key, WaitingTimer::{ ..t, due_mono_ms }); Err(_) => return }
+    }
+    for b in borrow_items(owner, BorrowQueueKind::Redeliver) {
+      match told(b.key, b.due_mono_ms) { Ok(due_mono_ms) => owner.retries.borrow_queue_set(BorrowQueueKind::Redeliver, b.key, BorrowRetry::{ ..b, due_mono_ms }); Err(_) => return }
+    }
+    // (held for a mark that ends by the wall clock: asked again whether it stands)
+    let _ = team_waits_over(owner, now_mono_ms)
+  }
   owner.retries.clocks = Some((now_ms, now_mono_ms))
-  if slept < WAKE_JUMP_MS { return }
-  for key in owner.waiting.keys() {
-    let t = owner.waiting[key]
-    owner.waiting.set(key, WaitingTimer::{ ..t, due_mono_ms: t.due_mono_ms - slept })
-  }
-  let sooner = fn(r : Option[BorrowRetry]) -> Option[BorrowRetry] {
-    match r { Some(b) => Some(BorrowRetry::{ ..b, due_mono_ms: b.due_mono_ms - slept }); None => None }
-  }
-  for key in owner.retries.sessions.keys() {
-    let s = owner.retries.sessions[key]
-    match s.net_wait { Some(n) => s.net_wait = Some(NetWait::{ ..n, least_mono_ms: n.least_mono_ms - slept }); None => () }
-    match s.net_redeliver { Some(r) => s.net_redeliver = Some(NetRedeliver::{ ..r, due_mono_ms: r.due_mono_ms - slept, least_mono_ms: r.least_mono_ms - slept }); None => () }
-    s.borrow_redeliver = sooner(s.borrow_redeliver)
-    s.borrow_auto_resume_queue = sooner(s.borrow_auto_resume_queue)
-  }
 }

@@ -95,7 +95,7 @@ test "silent retry: retries 2 times (30 s, 60 s) waiting on no model, leaves on 
   debug_assert(sr_notices(db, "s1", "station.notice.silentRetrying") == 1, "retrying notice posted once")
 
   // Taken up again it waits on no model either.
-  net_waits_taken(db, owner, now, mono)
+  net_waits_taken(db, owner)
   debug_assert(!net_model_waited_on(owner, "agy") && net_failures_of(owner, "s1") == 0, "net_waits_taken keeps a silent wait one")
 
   // Another session on the same runtime reaching its model does NOT wake s1's pure silent wait.

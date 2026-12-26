@@ -197,7 +197,7 @@ test "team limit: what no person said waits for the time or the account, a perso
     let _ = a.owner.active.remove("s-1")
     n
   }
-  let left = fn() -> Int64 { net_redeliver_delay_ms(a.owner, a.owner.mono_ms()) }
+  let left = fn() -> Int64 { team_holds_delay(a.owner, a.owner.mono_ms()) }
   told("a job ended")
   debug_assert(gives(HR_NOW + 1000L) == 0 && a.owner.notices.pending.contains("s-1"), "held, and kept")
   debug_assert(left() > every - 60000L && left() <= every - 1000L, "given again as the time is over")

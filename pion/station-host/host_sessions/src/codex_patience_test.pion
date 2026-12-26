@@ -698,16 +698,20 @@ test "patience: a session not open in time is started again three times, then le
   for wait in [(1, 30L), (2, 60L), (3, 120L)] {
     let (i, secs) = wait
     debug_assert(fails("s1", "t" + i.to_string(), at, TurnFailKind::OpenTimeout, true, true), "try " + i.to_string() + " is made again by itself")
-    debug_assert(net_redeliver_delay_ms(owner, mono + at) == secs * 1000L, "in " + secs.to_string() + " s, not " + net_redeliver_delay_ms(owner, mono + at).to_string())
+    let left = owner.waiting["s1"].due_mono_ms - mono - at
+    debug_assert(left == secs * 1000L, "in " + secs.to_string() + " s, not " + left.to_string())
+    debug_assert(owner.failed_input.get("s1") == Some("m-1"), "its message held till then")
+    let _ = owner.waiting.remove("s1")
+    clear_failed_input(owner, "s1")
     at = at + secs * 1000L
-    debug_assert(net_redeliver_due(db, owner, now + at, mono + at) == ["s1"], "its message is handed again")
     at = at + 121_000L
   }
   debug_assert(cp_notices(db, "s1", "station.notice.openTimedOutRetrying") == 1, "its chat told once")
   // a chat beside it has a count of its own
   fo_seed_session(db, "s2", "codex", "a", 0, "NULL", "gpt-5")
-  debug_assert(fails("s2", "u1", at, TurnFailKind::OpenTimeout, true, true) && net_redeliver_delay_ms(owner, mono + at) == 30_000L, "its first wait is 30 s")
+  debug_assert(fails("s2", "u1", at, TurnFailKind::OpenTimeout, true, true) && owner.waiting["s2"].due_mono_ms == mono + at + 30_000L, "its first wait is 30 s")
   // (none below is to be 2 s from its try)
+  cancel_waiting(owner, "s2")
   net_forget(owner, "s2")
   debug_assert(!fails("s1", "t4", at, TurnFailKind::OpenTimeout, true, true), "then left for a person")
   debug_assert(cp_notices(db, "s1", "station.notice.openTimedOut") >= 1, "who is told to reply")

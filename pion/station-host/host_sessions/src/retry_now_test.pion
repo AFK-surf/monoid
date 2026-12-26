@@ -74,7 +74,7 @@ fn rn_clear(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
 
 // Whether the station tries s1 again by itself.
 fn rn_own_try(owner : TurnOwner) -> Bool {
-  owner.waiting.contains("s1") || net_redeliver_held(owner, "s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
+  owner.waiting.contains("s1") || borrow_retry_delay_ms(owner, 0L) >= 0L
 }
 
 // How often the station tried s1 again by itself, its model not reached or full, its allowance not there (`tries`: as if
@@ -262,7 +262,7 @@ test "retry now: a press that gives what is held and begins no turn leaves the s
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
       // (a turn that waits for its allowance is pressed as one that ended: told why at once)
       debug_assert(said == (if how == "store" && why == "allowance" { "500 disk full" } else { "" }) && bpr_launched(told).length() == 0 && !owner.active.contains("s1"), at + ": none begun: " + said)
-      debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && !net_redeliver_held(owner, "s1") && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one try of its own to come")
+      debug_assert(owner.waiting["s1"].due_mono_ms == 30000L && borrow_retry_delay_ms(owner, 0L) == -1L, at + ": one try of its own to come")
       if how == "store" { rn_store_mended(db) }
       br_ready(owner)
       clock.advance(30000L)
@@ -492,7 +492,7 @@ test "retry now: what waits for the station's own try as the station starts is h
       let at = how + ", " + detail
       rn_waits(db, owner, detail)
       let _ = rn_said(db, owner)
-      net_waits_taken(db, owner, owner.wall_ms(w), owner.mono_ms())
+      net_waits_taken(db, owner)
       overload_inputs_taken(db, owner)
       debug_assert(!owner.failed_input.contains("s1"), at + ": not looked at yet")
       let notice = rn_notice(db)

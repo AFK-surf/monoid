@@ -500,6 +500,8 @@ fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn
 //    in `declared = 'waiting'` with eligible `outcome` (even when `handover.json` was present, for waits not in the
 //    snapshot), clamping already-elapsed waits to 0 ms so they fire immediately rather than being dropped.
 fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : Map[String, (Int64, Int64)], now_wall_ms : Int64, now_mono_ms : Int64, owed~ : Option[OwedEnds] = None) -> Unit {
+  // (what is armed here is armed by these: a computer that sleeps before the actor first waits is seen to have, `waits_slept`)
+  if owner.retries.clocks is None { owner.retries.clocks = Some((now_wall_ms, now_mono_ms)) }
   restore_cap_waits(db, owner, handed_waiting, now_mono_ms)
   for key in handed_waiting.keys() {
     if owner.active.contains(key) || has_suspended_turn(owner, key) { continue }
@@ -524,14 +526,13 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
     let eff_secs = if secs > 0L { secs } else { db_secs }
     if eff_secs <= 0L { continue }
     // (one the station tries again by itself is due when its chat was told, however long the station took to come back)
-    let told_ms = int_column(last, "ended_at") + db_secs * 1000L - now_wall_ms
-    let left_ms = if is_retrying_wait(last) && told_ms < ms { told_ms } else { ms }
+    let left_ms = match wait_left_ms(last, now_wall_ms) { Some(told) if is_retrying_wait(last) && told < ms => told; _ => ms }
     owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + (if left_ms > 0L { left_ms } else { 0L }), seconds: eff_secs })
   }
   for row in waits_in_store(db) {
     restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
   }
-  net_waits_taken(db, owner, now_wall_ms, now_mono_ms)
+  net_waits_taken(db, owner)
 }
 
 // The last turn of every chat here that waits by it, as the store has it.
@@ -562,17 +563,11 @@ fn waits_in_store(db : sql_db::Db) -> Array[Map[String, base_codec::Json]] {
 fn restore_wait_row(owner : TurnOwner, row : Map[String, base_codec::Json], now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
   let key = text_column(row, "key")
   if key == "" || owner.waiting.contains(key) || owner.active.contains(key) || has_suspended_turn(owner, key) { return }
-  if !wait_outcome_eligible(row) { return }
+  // (a start its lender did not serve still waits by its own queue, borrow_retry.pion: one try has one time)
+  if owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) { return }
+  let left = match wait_left_ms(row, now_wall_ms) { Some(ms) => ms; None => return }
   let secs = wait_seconds_of(row)
-  if secs <= 0L && !is_rate_limit_refill(row) { return }
-  let left = match sql_db::row_val(row, "ended_at") {
-    Num(e, _) if secs > 0L => e.to_int64() + secs * 1000L - now_wall_ms
-    _ => if is_rate_limit_refill(row) { 0L } else { return }
-  }
-  owner.waiting.set(key, WaitingTimer::{
-    due_mono_ms: now_mono_ms + (if left > 0L { left } else { 0L }),
-    seconds: if secs > 0L { secs } else { 1L },
-  })
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms + left, seconds: if secs > 0L { secs } else { 1L } })
 }
 
 // Delay in ms until the next unheld waiting timer fires, or -1 if none is armed/unheld.
@@ -591,11 +586,12 @@ fn waiting_delay_ms(owner : TurnOwner, now_mono_ms : Int64) -> Int64 {
     // (FB-66: deferred 5s tools-unheard restart backoff: tools_unreachable.pion)
     let tools_d = owner.failover.tools.next_retry_delay_ms(now_mono_ms, is_held=fn(k : String) -> Bool { begins_held(owner, k) })
     if tools_d >= 0L && (best < 0L || tools_d < best) { best = tools_d }
-    // (and starts that failed for a while, made again: net_retry.pion)
+    // (and starts whose lender did not serve them, made again: borrow_retry.pion)
     let borrow = borrow_retry_delay_ms(owner, now_mono_ms)
     if borrow >= 0L && (best < 0L || borrow < best) { best = borrow }
-    let again = net_redeliver_delay_ms(owner, now_mono_ms)
-    if again >= 0L && (best < 0L || again < best) { best = again }
+    // (and what is held for a Gemini Team account's limit: team_limits.pion)
+    let team = team_holds_delay(owner, now_mono_ms)
+    if team >= 0L && (best < 0L || team < best) { best = team }
     for key in owner.waiting.keys() {
       if begins_held(owner, key) || moving_here(owner,key) { continue }
       let left = owner.waiting[key].due_mono_ms - now_mono_ms
@@ -718,11 +714,11 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     freed = true
   }
   if freed { match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () } }
-  // (a start that failed for a while, made again with what waited on it: net_retry.pion)
+  // (a start whose lender did not serve it, made again with what waited on it: borrow_retry.pion)
   for item in borrow_due(Some(w), db, owner, BorrowQueueKind::AutoResume, now_mono_ms) {
     launch_auto_resume_turn(w, s, e, db, owner, item.key, item.turn, item.tid)
   }
-  let again = net_redeliver_due(db, owner, owner.wall_ms(w), now_mono_ms)
+  let again = team_holds_due(owner, now_mono_ms)
   for k in borrow_redeliver_due(Some(w), db, owner, now_mono_ms) { again.push(k) }
   if again.length() > 0 { give_due(w, s, e, db, owner, again) }
   // (what waits in the store as the station begins to serve goes before the waits that are over, and before nothing else here)
@@ -775,6 +771,8 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     // (due while the station is out of its workspace: armed again as it is back, `waits_back`)
     if out_of_workspace(w, owner.data, optional(text_column(srow, "ws"))) { continue }
+    // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
+    if e.owed.by.contains(key) { put_off(""); continue }
     if !held_unanswered(owner, key) && model_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
     if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)
@@ -782,8 +780,6 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       untaken.push(key)
       continue
     }
-    // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
-    if e.owed.by.contains(key) { put_off(""); continue }
     // (an open turn nothing runs would hide the turn that waits)
     if let Err(err) = close_orphan_turns(db, owner, key) { put_off("a turn left open not closed: " + err.message); continue }
     let last = match standing_turn(db, key) {
