@@ -2,7 +2,7 @@
 // profile's sign-in). Whoever may make things run on the station may start, cancel and finish one, in any workspace it is
 // in (a joined workspace's members too: their agents could run `gh auth login` all the same); a read-only member sees
 // how they stand only (the admin API refuses their writes; their reads lose the pages, codes and callbacks).
-import { type Answer, type Request, error, ok, input, refusedAnswer } from "../request.ts";
+import { type Answer, type Request, error, ok, input, refusedAnswer, segment } from "../request.ts";
 import type { Route } from "../admin.ts";
 import { Logins, Refused, type Login } from "../../logins/index.ts";
 import type { Accounts } from "../../accounts/index.ts";
@@ -25,7 +25,7 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
   };
   /// A login as the viewer may see it.
   const seen = (r: Request, login: Login) => (readOnly(r.viewer) ? Logins.limited(login) : login);
-  const id = (s: string) => decodeURIComponent(s);
+  const id = (s: string) => segment(s);
   return [
     {
       method: "GET",
@@ -89,7 +89,7 @@ export const routes = (logins: () => Logins | undefined): Route[] => {
         answer(async (l) => {
           const body = input(r);
           const headers = body.headers && typeof body.headers === "object" && !Array.isArray(body.headers) ? Object.fromEntries(Object.entries(body.headers as Record<string, unknown>).filter((e): e is [string, string] => typeof e[1] === "string")) : {};
-          if (typeof body.method !== "string" || typeof body.path !== "string") throw new Refused(400, "method and path");
+          if (typeof body.method !== "string" || body.method === "" || typeof body.path !== "string" || body.path === "") throw new Refused(400, "method and path");
           return ok(await l.callback(id(login!), { method: body.method, path: body.path, headers, ...(typeof body.body === "string" ? { body: body.body } : {}) }, { email: r.viewer.email, name: r.viewer.name }));
         }),
     },
@@ -105,11 +105,10 @@ export const pageRoutes = (logins: () => Logins | undefined, accounts: () => Acc
     try {
       return ok({ screen: await f() });
     } catch (e) {
-      if (e instanceof Refused) return error(e.status, e.message);
+      if (e instanceof Refused) return refusedAnswer(e);
       return error(409, (e as Error)?.message ?? String(e));
     }
   };
-  const segment = (s: string) => decodeURIComponent(s);
   const wsOf = (r: Request): string | null => (r.viewer.home !== false ? null : r.viewer.workspace);
   return [
     {
