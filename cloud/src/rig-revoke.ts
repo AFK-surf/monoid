@@ -9,12 +9,12 @@
 // pruning rows with `expires_at <= now` and advancing a syncing rig's `revSeq` past expired `seq` gaps to
 // `head_seq` can never miss a revocation for a still-live grant.
 import { createHash } from "node:crypto";
-import { activePersonKeys, entryHash, personChain, personFold, signatureOk, type Entry } from "../../shared/lock.ts";
+import { activePersonKeys, asEntry, entryHash, personChain, personFold, signatureOk, type Entry, type Sig } from "../../shared/lock.ts";
 import { preservesRevocations } from "../../shared/revocations.ts";
 import { signedBytes, TIMEOUT_MAX, wellFormed, type RevokeBody, type Signed } from "../../shared/rig-form.ts";
 import { nowSeconds } from "./auth";
 import type { Env } from "./env";
-import { MAX_ENTRIES, type PersonalEntry } from "./personal-lock";
+import { isRetiredPersonal, MAX_ENTRIES, MAX_ENTRY, type PersonalEntry } from "./personal-lock";
 
 /** Hard cap on unexpired revocations stored per Rig Station DO. Never silently evicts unexpired rows. */
 export const RIG_REVOKE_MAILBOX_MAX = 512;
@@ -115,59 +115,92 @@ type AccountLockReader = {
   personalLockState(root?: string, genesis?: string, after?: number): Promise<{ head: { genesis: string } | null; entries: PersonalEntry[] }>;
 };
 
+function sanitizePersonalEntry(raw: unknown): Entry | null {
+  if (Array.isArray(raw)) return null;
+  const parsed = asEntry(raw);
+  if (parsed === null || JSON.stringify(raw).length > MAX_ENTRY) return null;
+  const s = parsed.sig;
+  const sig: Sig =
+    s.alg === "webauthn"
+      ? { key: s.key, alg: "webauthn", authenticator_data: s.authenticator_data, client_data: s.client_data, sig: s.sig }
+      : { key: s.key, alg: s.alg, sig: s.sig };
+  return {
+    v: 1,
+    ws: parsed.ws,
+    seq: parsed.seq,
+    prev: parsed.prev,
+    at: parsed.at,
+    kind: parsed.kind,
+    ...(Object.hasOwn(parsed, "body") ? { body: parsed.body } : { body: undefined }),
+    sig,
+  };
+}
+
 /**
  * Resolves the authoritative set of active signing keys for `owner` anchored strictly to `owner`'s Account DO
  * personal-lock root(s). An optional `broughtChain` is accepted only when its seq-0 genesis already exists in
- * Account DO (as the active root or an archived retired root) and it reconciles with the anchored chain without
- * dropping any revocation (`preservesRevocations`).
+ * Account DO (as the active root or an archived unretired root) and it reconciles with the anchored chain without
+ * dropping any revocation (`preservesRevocations`), un-retiring a retired chain, or adding new devices to an archived root.
  */
 export async function resolveAnchoredOwnerKeys(
   account: AccountLockReader,
   owner: string,
   broughtChain: unknown,
 ): Promise<{ ok: true; keys: Set<string>; chainToStore: unknown[] | null } | { ok: false; error: "no_personal_lock" | "invalid_signature" }> {
+  if (broughtChain !== undefined && broughtChain !== null && (!Array.isArray(broughtChain) || broughtChain.length === 0)) {
+    return { ok: false, error: "invalid_signature" };
+  }
   const active = await account.personalLockState();
-  const hasBrought = Array.isArray(broughtChain) && broughtChain.length > 0;
-
-  if (!hasBrought) {
+  if (!Array.isArray(broughtChain)) {
     if (active.entries.length === 0) return { ok: false, error: "no_personal_lock" };
+    if (isRetiredPersonal(active.entries)) return { ok: false, error: "invalid_signature" };
     return { ok: true, keys: activePersonKeys(active.entries, owner), chainToStore: null };
   }
 
   if (broughtChain.length > MAX_ENTRIES) return { ok: false, error: "invalid_signature" };
-  const first = broughtChain[0] as { seq?: unknown } | null;
-  if (!first || typeof first !== "object" || first.seq !== 0) return { ok: false, error: "invalid_signature" };
+  const sanitized: Entry[] = [];
+  for (const rawEntry of broughtChain) {
+    const clean = sanitizePersonalEntry(rawEntry);
+    if (clean === null) return { ok: false, error: "invalid_signature" };
+    sanitized.push(clean);
+  }
+  const first = sanitized[0];
+  if (!first || first.seq !== 0) return { ok: false, error: "invalid_signature" };
 
   let inRoot: string;
   try {
-    inRoot = entryHash(first as Entry);
+    inRoot = entryHash(first);
   } catch {
     return { ok: false, error: "invalid_signature" };
   }
 
   let anchored: PersonalEntry[] | null = null;
+  let isArchived = false;
   if (active.head?.genesis === inRoot && active.entries.length > 0) {
     anchored = active.entries;
   } else {
     const archived = await account.personalLockState(inRoot);
     if (archived.head?.genesis === inRoot && archived.entries.length > 0) {
       anchored = archived.entries;
+      isArchived = true;
     }
   }
 
   if (anchored === null) {
     return { ok: false, error: active.entries.length === 0 ? "no_personal_lock" : "invalid_signature" };
   }
+  if (isRetiredPersonal(anchored)) {
+    return { ok: false, error: "invalid_signature" };
+  }
 
   try {
     // Validate the brought chain on its own first.
-    personFold(broughtChain, owner);
+    personFold(sanitized, owner);
 
     // Reconcile against the Account DO's anchored chain so a stale prefix can never resurrect a removed device.
     const anchoredHashes = new Set(anchored.map((e) => entryHash(e as unknown as Entry)));
     const all: Entry[] = [...(anchored as unknown as Entry[])];
-    for (const rawEntry of broughtChain) {
-      const e = rawEntry as Entry;
+    for (const e of sanitized) {
       const h = entryHash(e);
       if (!anchoredHashes.has(h)) all.push(e);
     }
@@ -176,11 +209,16 @@ export async function resolveAnchoredOwnerKeys(
     if (win.length === 0 || win.length > MAX_ENTRIES || chosen.hashes[0] !== inRoot) {
       return { ok: false, error: "invalid_signature" };
     }
+    if (isArchived && win.some((e, idx) => !anchoredHashes.has(chosen.hashes[idx]!) && e.kind !== "device.remove" && e.kind !== "chain.retire")) {
+      return { ok: false, error: "invalid_signature" };
+    }
     if (!preservesRevocations(anchored, win, (e) => entryHash(e as Entry))) {
       return { ok: false, error: "invalid_signature" };
     }
     personFold(win, owner);
-    return { ok: true, keys: activePersonKeys(win, owner), chainToStore: win };
+    const keys = activePersonKeys(win, owner);
+    if (keys.size === 0) return { ok: false, error: "invalid_signature" };
+    return { ok: true, keys, chainToStore: win };
   } catch {
     return { ok: false, error: "invalid_signature" };
   }
@@ -229,7 +267,7 @@ export async function handleRigRevokePut(opts: {
   if (b.ws !== ws || b.rig !== rig || b.request.length === 0 || b.request.length > RIG_REVOKE_MAX_ID_LEN) {
     return ackFrame({ id: ackId || b.request, workspace: ws, rig, request: b.request, ok: false, error: "invalid_payload", retryable: false });
   }
-  if (opts.parsed.chain !== undefined && opts.parsed.chain !== null && !Array.isArray(opts.parsed.chain)) {
+  if (opts.parsed.chain !== undefined && opts.parsed.chain !== null && (!Array.isArray(opts.parsed.chain) || opts.parsed.chain.length === 0)) {
     return ackFrame({ id: ackId || b.request, workspace: ws, rig, request: b.request, ok: false, error: "invalid_payload", retryable: false });
   }
 
