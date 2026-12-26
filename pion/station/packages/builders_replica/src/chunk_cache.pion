@@ -568,6 +568,9 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
   }
   if !capped {
     self.record_sources_miss(h, best_reason, best_ext)
+    if is_stale_source_reason(best_reason) {
+      let _ = self.chunk_source_stale(h)
+    }
     return Ok(false)
   }
   match self.chunk_rows_naming(h) {
@@ -596,6 +599,9 @@ fn Exporter::chunk_remade(self : Exporter, h : String, keep : Array[String]) -> 
     }
   }
   self.record_sources_miss(h, best_reason, best_ext)
+  if is_stale_source_reason(best_reason) {
+    let _ = self.chunk_source_stale(h)
+  }
   Ok(false)
 }
 
@@ -766,6 +772,70 @@ fn Exporter::chunk_drifted(self : Exporter, h : String, plain_hash : String, raw
       Ok(true)
     }
     Ok((false, _, _)) => Ok(false)
+    Err(e) => Err(e)
+  }
+}
+
+fn is_stale_source_reason(reason : String) -> Bool {
+  reason == "hash_changed" || reason == "size_changed" || reason == "origin_missing"
+}
+
+/// Marks `transcript_files` rows still naming `h` dirty after all origins failed with a definite disk change or
+/// disappearance (`hash_changed`, `size_changed`, `origin_missing`), clearing `sealed_tr_runs` and
+/// `meta['full_transcripts_at']` in the same transaction while leaving `transcript_chunks` untouched for intermediate
+/// heads and shared chunks until whole GC drops unreferenced rows. No-ops with zero writes if `h` is already repacked.
+fn Exporter::chunk_source_stale(self : Exporter, h : String) -> Result[Bool, String] {
+  let dirtied = self.state.tx_err(
+    fn(st : sql_db::Db) -> Result[Bool, String] {
+      let naming : Array[(String, String)] = []
+      match st.each_row(
+        "SELECT ws, path, chunks_json FROM transcript_files WHERE instr(chunks_json, ?) > 0",
+        [base_codec::json_str(h)],
+        fn(c : sql_db::RowCursor) -> Unit {
+          if chunks_of_json(c.str(2)).contains(h) {
+            naming.push((c.str(0), c.str(1)))
+          }
+        },
+      ) {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
+      }
+      if naming.length() == 0 {
+        return Ok(false)
+      }
+      for i in 0..<naming.length() {
+        match st.run(
+          "UPDATE transcript_files SET mtime = CASE WHEN mtime = -1 THEN -2 ELSE -1 END WHERE ws = ? AND path = ?",
+          [base_codec::json_str(naming[i].0), base_codec::json_str(naming[i].1)],
+        ) {
+          Ok(_) => ()
+          Err(e) => return Err(e.message)
+        }
+      }
+      match st.exec("DELETE FROM sealed_tr_runs;") {
+        Ok(()) => ()
+        Err(e) => return Err(e.message)
+      }
+      match st.run("DELETE FROM meta WHERE k = 'full_transcripts_at'", []) {
+        Ok(_) => Ok(true)
+        Err(e) => Err(e.message)
+      }
+    },
+    fn(e : sql_db::SqlError) -> String { e.message },
+  )
+  match dirtied {
+    Ok(true) => {
+      self.sweep_ws_cache = None
+      self.tr_sessions_resume = None
+      self.sealed_tr_runs = Map::new()
+      self.sealed_tr_loaded = false
+      if self.in_transcript_sweep() {
+        self.transcript_resweep = true
+      }
+      self.transcripts_pending = true
+      Ok(true)
+    }
+    Ok(false) => Ok(false)
     Err(e) => Err(e)
   }
 }

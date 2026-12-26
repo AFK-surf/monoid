@@ -1,0 +1,229 @@
+// Deterministic end-to-end tests for mutable transcript chunk stale self-healing (`Exporter::chunk_source_stale`).
+// Covers:
+// 1. In-place `.db` modification (same byte size and mtime) after chunk eviction reports `hash_changed`/`.db`, marks
+//    `transcript_files.mtime` dirty (`-1`), clears `sealed_tr_runs` (DB and memory) and `full_transcripts_at`, retains
+//    `transcript_chunks` (`comp_size > 0`), sets `transcripts_pending`, repacks cleanly on the next empty `told` pass,
+//    and rematerializes the new chunk hash byte-for-byte.
+// 2. Requesting the stale old hash after repack (`naming.length() == 0`, reached via `retired`) does not clear
+//    `sealed_tr_runs` or `full_transcripts_at`.
+// 3. `.db-wal` deletion (`origin_missing`) and `.db` truncation (`size_changed`) trigger the same self-heal without
+//    deleting `transcript_chunks`.
+// 4. Non-stale failures (`origin_not_file` via symlink) do not dirty rows or clear sealed runs.
+
+import "builders_replica"
+import "crypto"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "station_sys"
+
+fn ssh_write_same_mtime(path : String, body : Bytes, mtime_sec : Double) -> Unit {
+  debug_assert(station_sys::write_file_mode(path, body), "write " + path)
+  debug_assert(builders_replica::c_utimes(path, mtime_sec) == 0, "utimes " + path)
+}
+
+test "mutable .db hash_changed self-heals immediately and naming=0 preserves sealed runs" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("stale-selfheal-db")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let sub = root + "/s"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir s")
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:mutable-db"
+  let _ = rw3_insert_chat(db, sub, key, Some(RW3_HOME), 1)
+  rw40_agy_run(db, sub, key, "cid-db", 1, false)
+  rw40_agy_run(db, sub, key, "cid-cur", 1, false)
+  rw40_set_current(db, key, "cid-cur")
+  db.close()
+
+  let mtime_sec = 1699990000.0
+  let cli = rw40_cli(sub)
+  let db_file = cli + "/conversations/cid-db.db"
+  let orig_bytes = rcc_noise(101, 2048).to_bytes()
+  ssh_write_same_mtime(db_file, orig_bytes, mtime_sec)
+
+  let rep = sub + "/rep"
+  let mut now = 1700000000000.0
+  let exp = zrm_exporter(sub, db_path, fn() -> Double { now }, chunk_bytes=4096)
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let _ = rw40_look(exp, key)
+  debug_assert(exp.tr_runs_sealed() >= 1, "cid-db sealed in memory")
+  let old_hs = rw7_chunks_of_row(rep, db_file)
+  debug_assert(old_hs.length() == 1, "single chunk .db")
+  let old_h = old_hs[0]
+  exp.close()
+
+  zrm_set_meta(rep, "full_transcripts_at", js_json::stringify(js_json::JValue::Num(now)))
+  let _ = station_sys::unlink(rep + "/chunks/" + old_h)
+
+  // Reopen with `full_transcripts_at` fresh, run one empty pass so `exp2.known == true`, and load sealed runs.
+  now = now + 1000.0
+  let exp2 = zrm_exporter(sub, db_path, fn() -> Double { now }, chunk_bytes=4096)
+  let _ = rw7_ask_pass(exp2, rw3_nothing_told())
+  let _ = rw40_look(exp2, key)
+  debug_assert(exp2.tr_runs_sealed() >= 1, "sealed_tr_runs loaded into exp2 memory")
+  debug_assert(zrm_meta_value(rep, "full_transcripts_at") != "", "full_transcripts_at fresh before mutation")
+  debug_assert(zrm_row_mtime_ms(rep, db_file) >= 0.0, ".db row clean before mutation")
+
+  // Mutate `.db` in place keeping exact same byte length and exact same mtime.
+  let mutated_bytes = rcc_noise(202, orig_bytes.length()).to_bytes()
+  debug_assert(mutated_bytes.length() == orig_bytes.length(), "same byte size")
+  ssh_write_same_mtime(db_file, mutated_bytes, mtime_sec)
+
+  // `sources` must report `hash_changed`/`.db`, dirty the row, clear sealed runs and `full_transcripts_at`,
+  // keep `transcript_chunks` (`comp_size > 0`), and set `transcripts_pending = true`.
+  debug_assert(rcc_source(rw7_ask_sources(exp2, [old_h]), old_h).is_none(), "mutated .db gives miss")
+  let (r, ext) = rcc_ask_miss(exp2, old_h)
+  debug_assert(r == "hash_changed" && ext == ".db", "expected hash_changed/.db, got " + r + "/" + ext)
+  debug_assert(zrm_row_mtime_ms(rep, db_file) == -1.0, "mutated .db row marked dirty (-1)")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs") == 0, "sealed_tr_runs cleared in DB")
+  debug_assert(exp2.tr_runs_sealed() == 0, "sealed_tr_runs cleared in memory")
+  debug_assert(zrm_meta_value(rep, "full_transcripts_at") == "", "full_transcripts_at cleared")
+  debug_assert(
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + old_h + "' AND comp_size > 0") == 1,
+    "old transcript_chunks row retained with comp_size > 0",
+  )
+
+  // Immediate next pass on the SAME `exp2` (where `known == true`) with empty `told` must sweep via `transcripts_pending`
+  // and repack the `.db` to its new hash.
+  now = now + 1000.0
+  let _ = rw7_drain_bounded(exp2, rw3_nothing_told())
+  let new_hs = rw7_chunks_of_row(rep, db_file)
+  debug_assert(new_hs.length() == 1 && new_hs[0] != old_h, "repacked to new .db chunk hash")
+  let new_h = new_hs[0]
+  debug_assert(zrm_row_mtime_ms(rep, db_file) >= 0.0, "mtime restored after repack")
+  let _ = station_sys::unlink(rep + "/chunks/" + new_h)
+  match rcc_source(rw7_ask_sources(exp2, [new_h]), new_h) {
+    Some(p) => debug_assert(crypto::sha256_hex(rw3_read_bytes(p)) == new_h, "new .db chunk rematerialized byte-for-byte")
+    None => panic("new .db chunk failed to rematerialize")
+  }
+
+  // Re-seal the repacked `.db`, set `full_transcripts_at` fresh, and ask for `old_h` again (still in `exp2.retired`).
+  // Because `naming.length() == 0`, `chunk_source_stale` must be a zero-write no-op preserving sealed runs and meta.
+  let _ = rw40_look(exp2, key)
+  let sealed_before = match exp2.sealed_tr_rows() {
+    Ok(n) => n
+    Err(e) => panic(e)
+  }
+  debug_assert(sealed_before >= 1 && exp2.tr_runs_sealed() >= 1, "re-sealed after repack")
+  let fresh_ts = js_json::stringify(js_json::JValue::Num(now))
+  zrm_set_meta(rep, "full_transcripts_at", fresh_ts)
+  debug_assert(rcc_source(rw7_ask_sources(exp2, [old_h]), old_h).is_none(), "old_h still misses after repack")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs") == sealed_before, "naming=0 kept sealed_tr_runs in DB")
+  debug_assert(exp2.tr_runs_sealed() >= 1, "naming=0 kept sealed_tr_runs in memory")
+  debug_assert(zrm_meta_value(rep, "full_transcripts_at") == fresh_ts, "naming=0 kept full_transcripts_at")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_files WHERE mtime < 0") == 0, "naming=0 dirtied no rows")
+
+  exp2.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
+
+test "mutable .db size_changed and .db-wal origin_missing self-heal while origin_not_file does not" (w : World) {
+  host_shim::set_world(w)
+  let (_parent, root) = rw3_tmp("stale-selfheal-cases")
+  let data = root + "/data"
+  debug_assert(station_sys::mkdir_p(data), "mkdir data")
+  debug_assert(host_native::acquire_shell(data), "acquire_shell")
+  let sub = root + "/s"
+  debug_assert(station_sys::mkdir_p(sub), "mkdir s")
+  let db_path = sub + "/stillfail.db"
+  let db = rw3_open_db(db_path)
+  let key = "chat:cases"
+  let _ = rw3_insert_chat(db, sub, key, Some(RW3_HOME), 1)
+  rw40_agy_run(db, sub, key, "cid-wal", 1, true)
+  rw40_agy_run(db, sub, key, "cid-size", 1, false)
+  rw40_agy_run(db, sub, key, "cid-link", 1, false)
+  rw40_agy_run(db, sub, key, "cid-cur", 1, false)
+  rw40_set_current(db, key, "cid-cur")
+  db.close()
+
+  let mtime_sec = 1699990000.0
+  let cli = rw40_cli(sub)
+  let wal_file = cli + "/conversations/cid-wal.db-wal"
+  let size_file = cli + "/conversations/cid-size.db"
+  let link_file = cli + "/conversations/cid-link.db"
+  let link_target = cli + "/conversations/cid-link-target.db"
+  ssh_write_same_mtime(wal_file, rcc_noise(301, 1500).to_bytes(), mtime_sec)
+  ssh_write_same_mtime(size_file, rcc_noise(302, 1800).to_bytes(), mtime_sec)
+  ssh_write_same_mtime(link_file, rcc_noise(303, 1200).to_bytes(), mtime_sec)
+
+  let rep = sub + "/rep"
+  let mut now = 1700000000000.0
+  let exp = zrm_exporter(sub, db_path, fn() -> Double { now }, chunk_bytes=4096)
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let _ = rw40_look(exp, key)
+  let wal_h = rw7_chunks_of_row(rep, wal_file)[0]
+  let size_h = rw7_chunks_of_row(rep, size_file)[0]
+  let link_h = rw7_chunks_of_row(rep, link_file)[0]
+  exp.close()
+
+  let _ = station_sys::unlink(rep + "/chunks/" + wal_h)
+  let _ = station_sys::unlink(rep + "/chunks/" + size_h)
+  let _ = station_sys::unlink(rep + "/chunks/" + link_h)
+  let fresh_ts = js_json::stringify(js_json::JValue::Num(now))
+  zrm_set_meta(rep, "full_transcripts_at", fresh_ts)
+
+  now = now + 1000.0
+  let exp2 = zrm_exporter(sub, db_path, fn() -> Double { now }, chunk_bytes=4096)
+  let _ = rw7_ask_pass(exp2, rw3_nothing_told())
+  let _ = rw40_look(exp2, key)
+  let sealed_before = match exp2.sealed_tr_rows() {
+    Ok(n) => n
+    Err(e) => panic(e)
+  }
+  debug_assert(sealed_before >= 1 && exp2.tr_runs_sealed() >= 1, "sealed before checks")
+
+  // (a) Replace `link_file` with a symlink (`origin_not_file`): must NOT dirty the row or clear sealed runs / meta.
+  let saved_link_bytes = rw3_read_bytes(link_file)
+  debug_assert(station_sys::unlink(link_file), "unlink link_file")
+  ssh_write_same_mtime(link_target, saved_link_bytes, mtime_sec)
+  debug_assert(station_sys::symlink(link_target, link_file), "symlink link_file")
+  debug_assert(rcc_source(rw7_ask_sources(exp2, [link_h]), link_h).is_none(), "symlink misses")
+  let (rl, el) = rcc_ask_miss(exp2, link_h)
+  debug_assert(rl == "origin_not_file" && el == ".db", "expected origin_not_file/.db, got " + rl + "/" + el)
+  debug_assert(zrm_row_mtime_ms(rep, link_file) >= 0.0, "origin_not_file row stays clean")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs") == sealed_before, "origin_not_file kept sealed_tr_runs")
+  debug_assert(zrm_meta_value(rep, "full_transcripts_at") == fresh_ts, "origin_not_file kept full_transcripts_at")
+
+  // (b) Shrink `size_file` keeping mtime (`size_changed`): dirties row, clears sealed runs & meta, keeps chunks.
+  ssh_write_same_mtime(size_file, rcc_noise(302, 600).to_bytes(), mtime_sec)
+  debug_assert(rcc_source(rw7_ask_sources(exp2, [size_h]), size_h).is_none(), "shrunk .db misses")
+  let (rs, es) = rcc_ask_miss(exp2, size_h)
+  debug_assert(rs == "size_changed" && es == ".db", "expected size_changed/.db, got " + rs + "/" + es)
+  debug_assert(zrm_row_mtime_ms(rep, size_file) < 0.0, "size_changed row dirtied")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs") == 0, "size_changed cleared sealed_tr_runs")
+  debug_assert(exp2.tr_runs_sealed() == 0, "size_changed cleared sealed_tr_runs in memory")
+  debug_assert(zrm_meta_value(rep, "full_transcripts_at") == "", "size_changed cleared full_transcripts_at")
+  debug_assert(
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + size_h + "' AND comp_size > 0") == 1,
+    "size_changed kept transcript_chunks row",
+  )
+
+  // (c) Drain the pending sweep to repack `size_file`, re-seal while `wal_file` is still intact, then delete `wal_file`
+  // (`origin_missing`): dirties row, clears sealed runs & meta, keeps `transcript_chunks`.
+  now = now + 1000.0
+  let _ = rw7_drain_bounded(exp2, rw3_nothing_told())
+  let _ = rw40_look(exp2, key)
+  debug_assert(exp2.tr_runs_sealed() >= 1, "re-sealed before wal_file deletion")
+  zrm_set_meta(rep, "full_transcripts_at", fresh_ts)
+  debug_assert(station_sys::unlink(wal_file), "unlink wal_file")
+  debug_assert(rcc_source(rw7_ask_sources(exp2, [wal_h]), wal_h).is_none(), "deleted .db-wal misses")
+  let (rw_r, rw_e) = rcc_ask_miss(exp2, wal_h)
+  debug_assert(rw_r == "origin_missing" && rw_e == ".db-wal", "expected origin_missing/.db-wal, got " + rw_r + "/" + rw_e)
+  debug_assert(zrm_row_mtime_ms(rep, wal_file) < 0.0, "origin_missing row dirtied")
+  debug_assert(rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM sealed_tr_runs") == 0, "origin_missing cleared sealed_tr_runs")
+  debug_assert(exp2.tr_runs_sealed() == 0, "origin_missing cleared sealed_tr_runs in memory")
+  debug_assert(zrm_meta_value(rep, "full_transcripts_at") == "", "origin_missing cleared full_transcripts_at")
+  debug_assert(
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_chunks WHERE chunk_hash = '" + wal_h + "' AND comp_size > 0") == 1,
+    "origin_missing kept transcript_chunks row",
+  )
+
+  exp2.close()
+  host_native::release_shell()
+  brd_rm_rf(root)
+}
