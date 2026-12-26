@@ -11,6 +11,7 @@
 #include <stdlib.h>
 #include <windows.h>
 #include <tlhelp32.h>
+#include "runner_program_win.h"
 
 int hu_runner_count(const char *dir, const char *id) { (void)dir; (void)id; return -1; }
 int hu_runner_is(int pid, const char *dir, const char *id) { (void)pid; (void)dir; (void)id; return 0; }
@@ -46,39 +47,29 @@ uint64_t hu_proc_start(int pid) {
     return at;
 }
 
-static int is_runner_name(const WCHAR *name) { return !_wcsnicmp(name, L"stillfail-runner", 16); }
-
-// Whether `pid` runs a runner's program, by its name alone, which takes no right to it. -1: not known.
-static int runner_named(DWORD pid) {
-    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-    PROCESSENTRY32W e = {.dwSize = sizeof e};
-    if (snap == INVALID_HANDLE_VALUE) return -1;
-    BOOL more = Process32FirstW(snap, &e);
-    int is = more ? 0 : -1;
-    for (; more && !is; more = Process32NextW(snap, &e))
-        is = e.th32ProcessID == pid && is_runner_name(e.szExeFile);
-    CloseHandle(snap);
-    return is;
-}
-
-// Whether `pid` runs, nobody may open it, and it is no runner by its name: a system service's as a rule, since Windows
-// started again and gave the pid out anew. (Its start cannot be read, so nothing else tells it from a runner.)
+// Whether `pid` runs, and no runner has it any more: Windows gives a pid out again, at times at once, so that when its
+// process began does not tell it from the runner. It is told by its program, or by its name in the system's list where
+// nobody may open it (a system service's as a rule).
 int hu_runner_pid_taken(int pid) {
-    HANDLE h = pid > 4 ? OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid) : NULL;
-    if (h) CloseHandle(h);
-    return pid > 4 && !h && GetLastError() == ERROR_ACCESS_DENIED && !runner_named((DWORD)pid);
+    if (pid <= 4) return 0;
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
+    if (!h) return GetLastError() == ERROR_ACCESS_DENIED && !sf_runner_named((DWORD)pid);
+    int taken = is_live(h) && sf_other_program(h);
+    CloseHandle(h);
+    return taken;
 }
 
 // Whether the runner that ran as `pid` when it said `started` runs still. -1: not known.
 static int runner_live(int pid, uint64_t started) {
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, FALSE, (DWORD)pid);
     // (one nobody may open is a system service's as a rule: Windows started again since, and its pid is given out again)
-    if (!h) return GetLastError() == ERROR_INVALID_PARAMETER || !runner_named((DWORD)pid) ? 0 : -1;
+    if (!h) return GetLastError() == ERROR_INVALID_PARAMETER || !sf_runner_named((DWORD)pid) ? 0 : -1;
     int live = is_live(h);
     if (live) {
-        // (one that began later has its pid since)
+        // (one that began later, or is no runner, has its pid since: `hu_runner_pid_taken` must say the same, or a new
+        // agent is started and the one before not ended)
         uint64_t at = began(h);
-        live = !at ? -1 : at <= started + CLOCK_SLACK_MS;
+        live = sf_other_program(h) ? 0 : !at ? -1 : at <= started + CLOCK_SLACK_MS;
     }
     CloseHandle(h);
     return live;
@@ -99,14 +90,13 @@ int hu_runner_stop(int pid, int64_t started, int wait_ms) {
     if (live <= 0) return live;
     HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE | SYNCHRONIZE, FALSE, (DWORD)pid);
     if (!h) return GetLastError() == ERROR_INVALID_PARAMETER ? 0 : -1;
-    WCHAR path[32768], *name;
+    WCHAR path[32768];
     DWORD n = 32768;
     uint64_t at = began(h);
     int said = -1;
     // (asked again of what is held now)
     if (at && QueryFullProcessImageNameW(h, 0, path, &n)) {
-        name = wcsrchr(path, L'\\');
-        if (!is_runner_name(name ? name + 1 : path) || at > (uint64_t)started + CLOCK_SLACK_MS || at + START_SLACK_MS < (uint64_t)started) said = 0;
+        if (!sf_runner_name(path) || at > (uint64_t)started + CLOCK_SLACK_MS || at + START_SLACK_MS < (uint64_t)started) said = 0;
         else if (TerminateProcess(h, 1) || !is_live(h)) said = WaitForSingleObject(h, wait_ms > 0 ? (DWORD)wait_ms : 0) == WAIT_OBJECT_0 ? 1 : -2;
     }
     CloseHandle(h);

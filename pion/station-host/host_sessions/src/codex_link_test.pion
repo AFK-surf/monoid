@@ -213,6 +213,26 @@ test "link: a runner another process is not proved to be is not signalled" (w : 
   r.over()
 }
 
+test "link: what has a gone runner's pid is not ended for it, and what that runner left is" (w : World) {
+  let r = match clk_runner(w, "codex-taken", agent=["/bin/sleep", "60"]) { Some(r) => r; None => return }
+  let other = match clk_runner(w, "codex-taker") { Some(r) => r; None => return }
+  let path = r.runners + "/" + r.id + ".json"
+  let info = match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("its metadata") }
+  let agent = match base_codec::json_parse(info) { Ok(j) => json_int64_field(j, "pid").to_int(); Err(e) => panic(e) }
+  r.signal(station_sys::SIG_KILL)
+  debug_assert(wait_pid_exited(r.ready.runner, 3000L).is_ok(), "its runner gone")
+  debug_assert(wait_pid_exited(agent, 0L).is_err(), "its agent goes on")
+  // (a process that began within the same second has its pid)
+  let pid = other.ready.runner
+  let named = info.replace("\"runner\":" + r.ready.runner.to_string(), "\"runner\":" + pid.to_string())
+  debug_assert(named != info && station_sys::write_file_atomic(path, named.to_bytes()), "written")
+  let _ = old_app_server_gone(r.runners, r.id, pid, true, taken=fn(p : Int) -> Bool { p == pid })
+  debug_assert(other.alive(), "that process goes on")
+  debug_assert(wait_pid_exited(agent, 0L, group=true).is_ok(), "the agent does not")
+  r.over()
+  other.over()
+}
+
 test "link: a planned hand-over leaves the runner, though its last write fails" (w : World) {
   let r = match clk_runner(w, "codex-plan") { Some(r) => r; None => return }
   r.signal(CLK_STOP)
