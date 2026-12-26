@@ -1562,6 +1562,7 @@ class TestCiPlanPionStationMain(unittest.TestCase):
             "pion/station-host/tests/e2e/rows-parity-handover.test.ts",
             "pion/station-host/tests/e2e/rows-parity-baseline.json",
             "pion/station-main/packages/station_store/src/schema.pion",
+            "pion/station-main/packages/station_drivers/src/migrations.pion",
         ):
             self.assertTrue(planner.plan_paths([path], pr=True)["host_rows_parity"], path)
 

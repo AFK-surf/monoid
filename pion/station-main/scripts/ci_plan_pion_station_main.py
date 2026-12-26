@@ -503,6 +503,8 @@ def _is_host_rows_parity_pr_direct(path: str) -> bool:
                     "pion/station-host/host_sessions/src/member_reads.pion",
                     "pion/station-host/host_sessions/src/member_marks.pion",
                     "pion/station-host/host_sessions/src/members.pion")
+        # (rows-parity-stations.ts reads the notes on how agents work from it)
+        or path == "pion/station-main/packages/station_drivers/src/migrations.pion"
         or path.startswith("pion/station-main/packages/station_store/")
         or (path.startswith("pion/station-host/tests/e2e/") and "rows-parity" in path.rsplit("/", 1)[-1])
     )
