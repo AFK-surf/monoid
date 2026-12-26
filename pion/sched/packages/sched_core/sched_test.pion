@@ -113,6 +113,20 @@ test "cel refuses deep, long and unknown input before running it" {
   sched_must(cel_check("has(target)") is Err(_), "arity")
 }
 
+test "cel static check rejects non-addable right operands of plus" {
+  for bad in ["target.x + true", "target.x + null == null", "target.x + target == null"] {
+    match cel_check(bad) {
+      Err(e) => sched_must(e.code == "CEL_TYPE", bad + ": " + e.code)
+      Ok(_) => panic("expected CEL_TYPE for " + bad)
+    }
+  }
+  let checked = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"constraints\":[\"target.usage.turns + true\"]}]}]}"))
+  sched_must(!jbool(checked, "ok", true), "policy validation must reject dynamic + bool")
+  for good in ["target.x + 1 == 2", "target.x + \"a\" == \"ba\"", "target.x + [1] == [1]"] {
+    sched_must(cel_check(good) is Ok(_), "valid dynamic plus: " + good)
+  }
+}
+
 test "decide is deterministic and the seed moves only splits" {
   let input = "{\"policy\":{\"version\":1,\"pools\":[{\"name\":\"a\",\"members\":[\"s-a\"]},{\"name\":\"b\",\"members\":[\"s-b\"]}],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"split\":[{\"pool\":\"a\",\"weight\":1},{\"pool\":\"b\",\"weight\":1}]}]}]},\"world\":{\"targets\":[{\"id\":\"s-a\"},{\"id\":\"s-b\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"key\":\"k\"},\"nowMs\":5,\"seed\":\"SEED\"}"
   let mut a_hits = 0
