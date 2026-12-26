@@ -127,6 +127,45 @@ test "cel static check rejects non-addable right operands of plus" {
   }
 }
 
+test "cel static check rejects invalid index keys and non-string keys for in on objects" {
+  for bad in [
+    "target[0] == null",
+    "target[true] == null",
+    "req[null] == null",
+    "[1, 2][\"a\"] == 1",
+    "[1, 2][true] == 1",
+    "([1] + [2])[null] == 1",
+    "1 in target",
+    "true in req",
+    "null in account",
+    "[1] in target",
+  ] {
+    match cel_check(bad) {
+      Err(e) => sched_must(e.code == "CEL_TYPE", bad + ": " + e.code)
+      Ok(_) => panic("expected CEL_TYPE for " + bad)
+    }
+  }
+  for expr in ["target[0] == null", "1 in target"] {
+    let checked = validate_policy_json(parse("{\"version\":1,\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"constraints\":[\"" + expr + "\"]}]}]}"))
+    sched_must(!jbool(checked, "ok", true), "policy validation must reject " + expr)
+  }
+  for good in [
+    "target[\"id\"] == \"a\"",
+    "target[req.field] == \"a\"",
+    "[1, 2][0] == 1",
+    "[1, 2][target.idx] == 1",
+    "target.labels[\"pool\"] == \"general\"",
+    "target.runtimes[0] == \"claude\"",
+    "null[0] == null",
+    "\"id\" in target",
+    "req.field in target",
+    "1 in [1, 2]",
+    "1 in target.runtimes",
+  ] {
+    sched_must(cel_check(good) is Ok(_), "valid index/in: " + good)
+  }
+}
+
 test "decide is deterministic and the seed moves only splits" {
   let input = "{\"policy\":{\"version\":1,\"pools\":[{\"name\":\"a\",\"members\":[\"s-a\"]},{\"name\":\"b\",\"members\":[\"s-b\"]}],\"rules\":[{\"id\":\"r\",\"tiers\":[{\"name\":\"t\",\"split\":[{\"pool\":\"a\",\"weight\":1},{\"pool\":\"b\",\"weight\":1}]}]}]},\"world\":{\"targets\":[{\"id\":\"s-a\"},{\"id\":\"s-b\"}],\"accounts\":[{\"id\":\"x\",\"runtime\":\"claude\",\"hostStationId\":\"s-a\",\"shareScope\":\"all\"}]},\"request\":{\"kind\":\"chat_placement\",\"runtime\":\"claude\",\"key\":\"k\"},\"nowMs\":5,\"seed\":\"SEED\"}"
   let mut a_hits = 0

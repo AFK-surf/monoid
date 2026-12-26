@@ -583,6 +583,12 @@ fn check_node(p : Program, i : Int, roots : Array[String]) -> Result[Int, CelErr
     if !(ta == ty_dyn || ta == ty_obj || ta == ty_list || ta == ty_null) {
       return Err(cel_err("CEL_TYPE", n.pos, "index into a " + ty_name(ta)))
     }
+    if ta == ty_obj && !ty_ok(tb, ty_str) {
+      return Err(cel_err("CEL_TYPE", n.pos, "index into an object needs a string, not " + ty_name(tb)))
+    }
+    if ta == ty_list && !ty_ok(tb, ty_num) {
+      return Err(cel_err("CEL_TYPE", n.pos, "index into a list needs a number, not " + ty_name(tb)))
+    }
     return Ok(ty_dyn)
   }
   if n.kind == nk_not {
@@ -649,6 +655,9 @@ fn check_node(p : Program, i : Int, roots : Array[String]) -> Result[Int, CelErr
   if op == "in" {
     if !(tb == ty_dyn || tb == ty_list || tb == ty_obj) {
       return Err(cel_err("CEL_TYPE", n.pos, "'in' needs a list or object on its right, not " + ty_name(tb)))
+    }
+    if tb == ty_obj && !ty_ok(ta, ty_str) {
+      return Err(cel_err("CEL_TYPE", n.pos, "'in' an object needs a string on its left, not " + ty_name(ta)))
     }
     return Ok(ty_bool)
   }
