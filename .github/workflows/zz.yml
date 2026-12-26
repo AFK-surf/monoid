@@ -1,0 +1,20 @@
+name: zz-win-sq (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-sq]
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [windows-2025, windows-11-arm] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: zz, sparse-checkout-cone-mode: false }
+      - shell: bash
+        run: |
+          clang --version | head -2
+          clang -O2 zz/spawn.c -o spawn.exe
+          for v in 0.37.0 0.38.2 0.39.1 0.41.0; do (mkdir -p s$v && curl -sSfL https://static.crates.io/crates/libsqlite3-sys/libsqlite3-sys-$v.crate | tar xz -C s$v && d=s$v/libsqlite3-sys-$v/sqlite3 && clang -O1 -w -I$d zz/shm.c $d/sqlite3.c -o s$v/shm.exe) & done; wait
+          for v in 0.37.0 0.38.2 0.39.1 0.41.0; do echo "RESULT == libsqlite3-sys $v"; (cd s$v && ./shm.exe) | sed 's/^/RESULT /'; done
+          ./spawn.exe | sed 's/^/RESULT /'
