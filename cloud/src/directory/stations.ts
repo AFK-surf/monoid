@@ -5,6 +5,7 @@ import { publicOrigins } from "../compat";
 import { langOf, type Lang } from "../i18n.ts";
 import { showsOf, type Shows } from "../noticeText";
 import type { ProvisionKeyView, Role, WorkspaceView } from "../types";
+import { sendIfOpen } from "../ws-send";
 import type { DirectoryDb, DirectoryHost } from "./db";
 import { ENROLLMENT_TTL_SEC, LIMITS, LIST, MANAGERS, REVOCATION_DAYS, cleanEmoji, cleanIcon, cleanName, fail, type PushDevice, type PushRegistration, type Row } from "./types";
 
@@ -598,13 +599,7 @@ export class DirectoryStations {
     const frame = JSON.stringify({ type: "revoke", kind, id, at: effectiveAt, workspace });
     for (const station of this.#db.stationsIn(workspace)) {
       this.#host.deliver("station", station, { frames: [frame] }, { urgent: true });
-      for (const ws of this.#host.presence(station)) {
-        try {
-          ws.send(frame);
-        } catch {
-          // Closing already: it hears all of them when it connects again.
-        }
-      }
+      for (const ws of this.#host.presence(station)) sendIfOpen(ws, frame);
     }
   }
 
