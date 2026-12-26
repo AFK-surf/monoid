@@ -216,6 +216,8 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
   remoting.plugins = plugins
   if let Some(h) = upkeep { remoting.clones.active = h.pass.clones }
   match sched_policy_ensure(db) { Ok(_) => (); Err(e) => io_eprintln(w,"scheduling: " + e) }
+  // (a store locked as it was opened may lack it yet)
+  match station_store::ensure_opener_owed(db) { Ok(_) => (); Err(e) => io_eprintln(w,"what leaders are owed is not kept until the next start: " + e.message) }
   // (connect threads' first stations not yet taken, as the store says them now, tidied)
   route_intents_tidy_logged(w,db,data,plane)
   // (the store is ready here: the asks' table made and what no pending ask stages swept, before any agent can ask)
@@ -960,6 +962,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         }
         watch.at_sub(SUB_DELIVER_PENDING)
         if starter_email_waits_due(owner.mono_ms()) { remoting.notified = true }
+        remoting.tell_owed()
         if tell_moved_calls(w, db, owner) { remoting.notified = true }
         if settle_owed_acks(Some(w), db, owner, owner.mono_ms()) { remoting.notified = true }
         if remoting.notified {
@@ -2045,7 +2048,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   }
                   Retry(key, body) => match retry_failed(w,s,engine,db,owner,key,body) { Ok(_) => reply(200,"{\"ok\":true}"); Err((code,err)) => said_refusal(code,err) }
                   Evict(key) => {
-                    owner.notices.clear(key)
+                    owner.notices.clear_told(key)
                     match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                     match owner.active.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
                     reply(200,"{}")
@@ -2811,6 +2814,7 @@ fn actor_handle_ended_with(
     // chat's, told as it was archived)
     let goes_on = owner.switching.get(key) == Some(turn) || (match owner.clearing.get(key) { Some((t, true)) => t == turn; _ => false })
     let told = if is_compact || goes_on || session_archived(db, key) { None } else { Some(stopped_opener_state(db, key, turn)) }
+    match (owner.opener, told) { (Some(_), Some((state, words))) => engine.owed.tells(turn, state, words, now_ms); _ => () }
     on_stopping(s_opt, run)
     match (owner.opener, told) { (Some(tell), Some((state, words))) => tell(turn, key, state, words); _ => () }
     return false
@@ -2906,8 +2910,9 @@ fn actor_handle_ended_with(
     return false
   }
   let kept = if error.is_none() { keep_ask(db, owner, key, run) } else { None }
+  let opener_said = gave_up_kept(owner, key, turn)
   let opener = opener_of_end(owner, key, turn, kept.is_some())
-  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true) {
+  match finish_with(w_opt, engine, db, key, turn, error, now_ms, lengths~, ran=true, comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=data, s_opt=s_opt, opener~, remote_live=owner.remote_live, fail_kind=fail_kind, slack_live=slack_live, owner=Some(owner), unread=words_unread(owner, key, run), owe=true, opener_said~) {
     Err(e) => {
       match engine.owed.by.get(key) {
         Some(o) if o.turn == turn => { o.opener = Some(opener); o.put_off(now_mono_ms); owed_end_log(w_opt, key, turn, e) }

@@ -65,6 +65,11 @@ fn turn_gave_up(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key :
 }
 
 // The words a turn given up was told by, once.
+// Those words, left for who takes them.
+fn gave_up_kept(owner : TurnOwner, key : String, turn : String) -> Option[String] {
+  match owner.failover.turn_ends.gave_up.get(key) { Some((t, words)) if t == turn => Some(words); _ => None }
+}
+
 fn gave_up_words(owner : TurnOwner, key : String, turn : String) -> Option[String] {
   match owner.failover.turn_ends.gave_up.get(key) {
     Some((t, words)) => { let _ = owner.failover.turn_ends.gave_up.remove(key); if t == turn { Some(words) } else { None } }

@@ -1,0 +1,37 @@
+// What a chat's leader is owed (job_runs `opener_owed.pion`), as the chat or its leader goes to another station: the row
+// that goes says none of it. The station that owes it owes it on, and tells the leader where it is now (host_sessions
+// `opener_owed.pion`): a move is long, and what is owed meanwhile would miss it. Only a row that gives way here to
+// another of the same chat hands it what it owes.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+
+/// One told a leader here (`hub_relay_dedup`), from whichever station: its chat may move on before the answer is heard.
+pub fn opener_told_key(ws : String, parent : String, child : String, id : String) -> HubRelayDedupKey {
+  HubRelayDedupKey::{ source_peer: "", workspace_id: ws, method: "session.notice", target: parent, relay_key: child + "\n" + id }
+}
+
+fn owed_moves_db(t : sql_db::Db, child : String) -> job_runs::RunsDb {
+  job_runs::RunsDb::new(
+    fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] { t.all(sql, args) },
+    fn(sql : String, args : Array[base_codec::Json]) -> Result[Int, sql_db::SqlError] { t.run_opened_view_child(sql, args, child, false) },
+  )
+}
+
+/// What the row of `child` on `station` owes `parent`, the oldest first (none on a store from before `owed`).
+pub fn opener_owed_kept(t : sql_db::Db, station : String, child : String, parent : String) -> Result[Array[base_codec::Json], sql_db::SqlError] {
+  match t.first("SELECT * FROM opened_chats WHERE child_station = ?1 AND child = ?2 AND parent = ?3", [base_codec::json_str(station), base_codec::json_str(child), base_codec::json_str(parent)])? {
+    Some(r) => Ok(job_runs::opener_owed_list(sql_db::row_val(r, "owed")))
+    None => Ok([])
+  }
+}
+
+/// The row of `child` on `station` owes `parent`, its leader, what `was` kept too, first.
+pub fn opener_owed_take(t : sql_db::Db, station : String, child : String, parent : String, was : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
+  if was.length() == 0 { return Ok(()) }
+  let own = opener_owed_kept(t, station, child, parent)?
+  let on = owed_moves_db(t, child)
+  let _ = job_runs::opener_owed_clear(on, station, child)?
+  for list in [was, own] { for o in list { let _ = job_runs::opener_owe(on, station, child, o)? } }
+  Ok(())
+}
