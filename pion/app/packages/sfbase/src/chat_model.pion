@@ -142,41 +142,22 @@ pub struct Card {
 }
 
 ///|
-/// Who said a message (MessageBy).
-
-#derive(Eq)
-pub struct By {
-  pub name : String
-  pub agent : String
-  pub maker : String
-  pub runtime : String
-  pub picture : String
-  pub from : String
+fn opt_s(v : Option[codec::Json], k : String) -> Option[String] {
+  match settings::text(v, k) { "" => None; s => Some(s) }
 }
 
 ///|
-pub fn by_of(v : Option[codec::Json]) -> By {
+pub fn by_of(v : Option[codec::Json]) -> core_bus::TypedMessageBy {
   let b = settings::field(v, "by")
-  By::{
+  let id = settings::text(settings::field(b, "maker"), "id")
+  core_bus::TypedMessageBy::{
     name: settings::text(b, "name"),
-    agent: settings::text(b, "agent"),
-    maker: settings::text(settings::field(b, "maker"), "id"),
-    runtime: settings::text(b, "runtime"),
-    picture: settings::text(b, "picture"),
-    from: settings::text(b, "from"),
+    agent: opt_s(b, "agent"),
+    maker: if id == "" { None } else { Some(core_bus::TypedMaker::{ id }) },
+    runtime: opt_s(b, "runtime"),
+    picture: opt_s(b, "picture"),
+    from: opt_s(b, "from"),
   }
-}
-
-///|
-/// A place a message went to or came from (Place).
-
-#derive(Eq)
-pub struct Place {
-  pub name : String
-  pub surface : String
-  pub session : String
-  pub url : String
-  pub app : String
 }
 
 ///|
@@ -187,30 +168,32 @@ pub struct Elsewhere {
   pub key : String
   pub after : Double
   pub text : String
-  pub place : Option[Place]
+  pub place : Option[core_bus::TypedPlace]
   pub failed : Bool
   pub received : Bool
   pub attachments : Array[Attachment]
-  pub by : By
+  pub by : core_bus::TypedMessageBy
   pub time : Option[Stamp]
 }
 
 ///|
 pub fn elsewhere_of(e : codec::Json) -> Elsewhere {
   let s = Some(e)
+  let p = settings::field(s, "place")
   Elsewhere::{
     key: settings::text(s, "key"),
     after: settings::number(s, "after"),
     text: settings::text(s, "text"),
-    place: match settings::field(s, "place") {
-      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => Some(Place::{
+    place: if p is Some(.Object(_)) {
+      Some(core_bus::TypedPlace::{
         name: settings::text(p, "name"),
         surface: settings::text(p, "surface"),
-        session: settings::text(p, "session"),
-        url: settings::text(p, "url"),
-        app: settings::text(p, "app"),
+        session: opt_s(p, "session"),
+        url: opt_s(p, "url"),
+        app: opt_s(p, "app"),
       })
-      _ => Option::None
+    } else {
+      None
     },
     failed: settings::flag(s, "failed"),
     received: settings::flag(s, "received"),
@@ -264,7 +247,7 @@ pub struct Message {
   pub profile : String
   pub install : Option[core_bus::TypedRuntimeInstall]
   pub blocked : Option[core_bus::TypedRuntimeInstall]
-  pub by : By
+  pub by : core_bus::TypedMessageBy
   pub waiting : Bool
   pub followed : Bool
   pub joined : Bool

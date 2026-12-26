@@ -653,7 +653,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
       if e.received {
         return Some(chat_sent_received_shape)
       }
-      return Some(if signals::untracked(fn() { message_agent_of(here, e.by.agent) }) == "" { chat_sent_shape } else { chat_sent_agent_shape })
+      return Some(if signals::untracked(fn() { message_agent_of(here, e.by.agent.unwrap_or("")) }) == "" { chat_sent_shape } else { chat_sent_agent_shape })
     }
     // (a group of notices: its pill, open or not, and its notices read through its key, `opened` and the group)
     .NoticeGroup(_) => return Some(chat_notice_group_shape)
@@ -707,9 +707,9 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
     let live_first = if m.said && !after_first { 1 } else { 0 }
     4 + ((chat_body_piece_code(piece, false) * 8 + kind) * 2 + table) * 2 + live_first
   }
-  let agent = if made < 4 || m.by.agent == "" {
+  let agent = if made < 4 || m.by.agent.is_none() {
     0
-  } else if signals::untracked(fn() { message_agent_of(here, m.by.agent) }) == "" {
+  } else if signals::untracked(fn() { message_agent_of(here, m.by.agent.unwrap_or("")) }) == "" {
     1
   } else {
     2
@@ -888,7 +888,7 @@ fn chat_agent_of_key(here : MessageNodeHere, agent_key : String) -> Option[sfbas
 /// picture (none held for it: chat_body_node's held keys): its agent's line goes at once, the answer taking its place on the list's
 /// one way (the old view's chat_tick: `answered`). One held goes as it comes out (chat_body_node's held keys, as it is let in).
 fn chat_turn_out(v : view::View, here : MessageNodeHere, turns : ChatTurnsOut, m : sfbase::Message) -> Unit {
-  chat_turn_out_by_agent(v, here, turns, m.by.agent)
+  chat_turn_out_by_agent(v, here, turns, m.by.agent.unwrap_or(""))
 }
 
 ///|

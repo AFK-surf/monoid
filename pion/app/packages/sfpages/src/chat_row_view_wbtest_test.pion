@@ -18,7 +18,7 @@ test "Chat rows keep their bindings asleep across working updates" {
       let m = sfbase::message_of(cp_proposal_msg(i))
       let words = "Line " + i.to_string()
       let late = i == 19
-      sfbase::Message::{ ..m, text: words, md: Some(body_md(words)), proposal: if late { m.proposal } else { None }, by: sfbase::By::{ ..m.by, name: if late { "Late" } else { "Runner" }, agent: if late { "late" } else { a.key } } }
+      sfbase::Message::{ ..m, text: words, md: Some(body_md(words)), proposal: if late { m.proposal } else { None }, by: core_bus::TypedMessageBy::{ ..m.by, name: if late { "Late" } else { "Runner" }, agent: Some(if late { "late" } else { a.key }) } }
     }
     let rows : Array[sfbase::Message] = []
     for i in 1..<21 { rows.push(msg(i)) }
@@ -67,7 +67,7 @@ test "Chat rows keep their bindings asleep across working updates" {
     t.run_for(1000.0)
     let first = msg(22)
     let joined = sfbase::Agent::{ ..a, key: "new", status: "idle" }
-    let reply = sfbase::Message::{ ..first, by: sfbase::By::{ ..first.by, name: "Newcomer", agent: joined.key } }
+    let reply = sfbase::Message::{ ..first, by: core_bus::TypedMessageBy::{ ..first.by, name: "Newcomer", agent: Some(joined.key) } }
     let next = sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], joined], messages: collections::arr_concat(cv.get().messages, [reply]) }
     cv.set(next)
     entries.set(sfbase::entries_of(next))

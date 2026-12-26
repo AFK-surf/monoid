@@ -93,11 +93,11 @@ fn standing_elsewhere(sw : core_bus::TypedChatSwitchStation) -> (String, String)
 /// What is under way for notice `n`, or stands of what it needs, said in place of what happened (its runtime's
 /// installing, its software's updating, or that either failed): the words, how much of it is done, and what else there
 /// is to know.
-fn standing_under_way(n : sfbase::Message) -> Option[(String, Option[Double], String)] {
+fn standing_under_way(n : sfbase::Message) -> Option[(String, Option[Int64], String)] {
   match (n.install, n.notice_software) {
-    (Some(i), _) => Some((i.title, collections::opt_map(i.percent, fn(p) { p.to_double() }), i.note.unwrap_or("")))
-    (_, Some(s)) if s.title.unwrap_or("") != "" => Some((s.title.unwrap_or(""), match s.percent { Some(p) => Some(p.to_double()); None => None }, if s.kind == "updating" { "" } else { n.notice_note }))
-    _ => Option::None
+    (Some(i), _) => Some((i.title, i.percent, i.note.unwrap_or("")))
+    (_, Some(s)) => if s.title.unwrap_or("") != "" { Some((s.title.unwrap_or(""), s.percent, if s.kind == "updating" { "" } else { n.notice_note })) } else { None }
+    _ => None
   }
 }
 
@@ -225,7 +225,7 @@ fn standing_of(m : Option[sfbase::Message], sw : Option[core_bus::TypedChatSwitc
     title: standing_title_words(title),
     // (said where its clock says nothing: standing_row_node)
     goes: match (percent, stands) {
-      (Some(p), _) => p.to_int().to_string() + "%"
+      (Some(p), _) => if p >= 0L && p <= 100L { p.to_string() + "%" } else { match stands { Some(st) => st.then.unwrap_or(""); _ => "" } }
       (_, Some(st)) => st.then.unwrap_or("")
       _ => ""
     },

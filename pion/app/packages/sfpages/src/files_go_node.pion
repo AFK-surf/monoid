@@ -106,7 +106,7 @@ fn place_of(stations : Array[sfbase::DvStation], station : String, abs : String)
   match found {
     Some(s) if s.anywhere => Some(sfbase::DriveAt::{ station: station, root: Some(abs), path: "" })
     Some(s) => {
-      let mut found_r : Option[sfbase::DvRoot] = Option::None
+      let mut found_r : Option[core_bus::TypedDriveRoot] = None
       for let mut i = 0; i < s.roots.length(); i = i + 1 {
         let r = s.roots[i]
         if abs == r.path || abs.starts_with(r.path + "/") {
