@@ -5,6 +5,7 @@
 
 /// `a message, propagated | station | <fingerprint> | <kind>`: the most of its measure at three times the station.
 export const KNOWN_RUN: Record<string, number> = {
+  "a message, propagated | station | * | totalSteps": 385383,
   "a message, propagated | station | 0465627fcbc89c38 | calls": 6,
   "a message, propagated | station | 0465627fcbc89c38 | steps": 653,
   "a message, propagated | station | 0465627fcbc89c38 | stepsMax": 873,
@@ -44,6 +45,7 @@ export const KNOWN_RUN: Record<string, number> = {
 /// The daily run checks each violation against its own 10x upper limit. Keys use the same format as KNOWN_RUN.
 /// Remove entries that no longer fail. Each fingerprint needs an explanation and a mender in WHY.
 export const KNOWN_TEN: Record<string, number> = {
+  "a message, propagated | station | * | totalSteps": 1311813,
   "a message, propagated | station | 0465627fcbc89c38 | calls": 15,
   "a message, propagated | station | 0465627fcbc89c38 | steps": 869,
   "a message, propagated | station | 0465627fcbc89c38 | stepsMax": 873,
@@ -87,6 +89,8 @@ export const FULLSCAN: Record<string, number> = {
 
 /// What each statement the tables name is (its fingerprint; `*` the whole journey's), and who mends it.
 export const WHY: Record<string, string> = {
+  "*":
+    "Total VM steps across the whole propagation journey grow with the station because outflowChats rebuilds and peer reads still cover the full 31-day window after one message. Mender: the monitoring line, moving the Comma statistics to an incremental read.",
   "0465627fcbc89c38":
     "Part of outflowChats, read again whole after a chat moves: the Comma statistics' fast rebuild (stats.ts, a second after the change) and each peer's read its whole 31-day window, this station's chats in it a page of 1000 at a time, so its runs and steps grow with the chats in the window while the change is one message. Mender: the monitoring line, moving the Comma statistics to an incremental read (the outflowChats profile's fix 2); until it lands this is known.",
   "1a1a33b839bb217e":

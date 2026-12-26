@@ -1172,12 +1172,17 @@ fn mt_trim_file(rt : effect::Runtime, s : sqlite_shell::SqliteShell, pages : Int
   (core, path)
 }
 
-fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String, start : Int, steps : Int) -> Unit {
+fn mt_trim_done(core : ClientCore, s : sqlite_shell::SqliteShell, path : String, start : Int, steps : Int, dirty_before : Int64) -> Unit {
   mt_must(core.maint_last_step_name() == "room.trim" && core.maint_pending() == 0, "trim finished")
   let last = core.maint.told[core.maint.told.length() - 1]
   mt_must(last.task == "room.trim" && last.outcome == "done" && last.steps == steps, "all trim steps done")
-  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == steps && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 1, "one checkpoint after the last step")
-  mt_must(store::freelist_pages(core.db) == 0L && psd_bytes(path + "-wal") == 0L, "free pages and WAL reclaimed")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == steps && psf_asked(s, start, "PRAGMA wal_checkpoint(", "") == 0, "no checkpoint during room.trim")
+  mt_must(store::freelist_pages(core.db) == 0L && psd_bytes(path + "-wal") > 0L, "free pages reclaimed, WAL left for quiet checkpoint")
+  mt_must(core.db.wal_dirty_writes() == dirty_before + steps.to_int64(), "dirty writes kept for quiet checkpoint")
+  let ck_start = s.ran.length()
+  mt_must(core.wal_checkpoint_turn(core.maint.asked + WAL_CKPT_TRICKLE_IDLE_MS, true, false) is None, "quiet passive checkpoint completes")
+  mt_must(psf_asked(s, ck_start, "PRAGMA wal_checkpoint(PASSIVE)", "") == 1 && psf_asked(s, ck_start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "quiet checkpoint is PASSIVE only")
+  mt_must(core.db.wal_dirty_writes() == 0L, "quiet passive checkpoint clears dirty writes")
   core.stop()
   s.dispose()
   for suffix in ["", "-wal", "-shm", "-journal"] {
@@ -1203,9 +1208,11 @@ test "room.trim yields to rollup and chat.find until exactly thirty quiet second
   mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ran at two seconds")
   mt_must(core.maint_turn(now + 2000L, q, false) == Some(store::MAINT_IDLE_MS - 2000L), "remaining quiet time")
   mt_must(core.maint_turn(due - 1L, q, false) == Some(1L), "one millisecond left")
-  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 0 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "no early vacuum or checkpoint")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 0 && psf_asked(s, start, "PRAGMA wal_checkpoint(", "") == 0, "no early vacuum or checkpoint")
+  let dirty_before = core.db.wal_dirty_writes()
+  mt_must(dirty_before > 0L, "dirty writes before trim")
   let _ = core.maint_turn(due, q, false)
-  mt_trim_done(core, s, path, start, 1)
+  mt_trim_done(core, s, path, start, 1, dirty_before)
 }
 
 test "room.trim runs immediately while hidden or without foreground tracking" {
@@ -1213,10 +1220,12 @@ test "room.trim runs immediately while hidden or without foreground tracking" {
     let rt = effect::Runtime::new()
     let s = sqlite_shell::SqliteShell::new(rt)
     let (core, path) = mt_trim_file(rt, s, 16)
+    let dirty_before = core.db.wal_dirty_writes()
+    mt_must(dirty_before > 0L, "dirty writes before trim")
     let start = s.ran.length()
     let q = if hidden { Some(maint_quiet_of(rt.now(), true, false)) } else { None }
     let _ = core.maint_turn(rt.now(), q, false)
-    mt_trim_done(core, s, path, start, 1)
+    mt_trim_done(core, s, path, start, 1, dirty_before)
   }
 }
 
@@ -1224,6 +1233,8 @@ test "room.trim waits again after foreground activity between steps" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let (core, path) = mt_trim_file(rt, s, 320)
+  let dirty_before = core.db.wal_dirty_writes()
+  mt_must(dirty_before > 0L, "dirty writes before trim")
   let start = s.ran.length()
   let before = store::freelist_pages(core.db)
   mt_must(before > 256L, "more than one step")
@@ -1233,9 +1244,9 @@ test "room.trim waits again after foreground activity between steps" {
   mt_must(left > 0L && left < before && core.maint_has("room.trim"), "first step left work pending")
   let q = Some(maint_quiet_of(now, false, false))
   mt_must(core.maint_turn(now, q, false) == Some(store::MAINT_IDLE_MS), "a new request restarts the wait")
-  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 1 && psf_asked(s, start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "second step held back")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 1 && psf_asked(s, start, "PRAGMA wal_checkpoint(", "") == 0, "second step held back")
   let _ = core.maint_turn(now + store::MAINT_IDLE_MS, q, false)
-  mt_trim_done(core, s, path, start, 2)
+  mt_trim_done(core, s, path, start, 2, dirty_before)
 }
 
 fn mt_closed_jobs(core : ClientCore) -> Int {

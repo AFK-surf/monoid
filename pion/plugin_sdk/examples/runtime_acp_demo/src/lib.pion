@@ -15,6 +15,7 @@ struct AcpState {
   mut mcp_servers : proto::Json
   mut active_turn_id : String
   mut loading : Bool
+  mut retried_open : Bool
   tools : Map[String, String]
 }
 
@@ -26,6 +27,7 @@ let STATE : AcpState = AcpState::{
   mcp_servers: proto::Json::Arr([]),
   active_turn_id: "",
   loading: false,
+  retried_open: false,
   tools: Map([]),
 }
 
@@ -57,6 +59,7 @@ fn open(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   }
   STATE.active_turn_id = ""
   STATE.loading = false
+  STATE.retried_open = false
   STATE.tools.clear()
   let init_params = proto::obj([
     ("protocolVersion", proto::ji(1L)),
@@ -75,6 +78,7 @@ fn turn_start(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   }
   let tid = proto::jstr_or(req, "turnId", "")
   STATE.active_turn_id = tid
+  STATE.tools.clear()
   let params = proto::obj([
     ("sessionId", proto::js(STATE.acp_session_id)),
     ("prompt", proto::Json::Arr([proto::obj([("type", proto::js("text")), ("text", proto::js(proto::jstr_or(req, "input", "")))])])),
@@ -117,6 +121,7 @@ fn close(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   STATE.mcp_servers = proto::Json::Arr([])
   STATE.active_turn_id = ""
   STATE.loading = false
+  STATE.retried_open = false
   STATE.tools.clear()
   sdk::done(proto::obj([("closed", proto::Json::Bool(true))]))
 }
@@ -171,16 +176,66 @@ fn tool_name_from_update(u : proto::Json) -> String {
   proto::jstr_or(u, "title", proto::jstr_or(u, "name", ""))
 }
 
+fn json_has_blob(v : proto::Json) -> Bool {
+  match v {
+    proto::Json::Str(s) => s.contains("$monoid_blob:")
+    proto::Json::Arr(xs) => {
+      for x in xs {
+        if json_has_blob(x) {
+          return true
+        }
+      }
+      false
+    }
+    proto::Json::Obj(fs) => {
+      for f in fs {
+        if json_has_blob(f.1) {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+fn first_blob_str(v : proto::Json) -> String {
+  match v {
+    proto::Json::Str(s) => if s.contains("$monoid_blob:") { s } else { "" }
+    proto::Json::Arr(xs) => {
+      for x in xs {
+        let hit = first_blob_str(x)
+        if hit.length() > 0 {
+          return hit
+        }
+      }
+      ""
+    }
+    proto::Json::Obj(fs) => {
+      for k in ["text", "output", "stdout", "stderr", "content"] {
+        match proto::jget(v, k) {
+          Some(fv) => {
+            let hit = first_blob_str(fv)
+            if hit.length() > 0 {
+              return hit
+            }
+          }
+          None => ()
+        }
+      }
+      for f in fs {
+        let hit = first_blob_str(f.1)
+        if hit.length() > 0 {
+          return hit
+        }
+      }
+      ""
+    }
+    _ => ""
+  }
+}
+
 fn tool_output_from_update(u : proto::Json) -> String {
-  match proto::jget(u, "rawOutput") {
-    Some(proto::Json::Str(s)) => return s
-    Some(proto::Json::Null) | None => ()
-    Some(other) => return proto::json_text(other)
-  }
-  match proto::jget(u, "output") {
-    Some(proto::Json::Str(s)) => return s
-    _ => ()
-  }
   match proto::jget(u, "content") {
     Some(proto::Json::Arr(items)) => {
       let sb = StringBuilder::new()
@@ -195,10 +250,80 @@ fn tool_output_from_update(u : proto::Json) -> String {
           wrote = true
         }
       }
-      sb.to_string()
+      let joined = sb.to_string()
+      if joined.length() > 0 {
+        return joined
+      }
     }
-    other => acp_text(other)
+    other => {
+      let t = acp_text(other)
+      if t.length() > 0 {
+        return t
+      }
+    }
   }
+  match proto::jget(u, "rawOutput") {
+    Some(proto::Json::Str(s)) => return s
+    Some(proto::Json::Null) | None => ()
+    Some(other) =>
+    if !json_has_blob(other) {
+      return proto::json_text(other)
+    } else {
+      let blob = first_blob_str(other)
+      if blob.length() > 0 {
+        return blob
+      }
+      for k in ["text", "output", "stdout", "stderr", "content"] {
+        match proto::jstr(other, k) {
+          Some(s) if s.length() > 0 => return s
+          _ => ()
+        }
+      }
+    }
+  }
+  match proto::jget(u, "output") {
+    Some(proto::Json::Str(s)) => s
+    _ => ""
+  }
+}
+
+fn ascii_lower_guest(s : String) -> String {
+  let src = s.to_bytes()
+  let out = Bytes::new(src.length())
+  for i in 0..<src.length() {
+    let c = src[i].to_int()
+    out[i] = (if c >= 65 && c <= 90 { c + 32 } else { c }) as Byte
+  }
+  out.to_string()
+}
+
+fn is_refused_rpc_error(e : proto::Json) -> Bool {
+  let lower = ascii_lower_guest(proto::json_text(e))
+  for term in [
+    "mcp", "unauthorized", "unauthorised", "forbidden", "authenticat", "permission",
+    "access denied", "credential", "api key", "api-key", "signin", "sign in", "sign-in",
+    "login", "log in", "log-in",
+  ] {
+    if lower.contains(term) {
+      return true
+    }
+  }
+  false
+}
+
+fn can_retry_after_load_error(e : proto::Json) -> Bool {
+  if is_refused_rpc_error(e) {
+    return false
+  }
+  if proto::jint(e, "code") == Some(-32601L) {
+    return true
+  }
+  let lower = ascii_lower_guest(proto::json_text(e))
+  lower.contains("session") && (
+    lower.contains("not found") || lower.contains("unknown") ||
+    lower.contains("expired") || lower.contains("unsupported") ||
+    lower.contains("missing session")
+  )
 }
 
 fn update_of(j : proto::Json) -> proto::Json {
@@ -258,11 +383,13 @@ fn emit_update(fx : sdk::Effects, u : proto::Json) -> Unit {
       return
     }
     let call_id = proto::jstr_or(u, "toolCallId", "")
+    let name = STATE.tools.get(call_id).unwrap_or("")
+    let _ = STATE.tools.remove(call_id)
     let _ = fx.runtime_emit(
       proto::obj([
         ("type", proto::js("tool_result")),
         ("callId", proto::js(call_id)),
-        ("name", proto::js(STATE.tools.get(call_id).unwrap_or(""))),
+        ("name", proto::js(name)),
         ("status", proto::js(status)),
         ("output", proto::js(tool_output_from_update(u))),
       ]),
@@ -290,14 +417,20 @@ fn handle_permission(fx : sdk::Effects, id : proto::Json, params : proto::Json) 
     other => proto::json_text(other)
   }
   let mut chosen = ""
+  let mut fallback = ""
   if STATE.active_turn_id.length() > 0 {
     for opt in proto::jarr(params, "options") {
       let kind = proto::jstr_or(opt, "kind", "")
       let opt_id = proto::jstr_or(opt, "optionId", "")
-      if (kind == "allow_always" || kind == "allow_once") && is_non_blank(opt_id) {
+      if kind == "allow_once" && is_non_blank(opt_id) {
         chosen = opt_id
         break
+      } else if kind == "allow_always" && is_non_blank(opt_id) && fallback.length() == 0 {
+        fallback = opt_id
       }
+    }
+    if chosen.length() == 0 {
+      chosen = fallback
     }
   }
   if chosen.length() > 0 {
@@ -321,6 +454,10 @@ fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
       None => ()
     }
     let res = proto::jget(j, "result").unwrap_or(proto::Json::Null)
+    if proto::jint(res, "protocolVersion") != Some(1L) {
+      let _ = fx.runtime_emit(proto::obj([("type", proto::js("error")), ("code", proto::js("bad_protocol")), ("message", proto::js("ACP agent did not negotiate protocolVersion 1"))]))
+      return
+    }
     let can_load = match proto::jget(res, "agentCapabilities") {
       Some(caps) => proto::jbool(caps, "loadSession").unwrap_or(false)
       None => false
@@ -341,6 +478,13 @@ fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
     STATE.loading = false
     match proto::jget(j, "error") {
       Some(e) => {
+        if was_loading && !STATE.retried_open && can_retry_after_load_error(e) {
+          STATE.retried_open = true
+          STATE.resume_id = ""
+          let params = proto::obj([("cwd", proto::js(STATE.cwd)), ("mcpServers", STATE.mcp_servers)])
+          let _ = fx.runtime_io_write(rpc_call("open", "session/new", params))
+          return
+        }
         let _ = fx.runtime_emit(rpc_err_event(e))
         return
       }
@@ -360,6 +504,7 @@ fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
   if STATE.active_turn_id.length() > 0 && id == "prompt:" + STATE.active_turn_id {
     let tid = STATE.active_turn_id
     STATE.active_turn_id = ""
+    STATE.tools.clear()
     match proto::jget(j, "error") {
       Some(e) => {
         let _ = fx.runtime_emit(rpc_err_event(e))

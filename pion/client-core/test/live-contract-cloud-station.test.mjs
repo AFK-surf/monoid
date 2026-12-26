@@ -941,6 +941,14 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "POST" && p === "/v1/push") {
+      const body = this.#readJson(req, raw);
+      if (body.kind === "language" && !body.id) return this.#json(res, 200, { id: "one", ticket: "first", lang: "en" });
+      if (body.ticket === "first") return this.#json(res, 200, { id: "one", ticket: "again", lang: "en" });
+      if (body.kind !== "fcm" && body.ticket !== "again") return this.#refuse(res, "unexpected push change", 409, "push_changed");
+      res.writeHead(204);
+      return res.end();
+    }
     if (method === "POST" && p === "/v1/telemetry/traces") {
       if (Buffer.byteLength(raw, "utf8") > 524_288) {
         return this.#refuse(res, "/v1/telemetry/traces exceeds 512 KiB", 413, "too_large");
@@ -1610,6 +1618,39 @@ test("live contract: a two-account startup reports only the mounted account's co
     await core.stop();
     await cloud.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: changing the push language confirms the same device after a Directory restart", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-push-"));
+  signedIn(dir, cloud);
+  const core = new Core(dir, cloud.origin);
+  const state = { step: "register in English" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok((await core.call(1, "prefs.set", { language: "en" })).ok !== undefined);
+    assert.ok((await core.call(2, "notify.set", { on: true })).ok !== undefined);
+    const token = "phone-test";
+    assert.equal((await core.call(3, "push.register", { kind: "fcm", token })).ok, null);
+    state.step = "change to Japanese";
+    assert.ok((await core.call(4, "prefs.set", { language: "ja" })).ok !== undefined);
+    await cloud.heard((e) => e.path === "/v1/push" && JSON.parse(e.raw).ticket === "again");
+    const requests = cloud.seen.filter((e) => e.path === "/v1/push");
+    assert.ok(requests.every((e) => e.method === "POST" && bearerOf(e) === bearerOf(requests[0])));
+    const [first, ...changes] = requests.map((e) => JSON.parse(e.raw));
+    assert.equal(first.lang, "en");
+    assert.equal(first.token, token);
+    const lookup = { kind: "language", channel: "fcm", token };
+    const change = { ...lookup, id: "one", from: "en", lang: "ja" };
+    assert.deepEqual(changes, [lookup, { ...change, ticket: "first" }, { ...change, ticket: "again" }]);
+    assert.deepEqual(cloud.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

@@ -46,6 +46,8 @@ export class DirectoryStations {
   #db: DirectoryDb;
   #host: DirectoryHost;
   #lastPushId: string | null = null;
+  // Only in-flight language changes. Eviction or a restart cancels the write. No account or address is kept.
+  #languageTickets = new Map<number, { ticket: string; confirm: boolean }>();
 
   constructor(db: DirectoryDb, host: DirectoryHost) {
     this.#db = db;
@@ -759,6 +761,39 @@ export class DirectoryStations {
       );
     });
     if (!this.#lastPushId || id > this.#lastPushId) this.#lastPushId = id;
+  }
+
+  /** Looking again supersedes a timed-out write even when the reader switched back to the original language. */
+  pushLanguage(sub: string, sid: string, kind: PushDevice["kind"], address: string, change?: { id: string; ticket: string; from: string; lang: Lang }) {
+    const column = kind === "web" ? "endpoint" : "token";
+    const row = this.#db.one(
+      `SELECT rowid, id, COALESCE(lang, '') AS lang FROM push WHERE sub = ? AND sid = ? AND kind = ? AND ${column} = ?`,
+      sub, sid, kind, address,
+    );
+    if (!row) return null;
+    const slot = row.rowid as number;
+    // SQLite can reuse a rowid after removal. A new registration always has a different id.
+    if (change && (row.id !== change.id || row.lang !== change.from)) return null;
+    const pending = this.#languageTickets.get(slot);
+    if (change && pending !== undefined) {
+      if (pending.ticket !== change.ticket) {
+        // Several requests may have lost their tickets. Their order of arrival cannot select
+        // the language. Only the caller still waiting for its change can confirm it.
+        // A proxy can abandon a lookup that reaches us after the next lookup. The row
+        // and language still match. Let the active caller check once more without
+        // giving an old write the new ticket or displacing the pending choice.
+        return pending.confirm ? { id: change.id, lang: change.from, ticket: pending.ticket } : "ticket_changed" as const;
+      }
+      this.#languageTickets.delete(slot);
+      this.#db.run("UPDATE push SET lang = ? WHERE id = ?", change.lang, change.id);
+      return { id: change.id, lang: change.lang };
+    }
+    // After a restart or eviction we can ask the caller to confirm, but cannot apply the old write.
+    const ticket = crypto.randomUUID();
+    this.#languageTickets.delete(slot);
+    if (this.#languageTickets.size >= 1024) this.#languageTickets.delete(this.#languageTickets.keys().next().value!);
+    this.#languageTickets.set(slot, { ticket, confirm: !!change });
+    return { id: row.id as string, lang: row.lang as string, ticket };
   }
 
   /** Takes a device's registration off an account (another account's is left alone). */

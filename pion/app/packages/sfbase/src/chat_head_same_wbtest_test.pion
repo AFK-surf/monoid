@@ -103,3 +103,230 @@ test "a chat's head tells its folder, its pin state, not only as its other field
   if ran.v != 5 { panic("tag-only update missed") }
   stop()
 }
+
+///|
+/// Every field of `ChatView` is copied without `..`, so adding a field fails to compile until it is checked against
+/// `chat_head_same` (only `messages` is excluded because messages stream separately by key).
+fn chat_view_fields_covered(v : ChatView) -> ChatView {
+  ChatView::{
+    title: v.title,
+    thread_moved: v.thread_moved,
+    thread_station: v.thread_station,
+    thread: v.thread,
+    unread: v.unread,
+    people: v.people,
+    agents: v.agents,
+    inline_previews: v.inline_previews,
+    messages: v.messages,
+    elsewhere: v.elsewhere,
+    more: v.more,
+    newer: v.newer,
+    first_entry: v.first_entry,
+    last_entry: v.last_entry,
+    older: v.older,
+    older_failed: v.older_failed,
+    letters: v.letters,
+    at: v.at,
+    at_offset: v.at_offset,
+    unread_line: v.unread_line,
+    unread_above: v.unread_above,
+    outbox: v.outbox,
+    joins_until: v.joins_until,
+    offline: v.offline,
+    offline_note: v.offline_note,
+    updating: v.updating,
+    link_cause: v.link_cause,
+    moving: v.moving,
+    move_failed: v.move_failed,
+    switch_station: v.switch_station,
+    handoff_stage: v.handoff_stage,
+    cache_cold: v.cache_cold,
+    state: v.state,
+    state_ask: v.state_ask,
+    ask_clear: v.ask_clear,
+    archived: v.archived,
+    archivable: v.archivable,
+    muted: v.muted,
+    pending: v.pending,
+    key: v.key,
+    asks: v.asks,
+    mine_asks: v.mine_asks,
+    station_update: v.station_update,
+    me: v.me,
+    tabs: v.tabs,
+    cc: v.cc,
+    screens: v.screens,
+    opener: v.opener,
+    openers: v.openers,
+    opened: v.opened,
+    opened_summary: v.opened_summary,
+    opened_text: v.opened_text,
+    projects: v.projects,
+    projects_writable: v.projects_writable,
+    folders: v.folders,
+    pinned: v.pinned,
+    tags: v.tags,
+    pin_folder: v.pin_folder,
+  }
+}
+
+///|
+fn head_json(s : String) -> codec::Json {
+  match codec::parse_json(s) {
+    Ok(v) => v
+    Err(_) => panic("bad head json: " + s)
+  }
+}
+
+///|
+fn head_with_field(base : codec::Json, key : String, value : codec::Json) -> codec::Json {
+  guard base is codec::Json::Object(o) else { panic("base head not object") }
+  let c = o.copy()
+  c.set(key, value)
+  codec::Json::Object(c)
+}
+
+///|
+test "chat_head_same detects every ChatView head field and ignores messages" {
+  kept_reset()
+  let base_json = head_json(
+    "{\"title\":\"切换测试\",\"thread\":{\"surface\":\"web\",\"id\":1,\"unread\":0},\"more\":false,\"offline\":false,\"link\":{\"state\":\"live\"}," +
+    "\"people\":[{\"id\":\"p1\",\"email\":\"ada@example.com\",\"name\":\"Ada\",\"via\":\"web\",\"shown\":{\"name\":\"Ada\",\"display\":\"Ada\",\"mine\":true}}]," +
+    "\"agents\":[{\"status\":\"idle\",\"attention\":[],\"jobs\":[],\"session\":{\"key\":\"a1\",\"runtime\":\"codex\",\"process\":\"\",\"statusText\":\"\",\"tone\":\"\",\"titleText\":\"\",\"agentText\":\"\",\"runtimeText\":\"\",\"pending\":0,\"efforts\":[]}}]," +
+    "\"elsewhere\":[{\"key\":\"e1\",\"after\":1,\"text\":\"hi\",\"createdAt\":1,\"by\":{\"name\":\"Bot\"},\"attachments\":[]}]," +
+    "\"outbox\":[{\"id\":\"o1\",\"text\":\"hi\",\"state\":\"sending\",\"createdAt\":1,\"attachments\":[],\"quotes\":[]}]," +
+    "\"asks\":[{\"seq\":1,\"mine\":true,\"text\":\"ok\"}],\"stationUpdate\":{\"tone\":\"info\",\"text\":\"0.1.0\"},\"tabs\":{\"open\":[\"jobs\"],\"shown\":\"jobs\"}," +
+    "\"cc\":[{\"thread\":1,\"place\":\"#dev\",\"via\":\"slack\",\"on\":true}],\"screens\":[{\"id\":\"s1\",\"kind\":\"web\",\"title\":\"t\",\"line\":\"l\",\"agent\":false}]," +
+    "\"opener\":{\"station\":\"ws1/st1\",\"session\":\"p1\",\"title\":\"p\",\"text\":\"x\",\"led\":true}," +
+    "\"openers\":[{\"station\":\"ws1/st1\",\"session\":\"p1\",\"title\":\"p\",\"text\":\"x\",\"led\":true}]," +
+    "\"opened\":[{\"station\":\"ws1/st1\",\"session\":\"c1\",\"title\":\"c\"}],\"openedSummary\":{\"count\":1,\"ledCount\":1,\"tone\":\"ok\"}," +
+    "\"me\":{\"email\":\"ada@example.com\"},\"tags\":[\"ios\"],\"folders\":true,\"pinned\":true,\"pinFolder\":\"monoid\",\"messages\":[]}",
+  )
+  let base_raw = chat_head_raw_of(base_json, Option::None)
+  let base = chat_view_from_head(base_raw, [], Option::None)
+  let mutate_json = fn(key : String, value : codec::Json) -> ChatView {
+    let r = chat_head_raw_of(head_with_field(base_json, key, value), Some(base_raw))
+    chat_view_from_head(r, [], Some((base_raw, base)))
+  }
+  if !chat_head_same(chat_view_fields_covered(base), base) { panic("field copy reported different") }
+  if !chat_head_same(base, mutate_json("title", codec::Json::String("切换测试"))) {
+    panic("mutate_json control failed to reuse unchanged pointers")
+  }
+  let missing : Array[String] = []
+  if base.people.is_empty() { missing.push("people") }
+  if base.agents.is_empty() { missing.push("agents") }
+  if base.elsewhere.is_empty() { missing.push("elsewhere") }
+  if base.outbox.is_empty() { missing.push("outbox") }
+  if base.asks.is_empty() { missing.push("asks") }
+  if base.mine_asks.is_empty() { missing.push("mine_asks") }
+  if base.screens.is_empty() { missing.push("screens") }
+  if base.openers.is_empty() { missing.push("openers") }
+  if base.opened.is_empty() { missing.push("opened") }
+  if base.opener is None { missing.push("opener") }
+  if base.station_update is None { missing.push("station_update") }
+  if !missing.is_empty() {
+    panic("base head fixture missing: " + missing.join(", "))
+  }
+  if !chat_head_same(base, base) { panic("identical head reported different") }
+  // Direct pairwise check for the 4 previously missing head fields and every other head field.
+  let sw = ChatSwitchStation::{
+    session: "s-c1",
+    reason: "quota",
+    at: 10.0,
+    targets: [ChatSwitchTarget::{ id: "st2", name: "Maple", fit: "good", profile: "p1", left: Some(84.0) }],
+  }
+  let moving = chat_moving_of(Some(head_json("{\"to\":\"st2\",\"text\":\"moving\",\"held\":false}")))
+  if moving is None { panic("moving fixture failed to decode") }
+  let checks : Array[(String, ChatView)] = [
+    ("title", ChatView::{ ..base, title: "新标题" }),
+    ("thread_moved", ChatView::{ ..base, thread_moved: true }),
+    ("thread_station", ChatView::{ ..base, thread_station: Some("ws1/st2") }),
+    ("thread", ChatView::{ ..base, thread: Some(2.0) }),
+    ("unread", ChatView::{ ..base, unread: 3.0 }),
+    ("people", ChatView::{ ..base, people: [] }),
+    ("agents", ChatView::{ ..base, agents: [] }),
+    ("inline_previews", ChatView::{ ..base, inline_previews: [("a", "b")] }),
+    ("elsewhere", ChatView::{ ..base, elsewhere: [] }),
+    ("more", ChatView::{ ..base, more: true }),
+    ("newer", ChatView::{ ..base, newer: true }),
+    ("first_entry", ChatView::{ ..base, first_entry: Some(1.0) }),
+    ("last_entry", ChatView::{ ..base, last_entry: Some(2.0) }),
+    ("older", ChatView::{ ..base, older: "loading" }),
+    ("older_failed", ChatView::{ ..base, older_failed: "boom" }),
+    ("letters", ChatView::{ ..base, letters: 2 }),
+    ("at", ChatView::{ ..base, at: Some(5.0) }),
+    ("at_offset", ChatView::{ ..base, at_offset: Some(1.5) }),
+    ("unread_line", ChatView::{ ..base, unread_line: Some(7.0) }),
+    ("unread_above", ChatView::{ ..base, unread_above: true }),
+    ("outbox", ChatView::{ ..base, outbox: [] }),
+    ("joins_until", ChatView::{ ..base, joins_until: Some(9.0) }),
+    ("offline", ChatView::{ ..base, offline: true }),
+    ("offline_note", ChatView::{ ..base, offline_note: Some("down") }),
+    ("updating", ChatView::{ ..base, updating: true }),
+    ("link_cause", ChatView::{ ..base, link_cause: Some("network") }),
+    ("moving", ChatView::{ ..base, moving }),
+    ("move_failed", ChatView::{ ..base, move_failed: Some(("st2", "Maple", "err", 1.0)) }),
+    ("switch_station", ChatView::{ ..base, switch_station: Some(sw) }),
+    ("handoff_stage", mutate_json("handoffStage", head_json("{\"stage\":\"contacting\",\"done\":0,\"total\":0,\"toName\":\"Maple\"}"))),
+    ("cache_cold", ChatView::{ ..base, cache_cold: Some(("s1", "cold", "d", false)) }),
+    ("state", ChatView::{ ..base, state: Some(("run", "l", "r")) }),
+    ("state_ask", ChatView::{ ..base, state_ask: Some(1.0) }),
+    ("ask_clear", ChatView::{ ..base, ask_clear: true }),
+    ("archived", ChatView::{ ..base, archived: true }),
+    ("archivable", ChatView::{ ..base, archivable: true }),
+    ("muted", ChatView::{ ..base, muted: true }),
+    ("pending", ChatView::{ ..base, pending: true }),
+    ("key", ChatView::{ ..base, key: "k2" }),
+    ("asks", ChatView::{ ..base, asks: [] }),
+    ("mine_asks", ChatView::{ ..base, mine_asks: [] }),
+    ("station_update", ChatView::{ ..base, station_update: Option::None }),
+    ("me", ChatView::{ ..base, me: "bob@example.com" }),
+    ("tabs", ChatView::{ ..base, tabs: ChatTabs::{ open: [], shown: Option::None, auto: false, can_reopen: false } }),
+    ("cc", mutate_json("cc", head_json("[]"))),
+    ("screens", ChatView::{ ..base, screens: [] }),
+    ("opener", ChatView::{ ..base, opener: Option::None }),
+    ("openers", ChatView::{ ..base, openers: [] }),
+    ("opened", ChatView::{ ..base, opened: [] }),
+    ("opened_summary", mutate_json("openedSummary", head_json("{\"count\":2,\"ledCount\":1,\"tone\":\"ok\"}"))),
+    ("opened_text", ChatView::{ ..base, opened_text: "2 opened" }),
+    ("projects", ChatView::{ ..base, projects: true }),
+    ("projects_writable", ChatView::{ ..base, projects_writable: true }),
+    ("folders", ChatView::{ ..base, folders: false }),
+    ("pinned", ChatView::{ ..base, pinned: false }),
+    ("tags", ChatView::{ ..base, tags: ["mac"] }),
+    ("pin_folder", ChatView::{ ..base, pin_folder: Some("board") }),
+  ]
+  for item in checks {
+    if chat_head_same(base, item.1) {
+      panic("chat_head_same ignored change to " + item.0)
+    }
+  }
+  // Messages stream separately by key and must not invalidate chat_head_same.
+  let with_msg_raw = chat_head_raw_of(head_with_field(base_json, "messages", head_json("[{\"seq\":1,\"text\":\"hi\"}]")), Some(base_raw))
+  let with_msg = chat_view_from_head(with_msg_raw, [message_of(head_json("{\"seq\":1,\"text\":\"hi\"}"))], Some((base_raw, base)))
+  let msgs_diff = ChatView::{ ..base, messages: [message_of(head_json("{\"seq\":1,\"text\":\"hi\"}"))] }
+  if !chat_head_same(base, msgs_diff) || !chat_head_same(base, with_msg) {
+    panic("chat_head_same treated messages-only change as head change")
+  }
+  // End-to-end chat_head notification on handoffStage change alone.
+  let _tester = ui::Tester::new(fn(_) { }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let r = ChatRef::{ station: "ws1/st1", session: "s-c1", title: "切换测试", station_name: "Willow" }
+  let topic = signals::ref_new(base_json)
+  let changes = signals::signal(0)
+  let src = head_source(topic, changes)
+  let head = signals::computed(fn(_) { chat_head(src, r) }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  let seen = signals::ref_new("")
+  let ran = signals::ref_new(0)
+  let stop = signals::effect(fn() {
+    seen.v = match head.get().0 {
+      Some(v) => match v.handoff_stage { Some(h) => h.stage + ":" + h.done.to_string() + "/" + h.total.to_string(); Option::None => "" }
+      Option::None => "--"
+    }
+    ran.v += 1
+  }, loc="src/sfbase/chat_head_same_wbtest_test.pion@stillfail")
+  if ran.v != 1 || seen.v != "" { panic("initial head stage: " + seen.v + " ran=" + ran.v.to_string()) }
+  topic.v = head_with_field(base_json, "handoffStage", head_json("{\"stage\":\"transferring\",\"done\":1,\"total\":2,\"toName\":\"Maple\"}"))
+  changes.set(1)
+  if ran.v != 2 || seen.v != "transferring:1/2" { panic("handoffStage update missed: " + seen.v + " ran=" + ran.v.to_string()) }
+  stop()
+}

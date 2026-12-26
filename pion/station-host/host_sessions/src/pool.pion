@@ -520,10 +520,12 @@ struct WaitPool {
   pending_press : PendingSlackPress
   wake_on_free : Mutex[WakeFlag]
   lazy : Mutex[WaitLazyState]
+  plugins : Option[host_plugins::PluginTools]
+  vault : Option[host_vault::VaultDoor]
 }
 
 // `threads` taking at most `most` calls at once (those past `threads` wait for one of them).
-fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1})} }
+fn WaitPool::new(threads : Int, most : Int, name~ : String = "wait_pool", assets~ : String = "", on_empty_done : Option[host_runtime::BoundedChan[String]] = None, forwards~ : PeerForwards = PeerForwards::new(), leaving~ : host_runtime::CancelToken = host_runtime::CancelToken::new(), plugins~ : Option[host_plugins::PluginTools] = None, vault~ : Option[host_vault::VaultDoor] = None) -> WaitPool { WaitPool::{name:name,queue:Channel::new(0),held:AtomicInt::new(0),stopped:AtomicInt::new(0),empty_inflight:AtomicInt::new(0),empty_finished:AtomicInt::new(0),archive:Mutex::new(ArchiveProgress::{scan:None,step:None,cleared_after:None,cleared_age:0L,cleared_gen:0,cleared_reconciled_ms:-1L,moved:None}),on_empty_done:on_empty_done,stop_tok:host_runtime::CancelToken::new(),leaving:leaving,reads:IndexStop::new(),threads:threads,most:most,assets:assets,upload_parts:UploadPartsBook::new(),poster_flight:PosterFlight::new(),forwards:forwards,tool_asks:ToolAsks::new(),pending_press:PendingSlackPress::new(),wake_on_free:Mutex::new(WakeFlag::{armed:false}),lazy:Mutex::new(WaitLazyState::{spawned:0,queued:0,in_flight:0,stopped:false,idle_exit_ms:30000L,spawner:None,spawn_slot:-1}),plugins:plugins,vault:vault} }
 
 fn WaitPool::spawned_count(self : WaitPool) -> Int {
   self.lazy.with_lock(fn(st) { st.spawned })
@@ -587,6 +589,8 @@ fn WaitPool::run_worker(
   let wake_on_free = self.wake_on_free
   let assets_dir = self.assets
   let lazy = self.lazy
+  let plugins_opt = self.plugins
+  let vault_opt = self.vault
   let dev_worker = match devices { Some(d) => Some(d.clone()); None => None }
   let inbox = move queue
   // (this thread's own compiled schedule plugins: a compiled module never leaves the thread that made it)
@@ -662,7 +666,7 @@ fn WaitPool::run_worker(
       Some(UploadPartAsked(job)) => job.run()
       Some(SlackPress(job)) => job.run(w)
       Some(FeishuCardEnded(job)) => job.run(w, forwards)
-      Some(Profile(job)) => job.run(w, assets=assets_dir, leaving~)
+      Some(Profile(job)) => job.run(w, assets=assets_dir, leaving~, plugins=plugins_opt, vault=vault_opt)
       Some(Password(job)) => job.run(w)
       Some(PasswordAsked(job)) => job.run(w)
       Some(EnrollRun(job)) => job.run(w, stop_tok)
@@ -721,7 +725,7 @@ fn WaitPool::run_worker(
       Some(CommaCapabilities(job)) => job.run(w)
       Some(MemberPace(job)) => job.run(w, reads=reads)
       Some(MemberHost(job)) => job.run(w, s)
-      Some(ProfileCreate(job)) => job.run(w)
+      Some(ProfileCreate(job)) => job.run(w, plugins=plugins_opt, vault=vault_opt)
       Some(MemberMachineProfile(job)) => job.run(w)
       Some(CmftMcp(job)) => job.run(w, s)
       Some(CopiesAsked(job)) => job.run(w)

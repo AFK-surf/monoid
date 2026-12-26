@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "motion"
 import "paint"
@@ -402,7 +403,13 @@ fn composer_node_of(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, s
   // (what it says before send: each thread it is copied to, as its head says)
   let note = fn() {
     match head() {
-      Some(h) => collections::arr_map(collections::arr_filter(h.cc, fn(o) { o.on }), fn(o) { (o.via, o.place) })
+      Some(h) => {
+        let out : Array[(String, String)] = []
+        for o in h.cc.items {
+          if o.on { out.push((o.via, o.place)) }
+        }
+        out
+      }
       Option::None => []
     }
   }
@@ -2823,8 +2830,8 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
   ignore(tips)
   let to = fn() {
     match head() {
-      Option::Some(at) if (match (at.cc, at.thread) { (cc, Some(th)) => true, _ => false }) => match (at.cc, at.thread) { (cc, Some(th)) => (cc, th), _ => panic("unreachable") }
-      _ => ([], 0.0)
+      Option::Some(at) if at.thread is Some(_) => match at.thread { Some(th) => (at.cc, th), _ => panic("unreachable") }
+      _ => (core_bus::Rows::of([]), 0.0)
     }
   }
   let open = signals::signal(false, same=fn(a, b) { a == b })
@@ -2833,7 +2840,13 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
     open.set(v)
   }
   let label = fn() { sf::t("web-main.composer.ccLabel") }
-  let b = sf::action_box_node(parent, fn() { (collections::arr_concat([label()], collections::arr_map(collections::arr_filter(to().0, fn(o) { o.on }), fn(o) { o.place }))).join(" ") }, fn(_) { set_open(!open.untracked()) }, expanded=fn() { open.get() }, fn(v) {
+  let b = sf::action_box_node(parent, fn() {
+    let parts : Array[String] = [label()]
+    for o in to().0.items {
+      if o.on { parts.push(o.place) }
+    }
+    parts.join(" ")
+  }, fn(_) { set_open(!open.untracked()) }, expanded=fn() { open.get() }, fn(v) {
     let lit = fn() { sf::lit_node(v) || open.get() }
     v
     .row(.Is(true), loc="src/sfpages/composer_node.pion@stillfail")
@@ -2854,17 +2867,19 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
   let holder = parent.tree.root().box(fn(h) { h.over(.Is(true), loc="src/sfpages/composer_node.pion@stillfail") |> ignore }, loc="src/sfpages/composer_node.pion@stillfail").lives_with(b)
   sf::menu_ticks_node(holder, fn() { open.get() }, fn(_) { b }, fn() {
     let (cc, th) = to()
-    collections::arr_map(cc, fn(o) {
-      Some(sf::menu_item_of(o.place, chosen=o.on, fn() {
+    let out = []
+    for o in cc.items {
+      out.push(Some(sf::menu_item_of(o.place, chosen=o.on, fn() {
         guard !sfbase::chat_moving_refused(src, r) else { return }
         let cc_st = match signals::untracked(head) { Some(h) => sfbase::chat_thread_station(r, h); Option::None => r.station }
         (src.call)(
           "chat.cc",
-          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(cc_st)), ("thread", codec::Json::Number(th, Option::None)), ("to", codec::Json::Number(o.thread, Option::None)), ("on", (if (!o.on) { codec::Json::True } else { codec::Json::False }))])),
+          codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(cc_st)), ("thread", codec::Json::Number(th, Option::None)), ("to", codec::Json::Number(o.thread.to_double(), Option::None)), ("on", (if (!o.on) { codec::Json::True } else { codec::Json::False }))])),
           sfbase::answer_unread,
         )
-      }),)
-    })
+      }),))
+    }
+    out
   }, "", .End, 6.0, false, false, fn(item) {
     (item.select)()
     // (one: done once ticked; several: left open to tick the next)
@@ -2872,9 +2887,11 @@ fn cc_chooser_node(parent : view::View, src : sfbase::Source, r : sfbase::ChatRe
       set_open(false)
     }
   }, fn() { set_open(false) }, side=view::Side::Top, min_w=sf::chooser_menu_w, check_end=true, extras=fn(i) {
-    match collections::arr_get(to().0, i) {
-      Option::Some(o) => sf::MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Some(.Drawn(sf::place_mark_name(o.via, false))), end: Option::None }
-      Option::None => sf::MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Option::None, end: Option::None }
+    let xs = to().0.items
+    if i >= 0 && i < xs.length() {
+      sf::MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Some(.Drawn(sf::place_mark_name(xs[i].via, false))), end: Option::None }
+    } else {
+      sf::MenuExtra::{ note: "", note_by: Option::None, value: "", mark: Option::None, end: Option::None }
     }
   })
 }

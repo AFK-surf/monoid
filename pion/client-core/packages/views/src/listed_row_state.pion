@@ -557,8 +557,10 @@ pub fn listed_row_stood(
     None => ()
   }
   let toned = base_codec::json_obj(with_cards)
-  // (its mark of its agents' state as it was: one let go asks nothing, nor is it unread under an agent still asking)
-  let tone = attention(toned, me, state, true)
+  // Dismissing this turn clears only its alert. Keep the failure text and let a decision or unread message stand.
+  let failure_gone = fails_gone.length() > 0 && opt_str_is_cv(state, "failed") &&
+  fails_gone.contains(failure_key_at(station, cards, failure_at_of(agents)))
+  let tone = attention(toned, me, if failure_gone { None } else { state }, true)
   // (`presentRow`'s row: its card shown as its `decision`, `decisions.ts` `shown`)
   let stood = read
   match stood_state {
@@ -605,11 +607,7 @@ pub fn listed_row_stood(
     }
     other => other
   }
-  let staged = if fails_gone.length() > 0 {
-    stage_fields(staged_row, me, gone=Some(fails_gone), failure_id=Some(failure_key_of(station, cards)), lang=lang)
-  } else {
-    stage_fields(staged_row, me, lang=lang)
-  }
+  let staged = stage_fields(staged_row, me, failure_gone~, lang=lang)
   ListedStood::{
     state: stood_state, tone, settled, state_text, state_about, state_lead, state_lead_text, state_rest,
     stage: j_opt_str(staged, "stage"),

@@ -565,12 +565,12 @@ pub fn result_text(r : InvokeResult) -> String {
   json_text(result_json(r))
 }
 
-/// Reads a guest's answer. Malformed answers are errors (the host treats them as a failed call).
-pub fn parse_result(text : String) -> Result[InvokeResult, String] {
+/// Reads a guest's answer with an explicit JSON value-count limit. Malformed answers are errors.
+pub fn parse_result_limited(text : String, max_nodes : Int) -> Result[InvokeResult, String] {
   if text.length() > MAX_RESULT_BYTES {
     return Err("an answer is at most " + MAX_RESULT_BYTES.to_string() + " bytes")
   }
-  let j = parse_json_limited(text, JSON_MAX_NODES)?
+  let j = parse_json_limited(text, max_nodes)?
   let status = match jstr(j, "status") {
     Some(s) => s
     None => return Err("result has no status")
@@ -614,6 +614,11 @@ pub fn parse_result(text : String) -> Result[InvokeResult, String] {
     return Ok(InvokeResult::Pending(effects, state))
   }
   Err("unknown status `" + status + "`")
+}
+
+/// Reads a guest's answer. Malformed answers are errors (the host treats them as a failed call).
+pub fn parse_result(text : String) -> Result[InvokeResult, String] {
+  parse_result_limited(text, JSON_MAX_NODES)
 }
 
 pub fn async_result_id(r : AsyncResult) -> Int64 {

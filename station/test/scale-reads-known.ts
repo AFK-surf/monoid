@@ -7,6 +7,7 @@
 /// `<read> | station | <fingerprint> | <kind>`: the most of its measure at three times the station.
 export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | * | pages": 371,
+  "chatMarks | station | * | totalSteps": 8635,
   "chatMarks | station | 6791bd09107822ac | steps": 3473,
   "chatMarks | station | 6791bd09107822ac | stepsMax": 3473,
   "chatMarks | station | 274c7af9a1db57ce | steps": 3312,
@@ -16,6 +17,7 @@ export const KNOWN_RUN: Record<string, number> = {
   "chatMarks | station | ac5882b4df849454 | steps": 758,
   "chatMarks | station | ac5882b4df849454 | stepsMax": 758,
   "searchChatList | station | * | pages": 701,
+  "searchChatList | station | * | totalSteps": 100540,
   "searchChatList | station | 5d0b4cd69c7aad66 | steps": 82514,
   "searchChatList | station | 5d0b4cd69c7aad66 | stepsMax": 82514,
   "searchChatList | station | 0b50e3cfe3d60dc6 | steps": 9006,
@@ -23,6 +25,7 @@ export const KNOWN_RUN: Record<string, number> = {
   "searchChatList | station | 3b4b61bd4ea98ad7 | steps": 9006,
   "searchChatList | station | 3b4b61bd4ea98ad7 | stepsMax": 9006,
   "usageWorkload | station | a1d1f7f5b81d9041 | steps": 2810,
+  "usageWorkload | station | * | totalSteps": 3466,
   "usageWorkload | station | a1d1f7f5b81d9041 | stepsMax": 2810,
   "usageWorkload | station | 81ca0a5ad7ac3b4f | steps": 460,
   "usageWorkload | station | 81ca0a5ad7ac3b4f | stepsMax": 460,
@@ -33,6 +36,7 @@ export const KNOWN_RUN: Record<string, number> = {
 export const KNOWN_TEN: Record<string, number> = {
   // (1191 before threads took project_rev: a byte more a row, five more pages; reads made narrower since gave two back)
   "chatMarks | station | * | pages": 1194,
+  "chatMarks | station | * | totalSteps": 28235,
   "chatMarks | station | 6791bd09107822ac | steps": 11523,
   "chatMarks | station | 6791bd09107822ac | stepsMax": 11523,
   "chatMarks | station | 274c7af9a1db57ce | steps": 11012,
@@ -59,6 +63,7 @@ export const KNOWN_TEN: Record<string, number> = {
   "recentChatList | station | 2fda11798f46633f | fullscan": 9,
   // (2339 before threads took project_rev: four more pages, two given back since)
   "searchChatList | station | * | pages": 2341,
+  "searchChatList | station | * | totalSteps": 335040,
   "searchChatList | station | 5d0b4cd69c7aad66 | fullscan": 4999,
   "searchChatList | station | 0b50e3cfe3d60dc6 | fullscan": 4999,
   "searchChatList | station | 3b4b61bd4ea98ad7 | fullscan": 4999,
@@ -75,6 +80,7 @@ export const KNOWN_TEN: Record<string, number> = {
   "threads active page mid | station | * | pages": 949,
   "threads active page mid | station | 092b61593c2f5fb1 | stepsPerG": 19579,
   "usageWorkload | station | a1d1f7f5b81d9041 | steps": 9362,
+  "usageWorkload | station | * | totalSteps": 11071,
   "usageWorkload | station | a1d1f7f5b81d9041 | stepsMax": 9362,
   "usageWorkload | station | 81ca0a5ad7ac3b4f | steps": 1513,
   "usageWorkload | station | 81ca0a5ad7ac3b4f | stepsMax": 1513,

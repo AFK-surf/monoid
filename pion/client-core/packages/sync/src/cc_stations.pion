@@ -1075,6 +1075,7 @@ pub fn ClientCore::stop(self : ClientCore) -> Unit {
   self.workspace_marks.clear()
   self.cache_usage_requests.clear()
   self.cache_usage_read = None
+  self.publish_preview.clear()
   // (the new chat page's parse of the presets kept: read again as the core starts again)
   self.choose.presets_held = None
   self.chat_pages.clear()

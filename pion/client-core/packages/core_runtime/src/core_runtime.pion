@@ -513,7 +513,7 @@ unsafe fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option
 
 /// One message from the app as slot `sess` answers it (`slot_routing.pion` chose it): the subscriptions and calls the
 /// runtime answers itself by name, everything else by `sess.core` (`dispatch_to_core`).
-fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest) -> Unit {
+fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest, focus_was_shown : Option[Bool] = None) -> Unit {
   match req {
     // Calls are admitted once in `route_request` (`admit_call`) before any cross-slot fan-out.
     protocol::CoreRequest::Call(_, _, _, _) => ()
@@ -615,7 +615,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
     }
     _ => ()
   }
-  dispatch_to_core(sess, req)
+  dispatch_to_core(sess, req, focus_was_shown=focus_was_shown)
   match req {
     protocol::CoreRequest::Subscribe(_, _, _, _, _, _) => sess.core.maint_viewed()
     protocol::CoreRequest::Call(_, "auth.begin", _, _) => {

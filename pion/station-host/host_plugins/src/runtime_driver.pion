@@ -42,6 +42,10 @@ pub let RUNTIME_MAX_SLOTS : Int = 16
 let RUNTIME_FUEL_PER_BYTE : Int64 = 1200L
 /// Most of a line left beside its staged strings: a longer one runs a 16 MiB guest out of memory as it is read.
 let RUNTIME_LINE_REST_MOST : Int = 1048576
+/// JSON node cap for a single `OP_RUNTIME_CHUNK_RAW` answer (dense structured tool payloads).
+let RUNTIME_SINGLE_LINE_MAX_NODES : Int = 65536
+/// Grace window so a timed-out async effect's `Failed("timeout")` still reaches guest `resume()`.
+let RUNTIME_RESUME_GRACE_MS : Int64 = 2000L
 
 struct RuntimeTimer {
   id : Int64
@@ -60,6 +64,85 @@ pub struct RuntimeDriver {
 
 pub fn RuntimeDriver::new(tools : PluginTools) -> RuntimeDriver {
   RuntimeDriver::{ tools }
+}
+
+fn RuntimeDriver::resolve_info(
+  self : RuntimeDriver,
+  ws : String,
+  plugin_id : String,
+  policy : Option[reg::SafeModePolicy],
+) -> Option[(reg::InstalledPlugin, proto::Manifest)] {
+  match policy {
+    Some(p) => {
+      let rk = match reckon(self.tools.data, ws, p, tally=Some(self.tools.tally)) {
+        Ok(r) => r
+        Err(_) => return None
+      }
+      let (entry, m) = match resolve_runtime_entry(rk, plugin_id) {
+        Ok(pair) => pair
+        Err(_) => return None
+      }
+      if rk.usable(plugin_id).is_err() {
+        return None
+      }
+      Some((entry, m))
+    }
+    None => {
+      if !station_alpha_enabled() {
+        return None
+      }
+      let registry = match load_registry(self.tools.data, ws) {
+        Ok(r) => r
+        Err(_) => return None
+      }
+      let local = match load_local(self.tools.data, ws) {
+        Ok(l) => local_over(self.tools.data, l, registry)
+        Err(_) => return None
+      }
+      let entry = match reg::find_entry(registry, plugin_id) {
+        Some(e) => e
+        None => return None
+      }
+      if !entry.enabled || reg::quarantine_of(local, plugin_id).is_some() {
+        return None
+      }
+      match provider_of(entry, "runtime") {
+        Some(m) => Some((entry, m))
+        None => None
+      }
+    }
+  }
+}
+
+/// Fail-closed check whether `plugin_id` in `ws` is installed, usable, and declares runtime capability `cap`.
+pub fn RuntimeDriver::has_capability(
+  self : RuntimeDriver,
+  ws : String,
+  plugin_id : String,
+  cap : String,
+  policy~ : Option[reg::SafeModePolicy] = None,
+) -> Bool {
+  match self.resolve_info(ws, plugin_id, policy) {
+    Some((_, m)) =>
+    match m.contributes.runtime {
+      Some(rt) => rt.capabilities.contains(cap)
+      None => false
+    }
+    None => false
+  }
+}
+
+/// Stable warm-pool signature digest over `wasm_sha256`, `manifest_sha256`, and `granted_caps` (empty when unusable).
+pub fn RuntimeDriver::fingerprint(
+  self : RuntimeDriver,
+  ws : String,
+  plugin_id : String,
+  policy~ : Option[reg::SafeModePolicy] = None,
+) -> String {
+  match self.resolve_info(ws, plugin_id, policy) {
+    Some((e, _)) => e.wasm_sha256 + "|" + e.manifest_sha256 + "|" + e.granted_caps
+    None => ""
+  }
 }
 
 pub struct RuntimeSession {
@@ -335,17 +418,6 @@ fn RuntimeSession::check_still_allowed(self : RuntimeSession) -> Result[Unit, St
   Ok(())
 }
 
-pub fn RuntimeSession::memory_size(self : RuntimeSession) -> Int64 {
-  match self.inst {
-    Some(i) => i.memory_size()
-    None => 0L
-  }
-}
-
-pub fn RuntimeSession::body_slots_len(self : RuntimeSession) -> Int {
-  self.body_slots.length()
-}
-
 pub fn RuntimeSession::is_closed(self : RuntimeSession) -> Bool {
   self.closed
 }
@@ -476,7 +548,13 @@ fn RuntimeSession::drive_invoke_inner(
   let steps_most = least(self.m.limits.max_async_steps, HOST_STEPS_MOST)
   let mut steps = 0L
   while true {
-    let (effects, state) = match proto::parse_result(answer) {
+    let single_or_batch = steps == 0L && (op == proto::OP_RUNTIME_CHUNK_RAW || op == proto::OP_RUNTIME_CHUNK_BATCH)
+    let parse_nodes = if single_or_batch {
+      RUNTIME_SINGLE_LINE_MAX_NODES
+    } else {
+      proto::JSON_MAX_NODES
+    }
+    let (effects, state) = match proto::parse_result_limited(answer, parse_nodes) {
       Ok(proto::InvokeResult::Pending(es, st)) => (es, st)
       Ok(proto::InvokeResult::Done(d)) => return Ok(d)
       Ok(proto::InvokeResult::Err(code, msg)) => {
@@ -485,6 +563,10 @@ fn RuntimeSession::drive_invoke_inner(
         return Err(code + ": " + safe_msg)
       }
       Err(e) => {
+        if single_or_batch && e.contains("more than " + RUNTIME_SINGLE_LINE_MAX_NODES.to_string() + " values") {
+          self.emit_error("result_too_complex", e)
+          return Err("result_too_complex: " + e)
+        }
         self.fail_and_release("bad_result", e)
         return Err("bad_result: " + e)
       }
@@ -537,7 +619,8 @@ fn RuntimeSession::drive_invoke_inner(
       return Err("secret_echo_blocked: " + why)
     }
     let fuel = max_i64(fuel_budget, self.fuel_for_raw(next_text.length()))
-    answer = match self.call_export("monoid_plugin_invoke", [proto::OP_ASYNC_COMPLETE.to_int64()], next_text, deadline, stop_tok, fuel) {
+    let resume_deadline = max_i64(deadline, self.now() + RUNTIME_RESUME_GRACE_MS)
+    answer = match self.call_export("monoid_plugin_invoke", [proto::OP_ASYNC_COMPLETE.to_int64()], next_text, resume_deadline, stop_tok, fuel) {
       Ok(a) => a
       Err(e) => {
         let (code, msg) = runtime_split_err(e)
@@ -650,33 +733,35 @@ fn RuntimeSession::perform(
         Err(msg) => failed(id, "io_write_failed", msg)
       }
     }
-    proto::Effect::RuntimeEmit(id, ev) =>
-    if self.closed {
-      failed(id, "closed", "the session is closed")
-    } else if self.emits >= RUNTIME_EMITS_PER_OP {
-      failed(id, "rate_limited", "at most " + RUNTIME_EMITS_PER_OP.to_string() + " runtime events an op")
-    } else if proto::json_echoes_secret(self.given, ev) {
-      failed(id, "secret_echo_blocked", "runtime event carried a secret and was withheld")
-    } else {
-      let restored = match restore_event_blobs(ev, self.body_slots, self.blob_prefix, proto::MAX_RUNTIME_RESTORED_BYTES) {
-        Ok(r) => r
-        Err((code, msg)) => return failed(id, code, msg)
-      }
-      if proto::json_echoes_secret(self.given, restored) {
-        return failed(id, "secret_echo_blocked", "runtime event carried a secret and was withheld")
-      }
-      self.emits = self.emits + 1
-      if proto::jstr_or(restored, "type", "") == "turn.ended" {
-        let ev_tid = proto::jstr_or(restored, "turnId", "")
-        if ev_tid.length() > 0 && self.current_turn == Some(ev_tid) {
-          self.current_turn = None
-          if proto::jstr_or(restored, "stopReason", "") != "error" {
-            let _ = self.tools.kept(self.ws, self.id, self.sha, Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
+    proto::Effect::RuntimeEmit(id, ev) => {
+      let is_turn_ended = proto::jstr_or(ev, "type", "") == "turn.ended"
+      if self.closed {
+        failed(id, "closed", "the session is closed")
+      } else if self.emits >= RUNTIME_EMITS_PER_OP && !is_turn_ended {
+        failed(id, "rate_limited", "at most " + RUNTIME_EMITS_PER_OP.to_string() + " runtime events an op")
+      } else if proto::json_echoes_secret(self.given, ev) {
+        failed(id, "secret_echo_blocked", "runtime event carried a secret and was withheld")
+      } else {
+        let restored = match restore_event_blobs(ev, self.body_slots, self.blob_prefix, proto::MAX_RUNTIME_RESTORED_BYTES) {
+          Ok(r) => r
+          Err((code, msg)) => return failed(id, code, msg)
+        }
+        if proto::json_echoes_secret(self.given, restored) {
+          return failed(id, "secret_echo_blocked", "runtime event carried a secret and was withheld")
+        }
+        self.emits = self.emits + 1
+        if is_turn_ended {
+          let ev_tid = proto::jstr_or(restored, "turnId", "")
+          if ev_tid.length() > 0 && self.current_turn == Some(ev_tid) {
+            self.current_turn = None
+            if proto::jstr_or(restored, "stopReason", "") != "error" {
+              let _ = self.tools.kept(self.ws, self.id, self.sha, Ran::Answered(proto::InvokeResult::Done(proto::Json::Null)))
+            }
           }
         }
+        (self.hooks.emit)(restored)
+        proto::AsyncResult::Ack(id)
       }
-      (self.hooks.emit)(restored)
-      proto::AsyncResult::Ack(id)
     }
     proto::Effect::HttpRequest(id, method, url, hs, body, secret_ref, enc) => {
       if url.contains(self.blob_prefix) || body.contains(self.blob_prefix) {
@@ -772,16 +857,34 @@ pub fn RuntimeSession::cancel(self : RuntimeSession, turn_id : String, reason~ :
   self.control_op(proto::OP_RUNTIME_CANCEL, fs, STOP_BUDGET_MS, self.hard_stop)
 }
 
-pub fn RuntimeSession::compact(self : RuntimeSession, reason~ : String = "") -> Result[proto::Json, String] {
+pub fn RuntimeSession::compact(self : RuntimeSession, reason~ : String = "", turn_id~ : String = "") -> Result[proto::Json, String] {
   self.check_still_allowed()?
   if !self.has_cap("compact") {
     return Err("unsupported_capability: runtime does not declare `compact`")
   }
+  if turn_id.length() > 0 {
+    if self.current_turn.is_some() {
+      return Err("turn_busy: a turn is already active")
+    }
+    self.current_turn = Some(turn_id)
+  }
   let fs : Array[(String, proto::Json)] = [("sessionId", proto::js(self.session_id))]
+  if turn_id.length() > 0 {
+    fs.push(("turnId", proto::js(turn_id)))
+  }
   if reason.length() > 0 {
     fs.push(("reason", proto::js(reason)))
   }
-  self.control_op(proto::OP_RUNTIME_COMPACT, fs, RUNTIME_OP_MS, self.env.stop)
+  let out = self.control_op(proto::OP_RUNTIME_COMPACT, fs, RUNTIME_OP_MS, self.env.stop)
+  match out {
+    Ok(_) => out
+    Err(_) => {
+      if turn_id.length() > 0 && self.current_turn == Some(turn_id) {
+        self.current_turn = None
+      }
+      out
+    }
+  }
 }
 
 /// Sends `OP_RUNTIME_CLOSE` using `hard_stop` if still open, clears trap streak on clean close, and unconditionally

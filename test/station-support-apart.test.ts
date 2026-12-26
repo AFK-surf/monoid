@@ -80,6 +80,37 @@ test("station/src is reached by nothing outside station/, however far the way th
   assert.deepEqual(of({ "test/x.ts": `new URL("../station/${"src"}", import.meta.url);\n` }), [`test/x.ts:1: names station/${"src"}`], "the whole of it");
 });
 
+test("station/src is reached by an import or a URL a file puts together of what it says itself", () => {
+  const [src, main] = ["src", `station/${"src"}/main.ts`];
+  const outside = "test/x.ts";
+  for (const line of [
+    `import("../station/" + "${src}/main.ts");`, `new URL("../station/" + "${src}/main.ts", import.meta.url);`, `require("../station/" + "${src}/main.ts");`,
+    `require.resolve("../station/" + "${src}/main.ts");`, `import.meta.resolve("../station/" + "${src}/main.ts");`, `import(/* a */ "../station/" + /* b */ "${src}/main.ts");`,
+    `import("../station/${src}/" + "main.ts");`, `new URL("../station/${src}/" + "main.ts", import.meta.url);`, `import("../station/./" + "${src}/main.ts?fresh=" + n);`,
+    `import(join(root, "station", "${src}", "main.ts"));`, `import(pathToFileURL(join(import.meta.dirname, "..", "station", "${src}/main.ts")).href);`,
+    `new URL("${src}/main.ts", new URL("../station/", import.meta.url));`, `new URL("${src}/main.ts", new URL("../station/test/..", import.meta.url));`,
+  ]) assert.deepEqual(of({ [outside]: `\n${line}\n` }), [`${outside}:2: names ${main}`], line);
+  // By a constant, by two, in a template; one whose end the file does not say is said as far as it goes.
+  for (const line of [`const a = "../station/"; await import(a + "${src}/main.ts");`, `const a = "../station"; const b = \`\${a}/${src}\`; await import(\`\${b}/main.ts\`);`]) {
+    assert.deepEqual(of({ [outside]: line }), [`${outside}:1: names ${main}`], line);
+  }
+  assert.deepEqual(of({ [outside]: `await import(\`../station/${src}/\${name}.ts\`);\n` }), [`${outside}:1: names station/${src}/`]);
+  // In a station's test that is kept, a read by a path that goes about too; and each once.
+  const kept = "station/test/deep/a.test.ts";
+  const says = (text: string) => of({ [kept]: text }, undefined, [kept]);
+  assert.deepEqual(says(`const p = "../../"; await import(p + "${src}/main.ts");\n`), [`${kept}:1: names ${main}`]);
+  assert.deepEqual(says(`await import(join(root, "station", "${src}", "main.ts"));\n`), [`${kept}:1: names ${main}`]);
+  assert.deepEqual(says(`readFileSync("station/./${src}/main.ts");\n`), [`${kept}:1: reads ${main}, which goes with the Node station`]);
+  // The way there goes on through a file so named.
+  assert.deepEqual(of({ [outside]: 'const b = "../station/test/";\nawait import(b + "b.ts");\n', "station/test/b.ts": `\nimport("../" + "${src}/main.ts");\n` }),
+    [`station/test/b.ts:2: names ${main}, reached from ${outside}`]);
+  // What is not one: another tree's, a package's, a name a function is given, a path nobody here says.
+  for (const line of [
+    `import("../pion/station/" + "${src}/main.ts");`, `import("station" + "/${src}/main.ts");`, `const f = (p: string) => import(p);`, `await import(name);`,
+    `import("../station/" + name);`, `new URL("/${src}/" + "main.ts", import.meta.url);`, `new URL("station/${src}/" + id, "https://example.com");`,
+  ]) assert.deepEqual(of({ [outside]: line }), [], line);
+});
+
 test("a module's old place is found however it is written, and each place is said once", () => {
   for (const line of [
     `import "../${OLD}?fresh";`, `await import(\`../${OLD}\`);`, `import(/*webpackIgnore: true*/ "../${OLD}");`,

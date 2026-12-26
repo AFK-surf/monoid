@@ -29,6 +29,13 @@ pub fn chat_generation(chat : String) -> Int {
   go_tos_rev.get(chat).unwrap_or(0)
 }
 
+/// A local scroll can supersede a pending Find without replacing a notification's target.
+pub fn advance_chat_generation(chat : String) -> Int {
+  let gen = chat_generation(chat) + 1
+  go_tos_rev.set(chat, gen)
+  gen
+}
+
 fn navigate(chat : String, target : ChatDestination) -> Int {
   if target is Latest {
     place_forget(chat)
@@ -40,8 +47,7 @@ fn navigate(chat : String, target : ChatDestination) -> Int {
     go_back_offsets.remove(chat)
     go_back_pieces.remove(chat)
   }
-  let gen = chat_generation(chat) + 1
-  go_tos_rev.set(chat, gen)
+  let gen = advance_chat_generation(chat)
   show_destination(chat, target)
   gen
 }
