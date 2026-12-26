@@ -83,6 +83,13 @@ fn search_reset() -> Unit {
 // moved to 00_init_order.pion: search_list_rise
 
 ///|
+/// Whether the search is open, and not on its way back.
+pub fn search_on() -> Bool {
+  let s = search_read()
+  s.open && !s.leaving
+}
+
+///|
 /// The bottom bar out of the search's way while it is open: from the tap until it starts back.
 pub fn search_bar_away() -> Bool {
   search_read() |> ignore

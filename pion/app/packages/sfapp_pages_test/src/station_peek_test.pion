@@ -310,7 +310,9 @@ fn peek_screens_first(way : String, told : (String) -> Option[codec::Json]) -> u
 }
 
 ///|
-test "a machine's card opens its 屏幕 whole at the first press of a run, on a phone, beside a chat's bar and over its station's tag: what it lists is asked as the card shows; not told yet, what it waits for, never that it has none" {
+test "a machine's card opens its 屏幕 whole at the first press of a run, on a phone, beside a chat's bar and over its station's tag: what it lists is asked as the card shows; not told yet, what it waits for, never that it has none; too old to say, that, by its answer in this run alone" {
+  // (the app's words, as it says them as it starts)
+  sf::set_words(sfbase::fill)
   let said = fn(more : Array[(String, codec::Json)]) {
     let all : Array[(String, codec::Json)] = [("known", codec::Json::True), ("confirmed", codec::Json::False), ("outdated", codec::Json::False)]
     for m in more { all.push(m) }
@@ -322,6 +324,15 @@ test "a machine's card opens its 屏幕 whole at the first press of a run, on a 
     Some(if name == "screens" { said([("control", codec::Json::True), ("screens", codec::Json::Array([screen]))]) } else { said([("open", codec::Json::True), ("terminals", codec::Json::Array([terminal]))]) })
   }
   let empty = fn(name : String) { Some(said([(name, codec::Json::Array([]))])) }
+  let answered = ("confirmed", codec::Json::True)
+  // (the screens' say what is to be updated for, in the core's words; the terminals' none)
+  let (note, old) = ("此 station 需要更新才能远程查看屏幕", sf::t("web-pages.remote.why.outdated"))
+  let too_old = fn(name : String, more : Array[(String, codec::Json)]) {
+    let all = [(name, codec::Json::Array([])), ("outdated", codec::Json::True)]
+    if name == "screens" { all.push(("note", codec::Json::String(note))) }
+    for m in more { all.push(m) }
+    Some(said(all))
+  }
   let (new_, none, wait) = (sf::t("web-pages.terminal.new"), sf::t("web-pages.screen.none"), "正在连接 Willow，稍等片刻再点")
   for way in ["phone", "beside", "tag"] {
     for x in [
@@ -329,10 +340,13 @@ test "a machine's card opens its 屏幕 whole at the first press of a run, on a 
       ("its terminals alone not told", fn(name) { if name == "screens" { empty(name) } else { Option::None } }, [wait]),
       ("nothing told", fn(_) { Option::None }, [wait]),
       ("none there", empty, [none]),
+      ("too old, as it said last", fn(name) { too_old(name, []) }, [wait]),
+      ("too old, in this run", fn(name) { too_old(name, [answered]) }, [note]),
+      ("too old for its terminals alone, in this run", fn(name) { if name == "screens" { Some(said([(name, codec::Json::Array([])), answered])) } else { too_old(name, [answered]) } }, [old]),
     ] {
       let (name, told, lists) = x
       let t = peek_screens_first(way, told)
-      let came = collections::arr_filter(["Willow 的屏幕", settings::terminal_name("/work/proj"), new_, none, wait], fn(w) { t.find(w) is Some(_) })
+      let came = collections::arr_filter(["Willow 的屏幕", settings::terminal_name("/work/proj"), new_, none, wait, note, old], fn(w) { t.find(w) is Some(_) })
       if came != lists { panic(way + ", " + name + ": " + came.join(" | ")) }
     }
   }

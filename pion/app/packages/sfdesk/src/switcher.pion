@@ -128,6 +128,10 @@ pub fn switcher_node(v : view::View, src : sfbase::Source) -> Unit {
       // (↑ ↓ choose a line with the cursor in its field)
       sfpages::finder_keys_node(p)
       sfbase::menu_action(p, "chat.switch", fn() { p.focus_let_go(); close() })
+      // (the app's other own, which it offers too: done by their keys as it goes)
+      for own in [("chat.new", new_chat), ("settings", open_settings), ("shortcuts", fn() { wide.keys_open.set(true) })] {
+        sfbase::menu_action(p, own.0, fn() { close(); (own.1)() })
+      }
       // (what it holds as far in as its look says, past its own ground, edge and shadow: Look's `words`, its ground
       // first)
       let words_in = fn() { look().words }
@@ -334,7 +338,7 @@ pub fn switcher_offered(src : sfbase::Source, w : sfbase::Workspace, wide_frame 
           if can("chat.stop") && !moving {
             offer(action_offered("chat.stop", "stop", fn() { stop_agents(src, r, v) }))
           }
-          if open {
+          if can("composer.file") {
             offer(action_offered("composer.file", "file", fn() { if !sfbase::chat_moving_refused(src, r) { sfpages::pick_files(sfbase::writing(src, r.station + ":" + r.session)) } }))
           }
           match v.thread {

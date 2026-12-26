@@ -6,6 +6,7 @@ import "sf"
 import "sfbase"
 import "sfdesk"
 import "sffixture"
+import "sfpages"
 import "signals"
 import "ui"
 
@@ -41,7 +42,8 @@ test "the menu bar's items are their keys: 收起/展开侧边栏 chosen folds t
   let calls : Array[Made] = []
   let t = wide_tester(calls)
   let before = sfdesk::wide.folded.get()
-  t.post(hostapi::system_channel, "{\"menu\":\"sidebar.toggle\"}")
+  // (with the window it is chosen in, the key one then, as the host says it)
+  t.post(hostapi::system_channel, "{\"menu\":\"sidebar.toggle\",\"wid\":0}")
   t.frame()
   if !(sfdesk::wide.folded.get() == (!before)) { panic("assert_eq failed at menu_bar_wbtest.mbt:45") }
   // done once: the frame after does nothing more
@@ -161,6 +163,17 @@ fn settings_open() -> Bool {
 }
 
 ///|
+/// The app's own items, each with its key (with ⌘) and whether what it opens is open in the window in place.
+fn menu_own_opens() -> Array[(String, Char, () -> Bool)] {
+  [
+    ("settings", ',', settings_open),
+    ("chat.new", 'n', fn() { sfbase::app.nav.top() is .NewChat }),
+    ("chat.switch", 'k', fn() { sfdesk::switcher_open() }),
+    ("shortcuts", '/', fn() { sfdesk::wide.keys_open.untracked() }),
+  ]
+}
+
+///|
 /// Item `action` of the bar chosen, window `wid` in front (-1: none of the app's).
 fn menu_choose(t : ui::Tester, action : String, wid : Int) -> Unit {
   t.post(hostapi::system_channel, if wid < 0 { "{\"menu\":\"\{action}\"}" } else { "{\"menu\":\"\{action}\",\"wid\":\{wid}}" })
@@ -200,19 +213,48 @@ fn MenuDesk::window(self : MenuDesk, r : sfbase::ChatRef) -> Int {
 }
 
 ///|
+/// `action` done with window `wid` in front: its item chosen, or its key (`by`, with ⌘) pressed there.
+fn MenuDesk::chosen(self : MenuDesk, action : String, wid : Int, by~ : Option[Char]) -> Unit {
+  match by {
+    Some(key) => {
+      self.t.in_window(wid, fn() { self.t.key(ui::key_of_char(key), mods=ui::mod_cmd) })
+      self.t.run_for(ui::move_most_ms)
+    }
+    None => menu_choose(self.t, action, wid)
+  }
+}
+
+///|
+/// What `f` says as window `wid`.
+fn MenuDesk::there[T](self : MenuDesk, wid : Int, f : () -> T) -> T {
+  let said : signals::Ref[Option[T]] = signals::ref_new(None)
+  self.t.in_window(wid, fn() { said.v = Some(f()) })
+  collections::opt_unwrap(said.v)
+}
+
+///|
 fn MenuDesk::front(self : MenuDesk, wid : Int) -> Unit {
   self.t.set_window_state(wid, true, true)
   self.t.run_for(ui::move_most_ms)
 }
 
 ///|
-test "the menu bar: of the open chat's items those it can do now are lit, as what it says changes" {
+/// Of the open chat's actions, those ⌘K offers now.
+fn MenuDesk::offered(self : MenuDesk) -> Array[String] {
+  guard sfbase::workspace_in_view(self.src).0 is Some(w) else { panic("no workspace in view") }
+  let ids = collections::arr_map(signals::untracked(fn() { sfdesk::switcher_offered(self.src, w, true) }), fn(o) { o.id })
+  collections::arr_filter(["composer.file", "chat.history", "chat.jobs", "chat.screen", "chat.find", "chat.stop", "chat.archive"], fn(a) { ids.contains(a) })
+}
+
+///|
+test "the menu bar: of the open chat's items those it can do now are lit, as what it says changes, and ⌘K offers the same" {
   let d = menu_desk()
   let yes = codec::Json::True
   let none = codec::Json::Array([])
   let states : Array[(String, Array[(String, codec::Json)], Array[String])] = [
     ("at rest", [], menu_rest()),
     ("archived", [("archived", yes)], menu_rest(less=["chat.archive"])),
+    ("its machine not reached", [("offline", yes)], menu_rest()),
     ("no agent in it", [("agents", none)], menu_rest(less=["chat.history"])),
     ("its agent at work", [("agents", d.agents(cw_chat, "running"))], menu_rest(more=["chat.stop"])),
     ("its agent waiting its turn", [("agents", d.agents(cw_chat, "queued"))], menu_rest(more=["chat.stop"])),
@@ -224,6 +266,7 @@ test "the menu bar: of the open chat's items those it can do now are lit, as wha
   for s in states {
     d.says("s-c1", s.1)
     menu_lit_is(d.bar, s.0, s.2)
+    menu_lit_is(d.bar, "\{s.0}, as ⌘K offers", d.offered(), among=["composer.file", "chat.history", "chat.jobs", "chat.screen", "chat.find", "chat.stop", "chat.archive"])
   }
 }
 
@@ -231,11 +274,16 @@ test "the menu bar: of the open chat's items those it can do now are lit, as wha
 test "the menu bar: what is over the open chat takes its items away till it is gone" {
   let d = menu_desk()
   let t = d.t
-  // ⌘K: closed by its item too
-  menu_choose(t, "chat.switch", 0)
-  menu_lit_is(d.bar, "⌘K open", ["chat.switch"])
-  menu_choose(t, "chat.switch", 0)
-  menu_lit_is(d.bar, "⌘K closed", menu_rest())
+  // ⌘K: closed by its item too, and by the app's other own, each done as it goes
+  for own in menu_own_opens() {
+    menu_choose(t, "chat.switch", 0)
+    menu_lit_is(d.bar, "⌘K open", ["settings", "chat.new", "chat.switch", "shortcuts"])
+    menu_choose(t, own.0, 0)
+    if sfdesk::switcher_open() || (own.2)() != (own.0 != "chat.switch") { panic("⌘K open, \{own.0}: ⌘K open \{sfdesk::switcher_open()}, opened \{(own.2)()}") }
+    if own.0 != "chat.switch" { ui::go_back() |> ignore }
+    t.run_for(ui::move_most_ms)
+    menu_lit_is(d.bar, "⌘K closed", menu_rest())
+  }
   let escaped = fn(what : String) {
     menu_lit_is(d.bar, what, [])
     t.key(ui::key_escape)
@@ -329,6 +377,39 @@ test "the menu bar: 放大 and 缩小 are lit up to the largest and the smallest
 }
 
 ///|
+test "放大, 缩小 and 实际大小 size the same windows from the menu bar and by their keys: a page alone's its own, apart; the app whole's, a workspace's own window's too, the size the device keeps" {
+  for by_key in [false, true] {
+    let d = menu_desk()
+    let step = fn(wid : Int, action : String, key : Char) { d.chosen(action, wid, by=if by_key { Some(key) } else { None }) }
+    let kept = fn() {
+      collections::arr_filter_map(named(d.calls, "prefs.set"), fn(c) { if settings::has(Some(c.params), "windowZoom") { Some(settings::text(Some(c.params), "windowZoom")) } else { None } }).join(" ")
+    }
+    let sizes_are = fn(at : String, want : Array[(Int, Double)], said : String) {
+      for w in want {
+        let now = d.there(w.0, ui::window_zoom)
+        if now != w.1 { panic("by key \{by_key}, \{at}: window \{w.0} at \{now}, not \{w.1}") }
+      }
+      if kept() != said { panic("by key \{by_key}, \{at}: kept [\{kept()}], not [\{said}]") }
+    }
+    for _ in 0..<2 { step(0, "zoom.in", '=') }
+    sizes_are("the first larger", [(0, 1.25)], "110 125")
+    let chat = d.window(cw_chat)
+    step(chat, "zoom.out", '-')
+    sizes_are("a chat's own window smaller", [(chat, 0.9), (0, 1.25)], "110 125")
+    step(chat, "zoom.reset", '0')
+    sizes_are("that window as it was made", [(chat, 1.0), (0, 1.25)], "110 125")
+    guard collections::arr_iter(sfbase::workspace_in_view(d.src).1).find_first(fn(w) { w.id != "ws1" }) is Some(other) else { panic("one workspace alone") }
+    if !sfbase::workspace_window_open(other.id) { panic("no window of its own") }
+    d.t.run_for(ui::move_most_ms)
+    guard sfbase::workspace_window_of(other.id) is Some(ws) else { panic("in no window") }
+    d.front(ws)
+    sizes_are("a workspace's own window", [(ws, 1.25)], "110 125")
+    step(ws, "zoom.out", '-')
+    sizes_are("that window smaller", [(ws, 1.1), (0, 1.1), (chat, 1.0)], "110 125 110")
+  }
+}
+
+///|
 test "the menu bar: with none of the app's windows in front it has the app's own alone, and one chosen brings the window back" {
   for put_away in [false, true] {
     let d = menu_desk()
@@ -338,6 +419,12 @@ test "the menu bar: with none of the app's windows in front it has the app's own
     menu_choose(d.t, "settings", -1)
     if d.fronted != [0] || !ui::window_visible_of(0) { panic("put away \{put_away}: \{d.fronted.length()} brought to the front") }
     if !settings_open() { panic("put away \{put_away}: 设置 not opened") }
+    // (⌘K open there as it was put away: its item brings it back, open)
+    menu_choose(d.t, "chat.switch", 0)
+    d.t.set_window_state(0, !put_away, false, put_away=put_away)
+    d.t.run_for(ui::move_most_ms)
+    menu_choose(d.t, "chat.switch", -1)
+    if d.fronted != [0, 0] || !sfdesk::switcher_open() { panic("put away \{put_away}: ⌘K not open as it comes back") }
   }
 }
 
@@ -361,25 +448,73 @@ test "the menu bar: with a chat's own window in front its items are that chat's,
 }
 
 ///|
-test "a chat's own window in front: 设置, a new chat, ⌘K and the shortcuts, by their keys and from the menu bar, open in the app's window, brought to the front" {
-  let own : Array[(String, Char, () -> Bool)] = [
-    ("settings", ',', settings_open),
-    ("chat.new", 'n', fn() { sfbase::app.nav.top() is .NewChat }),
-    ("chat.switch", 'k', fn() { sfdesk::switcher_open() }),
-    ("shortcuts", '/', fn() { sfdesk::wide.keys_open.untracked() }),
-  ]
+test "the menu bar: an item chosen in a chat's own window that is gone by then does nothing to what the first shows; the app's own opens there" {
+  let d = menu_desk()
+  d.says("s-c1", [("agents", d.agents(cw_chat, "running"))])
+  let wid = d.window(sfbase::chat_ref("ws1/st1", "s-c2"))
+  d.t.close_window_beside(wid)
+  d.front(0)
+  let (asked, folded, zoom) = (d.calls.length(), sfdesk::wide.folded.get(), ui::window_zoom())
+  for action in menu_rest(less=["settings", "chat.new", "chat.switch", "shortcuts"], more=["chat.stop"]) {
+    menu_choose(d.t, action, wid)
+    if d.calls.length() != asked { panic("\{action}: the core asked \{d.calls[asked].name}") }
+    if open_title() != cw_chat.title || sfdesk::wide.folded.get() != folded || ui::window_zoom() != zoom || sfpages::find_chat() != "" { panic("\{action}: done to the first window") }
+  }
+  menu_choose(d.t, "settings", wid)
+  if !settings_open() { panic("设置 not opened in the first") }
+}
+
+///|
+test "every workspace in a window of its own: 设置, a new chat, ⌘K and the shortcuts, asked in a chat's own window, on the first window's card and with none of the app's windows in front, open in the window that shows the workspace, that one alone brought to the front" {
   for by_key in [false, true] {
-    for a in own {
-      let d = menu_desk()
-      let wid = d.window(sfbase::chat_ref("ws1/st1", "s-c2"))
-      if by_key {
-        d.t.in_window(wid, fn() { d.t.key(ui::key_of_char(a.1), mods=ui::mod_cmd) })
+    for a in menu_own_opens() {
+      for from in ["a chat's window", "the card", "none in front"] {
+        if by_key && from == "none in front" { continue }
+        let at = "\{a.0}, by its key \{by_key}, \{from}"
+        let d = menu_desk()
+        let chat = d.window(sfbase::chat_ref("ws1/st1", "s-c2"))
+        for w in sfbase::workspace_in_view(d.src).1 {
+          sfbase::workspace_window_open(w.id) |> ignore
+          d.t.run_for(ui::move_most_ms)
+        }
+        // (the chat's workspace, or the one the card names)
+        let ws = if from == "a chat's window" { "ws1" } else { collections::opt_unwrap(sfbase::workspace_in_view(d.src).0).id }
+        guard sfbase::workspace_window_of(ws) is Some(want) else { panic("\{at}: \{ws} in no window") }
+        let front = if from == "a chat's window" { chat } else if from == "the card" { 0 } else { -1 }
+        if front < 0 { d.t.set_window_state(0, true, false) } else { d.front(front) }
         d.t.run_for(ui::move_most_ms)
-      } else {
-        menu_choose(d.t, a.0, wid)
+        menu_lit_is(d.bar, at, ["settings", "chat.new", "chat.switch", "shortcuts"], among=["settings", "chat.new", "chat.switch", "shortcuts"])
+        d.fronted.clear()
+        d.chosen(a.0, front, by=if by_key { Some(a.1) } else { None })
+        if d.fronted != [want] { panic("\{at}: windows brought to the front \{collections::arr_map(d.fronted, fn(w) { w.to_string() }).join(" ")}, not \{want}") }
+        if !d.there(want, a.2) { panic("\{at}: not opened in that window") }
       }
-      if d.fronted != [0] { panic("\{a.0}, by its key \{by_key}: \{d.fronted.length()} brought to the front") }
-      if !(a.2)() { panic("\{a.0}, by its key \{by_key}: not opened there") }
+    }
+  }
+}
+
+///|
+test "a chat's own window in front: 设置, a new chat, ⌘K and the shortcuts, by their keys and from the menu bar, open in the app's window, brought to the front" {
+  for by_key in [false, true] {
+    for a in menu_own_opens() {
+      // what stands open there before: nothing; ⌘K's search, put by for it; a dialog, which stays, to be answered first
+      for before in ["nothing", "⌘K", "a dialog"] {
+        let at = "\{a.0}, by its key \{by_key}, \{before} open there"
+        let d = menu_desk()
+        if before == "⌘K" { menu_choose(d.t, "chat.switch", 0) }
+        if before == "a dialog" { sf::confirm("一", "二", "三", fn() { }) }
+        let wid = d.window(sfbase::chat_ref("ws1/st1", "s-c2"))
+        d.chosen(a.0, wid, by=if by_key { Some(a.1) } else { None })
+        if d.fronted != [0] { panic("\{at}: \{d.fronted.length()} brought to the front") }
+        if (a.2)() != (before != "a dialog") { panic("\{at}: opened there \{(a.2)()}") }
+        if sfdesk::switcher_open() != (a.0 == "chat.switch" && before != "a dialog") { panic("\{at}: ⌘K open \{sfdesk::switcher_open()}") }
+        if sf::presenting() != (before == "a dialog" || a.0 == "shortcuts") { panic("\{at}: a dialog over it \{sf::presenting()}") }
+        // (the keys in the search's field, as it opens)
+        if sfdesk::switcher_open() {
+          d.t.in_window(0, fn() { d.t.type_text("登录") })
+          if sfpages::finder_field().text() != "登录" { panic("\{at}: typed into it: \{sfpages::finder_field().text()}") }
+        }
+      }
     }
   }
 }
