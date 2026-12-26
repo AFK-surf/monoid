@@ -1213,7 +1213,7 @@ fn drain_slot_frame(
     c.frame_clean_send = clean_send
   }
   let clean_archive = match call {
-    Some(c) => c.name == "chat.archive" &&
+    Some(c) => (c.name == "chat.archive" || c.name == "chat.pin") &&
     c.no_prior &&
     c.single &&
     c.events == 1 &&
