@@ -2022,8 +2022,9 @@ test "切换远程会话 of a station that has said nothing yet: its menu waits 
     let (terms_first, screens, ms, words) = x
     let terms = signals::signal(terms_first)
     let r = switch_saying(terms, signals::signal(screens))
-    let now = switch_offers(r, ms + ui::move_most_ms)
+    let now = switch_offers(r, ms + 50.0)
     if now != "none" || sfbase::toast_words() != words { panic(words + ": " + now + ", said: " + sfbase::toast_words()) }
+    // (its terminals told a moment after: the press is over)
     terms.set(switch_terminals(true))
     r.t.run_for(ui::move_most_ms)
     let now = switch_shown(r)
