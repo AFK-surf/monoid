@@ -101,7 +101,7 @@ pub struct Reading {
   pub mut lined : Bool
   pub asked : signals::Signal[Double]
   pub asked_newer : signals::Signal[Double]
-  pub mut latest_asked : Bool
+  pub latest_asked : signals::Signal[Bool]
   pub mut latest_gen : Int
   pub mut end_asked : Bool
   pub mut told : String
@@ -197,7 +197,7 @@ pub fn reading_of(key : String) -> Reading {
         lined: false,
         asked: signals::signal(-1.0),
         asked_newer: signals::signal(-1.0, same=fn(a, b) { a == b }),
-        latest_asked: false,
+        latest_asked: signals::signal(false, same=fn(a, b) { a == b }),
         latest_gen: 0,
         end_asked: false,
         told: "",
@@ -1691,7 +1691,7 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String, o
   guard v.newer && v.thread is Some(th) else { return false }
   let rd = reading_of(r.station + "\u{1}" + r.session)
   rd.latest_gen += 1
-  rd.latest_asked = true
+  rd.latest_asked.set(true)
   chat_latest_act(src, chat_thread_station(r, v), th, what, rd, ok=ok, failed=failed)
   true
 }
@@ -1703,11 +1703,16 @@ fn chat_latest_act(src : Source, station : String, th : Double, what : String, r
   let ok = match ok { Some(v) => v, None => fn() { } }
   let failed = match failed { Some(v) => v, None => fn() { } }
 
+  let gen = rd.latest_gen
   act(src, what, "", "chat.latest", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(station)), ("thread", codec::Json::Number(th, Option::None))])), ok=fn(_) {
-    rd.latest_asked = false
+    if rd.latest_gen == gen {
+      rd.latest_asked.set(false)
+    }
     ok()
   }, failed=fn() {
-    rd.latest_asked = false
+    if rd.latest_gen == gen {
+      rd.latest_asked.set(false)
+    }
     failed()
   })
 }
