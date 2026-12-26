@@ -424,14 +424,14 @@ fn Server::has_held(self : Server) -> Bool {
 fn Server::has_flushing(self : Server) -> Bool {
   for fd in self.clients.keys() {
     let c = self.clients[fd]
-    if c.response != "" || c.out.pending() > 0 { return true }
+    if !c.streaming && (c.response != "" || c.out.pending() > 0) { return true }
   }
   false
 }
 
 fn Server::drain(self : Server, w : World, workers : Scope, status : () -> String, grace_deadline_us : Int64, hard_deadline_us : Int64, on_left : (ImmArray[DrainLeft]) -> Unit) -> Unit {
   self.closing = true
-  if !self.has_held() { return }
+  if !self.has_held() && !self.has_flushing() { return }
   let drain_token = host_runtime::CancelToken::new()
   let opened : Result[host_runtime::Reactor[Source], String] = host_runtime::Reactor::open(w, drain_token)
   let drain_reactor = match opened { Ok(r) => r; Err(_) => return }
@@ -454,7 +454,7 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
       }
     }
     let partial = c.buf.to_string().length() > 0 || c.body.is_some()
-    let flushing = c.response != "" || c.out.pending() > 0
+    let flushing = !c.streaming && (c.response != "" || c.out.pending() > 0)
     if c.held == 0L && !partial && !flushing {
       old_reactor.remove(w, fd)
       self.clients.remove(fd)
@@ -525,7 +525,7 @@ fn Server::drain(self : Server, w : World, workers : Scope, status : () -> Strin
   if any_503 {
     let cap_us = (self.now)() + 500_000L
     let flush_deadline_us = if hard_deadline_us > 0L && hard_deadline_us < cap_us { hard_deadline_us } else { cap_us }
-    while self.clients.length() > 0 {
+    while self.has_flushing() {
       let left_ms = ((flush_deadline_us - (self.now)() + 999L) / 1000L).to_int()
       if left_ms <= 0 { break }
       match self.reactor.wait(w, left_ms) {
