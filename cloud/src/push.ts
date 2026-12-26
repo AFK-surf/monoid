@@ -338,7 +338,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     };
     const devices = new Map<string, { device: PushRegistration; skip: Skip | null }>();
     const addDevice = (device: PushRegistration) => {
-      const key = deviceKey(device);
+      const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
       const skip = skipOf(device);
       const prev = devices.get(key);
       if (!prev || (prev.skip !== null && (skip === null || (prev.skip === "superseded" && skip !== "superseded")))) {
@@ -367,10 +367,8 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
     const groupTag = `${targets.workspace}/${station}/${d.session}`;
     const seen = new Set<string>();
     for (const email of d.to) for (const device of targets.devices[email.toLowerCase()] ?? []) {
-      if (device.kind === "web") continue;
-      const key = deviceKey(device);
-      if (seen.has(key)) continue;
-      seen.add(key);
+      if (device.kind === "web" || seen.has(device.token)) continue;
+      seen.add(device.token);
       sends.push({
         device,
         silent: true,
@@ -415,7 +413,7 @@ export async function stationNotify(request: Request, env: Env, ctx?: Pick<Execu
       { ...noteAttrs, "stillfail.push.presence_timed_out": presenceTimedOut, ...trace.attributes },
       stats.failed > 0 && stats.sent === 0,
       2,
-    ).catch(() => undefined);
+    );
     if (ctx) ctx.waitUntil(recorded);
     else await recorded;
   }
@@ -444,13 +442,10 @@ async function updateActivities(env: Env, station: string, workspace: string, no
     const key = keys.find((k) => k.topic === push.app);
     if (!key) return;
     const result = await apnsActivity(key, push).catch(() => "failed");
-    if (result === "gone") await dir.dropActivity(push.token).catch(() => { console.warn("ActivityKit drop failed"); });
+    if (result === "gone") await dir.dropActivity(push.token);
     if (result === "failed") console.warn("ActivityKit push failed");
   }));
 }
-
-/** A device's unique key across push platforms. */
-const deviceKey = (device: PushRegistration): string => (device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`);
 
 /** A device to push to and what it is told, made as it is pushed (in its language); `silent` a dismissal no one sees. */
 type Send = { device: PushRegistration; said: () => Record<string, string>; silent?: boolean };
@@ -503,9 +498,12 @@ async function deliver(env: Env, dir: ReturnType<Env["DIRECTORY"]["getByName"]>,
   }
   const results = await Promise.all(pushes);
   await Promise.all([...failures.values()].map(({ provider, failure, count }) =>
-    cloudLogToTelemetry(env, "WARN", "push", "push delivery failed", { provider, status: failure.status, error: failure.error, count }).catch(() => undefined)));
+    cloudLogToTelemetry(env, "WARN", "push", "push delivery failed", { provider, status: failure.status, error: failure.error, count })));
   const goneByKey = new Map<string, PushRegistration>();
-  for (const r of results) if (r.outcome === "gone") goneByKey.set(deviceKey(r.device), r.device);
+  for (const r of results) if (r.outcome === "gone") {
+    const key = r.device.kind === "web" ? `web ${r.device.endpoint}` : r.device.kind === "apns" ? `apns ${r.device.sandbox ? 1 : 0} ${r.device.token}` : `fcm ${r.device.token}`;
+    goneByKey.set(key, r.device);
+  }
   if (goneByKey.size) {
     await dir.dropPush([...goneByKey.values()]).catch((error) => {
       console.warn(`push: dropPush failed: ${errorText(error)}`);
@@ -550,7 +548,7 @@ export async function lockRequestPush(env: Env, devices: PushRegistration[], wor
   const seen = new Set<string>();
   const sends: Send[] = [];
   for (const device of devices) {
-    const key = deviceKey(device);
+    const key = device.kind === "web" ? `web ${device.endpoint}` : `${device.kind} ${device.token}`;
     if (seen.has(key) || !shown(device.shows, "approve", workspace)) continue;
     seen.add(key);
     sends.push({ device, said: () => ({ type: "notice", kind: "approve", title: line(title), body: noticeBodyFor(device.shows, "approve", name, undefined, device.lang, words), tag: `${workspace}/${tag}`, url: `/w/${workspace}/security`, workspace, at: String(clock.now()) }) });

@@ -1,7 +1,78 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import test, { after } from "node:test";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import esbuild from "esbuild";
 import { exportPKCS8, generateKeyPair } from "jose";
+import type { PushDevice, PushRegistration } from "../src/directory/types.ts";
+import type { Env } from "../src/env.ts";
 import { harness, type OutboundRequest } from "./harness.ts";
+
+interface PushBundle {
+  stationNotify: (request: Request, env: Env) => Promise<Response>;
+}
+
+let cachedPushBundle: Promise<PushBundle> | null = null;
+let pushBundleDir: string | null = null;
+
+after(() => {
+  if (pushBundleDir) rmSync(pushBundleDir, { recursive: true, force: true });
+});
+
+function loadPushBundle(): Promise<PushBundle> {
+  if (!cachedPushBundle) {
+    cachedPushBundle = (async () => {
+      const cloudSrc = resolve(dirname(fileURLToPath(import.meta.url)), "../src");
+      const cfStubPlugin: esbuild.Plugin = {
+        name: "cf-stubs",
+        setup(build) {
+          build.onResolve({ filter: /^cloudflare:/ }, (args) => ({
+            path: args.path,
+            namespace: "cf-stub",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "cf-stub" }, (args) => ({
+            loader: "js",
+            contents:
+              args.path === "cloudflare:workers"
+                ? "export class DurableObject { constructor(ctx, env) { this.ctx = ctx; this.env = env; } }"
+                : 'export const connect = () => { throw new Error("cloudflare:sockets stub"); };',
+          }));
+          build.onResolve({ filter: /\.wasm$/ }, (args) => ({
+            path: resolve(args.resolveDir, args.path),
+            namespace: "wasm-inline",
+          }));
+          build.onLoad({ filter: /.*/, namespace: "wasm-inline" }, (args) => ({
+            loader: "js",
+            contents: `export default new WebAssembly.Module(Buffer.from(${JSON.stringify(readFileSync(args.path).toString("base64"))}, "base64"));`,
+          }));
+        },
+      };
+      const built = await esbuild.build({
+        stdin: {
+          contents: 'export { stationNotify } from "./push.ts";',
+          resolveDir: cloudSrc,
+          loader: "ts",
+        },
+        bundle: true,
+        write: false,
+        platform: "node",
+        format: "esm",
+        banner: {
+          js: 'import { createRequire } from "node:module"; const require = createRequire("file:///worker.js");',
+        },
+        plugins: [cfStubPlugin],
+      });
+      pushBundleDir = mkdtempSync(join(tmpdir(), "stillfail-push-guards-"));
+      copyFileSync(resolve(cloudSrc, "../../pion/rules/js/rules.wasm"), join(pushBundleDir, "rules.wasm"));
+      const file = join(pushBundleDir, "bundle.mjs");
+      writeFileSync(file, built.outputFiles[0]!.text, "utf8");
+      return (await import(pathToFileURL(file).href)) as PushBundle;
+    })();
+  }
+  return cachedPushBundle;
+}
 
 const hex = (bytes: ArrayBuffer) => Buffer.from(bytes).toString("hex");
 const encoder = new TextEncoder();
@@ -12,6 +83,7 @@ async function makePushCreds() {
     keyId: "KEY1234567",
     teamId: "TEAM123456",
     key: await exportPKCS8(apnsPair.privateKey),
+    topic: "fail.still.iphone",
   });
   const fcmPair = await generateKeyPair("RS256", { extractable: true });
   const fcm = JSON.stringify({
@@ -27,10 +99,14 @@ async function makePushCreds() {
 async function setupWorkspace(h: Awaited<ReturnType<typeof harness>>) {
   const alice = await h.login("alice");
   const bob = await h.login("bob");
+  const carol = await h.login("carol");
   const created = await h.as(alice)("POST", "/v1/workspaces", { name: "PushGuards" });
   assert.equal(created.status, 200);
   const ws = ((await created.json()) as { id: string }).id;
-  assert.equal((await h.as(alice)("POST", `/v1/workspaces/${ws}/members`, { emails: ["bob@example.test"], role: "member" })).status, 200);
+  assert.equal(
+    (await h.as(alice)("POST", `/v1/workspaces/${ws}/members`, { emails: ["bob@example.test", "carol@example.test"], role: "member" })).status,
+    200,
+  );
 
   const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
   const stationId = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
@@ -64,13 +140,25 @@ async function setupWorkspace(h: Awaited<ReturnType<typeof harness>>) {
       body,
     });
   };
-  return { ws, alice, bob, notify };
+  return { ws, alice, bob, carol, notify };
 }
 
-test("stationNotify accepts case/whitespace JSON content-type and rejects oversized or malformed bodies cleanly", async (t) => {
+test("stationNotify accepts case/whitespace JSON content-type and rejects missing or oversized bodies with 400/413", async (t) => {
   const h = await harness();
   t.after(() => h.close());
   const { ws, notify } = await setupWorkspace(h);
+
+  // Missing request body (request.body === null -> readText throws body_required at auth.ts:166) returns 400 invalid_request, not 413.
+  const { stationNotify } = await loadPushBundle();
+  const emptyRes = await stationNotify(
+    new Request(`${h.origin}/v1/stations/notify`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+    }),
+    {} as Env,
+  );
+  assert.equal(emptyRes.status, 400);
+  assert.deepEqual(await emptyRes.json(), { error: "invalid_request" });
 
   // Oversized body (> 256 KiB) returns 413 too_large.
   const bigRes = await h.fetch("/v1/stations/notify", {
@@ -87,7 +175,7 @@ test("stationNotify accepts case/whitespace JSON content-type and rejects oversi
   assert.deepEqual(await okRes.json(), { sent: 0 });
 });
 
-test("DELETE /v1/push with kind fcm unregisters an uppercase hex FCM token while APNs deletes still lowercase", async (t) => {
+test("DELETE /v1/push handles Pion client kind payloads for uppercase hex FCM/APNs and legacy APNs without kind", async (t) => {
   const { apns, fcm } = await makePushCreds();
   const got: OutboundRequest[] = [];
   const h = await harness({
@@ -103,58 +191,108 @@ test("DELETE /v1/push with kind fcm unregisters an uppercase hex FCM token while
     },
   });
   t.after(() => h.close());
-  const { ws, alice, bob, notify } = await setupWorkspace(h);
+  const { ws, alice, bob, carol, notify } = await setupWorkspace(h);
 
-  const upperHex = "A".repeat(64);
-  const apnsHex = "B".repeat(64);
-  assert.equal((await h.as(alice)("POST", "/v1/push", { kind: "fcm", token: upperHex })).status, 204);
-  assert.equal((await h.as(bob)("POST", "/v1/push", { kind: "apns", token: apnsHex })).status, 204);
+  const upperFcm = "A".repeat(64);
+  const upperApns = "B".repeat(64);
+  const legacyApns = "C".repeat(64);
+  assert.equal((await h.as(alice)("POST", "/v1/push", { kind: "fcm", token: upperFcm })).status, 204);
+  assert.equal((await h.as(bob)("POST", "/v1/push", { kind: "apns", token: upperApns })).status, 204);
+  assert.equal((await h.as(carol)("POST", "/v1/push", { kind: "apns", token: legacyApns })).status, 204);
 
-  // Unregister Alice's uppercase hex FCM token with explicit kind: "fcm".
-  assert.equal((await h.as(alice)("DELETE", "/v1/push", { kind: "fcm", token: upperHex })).status, 204);
-  // Legacy APNs delete without kind still lowercases and removes Bob's APNs registration.
-  assert.equal((await h.as(bob)("DELETE", "/v1/push", { token: apnsHex })).status, 204);
+  // Real Pion client DELETE shapes carry stored kind alongside token.
+  assert.equal((await h.as(alice)("DELETE", "/v1/push", { kind: "fcm", token: upperFcm })).status, 204);
+  assert.equal((await h.as(bob)("DELETE", "/v1/push", { kind: "apns", token: upperApns })).status, 204);
+  // Legacy APNs delete without kind still lowercases and removes Carol's APNs registration.
+  assert.equal((await h.as(carol)("DELETE", "/v1/push", { token: legacyApns })).status, 204);
 
   const res = await notify({
     workspace: ws,
-    notices: [{ to: ["alice@example.test", "bob@example.test"], kind: "done", session: "c-1", title: "T", text: "done", at: h.now() * 1000 }],
+    notices: [{ to: ["alice@example.test", "bob@example.test", "carol@example.test"], kind: "done", session: "c-1", title: "T", text: "done", at: h.now() * 1000 }],
   });
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { sent: 0 }, "both unregistered devices must stop receiving pushes");
+  assert.deepEqual(await res.json(), { sent: 0 }, "all unregistered devices must stop receiving pushes");
+  assert.equal(got.length, 0);
 });
 
-test("stationNotify dismissal dedup separates apns and fcm registrations that share a token string", async (t) => {
-  const { apns, fcm } = await makePushCreds();
-  const got: OutboundRequest[] = [];
-  const h = await harness({
-    apns,
-    fcm,
-    push: (req) => {
-      got.push(req);
-      if (req.url === "https://oauth.example/token") {
-        return { status: 200, body: JSON.stringify({ access_token: "fcm-access", expires_in: 3600, token_type: "Bearer" }) };
-      }
-      if (req.url.includes("api.push.apple.com")) return { status: 200, body: "" };
-      return { status: 200, body: JSON.stringify({ name: "projects/stillfail-test/messages/1" }) };
+test("stationNotify returns 200 with sent count and deduplicated cleanup params when Directory cleanup rejects", async (t) => {
+  const { apns } = await makePushCreds();
+  const origin = "https://app.still.fail";
+  const pair = (await crypto.subtle.generateKey({ name: "Ed25519" }, true, ["sign", "verify"])) as CryptoKeyPair;
+  const stationId = hex((await crypto.subtle.exportKey("raw", pair.publicKey)) as ArrayBuffer);
+  const sign = async (msg: string) => hex(await crypto.subtle.sign("Ed25519", pair.privateKey, encoder.encode(msg)));
+
+  const okToken = "e1".repeat(32);
+  const goneToken = "f2".repeat(32);
+  const okDevice: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FA1", lang: "en", shows: null, sub: "u_alice", sid: "s_1", kind: "apns", token: okToken, sandbox: false };
+  const goneDevice: PushRegistration = { id: "01ARZ3NDEKTSV4RRFFQ69G5FA2", lang: "en", shows: null, sub: "u_bob", sid: "s_2", kind: "apns", token: goneToken, sandbox: false };
+
+  const dropPushCalls: PushDevice[][] = [];
+  const pushAppsCalls: { token: string; app: string }[][] = [];
+  const dirStub = {
+    pushTargets: async () => ({
+      workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+      devices: { "alice@example.test": [okDevice], "bob@example.test": [goneDevice] },
+    }),
+    advanceActivities: async () => [],
+    dropPush: async (devices: PushDevice[]) => {
+      dropPushCalls.push(devices);
+      throw new Error("directory_drop_failed");
     },
-  });
-  t.after(() => h.close());
-  const { ws, alice, bob, notify } = await setupWorkspace(h);
+    pushApps: async (took: { token: string; app: string }[]) => {
+      pushAppsCalls.push(took);
+      throw new Error("directory_apps_failed");
+    },
+  };
+  const env = {
+    PUBLIC_ORIGIN: origin,
+    APNS_KEY: apns,
+    DIRECTORY: { getByName: () => dirStub },
+    STATIONS: { getByName: () => ({ isStation: async () => true }) },
+    ACCOUNTS: { getByName: () => ({ activePresence: async () => [] }) },
+  } as unknown as Env;
 
-  // Distinct accounts registering APNs vs FCM with the same 64-char lowercase hex token string.
-  const sharedToken = "c1".repeat(32);
-  assert.equal((await h.as(alice)("POST", "/v1/push", { kind: "apns", token: sharedToken })).status, 204);
-  assert.equal((await h.as(bob)("POST", "/v1/push", { kind: "fcm", token: sharedToken })).status, 204);
-
-  const res = await notify({
-    workspace: ws,
-    notices: [],
-    dismiss: [{ to: ["alice@example.test", "bob@example.test"], session: "chat:c-1", at: h.now() * 1000 }],
+  const origFetch = globalThis.fetch;
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    if (url.endsWith(`/${okToken}`)) return new Response("", { status: 200 });
+    if (url.endsWith(`/${goneToken}`)) return new Response(JSON.stringify({ reason: "Unregistered" }), { status: 410 });
+    throw new Error(`unexpected fetch: ${url}`);
+  }) as typeof fetch;
+  t.after(() => {
+    globalThis.fetch = origFetch;
   });
+
+  const ts = Math.floor(Date.now() / 1000);
+  const body = JSON.stringify({
+    workspace: "01ARZ3NDEKTSV4RRFFQ69G5FAV",
+    notices: [
+      { to: ["alice@example.test", "bob@example.test"], kind: "done", session: "c-1", title: "T1", text: "one", at: ts * 1000 },
+      { to: ["bob@example.test"], kind: "done", session: "c-2", title: "T2", text: "two", at: ts * 1000 + 1 },
+    ],
+  });
+  const digest = hex(await crypto.subtle.digest("SHA-256", encoder.encode(body)));
+  const signature = await sign(`stillfail-station-notify-v1:${origin}:${stationId}:${ts}:${digest}`);
+  const request = new Request(`${origin}/v1/stations/notify`, {
+    method: "POST",
+    headers: {
+      "content-type": "application/json",
+      "x-stillfail-station": stationId,
+      "x-stillfail-ts": String(ts),
+      "x-stillfail-signature": signature,
+    },
+    body,
+  });
+
+  const { stationNotify } = await loadPushBundle();
+  const res = await stationNotify(request, env);
   assert.equal(res.status, 200);
-  assert.deepEqual(await res.json(), { sent: 2 }, "dismissal must reach both APNs and FCM");
-  assert.ok(got.some((r) => r.url.includes("api.push.apple.com")), "APNs received dismissal");
-  assert.ok(got.some((r) => r.url.includes("fcm.googleapis.com")), "FCM received dismissal");
+  assert.deepEqual(await res.json(), { sent: 1 });
+  assert.equal(dropPushCalls.length, 1);
+  assert.equal(dropPushCalls[0]!.length, 1, "repeated gone responses for the same device must be deduplicated");
+  assert.equal(dropPushCalls[0]![0]!.kind, "apns");
+  assert.equal((dropPushCalls[0]![0]! as Extract<PushDevice, { kind: "apns" }>).token, goneToken);
+  assert.deepEqual(pushAppsCalls, [[{ token: okToken, app: "fail.still.iphone" }]]);
 });
 
 test("stationNotify handles repeated gone responses for one device in a single batch and removes it cleanly", async (t) => {

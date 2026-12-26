@@ -528,7 +528,7 @@ fn ClientCore::call_drive_kept_clear(self : ClientCore, id : Int64) -> Option[pr
 }
 
 /// `push.unregister` (`handlers.pushUnregister`): the registration the host keeps read and let go, then said gone to
-/// still.fail cloud as each account signed in here (`DELETE /v1/push` with its `endpoint` or `token`), whatever each
+/// still.fail cloud as each account signed in here (`DELETE /v1/push` with its `kind`, `endpoint` or `token`), whatever each
 /// answers; answered once all were asked.
 fn ClientCore::call_push_unregister(self : ClientCore, id : Int64) -> Option[protocol::CoreEvent] {
   if self.asks.host.is_none() {
@@ -567,7 +567,7 @@ fn ClientCore::push_unregister_k(self : ClientCore, done : () -> Unit) -> Unit {
       match (reg, self.cloud_op_exec) {
         (Some(fs), Some(exec)) => {
           let gone : Array[(String, base_codec::Json)] = []
-          for k in ["endpoint", "token"] {
+          for k in ["kind", "endpoint", "token"] {
             match base_codec::json_obj_get(fs, k) {
               Some(v) => gone.push((k, v))
               None => ()
