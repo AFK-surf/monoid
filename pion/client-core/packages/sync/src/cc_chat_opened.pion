@@ -390,8 +390,10 @@ fn ClientCore::opened_chats_committed(
   span : (Int64, Int64),
   opened_named : Option[(Int64, Int64, Array[(String, store::ChatNamed)])] = None,
   marks_noop : Bool = false,
+  find_last_active_moved : Bool = false,
 ) -> Unit {
   self.archive_rows_written(station, span.0, span.1, touched=archived.touched)
+  if find_last_active_moved { self.chat_find_last_active_moved() }
   self.inbox_memo.advance_kept_over_chat_writes(self.db, station, rows, archived, span.0, span.1)
   self.rows_memo.advance_overlays_over_chat_writes(self.db, station, span.0, span.1)
   let deleted : Map[String, Bool] = Map::new()

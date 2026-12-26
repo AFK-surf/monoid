@@ -429,10 +429,10 @@ fn ClientCore::wire_station_hooks(
       self.rows_memo.row_told(st, row.id, row.before, row.after, counts=row.counts)
     }
     if archived.touched { self.rows_memo.forget_fleet_archive(st) }
-    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named, marks_noop=events.woke.committed_marks_noop)
+    self.opened_chats_committed(st, rows, before_gen, after_gen, archived, span, opened_named=events.committed_opened_named, marks_noop=events.woke.committed_marks_noop, find_last_active_moved=events.woke.committed_find_last_active_moved)
   }
   events.on_rows_untracked = fn(st : String, span : Option[(Int64, Int64)], unread : Option[UnreadTold], observed : Option[(Int64, Int64)]) -> Unit {
-    told.unsure = true
+    told.unsure = true; if events.woke.committed_find_last_active_moved { self.chat_find_last_active_moved() }
     self.advance_arc_over_untracked(st, span)
     self.rows_memo.count_commit(span, rows_complete=false, touched_station=Some(st))
     self.rows_memo.invalidate_station(st, keep_row_span=true, archived=span.is_none() || events.untracked_archived)

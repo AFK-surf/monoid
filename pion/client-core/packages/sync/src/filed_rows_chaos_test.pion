@@ -243,7 +243,7 @@ fn fc_row(k : Int, i : Int, f : Int, state : Int, bits : Int, at : Int) -> base_
       ("key", base_codec::json_str("ag-" + id)), ("process", base_codec::json_str(if state == 3 { "cold" } else { "idle" })),
       ("lastTurn", base_codec::json_obj([("ending", base_codec::json_str(ending)), ("declared", base_codec::json_str(declared)), ("outcome", base_codec::json_str(outcome)), ("endedAt", base_codec::json_int64(when)), ("need", base_codec::json_str("CI"))])),
     ]
-    if state == 6 { agent.push(("watch", base_codec::json_obj([("text", base_codec::json_str("CI"))]))) }
+    if state == 6 { agent.push(("watch", base_codec::json_obj([("names", base_codec::json_arr([base_codec::json_str("CI")]))]))) }
     row = present::cj_with(row, "agents", base_codec::json_arr([base_codec::json_obj(agent)]))
   }
   if (bits & 256) != 0 {

@@ -123,26 +123,50 @@ async function measured(name, realSize) {
         const { thread } = chatLetters.subscribe;
         const chatsSubId = 4100;
         const chatSubId = 4101;
+        const chatSearchSubId = 4102;
         const winSetup = await rp.wire({ id: 4001, call: "chats.window", params: { scope: "ws", mine: false, rows: 40 } });
         assert.ok(!winSetup?.err, `${name} ${run}: setup chats.window failed: ${JSON.stringify(winSetup)}`);
         const initChatsFrame = await rp.wire({ id: chatsSubId, subscribe: chatsAsked.subscribe, keyed: true });
         assert.equal(firstFrameFault(initChatsFrame, chatsSubId, "chats"), null, `${name} ${run}: setup chats sub`);
         assert.equal(firstFrameFault(await rp.wire({ id: chatSubId, subscribe: chatAsked.subscribe, keyed: true }), chatSubId, "chat"), null, `${name} ${run}: setup chat sub`);
+        const initSearchFrame = await rp.wire({ id: chatSearchSubId, subscribe: { topic: "chatSearch", scope: "ws", query: "", limit: 8 }, keyed: true });
+        assert.ok(initSearchFrame && !initSearchFrame.err, `${name} ${run}: setup chatSearch sub failed: ${JSON.stringify(initSearchFrame)}`);
         await rp.drained();
-        const listedIdsOf = (f) => (f?.value?.days ?? []).flatMap((d) => (d.items ?? []).map((it) => `${it.station}/${it.id}`));
+        const listedItemsOf = (f) => (f?.value?.days ?? []).flatMap((d) => d.items ?? []);
+        const listedIdsOf = (f) => listedItemsOf(f).map((it) => `${it.station}/${it.id}`);
         let lastListedTarget = listedIdsOf(initChatsFrame).includes(`${station}/${session}`);
+        const searchIds = new Set((initSearchFrame?.value?.items ?? []).map((it) => it.session ?? it.id));
+        const otherChat = listedItemsOf(initChatsFrame).find((it) => it.station === station && it.id !== session && it.thread != null && searchIds.has(it.session ?? it.id))
+          ?? listedItemsOf(initChatsFrame).find((it) => it.station === station && it.id !== session && it.thread != null)
+          ?? listedItemsOf(initChatsFrame).find((it) => `${it.station}/${it.id}` !== `${station}/${session}` && it.thread != null);
+        assert.ok(otherChat, `${name} ${run}: expected a second listed chat for focus switch`);
+        // Place client.focus last so its hidden chat.send probe never warms caches or leaves outbox state for other calls.
         const userCalls = [
-          { name: "client.focus", id: 4201, params: { visible: true, focused: true, workspace: "ws", station, thread }, before: { id: 4199, call: "client.focus", params: { visible: false, focused: false } } },
           { name: "chats.window", id: 4202, params: { scope: "ws", mine: false, rows: 60 }, expectRefresh: chatsSubId },
           { name: "chat.older", id: 4203, params: { station, thread }, expectRefresh: chatSubId },
           { name: "chat.pin", id: 4204, params: { station, session, thread, pinned: true }, expectRefresh: chatsSubId },
           { name: "chat.send", id: 4205, params: { station, thread, text: "scale gate probe", idem: "scale-gate-send-1" }, expectRefresh: chatSubId },
           { name: "chat.archive", id: 4206, params: { station, session, thread, archived: true }, expectRefresh: chatsSubId },
+          {
+            name: "client.focus",
+            id: 4201,
+            params: { visible: true, focused: true, workspace: "ws", chat: { station, session, thread, end: true } },
+            before: [
+              { id: 4198, call: "client.focus", params: { visible: true, focused: true, workspace: "ws", chat: { station: otherChat.station, session: otherChat.session ?? otherChat.id, thread: otherChat.thread, end: true } } },
+              { id: 4199, call: "client.focus", params: { visible: false, focused: false } },
+              { id: 4200, call: "chat.send", params: { station, thread, text: "scale gate focus probe", idem: "scale-gate-focus-before-1" } },
+            ],
+            expectRefresh: chatSubId,
+            expectAlsoRefresh: chatSearchSubId,
+          },
         ];
         for (const uc of userCalls) {
           if (uc.before) {
-            await rp.wire(uc.before);
-            await rp.drained();
+            const befores = Array.isArray(uc.before) ? uc.before : [uc.before];
+            for (const step of befores) {
+              await rp.wire(step);
+              await rp.drained();
+            }
           }
           buckets = {};
           meter.table(true);
@@ -163,6 +187,9 @@ async function measured(name, realSize) {
           assert.ok(ok || (uc.expectRefresh && frames.some((f) => f.id === uc.expectRefresh)), `${name} ${run} call:${uc.name}: neither ok reply nor refresh frame (reply=${JSON.stringify(reply)} frames=${JSON.stringify(frames.map((f) => f.id))})`);
           if (uc.expectRefresh) {
             assert.ok(frames.some((f) => f.id === uc.expectRefresh), `${name} ${run} call:${uc.name}: expected refresh frame for sub ${uc.expectRefresh} (got ${frames.map((f) => f.id).join(",") || "none"})`);
+          }
+          if (uc.expectAlsoRefresh) {
+            assert.ok(frames.some((f) => f.id === uc.expectAlsoRefresh), `${name} ${run} call:${uc.name}: expected refresh frame for sub ${uc.expectAlsoRefresh} (got ${frames.map((f) => f.id).join(",") || "none"})`);
           }
           if (uc.name === "chat.pin") {
             const chatFrames = refreshed.filter((f) => f.id === chatSubId);
@@ -206,6 +233,7 @@ async function measured(name, realSize) {
         }
         await rp.wire({ id: chatsSubId, unsubscribe: true });
         await rp.wire({ id: chatSubId, unsubscribe: true });
+        await rp.wire({ id: chatSearchSubId, unsubscribe: true });
       }
     } finally {
       rp.close();

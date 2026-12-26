@@ -26,6 +26,8 @@ fn cfr_move(core : ClientCore, thread : Int, title : String, time : Int = 99000,
 fn cfr_forget(core : ClientCore) -> Unit {
   core.station_searches.find_kept.clear()
   core.station_searches.find_kept_order.clear()
+  core.station_searches.find_walk_kept.clear()
+  core.station_searches.find_walk_kept_order.clear()
 }
 
 // Include the ninth hit, not rendered by the eight-item menu, and the columns reused by the next query.

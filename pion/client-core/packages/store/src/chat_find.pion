@@ -792,16 +792,24 @@ fn chat_find_span_sql(p : (sql::SqlParam) -> String, span : ChatFindSpan, alias 
   sb.to_string()
 }
 
-/// Whether any of `stations` has a row in `chat_find` at all (primary key probe: O(1) per station, avoids walking
-/// `chat_find_recent` across other workspaces' chats when a workspace has none).
+/// Whether any of `stations` has a row in `chat_find` at all (primary key probe: O(1) first-station fast path avoids
+/// building a full `IN (...)` list when the workspace has chats, falling back to the remaining stations only if empty).
 pub fn chat_find_has_any(db : sql::Sql, stations : Array[String]) -> sql::SqlResult[Bool] {
   if stations.length() == 0 {
     return sql::SqlResult::Ok(false)
   }
+  match row_typed(db, "SELECT 1 FROM chat_find WHERE station = ?1 LIMIT 1", [sql::SqlParam::Text(stations[0])], fn(_r : sql::SqlRow) -> Bool { true }) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    sql::SqlResult::Ok(Some(true)) => return sql::SqlResult::Ok(true)
+    sql::SqlResult::Ok(_) => ()
+  }
+  if stations.length() == 1 {
+    return sql::SqlResult::Ok(false)
+  }
   let params : Array[sql::SqlParam] = []
   let slots : Array[String] = []
-  for st in stations {
-    params.push(sql::SqlParam::Text(st))
+  for i in 1..<stations.length() {
+    params.push(sql::SqlParam::Text(stations[i]))
     slots.push("?" + params.length().to_string())
   }
   match row_typed(db, "SELECT 1 FROM chat_find WHERE station IN (" + slots.join(",") + ") LIMIT 1", params, fn(_r : sql::SqlRow) -> Bool { true }) {

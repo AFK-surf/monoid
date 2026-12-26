@@ -140,6 +140,7 @@ struct ChatPut {
   counts : Option[views::ListCountDelta]
   opened_table_writes : Int64
   marks_noop : Bool
+  find_last_active_moved : Bool
 }
 
 let chat_target_columns : String = ", made, thread, session, client_key, last_active, state, watched, waiting, hidden, led, title, archived_mark, archived_at, project, origin_thread, tags_json, agents_json"
@@ -204,7 +205,7 @@ fn StationEvents::note_chat_put(self : StationEvents, put : ChatPut) -> Unit {
     self.woke.burst_marks_touched = true
   }
   if put.changed && !put.archived {
-    self.tell_row(put.id, put.before, Some(put.after), put.counts, opened=put.opened, marks_noop=put.marks_noop && put.before.is_some())
+    self.tell_row(put.id, put.before, Some(put.after), put.counts, opened=put.opened, marks_noop=put.marks_noop && put.before.is_some(), find_last_active_moved=put.find_last_active_moved)
   }
 }
 
@@ -231,8 +232,9 @@ fn StationEvents::note_unread_cleared(self : StationEvents, c : store::ChatUnrea
 }
 
 /// `#tellChat`: a sidebar row changed, put with what this burst changed already (its first `before`, its last `after`).
-fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None, marks_noop : Bool = false) -> Unit {
+fn StationEvents::tell_row(self : StationEvents, id : String, before : Option[base_codec::Json], after : Option[base_codec::Json], counts : Option[views::ListCountDelta], opened : Option[OpenedWrites] = None, marks_noop : Bool = false, find_last_active_moved : Bool = false) -> Unit {
   if !marks_noop || before.is_none() || after.is_none() { self.woke.burst_marks_touched = true }
+  if find_last_active_moved { self.woke.committed_find_last_active_moved = true }
   self.touch_shared_slice(id)
   if opened.is_none() { self.rows_told_opened_named.note_drop(id, before, after) }
   match self.rows_told_at.get(id) {
@@ -296,6 +298,7 @@ fn StationEvents::rows_told_clear(self : StationEvents) -> Unit {
   self.rows_told_chat_writes = 0L
   self.woke.burst_marks_touched = false
   self.woke.committed_marks_noop = false
+  self.woke.committed_find_last_active_moved = false
   self.rows_told_db_gen = self.db.table_generation("chat")
   self.rd.told_any_gen = self.db.table_generation(ANY_TABLE)
   self.rows_told_opened = (opened_table_gen(self.db), opened_table_gen(self.db), [])
@@ -368,6 +371,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let archived_tags = self.rows_told_archived_tags
   let tracked_writes = self.rows_told_chat_writes
   let marks_touched = self.woke.burst_marks_touched
+  let find_last_active_moved = self.woke.committed_find_last_active_moved
   let gen_after = match self.chat_gen_of { Some(f) => f(); None => -1L }
   let rows = self.rows_told.copy()
   let opened_named = self.rows_told_opened_named.finish(rows, archived)
@@ -382,6 +386,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
   let known = gen_before >= 0L && observed_writes == tracked_writes && db_after - db_before == tracked_writes
   if known && db_after > db_before && any_before == self.rd.told_any_gen { (self.rd.on_written_alone)(self.station, "chat", db_before, db_after) }
   let bad_writes = untracked || (gen_before >= 0L && !known)
+  self.woke.committed_find_last_active_moved = find_last_active_moved
   if bad_writes {
     self.woke.committed_marks_noop = false
     self.tell_untracked(untracked_archived, kept, known, untracked_level, span, rows, archived, threads, gen_before, gen_after, observed_writes, opened_named)
@@ -397,6 +402,7 @@ fn StationEvents::take_rows_told(self : StationEvents, first : Bool) -> Unit {
     (self.on_opened_rows_committed)(self.station, rows, gen_before, gen_after, archived, span)
     self.committed_opened_named = None
   }
+  self.woke.committed_find_last_active_moved = false
   if rows.length() > 0 {
     let cb = self.on_rows_changed
     cb(self.station, rows, first)
@@ -780,7 +786,7 @@ fn finish_chat_change(
     }
     let marks_noop = archived == 0 && (match existing { Some(r) => r.tone.is_none() && r.asks == 0; None => false }) &&
     tone.is_none() && asks == 0 && (chat_writes == 0 || before.is_some())
-    return sql::SqlResult::Ok(ChatPut::{ opened: None, id: cid, archived: archived != 0, changed, chat_writes, before, after, counts, opened_table_writes: 0L, marks_noop })
+    return sql::SqlResult::Ok(ChatPut::{ opened: None, id: cid, archived: archived != 0, changed, chat_writes, before, after, counts, opened_table_writes: 0L, marks_noop, find_last_active_moved: false })
   }
   let before = match existing { Some(r) => r.held(); None => None }
   let old = match existing { Some(r) if count_active => r.old_count(need_counts); _ => None }
@@ -858,9 +864,15 @@ fn finish_chat_change(
           }
         } else { None }
       } else { None }
-      if writes > 0 && archived == 0 && b.db.verified_tables.contains("chat_find") {
-        if existing is Some(r) && sync_chat_find_after_write(b, station, cid, r, clean, thread, last_active) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
-      }
+      let find_last_active_moved = if writes > 0 && archived == 0 && b.db.verified_tables.contains("chat_find") {
+        match existing {
+          Some(r) => match sync_chat_find_after_write(b, station, cid, r, clean, thread, last_active) {
+            sql::SqlResult::Ok(moved) => moved
+            sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+          }
+          None => false
+        }
+      } else { false }
       if writes > 0 && store::sync_chat_marks_row(b, station, cid, archived, is_led, tone, asks, last_active, unread, clean) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
       match hot {
         Some(h) => {
@@ -877,7 +889,7 @@ fn finish_chat_change(
       }
       let marks_noop = writes == 0 || (archived == 0 && (match existing { Some(r) => r.tone.is_none() && r.asks == 0; None => false }) &&
         tone.is_none() && asks == 0 && before.is_some())
-      sql::SqlResult::Ok(ChatPut::{ opened, id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts, opened_table_writes: 0L, marks_noop })
+      sql::SqlResult::Ok(ChatPut::{ opened, id: cid, archived: archived != 0, changed: writes > 0, chat_writes: 1, before, after, counts, opened_table_writes: 0L, marks_noop, find_last_active_moved })
     }
   }
 }

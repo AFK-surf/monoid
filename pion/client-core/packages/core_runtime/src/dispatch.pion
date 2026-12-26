@@ -467,30 +467,40 @@ fn dispatch_to_core(sess : RuntimeSession, req : protocol::CoreRequest, quiet : 
       if !quiet { follow_mesh_lookup(sess) }
     } else if call_name == "client.focus" {
       if (sess.core.focus_workspaces() != prev_focus_ws || sess.core.focus_stations() != prev_focus_stations) && !sess.core.other_workspaces_on() {
+        let autodial_from = pion_core_mono_us()
         let _ = reconcile_station_autodial(sess, frame_alone=true)
         read_linked_workspaces(sess, only_unfetched=true)
         sess.core.feedback_sync_linked()
+        sess.telemetry.steps.note_part("focus", "autodial", autodial_from, pion_core_mono_us())
       } else if was_hidden && sess.core.attend_shown_now() && sess.autodial_paused_hidden {
+        let autodial_from = pion_core_mono_us()
         let _ = reconcile_station_autodial(sess, frame_alone=true)
+        sess.telemetry.steps.note_part("focus", "autodial", autodial_from, pion_core_mono_us())
       }
       flush_unseen_runtime_topics(sess)
       // (switched to a workspace whose stations wait to be dialed: dialed at once, `focusChanged`; what their links set
       // going, as what the one above dialed, left to the wake after the message)
+      let autodial_moved_from = pion_core_mono_us()
       autodial_focus_moved(sess, frame_alone=true)
+      sess.telemetry.steps.note_part("focus", "autodial", autodial_moved_from, pion_core_mono_us())
       // (no page in view: an idle on-demand P2P link let go of sooner, `mesh.ts` `setBackground`)
       let shown = sess.core.attend_shown()
       // (hidden, the app may be stopped at any time: what is written commits now, not at its deadline)
       if !shown && !sess.core.db.is_closed() {
+        let flush_from = pion_core_mono_us()
         sess.core.flush_notices_saves()
         sess.core.flush_heard_deferred_all()
         let _ = sess.core.db.flush_soon()
         sess.core.sync_soon_losses_all()
+        sess.telemetry.steps.note_part("focus", "flush_hidden", flush_from, pion_core_mono_us())
       }
       // (and its log checkpointed a little after, if it stays hidden: wal_checkpoint.pion)
+      let fresh_from = pion_core_mono_us()
       wal_focus_moved(sess, shown)
       station_mesh_of(sess).set_background(!shown)
       sess.core.fresh_shown(shown)
       if shown { sess.core.fresh_focus() }
+      sess.telemetry.steps.note_part("focus", "fresh", fresh_from, pion_core_mono_us())
     }
     _ => ()
   }

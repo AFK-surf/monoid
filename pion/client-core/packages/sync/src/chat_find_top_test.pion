@@ -50,6 +50,8 @@ test "chat_find parts: a full page moves, loses hits and crosses a tied boundary
     cf_must(if full { keys == 0L } else { keys > 0L }, "read the text keys only to continue: " + keys.to_string())
     core.station_searches.find_kept.clear()
     core.station_searches.find_kept_order.clear()
+    core.station_searches.find_walk_kept.clear()
+    core.station_searches.find_walk_kept_order.clear()
     let (cold, plain, extra) = cft_page(core, s)
     cf_must(plain == 0L && extra == 0L && warm.join("|") == cold.join("|"), "same first, partial and complete frames as a cold search")
   }
