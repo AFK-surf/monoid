@@ -1,7 +1,8 @@
 // The MCP endpoint, as the Rust station's mcp.rs's tests have it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { AGY_TOOL_BUDGET } from "../src/agents/agy.ts";
+import { AGY_TOOL_BUDGET, agySupportsLazyMcp } from "../src/agents/agy.ts";
+import { stationTools } from "./station-tools.ts";
 import { CLAUDE_TOOL_LOADED, CLAUDE_TURN_ENDED } from "../src/agents/claude.ts";
 import { listingFor } from "../src/sessions/agents.ts";
 import { CORE, EVERY_TURN, fitted, HIDDEN, INDIRECT, indirectTool, type Listing, McpEndpoint, type McpScope, OUTWARD, PRIORITY, type Tool, UNBOUND_REFUSAL, weight } from "../src/tools/mcp.ts";
@@ -680,4 +681,62 @@ test("fitted keeps within its budget when fewer tools behind station_tool name a
     assert.ok(total <= budget, `budget ${budget}: ${total} B declared`);
   }
   assert.ok(checked > 100, `checked ${checked}`);
+});
+
+test("agy lazy MCP mode (foldTools=false) lists all visible tools without station_tool, keeps station_tool callable, and respects host isolation", async () => {
+  for (const foldVer of ["", "garbage", "1.4.99", "1.5.25", "1.5", "1.5.26-alpha.1", "1.6.0-"]) {
+    assert.equal(agySupportsLazyMcp(foldVer), false, `must fold: ${foldVer}`);
+  }
+  for (const unfoldVer of ["1.5.26", "1.6.2", "1.6.3", "2.0.0", "1.10.0", "v1.5.26", "1.5.27-rc.1"]) {
+    assert.equal(agySupportsLazyMcp(unfoldVer), true, `must unfold: ${unfoldVer}`);
+  }
+  assert.deepEqual(listingFor("agy", false, true), { budget: AGY_TOOL_BUDGET });
+  assert.deepEqual(listingFor("agy", false), { budget: AGY_TOOL_BUDGET });
+  assert.equal(listingFor("agy", false, false), undefined);
+
+  let sent = 0;
+  const all = stationTools().map((t) => (t.name === "session_send" ? { ...t, run: async () => `sent:${++sent}` } : t));
+  const foldBySession = new Map<string, boolean>([["s-lazy", false], ["s-fold", true], ["s-iso", false]]);
+  const e = new McpEndpoint(
+    (tok) => tok,
+    all,
+    undefined,
+    (s) => listingFor("agy", false, foldBySession.get(s) ?? true),
+    {
+      withheldFor: (s) => (s === "s-iso" ? new Set(["chat_post", "chat_configure", "chat_leave"]) : undefined),
+      sessionTools: (s) => (s === "s-iso" ? { tools: [], withheld: new Set(["chat_post", "chat_configure", "chat_leave"]) } : { tools: [] }),
+    },
+  );
+  const ask = async (tok: string, method: string, params: unknown = {}, scope: McpScope = { kind: "core" }) =>
+    (await e.handle("POST", `Bearer ${tok}`, JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }), undefined, scope)).body as any;
+
+  // Unfolded: includes session_send, chat_create, all visible tools, and omits station_tool.
+  const visibleCount = all.filter((t) => !HIDDEN.includes(t.name)).length;
+  const lazyNames: string[] = (await ask("s-lazy", "tools/list")).result.tools.map((t: any) => t.name);
+  assert.equal(lazyNames.length, visibleCount);
+  assert.ok(lazyNames.includes("session_send"));
+  assert.ok(lazyNames.includes("chat_create"));
+  assert.equal(lazyNames.includes(INDIRECT), false);
+
+  // station_tool({"name":"session_send"}) remains callable on an unfolded session.
+  const desc = await ask("s-lazy", "tools/call", { name: INDIRECT, arguments: { name: "session_send" } });
+  assert.equal(JSON.parse(desc.result.content[0].text).name, "session_send");
+  const called = await ask("s-lazy", "tools/call", { name: INDIRECT, arguments: { name: "session_send", arguments: {} } });
+  assert.equal(called.result.content[0].text, "sent:1");
+
+  // Host-isolated unfolded session omits and refuses chat_post, chat_configure, chat_leave.
+  const isoNames: string[] = (await ask("s-iso", "tools/list")).result.tools.map((t: any) => t.name);
+  assert.equal(isoNames.includes(INDIRECT), false);
+  assert.ok(isoNames.includes("session_send"));
+  for (const forbidden of ["chat_post", "chat_configure", "chat_leave"]) {
+    assert.equal(isoNames.includes(forbidden), false, `isolated omits ${forbidden}`);
+    assert.equal((await ask("s-iso", "tools/call", { name: forbidden, arguments: {} })).error?.code, -32602);
+    assert.equal((await ask("s-iso", "tools/call", { name: INDIRECT, arguments: { name: forbidden, arguments: {} } })).result?.isError, true);
+  }
+
+  // Folded: matches fitted(AGY_TOOL_BUDGET) byte-for-byte.
+  const foldList = (await ask("s-fold", "tools/list")).result.tools;
+  const defaultList = (await ask("s-unknown", "tools/list")).result.tools;
+  assert.deepEqual(foldList, defaultList);
+  assert.ok(foldList.some((t: any) => t.name === INDIRECT));
 });

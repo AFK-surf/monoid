@@ -1035,6 +1035,72 @@ export function agyExperimentsFailed(logText: string): boolean {
   return failed;
 }
 
+function agySemverIdentValid(seg: string, numericNoLeadingZero: boolean): boolean {
+  if (seg.length === 0) return false;
+  let allDigits = true;
+  for (let i = 0; i < seg.length; i++) {
+    const c = seg.charCodeAt(i);
+    const isDigit = c >= 48 && c <= 57;
+    const isAlpha = (c >= 65 && c <= 90) || (c >= 97 && c <= 122);
+    if (!isDigit) allDigits = false;
+    if (!isDigit && !isAlpha && c !== 45) return false;
+  }
+  if (numericNoLeadingZero && allDigits && seg.length > 1 && seg.charCodeAt(0) === 48) return false;
+  return true;
+}
+
+function agySemverMetaValid(s: string, numericNoLeadingZero: boolean): boolean {
+  if (s.length === 0) return false;
+  for (const seg of s.split(".")) {
+    if (!agySemverIdentValid(seg, numericNoLeadingZero)) return false;
+  }
+  return true;
+}
+
+function agyParseSemverPart(s: string): number | null {
+  if (s.length === 0 || s.length > 9) return null;
+  if (s.length > 1 && s.charCodeAt(0) === 48) return null;
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 48 || c > 57) return null;
+    n = n * 10 + (c - 48);
+  }
+  return n;
+}
+
+/// Whether an Antigravity CLI `initialize` `agentInfo.version` supports lazy MCP tool loading (`>= 1.5.26` under
+/// strict SemVer 2.0.0). Empty, malformed, prerelease `< 1.5.26`, or older versions fail safe to `false` (fold tools).
+export function agySupportsLazyMcp(version: string | null | undefined): boolean {
+  if (typeof version !== "string" || version === "") return false;
+  const v = version.startsWith("v") ? version.slice(1) : version;
+  if (v === "") return false;
+  let beforeBuild = v;
+  const plus = v.indexOf("+");
+  if (plus >= 0) {
+    if (!agySemverMetaValid(v.slice(plus + 1), false)) return false;
+    beforeBuild = v.slice(0, plus);
+  }
+  let core = beforeBuild;
+  let hasPre = false;
+  const dash = beforeBuild.indexOf("-");
+  if (dash >= 0) {
+    if (!agySemverMetaValid(beforeBuild.slice(dash + 1), true)) return false;
+    core = beforeBuild.slice(0, dash);
+    hasPre = true;
+  }
+  const parts = core.split(".");
+  if (parts.length !== 3) return false;
+  const major = agyParseSemverPart(parts[0]!);
+  const minor = agyParseSemverPart(parts[1]!);
+  const patch = agyParseSemverPart(parts[2]!);
+  if (major === null || minor === null || patch === null) return false;
+  if (major !== 1) return major > 1;
+  if (minor !== 5) return minor > 5;
+  if (patch !== 26) return patch > 26;
+  return !hasPre;
+}
+
 /// Whether an Antigravity CLI startup log shows that writing lazy MCP tool state failed and the process permanently
 /// fell back to eagerly loading all MCP tools (for example after a concurrent `.tmp` rename race on a shared
 /// `--gemini-dir` or system file descriptor exhaustion). Fail-open on empty or unrecognized logs.
@@ -1570,8 +1636,10 @@ export class AgyNoExperiments extends Error {
 /// `AgyNoCatalog` so a concurrent launch race or transient FD spike does not leave a warm process permanently degraded
 /// to eager MCP tool loading.
 export class AgyMcpStateFailed extends Error {
-  constructor() {
+  readonly forceFold: boolean;
+  constructor(forceFold = false) {
     super("Antigravity CLI failed to write MCP server states: connection failed");
+    this.forceFold = forceFold;
   }
 }
 
@@ -1685,7 +1753,9 @@ export class AgyDriver extends AcpDriver<AgySession> {
 
   protected override handedOver(options: OpenOptions, snapshot: Json, info: RunnerInfo, events: Events): AgySession {
     if (agyRunnerIsProxied(info)) throw new Error("Cannot adopt a retired Antigravity proxy");
-    return super.handedOver(options, snapshot, info, events);
+    const session = super.handedOver(options, snapshot, info, events);
+    this.#foldTools.set(options.key, session.foldTools);
+    return session;
   }
 
   protected override async crashed(options: OpenOptions, replayed: Replayed, info: RunnerInfo, events: Events): Promise<AgySession> {
@@ -1702,6 +1772,15 @@ export class AgyDriver extends AcpDriver<AgySession> {
   /// `AgyNoExperiments`: once retries run out with a non-empty model catalog, `ready()` opens anyway rather than
   /// hard-failing.
   readonly #retryExperiments = new WeakSet<OpenOptions>();
+  /// Opening attempts forced into folded MCP mode (`fold_tools = true`) after an eager-loading fallback.
+  readonly #forceFold = new WeakSet<OpenOptions>();
+  /// Per-session `fold_tools` bit read by the MCP endpoint's `listing` callback (absent -> `true`, fail-safe).
+  readonly #foldTools = new Map<string, boolean>();
+
+  /// Whether `key`'s Antigravity CLI session folds its MCP `tools/list` behind `station_tool` (fail-safe default true).
+  foldToolsFor(key: string): boolean {
+    return this.#foldTools.get(key) ?? true;
+  }
 
   /// One opening, opened again after `AGY_CATALOG_RETRY_MS` while its process offers no models (`AgyNoCatalog`), fell
   /// back to eager MCP loading (`AgyMcpStateFailed`), or a consumer subscription failed to load experiments
@@ -1709,11 +1788,12 @@ export class AgyDriver extends AcpDriver<AgySession> {
   /// Given up (`OpenOptions.signal`: timed out, stopped, suspended, closed), it opens nothing again and starts no process.
   protected async begin(options: OpenOptions, events: Events, probe: boolean): Promise<AgySession> {
     const signal = options.signal;
+    let forceFold = false;
     for (let attempt = 0; ; attempt++) {
       if (signal?.aborted) throw new Error("open aborted");
       const retryExperiments = AGY_CATALOG_RETRY_MS[attempt] !== undefined;
       try {
-        return await this.beginOnce(options, events, probe, retryExperiments);
+        return await this.beginOnce(options, events, probe, retryExperiments, forceFold);
       } catch (error) {
         if (signal?.aborted) throw error;
         if (attempt === 0 && error instanceof AgyNoCatalog && accessKind(options.profile) === "subscription") {
@@ -1721,8 +1801,11 @@ export class AgyDriver extends AcpDriver<AgySession> {
           if (signal?.aborted) throw new Error("open aborted");
           if (refused !== null) throw new Error(refused);
         }
+        const forcedReopen = error instanceof AgyMcpStateFailed && error.forceFold && !forceFold;
+        if (forcedReopen) forceFold = true;
         const wait = AGY_CATALOG_RETRY_MS[attempt];
-        if ((!(error instanceof AgyNoCatalog) && !(error instanceof AgyNoExperiments) && !(error instanceof AgyMcpStateFailed)) || wait === undefined) throw error;
+        if (!forcedReopen && ((!(error instanceof AgyNoCatalog) && !(error instanceof AgyNoExperiments) && !(error instanceof AgyMcpStateFailed)) || wait === undefined)) throw error;
+        const waitMs = wait ?? 0;
         log.warn(
           "agents::agy",
           error instanceof AgyMcpStateFailed
@@ -1730,18 +1813,20 @@ export class AgyDriver extends AcpDriver<AgySession> {
             : error instanceof AgyNoExperiments
               ? "its process could not load experiments (its network not up?); opened again after a wait"
               : "its process offered no models (its network not up?); opened again after a wait",
-          { key: options.key, attempt: attempt + 1, waitMs: wait },
+          { key: options.key, attempt: attempt + 1, waitMs, forceFold },
         );
-        // timer: retry after a failure (its wait interrupted as the opening is given up)
-        const waited = Effect.runPromise(this.#clock.sleep(Duration.millis(wait)), signal === undefined ? undefined : { signal });
-        await waited.catch((error: unknown) => {
-          if (!signal?.aborted) throw error;
-        });
+        if (waitMs > 0) {
+          // timer: retry after a failure (its wait interrupted as the opening is given up)
+          const waited = Effect.runPromise(this.#clock.sleep(Duration.millis(waitMs)), signal === undefined ? undefined : { signal });
+          await waited.catch((error: unknown) => {
+            if (!signal?.aborted) throw error;
+          });
+        }
       }
     }
   }
 
-  private async beginOnce(options: OpenOptions, events: Events, probe: boolean, retryExperiments: boolean): Promise<AgySession> {
+  private async beginOnce(options: OpenOptions, events: Events, probe: boolean, retryExperiments: boolean, forceFold: boolean): Promise<AgySession> {
     const borrowed = this.lent?.borrowed(options.profile) === true;
     if (borrowed) await this.renewLent(options.profile);
     else if (accessKind(options.profile) === "subscription") await agyTakeBack(options.profile.home);
@@ -1772,8 +1857,9 @@ export class AgyDriver extends AcpDriver<AgySession> {
       }
       // (given up while it was made ready: no process started)
       if (options.signal?.aborted) throw new Error("open aborted");
-      const attemptOptions = retryExperiments ? { ...openOptions } : openOptions;
+      const attemptOptions = retryExperiments || forceFold ? { ...openOptions } : openOptions;
       if (retryExperiments) this.#retryExperiments.add(attemptOptions);
+      if (forceFold) this.#forceFold.add(attemptOptions);
       const session = await super.begin(attemptOptions, events, probe);
       session.signInUntil = until;
       session.signInOpenedAt = borrowed ? wall.now() : null;
@@ -1843,6 +1929,13 @@ export class AgyDriver extends AcpDriver<AgySession> {
   }
 
   protected override async initialized(session: AgySession, answer: Json, options: OpenOptions): Promise<void> {
+    const version = typeof answer?.result?.agentInfo?.version === "string" ? answer.result.agentInfo.version : "";
+    const lazyMcp = agySupportsLazyMcp(version);
+    const foldTools = this.#forceFold.has(options) || !lazyMcp;
+    session.agentVersion = version;
+    session.lazyMcp = lazyMcp;
+    session.foldTools = foldTools;
+    this.#foldTools.set(options.key, foldTools);
     // (its backend booted as session/new or session/load is asked: a dial its log says failed ends the opening at once)
     session.watchOpening();
     if (accessKind(options.profile) !== "api-provider" || !Array.isArray(answer?.result?.authMethods)) return;
@@ -1863,10 +1956,23 @@ export class AgyDriver extends AcpDriver<AgySession> {
     // Startup `--log-file` checks: concurrent launches on one `--gemini-dir` or FD exhaustion can cause `agy` to fail
     // writing lazy MCP tool state and permanently fall back to eager MCP loading; consumer subscriptions can also fail
     // startup ListExperiments even though models recovered (`agy` omits MCP tools until Mendel recovers ~60 s later).
-    // Retry through AGY_CATALOG_RETRY_MS; if retries exhaust with models loaded, open anyway rather than hard-failing.
-    if (!probe && !options.textOnly && (await session.mcpStateFailed())) {
-      if (this.#retryExperiments.has(options)) throw new AgyMcpStateFailed();
-      log.warn("agents::agy", "its process still fell back to eager MCP loading after retries; opening anyway", { key: options.key });
+    // When opened unfolded for lazy MCP, force one folded reopen even if retries exhausted; once already forced folded,
+    // proceed safely without reopening again.
+    const eagerFallback = !probe && !options.textOnly && (await session.mcpStateFailed());
+    session.eagerFallback = eagerFallback;
+    if (!probe && !options.textOnly) {
+      log.info("agents::agy", "agy mcp mode", {
+        key: options.key,
+        version: session.agentVersion,
+        lazyMcp: session.lazyMcp,
+        eagerFallback,
+        foldTools: session.foldTools,
+      });
+    }
+    if (eagerFallback) {
+      if (!session.foldTools) throw new AgyMcpStateFailed(true);
+      if (!this.#forceFold.has(options) && this.#retryExperiments.has(options)) throw new AgyMcpStateFailed(false);
+      log.warn("agents::agy", "its process still fell back to eager MCP loading; opening in folded mode", { key: options.key });
     }
     if (!probe && !options.textOnly && (await agyIsConsumerSubscription(options.profile)) && (await session.experimentsFailed())) {
       if (this.#retryExperiments.has(options)) throw new AgyNoExperiments();
@@ -1923,6 +2029,11 @@ export class AgySession extends AcpSession {
   defaultModelId: string | null = null;
   /// The account's plan, as session/new or session/load said it.
   plan: string | null = null;
+  /// Antigravity CLI version from `initialize` `agentInfo.version`, lazy-MCP capability, and `fold_tools` bit.
+  agentVersion = "";
+  lazyMcp = false;
+  foldTools = true;
+  eagerFallback = false;
   /// The context its last call had and the model's window, as usage_update says them.
   private context = { used: 0, size: 0 };
   /// When the borrowed sign-in its process opened on runs out (ms); null on a sign-in of this station's own, which
@@ -2323,6 +2434,7 @@ export class AgySession extends AcpSession {
       context: this.context,
       signInUntil: this.signInUntil,
       signInOpenedAt: this.signInOpenedAt,
+      foldTools: this.foldTools,
       ...(this.#stateDir === null ? {} : { stateDir: this.#stateDir }),
       ...(this.#holding ? { holding: true, ...(this.#holdingSince === null ? {} : { holdingSince: this.#holdingSince }) } : {}),
     };
@@ -2336,6 +2448,7 @@ export class AgySession extends AcpSession {
     if (c && typeof c === "object") this.context = { used: typeof c.used === "number" ? c.used : 0, size: typeof c.size === "number" ? c.size : 0 };
     this.signInUntil = typeof snapshot.signInUntil === "number" ? snapshot.signInUntil : null;
     this.signInOpenedAt = typeof snapshot.signInOpenedAt === "number" ? snapshot.signInOpenedAt : null;
+    this.foldTools = typeof snapshot.foldTools === "boolean" ? snapshot.foldTools : true;
     this.#stateDir = typeof snapshot.stateDir === "string" && snapshot.stateDir !== "" ? snapshot.stateDir : null;
     this.#holding = snapshot.holding === true;
     this.#holdingSince = this.#holding && typeof snapshot.holdingSince === "number" && Number.isFinite(snapshot.holdingSince) ? snapshot.holdingSince : null;
