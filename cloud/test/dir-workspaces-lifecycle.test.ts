@@ -240,11 +240,15 @@ test("linear-locked selfhost login never overrides signed roles on first login o
       (await asOwner("POST", `/v1/workspaces/${ws}/members`, { role: "member", emails: ["bob@sso.example.test", "carol@sso.example.test", "erin@sso.example.test"] })).status,
       200,
     );
+    assert.equal(
+      (await asOwner("POST", `/v1/workspaces/${ws}/members`, { role: "admin", emails: ["dave@sso.example.test"] })).status,
+      200,
+    );
     const bob = await signIn("bob", "member");
-    // Lower cap to 3 while 4 seats are held (owner, bob, added carol, added erin) -> over quota.
-    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 3, stations: 5 })).status, 200);
+    // Lower cap to 4 while 5 seats are held (owner, bob, added carol, added erin, added dave) -> over quota.
+    assert.equal((await asAdmin("POST", `/v1/admin/workspaces/${ws}/limits`, { members: 4, stations: 5 })).status, 200);
 
-    // Enable linear lock: sign bob=member, pending:carol=member, pending:erin=admin.
+    // Enable linear lock: sign bob=member, pending:carol=member, pending:erin=admin, pending:dave=member (downgraded vs stale added=admin).
     const lockOwner = signer(owner.subject);
     let last: LockEntry | null = await lockOwner.genesis(ws, {});
     assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
@@ -254,6 +258,8 @@ test("linear-locked selfhost login never overrides signed roles on first login o
     assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
     last = await lockOwner.entry(ws, last, "member", { sub: "pending:erin@sso.example.test", email: "", role: "admin" });
     assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
+    last = await lockOwner.entry(ws, last, "member", { sub: "pending:dave@sso.example.test", email: "", role: "member" });
+    assert.equal((await asOwner("POST", `/v1/workspaces/${ws}/lock`, { entries: [last] })).status, 200);
 
     const roleOf = async (tokens: Tokens) =>
       ((await (await h.as(tokens)("GET", "/v1/me")).json()) as { workspaces: { id: string; role: string }[] }).workspaces.find((w) => w.id === ws)?.role;
@@ -261,6 +267,10 @@ test("linear-locked selfhost login never overrides signed roles on first login o
     // 1. First login for pending carol (signed member in lock) with OIDC admin claim must stay member.
     const carol = await signIn("carol", "admin");
     assert.equal(await roleOf(carol), "member", "first login does not override pending lock role");
+
+    // 1b. Reverse case: stale added=admin with lock signed member and OIDC admin must join as signed member.
+    const dave = await signIn("dave", "admin");
+    assert.equal(await roleOf(dave), "member", "first login aligns stale added=admin with signed lock member role");
 
     // 2. First login for pending erin (signed admin in lock) with OIDC admin claim updates in place even over quota.
     const erin = await signIn("erin", "admin");

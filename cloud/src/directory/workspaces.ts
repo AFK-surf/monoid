@@ -393,21 +393,29 @@ export class DirectoryWorkspaces {
 
   /** An account whose email was added to workspaces: a member of each from now on. */
   #joinAdded(sub: string, email: string): void {
-    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", email.toLowerCase()).filter(({ workspace }) => this.#canJoin(workspace as string, [], [sub]));
+    const address = email.toLowerCase();
+    const rows = this.#db.rows("SELECT workspace, role FROM added WHERE email = ?", address).filter(({ workspace }) => this.#canJoin(workspace as string, [], [sub]));
     if (rows.length === 0) return;
     const newlyJoined: string[] = [];
+    const joinedRoles = new Map<string, Role>();
     this.#db.ctx.storage.transactionSync(() => {
       for (const row of rows) {
         const ws = row.workspace as string;
+        const signed = this.#host.lockMembers(ws);
+        // Under a linear lock, align first join with the signed lock role so stale `added.role` cannot diverge.
+        const memberRole: Role = signed === null
+          ? (row.role as Role)
+          : (signed.get(sub) ?? signed.get(`pending:${address}`) ?? "member");
+        joinedRoles.set(ws, memberRole);
         if (!this.#db.one("SELECT 1 AS x FROM members WHERE workspace = ? AND sub = ?", ws, sub)) newlyJoined.push(ws);
-        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, row.role, nowSeconds());
+        this.#db.run("INSERT INTO members (workspace, sub, role, added_at) VALUES (?, ?, ?, ?) ON CONFLICT (workspace, sub) DO NOTHING", ws, sub, memberRole, nowSeconds());
       }
-      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, email.toLowerCase());
+      for (const { workspace } of rows) this.#db.run("DELETE FROM added WHERE workspace = ? AND email = ?", workspace, address);
       this.#db.run("UPDATE users SET admitted = 'invitation' WHERE sub = ? AND admitted IS NULL", sub);
     });
     for (const row of rows) {
       const ws = row.workspace as string;
-      const ownerJoined = row.role === "owner";
+      const ownerJoined = joinedRoles.get(ws) === "owner";
       this.changed(ws, true, [], null, "all", ownerJoined && this.#db.peerWorkspaces(ws).length > 0);
       if (ownerJoined) this.notifyStationPeers(ws);
     }
