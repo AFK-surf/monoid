@@ -7,7 +7,7 @@ import { retryRead, unavailable, Unavailable } from "./releases";
 /** The part of R2Bucket this needs. */
 export interface IconBucket {
   put(key: string, value: Uint8Array, options: { httpMetadata: { contentType: string; cacheControl: string } }): Promise<unknown>;
-  get(key: string): Promise<{ body: ReadableStream<Uint8Array>; httpEtag: string } | null>;
+  get(key: string): Promise<{ body: ReadableStream<Uint8Array>; httpEtag?: string } | null>;
 }
 
 /** How large a picture put up may be. */
@@ -17,11 +17,16 @@ export const ICON_URL_CHARS = Math.ceil(ICON_FILE_BYTES / 3) * 4 + 64;
 
 const TYPES: Record<string, string> = { png: "image/png", webp: "image/webp", jpeg: "image/jpeg", gif: "image/gif" };
 const CACHE = "public, max-age=31536000, immutable";
+const ICON_NAME = /^[0-9a-f]{32}\.(png|webp|jpeg|gif)$/;
+const normalizeOrigin = (origin: string) => origin.trim().replace(/\/+$/, "");
 
 /** Where a picture kept here is served: PUBLIC_ORIGIN's /v1/icons/<hash>.<kind>. */
-export const iconUrl = (origin: string, name: string) => `${origin}/v1/icons/${name}`;
+export const iconUrl = (origin: string, name: string) => `${normalizeOrigin(origin)}/v1/icons/${name}`;
 /** Whether `value` is the address of a picture kept here (iconUrl). */
-export const isIconUrl = (origin: string, value: string) => value.startsWith(`${origin}/v1/icons/`) && /^[0-9a-f]{32}\.(png|webp|jpeg|gif)$/.test(value.slice(origin.length + 10));
+export const isIconUrl = (origin: string, value: string) => {
+  const base = normalizeOrigin(origin);
+  return base.length > 0 && value.startsWith(`${base}/v1/icons/`) && ICON_NAME.test(value.slice(base.length + 10));
+};
 
 /**
  * A picture sent as a data URL, put in the bucket: its address. Fails (invalid_icon) for one that is not a PNG, WebP,
@@ -30,12 +35,14 @@ export const isIconUrl = (origin: string, value: string) => value.startsWith(`${
 export async function keptIcon(env: Env, icon: string): Promise<string> {
   const bucket = env.RELEASES as IconBucket | undefined;
   if (!bucket) return icon;
-  const m = icon.length <= ICON_URL_CHARS ? /^data:image\/(png|webp|jpeg|gif);base64,([A-Za-z0-9+/]+={0,2})$/.exec(icon) : null;
-  const kind = m?.[1] ?? "";
+  const m = icon.length <= ICON_URL_CHARS ? /^data:image\/(png|webp|jpeg|gif);base64,([A-Za-z0-9+/=\t\n\f\r ]+)$/i.exec(icon) : null;
+  const kind = m?.[1]?.toLowerCase() ?? "";
+  const encoded = m ? m[2]!.replace(/[\t\n\f\r ]+/g, "") : "";
   let bytes = new Uint8Array();
   if (m) {
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(encoded)) throw new Error("invalid_icon");
     try {
-      bytes = Uint8Array.from(atob(m[2]!), (c) => c.charCodeAt(0));
+      bytes = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
     } catch {
       throw new Error("invalid_icon");
     }
@@ -51,21 +58,28 @@ export async function keptIcon(env: Env, icon: string): Promise<string> {
 
 /** GET /v1/icons/<hash>.<kind>: a picture kept here, to anyone with its address (it never changes). */
 export async function serveIcon(env: Env, name: string): Promise<Response | null> {
-  const m = /^[0-9a-f]{32}\.(png|webp|jpeg|gif)$/.exec(name);
+  const m = ICON_NAME.exec(name);
   const bucket = env.RELEASES as IconBucket | undefined;
   if (!m || !bucket) return null;
   const got = await retryRead(() => bucket.get(`icons/${name}`));
   if (!got.ok) return unavailable(`icons/${name}`, got.error);
   const file = got.value;
   if (!file) return null;
-  return new Response(file.body, { headers: { "content-type": TYPES[m[1]!]!, "cache-control": CACHE, etag: file.httpEtag, "access-control-allow-origin": "*", "x-content-type-options": "nosniff" } });
+  const headers: Record<string, string> = {
+    "content-type": TYPES[m[1]!]!,
+    "cache-control": CACHE,
+    "access-control-allow-origin": "*",
+    "x-content-type-options": "nosniff",
+  };
+  if (typeof file.httpEtag === "string" && file.httpEtag.length > 0) headers.etag = file.httpEtag;
+  return new Response(file.body, { headers });
 }
 
 /** Whether the bytes are what the data URL says they are (its first bytes), so nothing else is served as a picture. */
 function looksLike(kind: string, b: Uint8Array): boolean {
-  const at = (i: number, s: string) => [...s].every((ch, j) => b[i + j] === ch.charCodeAt(0));
-  if (kind === "png") return at(0, "\x89PNG");
-  if (kind === "jpeg") return b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
-  if (kind === "webp") return at(0, "RIFF") && at(8, "WEBP");
-  return at(0, "GIF8");
+  const at = (i: number, s: string) => b.length >= i + s.length && [...s].every((ch, j) => b[i + j] === ch.charCodeAt(0));
+  if (kind === "png") return at(0, "\x89PNG\r\n\x1a\n");
+  if (kind === "jpeg") return b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff;
+  if (kind === "webp") return b.length >= 12 && at(0, "RIFF") && at(8, "WEBP");
+  return at(0, "GIF87a") || at(0, "GIF89a");
 }
