@@ -299,14 +299,6 @@ fn run_shown_from_db(db : sql_db::Db, key : String, cfg : base_codec::Json) -> R
   })
 }
 
-fn run_shown_changed(was : RunShown, now : RunShown) -> Bool {
-  was.runtime != now.runtime ||
-  was.model != now.model ||
-  was.effort != now.effort ||
-  was.chosen_speed() != now.chosen_speed() ||
-  was.tui != now.tui
-}
-
 fn run_shown_part_differs(was : RunShown, now : RunShown, part : String) -> Bool {
   match part {
     "runtime" => was.runtime != now.runtime
@@ -411,31 +403,30 @@ fn after_session_configured_with(
   cancel_model_switch(owner,key)
   refused_over(owner,key)
   let _ = owner.failover.overloaded_retries.remove(key)
+  let (was, now) = (eff.before, eff.after)
+  let profile_changed = was.profile != now.profile
   // (the place the lender of the account it leaves was asked for, or gave: no turn begins there now, one kept for its
   // login neither)
-  if eff.before.profile != eff.after.profile && (!owner.active.contains(key) || owner.failover.login_holds.contains(key)) && !has_suspended_turn(owner, key) { owner.release_slot(key) }
-  let ran_anew = run_shown_changed(eff.before, eff.after)
-  let acp_switch = eff.after.runtime == "acp" && eff.before.runtime == "acp" && eff.before.profile != eff.after.profile
-  let context_changed = eff.before.context != eff.after.context
-  let runtime_changed = eff.before.runtime != eff.after.runtime
-  let mode_changed = eff.before.tui != eff.after.tui
-  let switching = now_switch && (ran_anew || acp_switch) && can_switch_now_run(db, owner, key)
-  if switching {
-    if ran_anew {
-      post_run_changed_notice(w_opt, db, owner.data, key, eff.before, eff.after, now_ms)
+  if profile_changed && (!owner.active.contains(key) || owner.failover.login_holds.contains(key)) && !has_suspended_turn(owner, key) { owner.release_slot(key) }
+  let acp_switch = now.runtime == "acp" && was.runtime == "acp" && profile_changed
+  let context_changed = was.context != now.context
+  let runtime_changed = was.runtime != now.runtime
+  let mode_changed = was.tui != now.tui
+  let agent_changed = runtime_changed || mode_changed || was.model != now.model || was.effort != now.effort
+  let announce = agent_changed || was.chosen_speed() != now.chosen_speed()
+  let switching = now_switch && (announce || acp_switch) && can_switch_now_run(db, owner, key)
+  if !switching {
+    // A change of speed alone takes effect next turn. This turn can still read and answer new messages.
+    if agent_changed || context_changed || profile_changed || was.pinned != now.pinned || was.account != now.account {
+      note_run_changed(owner, key, Some(was.identity()))
     }
-    let _ = stop_for_switch_now(db, owner, key)
-    told_session(owner, key)
-  } else {
-    note_run_changed(owner, key, Some(eff.before.identity()))
     if context_changed || runtime_changed || acp_switch || mode_changed {
       evict_idle(owner, key)
     }
-    if ran_anew {
-      post_run_changed_notice(w_opt, db, owner.data, key, eff.before, eff.after, now_ms)
-    }
-    told_session(owner, key)
   }
+  if announce { post_run_changed_notice(w_opt, db, owner.data, key, was, now, now_ms) }
+  if switching { let _ = stop_for_switch_now(db, owner, key) }
+  told_session(owner, key)
   match on_compact { Some(f) => f(key); None => () }
   // If this chat (or its `handover_together` group) was move-stopped waiting on an account it no longer needs
   // after configure, clear stopped.log + release every group member's stopped hold immediately, delivering queued
