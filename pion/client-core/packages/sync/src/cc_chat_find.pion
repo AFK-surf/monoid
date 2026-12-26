@@ -347,12 +347,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   let mut read_b = b
   match s.find_chunk_run {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      let res = self.chat_find_chunk_step(b, run, inline=inline)
-      match s.find_planned {
-        Some(p) => if p.gen != run.gen { s.find_planned = None }
-        None => ()
-      }
-      return res
+      return self.chat_find_chunk_step(b, t0, b, run, inline=inline)
     } else if run.key == key {
       let (rem, early) = self.chat_find_recheck_chunk(b, t0, key, run, inline)
       match early {
@@ -366,15 +361,27 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
   match s.find_planned {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_planned_step(read_b, run, n, inline=inline)
+      return self.chat_find_planned_step(b, t0, read_b, run, n, inline=inline)
     } else if inline && run.key == key && run.at > 0 && run.at < run.plans.length() {
       return store::MaintStepped::More(true)
+    } else if !inline && run.key == key && run.at < run.plans.length() {
+      let promoted = ChatFindChunkRun::{ gen: run.gen, key, plan: run.plans[run.at], at: 0, more_after: true }
+      run.at += 1
+      if run.at >= run.plans.length() {
+        s.find_planned = None
+      }
+      s.find_chunk_run = Some(promoted)
+      let (rem, early) = self.chat_find_recheck_chunk(b, t0, key, promoted, false)
+      match early {
+        Some(res) => return res
+        None => read_b = rem
+      }
     } else {
       s.find_planned = None
     }
     None => ()
   }
-  let (records, had_sweep, early) = self.chat_find_read_unmade(b, read_b, t0, key, n)
+  let (records, had_sweep, early) = self.chat_find_read_unmade(b, read_b, t0, key, n, inline)
   match early {
     Some(res) => return res
     None => ()
@@ -410,12 +417,12 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   if b.is_some() && plans.length() == 1 && plans[0].grams() > s.find_gram_chunk {
     let run = ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more }
     s.find_chunk_run = Some(run)
-    return self.chat_find_chunk_step(wb, run, inline=inline)
+    return self.chat_find_chunk_step(b, t0, wb, run, inline=inline)
   }
   if !inline && step_ms.is_some() && plans.length() > 1 && grams > s.find_gram_chunk {
     let run = ChatFindPlannedRun::{ gen: s.chat_table_gen.gen, key, plans, at: 0, more_after: more }
     s.find_planned = Some(run)
-    return self.chat_find_planned_step(wb, run, n, inline=inline)
+    return self.chat_find_planned_step(b, t0, wb, run, n, inline=inline)
   }
   let made_all : Array[store::ChatFindMade] = []
   let gone_all : Array[(String, String)] = []
@@ -426,7 +433,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   })
   match w {
     sql::Within::Done(_) => {
-      let next_more = self.chat_find_finish_sweep(key, more, plans, had_sweep && !cut && records.length() < n)
+      let next_more = self.chat_find_finish_sweep(b, t0, key, more, plans, had_sweep && !cut && records.length() < n)
       self.chat_find_stepped(made_all, gone_all, next_more, inline=inline)
     }
     sql::Within::Out(_) => {
@@ -434,6 +441,8 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
       if b.is_some() && plans.length() == 1 && plans[0].grams() > 1 {
         let total = plans[0].grams()
         self.chat_find_cut(total)
+        s.find_chunk_run = Some(ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more })
+      } else if b.is_some() && plans.length() == 1 && step_ms.is_some() {
         s.find_chunk_run = Some(ChatFindChunkRun::{ gen: s.chat_table_gen.gen, key, plan: plans[0], at: 0, more_after: more })
       } else if step_ms.is_some() && plans.length() > 1 {
         s.find_planned = Some(ChatFindPlannedRun::{ gen: s.chat_table_gen.gen, key, plans, at: 0, more_after: more })
@@ -461,9 +470,16 @@ fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFind
     if !more && made.length() == 1 && gone.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
       s.find_one = s.chat_table_gen.gen
     }
-  } else if !more && s.find_owed {
-    self.station_searches.find_owed = false
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+  } else if !more {
+    s.find_sweep_progressed = false
+    s.find_sweep_yield = false
+    s.find_planned = None
+    if s.find_owed {
+      s.find_owed = false
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+    }
+  } else if made.length() > 0 || gone.length() > 0 {
+    s.find_sweep_progressed = true
   }
   if !more {
     self.chat_find_clear_sweep()

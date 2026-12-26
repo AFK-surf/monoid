@@ -362,8 +362,13 @@ fn chat_find_one_whole(db : sql::Sql, station : String, id : String) -> sql::Wit
 /// `chat_find_unmade_within` (`MAINT_NO_BUDGETS` or a budget with neither `ms` nor `give_way` reads unbudgeted).
 pub fn chat_find_one_within(db : sql::Sql, b : Option[sql::Budget], station : String, id : String) -> sql::Within[Option[(ChatFindRecord, String)]] {
   let budget = match b {
-    Some(budget) if budget.ms.is_some() || budget.give_way => budget
-    _ => return chat_find_one_whole(db, station, id)
+    Some(budget) =>
+    if budget.ms.is_some() || budget.give_way {
+      budget
+    } else {
+      return chat_find_one_whole(db, station, id)
+    }
+    None => return chat_find_one_whole(db, station, id)
   }
   let read = sql::budget(steps=if budget.ms.is_some() { budget.steps } else { None }, ms=budget.ms, give_way=budget.give_way)
   match db.all_within(read, CHAT_FIND_ONE_READ, [base_codec::json_str(station), base_codec::json_str(id)]) {
@@ -374,8 +379,12 @@ pub fn chat_find_one_within(db : sql::Sql, b : Option[sql::Budget], station : St
       let rec = chat_find_record_of_json(rows[0])
       sql::Within::Done(Some((rec, rec.find_key)))
     }
-    sql::Within::Refused(why) if why == MAINT_NO_BUDGETS => chat_find_one_whole(db, station, id)
-    sql::Within::Refused(why) => sql::Within::Refused(why)
+    sql::Within::Refused(why) =>
+    if why == MAINT_NO_BUDGETS {
+      chat_find_one_whole(db, station, id)
+    } else {
+      sql::Within::Refused(why)
+    }
     sql::Within::Out(j) => sql::Within::Out(j)
     sql::Within::Failed(e) => sql::Within::Failed(e)
   }
@@ -1237,11 +1246,39 @@ pub fn chat_find_opened(db : sql::Sql, key : String, opened : Array[(String, Str
   )
 }
 
+let CHAT_FIND_ALL_MADE_READ : String = "SELECT 1 FROM chat_find WHERE key < ?1 OR key > ?1 LIMIT 1"
+
 /// Whether any row is not made under `key` yet (none marked, none of another key): one index probe.
 pub fn chat_find_all_made(db : sql::Sql, key : String) -> Bool {
-  match row_typed(db, "SELECT 1 FROM chat_find WHERE key < ?1 OR key > ?1 LIMIT 1", [sql::SqlParam::Text(key)], fn(_r : sql::SqlRow) -> Bool { true }) {
+  match row_typed(db, CHAT_FIND_ALL_MADE_READ, [sql::SqlParam::Text(key)], fn(_r : sql::SqlRow) -> Bool { true }) {
     sql::SqlResult::Ok(r) => r.is_none()
     sql::SqlResult::Err(_) => false
+  }
+}
+
+/// `chat_find_all_made` under `b` using the same fallback rules as `chat_find_unmade_within`
+/// (`MAINT_NO_BUDGETS` or a budget with neither `ms` nor `give_way` reads unbudgeted).
+pub fn chat_find_all_made_within(db : sql::Sql, b : Option[sql::Budget], key : String) -> sql::Within[Bool] {
+  let budget = match b {
+    Some(budget) =>
+    if budget.ms.is_some() || budget.give_way {
+      budget
+    } else {
+      return sql::Within::Done(chat_find_all_made(db, key))
+    }
+    None => return sql::Within::Done(chat_find_all_made(db, key))
+  }
+  let read = sql::budget(steps=if budget.ms.is_some() { budget.steps } else { None }, ms=budget.ms, give_way=budget.give_way)
+  match db.all_within(read, CHAT_FIND_ALL_MADE_READ, [base_codec::json_str(key)]) {
+    sql::Within::Done(rows) => sql::Within::Done(rows.length() == 0)
+    sql::Within::Refused(why) =>
+    if why == MAINT_NO_BUDGETS {
+      sql::Within::Done(chat_find_all_made(db, key))
+    } else {
+      sql::Within::Refused(why)
+    }
+    sql::Within::Out(j) => sql::Within::Out(j)
+    sql::Within::Failed(e) => sql::Within::Failed(e)
   }
 }
 

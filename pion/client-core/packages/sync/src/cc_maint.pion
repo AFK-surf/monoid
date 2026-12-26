@@ -556,6 +556,10 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
   self.maint.pending = left
   self.maint.sizes.remove(t.name)
   if t.job is MaintJob::Prune { self.jobs_kept.pruning = false }
+  if t.job is MaintJob::ChatFind {
+    self.station_searches.find_sweep_progressed = false
+    self.station_searches.find_sweep_yield = false
+  }
   if t.job is MaintJob::Prune || t.job is MaintJob::FileTrim {
     if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
       self.maint_add_trim(store::ROOM_BACK_PAGES.to_int64())
@@ -823,6 +827,13 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       if !more {
         self.maint_ended(t, spec, force, "done")
         self.maint_drop(t)
+      } else if t.job is MaintJob::ChatFind && self.take_chat_find_yield() {
+        let left : Array[MaintTask] = []
+        for p in self.maint.pending {
+          if p.name != t.name { left.push(p) }
+        }
+        left.push(t)
+        self.maint.pending = left
       }
     }
     store::MaintStepped::Out =>

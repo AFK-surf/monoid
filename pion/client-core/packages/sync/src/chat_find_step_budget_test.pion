@@ -500,14 +500,14 @@ test "chat.find: a row taken from those kept to be written in parts, refused, le
     Some(r) => r
     None => panic("chat_find_step_budget_test: nothing kept")
   }
-  let _ = core.chat_find_planned_in_parts(Some(sb_budget()), kept, true, true)
+  let _ = core.chat_find_planned_in_parts(Some(sb_budget()), clock.now, Some(sb_budget()), kept, true, true)
   let chunk = match core.station_searches.find_chunk_run {
     Some(c) => c
     None => panic("chat_find_step_budget_test: no row in parts")
   }
   sb_must(sb_planned(core) == (40, 1), "the rest kept behind it: " + sb_planned(core).1.to_string())
   core.db.set_read_only(true)
-  let stepped = core.chat_find_chunk_step(Some(sb_budget()), chunk)
+  let stepped = core.chat_find_chunk_step(Some(sb_budget()), clock.now, Some(sb_budget()), chunk)
   core.db.set_read_only(false)
   sb_must(stepped is store::MaintStepped::Refused(_), "refused")
   sb_must(core.station_searches.find_chunk_run.is_none(), "the row in parts let go of")
@@ -704,10 +704,11 @@ struct SbSpy {
   mut wait_next_begin : Bool
   mut one_read_ms : Int64
   unmade_budget_ms : Array[Int64]
+  pk_budget_ms : Array[Int64]
 }
 
 fn sb_spy() -> SbSpy {
-  SbSpy::{ begins: 0, pk_reads: 0, unmade_reads: 0, gram_writes: 0, preempt_next_begin: false, preempt_next_run_500: false, wait_next_begin: false, one_read_ms: 0L, unmade_budget_ms: [] }
+  SbSpy::{ begins: 0, pk_reads: 0, unmade_reads: 0, gram_writes: 0, preempt_next_begin: false, preempt_next_run_500: false, wait_next_begin: false, one_read_ms: 0L, unmade_budget_ms: [], pk_budget_ms: [] }
 }
 
 fn SbSpy::reset(self : SbSpy) -> Unit {
@@ -716,6 +717,7 @@ fn SbSpy::reset(self : SbSpy) -> Unit {
   self.unmade_reads = 0
   self.gram_writes = 0
   self.unmade_budget_ms.clear()
+  self.pk_budget_ms.clear()
 }
 
 fn sb_spy_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, clock : SbClock, spy : SbSpy, name : String) -> ClientCore {
@@ -768,6 +770,13 @@ fn sb_spy_core(rt : effect::Runtime, s : sqlite_shell::SqliteShell, clock : SbCl
       let out = s.answer(op, args)
       if (op == "sql.all" || op == "sql.all.bin") && q.contains("FROM chat_find f LEFT JOIN chat c") {
         spy.pk_reads += 1
+        match base_codec::json_get(args, "budget") {
+          Some(b) => match base_codec::json_get(b, "ms") {
+            Some(base_codec::Json::Num(v, _)) => spy.pk_budget_ms.push(v.to_int64())
+            _ => spy.pk_budget_ms.push(-1L)
+          }
+          None => spy.pk_budget_ms.push(-2L)
+        }
         if spy.one_read_ms > 0L {
           clock.now += spy.one_read_ms
         }
@@ -858,14 +867,14 @@ test "chat.find: real mentioned events on newer chat do not starve older 513-gra
         sb_must(state.find_sweep_after.is_some(), tag + ": turn 1 advanced sweep cursor past c-999")
       }
       if turns == 2 {
-        let got_ms = if spy.unmade_budget_ms.length() >= 1 { spy.unmade_budget_ms[0].to_string() } else { "none" }
+        let got_ms = if spy.pk_budget_ms.length() >= 1 { spy.pk_budget_ms[0].to_string() } else { "none" }
         sb_must(
-          spy.unmade_budget_ms.length() >= 1 && spy.unmade_budget_ms[0] == want_ms,
-          tag + ": turn 2 expected budget ms=" + want_ms.to_string() + " got " + got_ms,
+          spy.unmade_reads == 0 && spy.pk_reads == 1 && spy.pk_budget_ms.length() >= 1 && spy.pk_budget_ms[0] == want_ms,
+          tag + ": turn 2 expected promoted PK budget ms=" + want_ms.to_string() + " got " + got_ms + " unmade=" + spy.unmade_reads.to_string() + " pk=" + spy.pk_reads.to_string(),
         )
-        sb_must(state.find_planned.is_none(), tag + ": turn 2 dropped cross-gen find_planned and swept")
+        sb_must(state.find_planned.is_none(), tag + ": turn 2 promoted last row of cross-gen find_planned")
         match state.find_chunk_run {
-          Some(r) => sb_must(r.plan.grams() == 513 && r.at == CHAT_FIND_GRAM_CHUNK, tag + ": turn 2 swept past c-999 to 512/513 of c-0")
+          Some(r) => sb_must(r.plan.grams() == 513 && r.at == CHAT_FIND_GRAM_CHUNK, tag + ": turn 2 promoted c-0 and wrote 512/513")
           None => panic("chat_find_step_budget_test: " + tag + ": expected find_chunk_run after turn 2")
         }
       }
@@ -1369,4 +1378,247 @@ test "chat.find: sweep query uses covering index chat_find_recent and skips dele
   )
   core.stop()
   s.dispose()
+}
+
+test "chat.find: half-budget find_planned at at=0 progresses across gen bumps (native and web)" {
+  let hot_a = ck_letters(0x5200, 129)
+  let hot_b = ck_letters(0x5600, 129)
+  for web in [false, true] {
+    let budget = if web { store::MAINT_STEP_MS_WEB } else { store::MAINT_STEP_MS }
+    let tag = if web { "web" } else { "native" }
+    // Part A: 56 clean-planned rows with continuous zero-row chat writes finish without re-reading the batch.
+    let clock_a = sb_clock()
+    let (rt_a, s_a) = sb_shell(clock_a)
+    let spy_a = sb_spy()
+    let core_a = sb_spy_core(rt_a, s_a, clock_a, spy_a, "acct-sb-half-zero-" + tag)
+    core_a.set_maint_web(web)
+    sif_fill(core_a, 56)
+    sb_seed_read_thread(core_a, CFN_A, 999)
+    clock_a.read_ms = 5L
+    let _ = sif_sub(core_a, 83, "search", "needle")
+    let st_a = core_a.station_searches
+    core_a.maint_begin()
+    clock_a.now += 40000L
+    clock_a.read_ms = budget / 2L
+    spy_a.reset()
+    let mut turns_a = 0
+    while turns_a < 64 && st_a.find_owed {
+      let (_, cleared) = match set_read_counted(sql::Burst::in_step(core_a.db), CFN_A, 999, 5, false) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: half-zero: " + e.message)
+      }
+      sb_must(cleared.changed == 0 && cleared.legacy == 0, tag + ": zero-row write")
+      clock_a.now += 10L
+      let _ = core_a.maint_turn(clock_a.now, Some(maint_quiet_of(1000L, false, false)), web)
+      turns_a += 1
+      if turns_a == 1 {
+        match st_a.find_planned {
+          Some(p) => sb_must(p.at == 0 && p.plans.length() == 56, tag + ": turn 1 held 56 at at=0")
+          None => panic("chat_find_step_budget_test: " + tag + ": expected held find_planned")
+        }
+      }
+    }
+    sb_must(!st_a.find_owed && sb_left_keyed(core_a) == 0, tag + ": half-zero converged in " + turns_a.to_string())
+    sb_must(spy_a.unmade_reads == 1 && spy_a.pk_reads == 56, tag + ": 1 batch read and 56 PK checks")
+    sb_must(ck_check(core_a.db, "half-zero-" + tag) == 0, tag + ": no row in parts")
+    core_a.stop()
+    sb_done(clock_a, s_a)
+
+    // Part B: 514-gram hot row toggling every turn at half budget reaches older 513-gram c-0.
+    let clock_b = sb_clock()
+    let (rt_b, s_b) = sb_shell(clock_b)
+    let spy_b = sb_spy()
+    let core_b = sb_spy_core(rt_b, s_b, clock_b, spy_b, "acct-sb-half-hot-" + tag)
+    core_b.set_maint_web(web)
+    sb_upsert_hot(core_b, hot_a)
+    ck_finish(core_b)
+    cfn_put(core_b, CFN_A, 0, 1000, None, doc=Some("{\"id\":\"c-0\",\"title\":\"" + ck_letters(0x4E00, 257) + "\",\"lastActiveAt\":1000}"))
+    sb_upsert_hot(core_b, hot_b)
+    clock_b.read_ms = 5L
+    let _ = sif_sub(core_b, 83, "search", ck_letters(0x4E00, 2))
+    let st_b = core_b.station_searches
+    core_b.maint_begin()
+    clock_b.now += 40000L
+    clock_b.read_ms = budget / 2L
+    let mut c0_at = 0
+    for turn in 1..<9 {
+      sb_upsert_hot(core_b, if turn % 2 == 1 { hot_a } else { hot_b })
+      clock_b.now += 10L
+      let _ = core_b.maint_turn(clock_b.now, Some(maint_quiet_of(1000L, false, false)), web)
+      if sb_is_clean(core_b, "c-0") {
+        c0_at = turn
+        break
+      }
+    }
+    sb_must(c0_at > 0 && c0_at <= 6, tag + ": half-hot finished c-0 at turn " + c0_at.to_string())
+    sb_must(ck_check(core_b.db, "half-hot-" + tag) == 0, tag + ": no row in parts")
+    core_b.stop()
+    sb_done(clock_b, s_b)
+  }
+}
+
+test "chat.find: wrap yield delivers completed other-station row and lets room tasks run (native and web)" {
+  let title0 = ck_letters(0x4E00, 257)
+  let query0 = ck_letters(0x4E00, 2)
+  let titles = [ck_letters(0x5400, 129), ck_letters(0x5600, 129), ck_letters(0x5800, 129)]
+  for web in [false, true] {
+    let tag = if web { "web" } else { "native" }
+    let clock = sb_clock()
+    let (rt, s) = sb_shell(clock)
+    let spy = sb_spy()
+    let core = sb_spy_core(rt, s, clock, spy, "acct-sb-wrap-yield-" + tag)
+    core.set_maint_web(web)
+    sb_upsert_hot(core, titles[0])
+    ck_finish(core)
+    cfn_put(core, CFN_B, 0, 1000, None, doc=Some("{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":1000}"))
+    sb_upsert_hot(core, titles[1])
+    core.maint_add(maint_task("room.vacuum", MaintJob::Vacuum))
+    core.maint_add_trim(1L)
+    clock.read_ms = 2L
+    let _ = dp_sub(core, 83, "search", ",\"scope\":\"" + CF_WS + "\",\"query\":\"" + query0 + "\",\"kind\":\"chat\",\"station\":\"" + CFN_B + "\"")
+    let st = core.station_searches
+    sb_must(st.find_owed && !sb_sub_value(core, 83L).contains("c-0"), tag + ": initial partial view")
+    core.maint_begin()
+    let quiet = Some(maint_quiet_of(clock.now, false, false))
+    clock.now += store::MAINT_IDLE_MS
+    let mut c0_clean = 0
+    let mut c0_seen = 0
+    let mut room = 0
+    let mut inline_checked = false
+    for i in 1..<24 {
+      if i > 1 {
+        b6b_event(core, "chat-shared", "{\"id\":\"c-999\",\"session\":\"c-999\",\"thread\":999,\"title\":\"" + titles[i % 3] + "\",\"lastActiveAt\":10000,\"at\":" + (i + 10000).to_string() + "}")
+      }
+      if i == 4 && !inline_checked {
+        // Inline wrap must not push subscriptions, consume find_sweep_progressed, or set find_sweep_yield.
+        inline_checked = true
+        sb_must(st.find_sweep_progressed && !st.find_sweep_yield && !sb_sub_value(core, 83L).contains("c-0"), tag + ": pre-wrap state")
+        let saved_after = st.find_sweep_after
+        let saved_key = st.find_sweep_key
+        let _ = core.chat_find_maint_step(Some(sql::budget(steps=Some(32000L), ms=Some(8L), give_way=true)), CHAT_FIND_INLINE, inline=true)
+        sb_must(st.find_sweep_progressed && !st.find_sweep_yield && !sb_sub_value(core, 83L).contains("c-0"), tag + ": inline wrap stayed silent")
+        st.find_sweep_after = saved_after
+        st.find_sweep_key = saved_key
+      }
+      clock.now += 10L
+      let _ = core.maint_turn(clock.now, quiet, web)
+      if core.maint_last_step_name().starts_with("room.") { room += 1 }
+      if c0_clean == 0 && sb_is_clean(core, "c-0") { c0_clean = i }
+      if c0_seen == 0 && sb_sub_value(core, 83L).contains("c-0") {
+        c0_seen = i
+        sb_must(st.find_owed, tag + ": wrap yield delivered c-0 at i=" + i.to_string() + " with hot_clean=" + sb_is_clean(core, "c-999").to_string() + " last=" + core.maint_last_step_name() + " room=" + room.to_string())
+      }
+      if c0_seen > 0 && room == 2 && !core.maint_has("room.vacuum") && !core.maint_has("room.trim") { break }
+    }
+    sb_must(c0_clean > 0 && c0_seen > 0 && room == 2, tag + ": clean=" + c0_clean.to_string() + " seen=" + c0_seen.to_string() + " room=" + room.to_string())
+    if !sb_is_clean(core, "c-999") {
+      sb_must(st.find_owed, tag + ": find_owed stays armed while hot row remains dirty")
+    }
+    let mut drain = 0
+    while drain < 24 && core.maint_pending() > 0 {
+      clock.now += 10L
+      let _ = core.maint_turn(clock.now, quiet, web)
+      drain += 1
+    }
+    sb_must(!st.find_owed && core.maint_pending() == 0 && ck_check(core.db, "wrap-yield-" + tag) == 0, tag + ": drained cleanly")
+    core.stop()
+    sb_done(clock, s)
+  }
+}
+
+test "chat.find: all-made probe skips at 0ms left and carries remaining budget at 1ms left" {
+  for web in [false, true] {
+    let maxms = if web { store::MAINT_STEP_MS_WEB } else { store::MAINT_STEP_MS }
+    let tag = if web { "web" } else { "native" }
+    for mode in ["fast", "planned", "chunk"] {
+      let clock = sb_clock()
+      let (rt, s) = sb_shell(clock)
+      let end_ms = [0L]
+      let unmade_ms = [0L]
+      let checks = [0]
+      let saw_ms = [-2L]
+      let out_next = [false]
+      seed_empty_account(s, "acct-sb-allmade-" + tag + "-" + mode)
+      let sh = shell::Shell::stood_in(
+        rt,
+        fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { },
+        fn(op : String, args : base_codec::Json) -> shell::AskResult {
+          let q = j_str(args, "sql")
+          if q.starts_with("SELECT 1 FROM chat_find WHERE key <") {
+            checks[0] += 1
+            match base_codec::json_get(args, "budget") {
+              Some(b) => match base_codec::json_get(b, "ms") {
+                Some(base_codec::Json::Num(v, _)) => saw_ms[0] = v.to_int64()
+                _ => saw_ms[0] = -1L
+              }
+              None => saw_ms[0] = -2L
+            }
+            if out_next[0] {
+              out_next[0] = false
+              return shell::AskResult::Err(shell::ShellError::{ message: shell::ASK_PREEMPTED + "{\"by\":\"ms\",\"steps\":0,\"ms\":0,\"fp\":\"\"}" })
+            }
+          }
+          let ans = s.answer(op, args)
+          if op == "sql.end" { clock.now += end_ms[0] }
+          if q == store::CHAT_FIND_UNMADE_AFTER_READ || q.starts_with("SELECT f.station, f.id, c.thread, c.last_active, c.json, f.rowid, f.gram_made, f.title, f.rest, f.key, f.last_active FROM chat_find AS f") {
+            clock.now += unmade_ms[0]
+          }
+          ans
+        },
+        fn(n : Int) -> Bytes { Bytes::new(n) },
+      )
+      let h = match store::open_account_db(sh, "acct-sb-allmade-" + tag + "-" + mode) {
+        sql::SqlResult::Ok(v) => v
+        sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: open allmade: " + e.message)
+      }
+      let core = ClientCore::new(CF_WS, CFN_A, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+      core.set_maint_web(web)
+      let b = store::maint_budget_of(web, false, false)
+      cfn_put(core, CFN_A, 0, 1000, None, doc=Some("{\"id\":\"c-0\",\"title\":\"" + ck_letters(0x4E00, if mode == "chunk" { 257 } else { 15 }) + "\"}"))
+      if mode == "chunk" {
+        sb_must(core.chat_find_maint_step(b, 1) is store::MaintStepped::More(true), tag + "-chunk setup")
+        sb_must(core.station_searches.find_chunk_run.is_some(), tag + "-chunk held")
+      } else if mode == "planned" {
+        cfn_put(core, CFN_A, 1, 999, None, doc=Some("{\"id\":\"c-1\",\"title\":\"" + ck_letters(0x5200, 10) + "\"}"))
+        cfn_put(core, CFN_A, 2, 998, None, doc=Some("{\"id\":\"c-2\",\"title\":\"" + ck_letters(0x5400, 10) + "\"}"))
+        unmade_ms[0] = maxms / 2L
+        sb_must(core.chat_find_maint_step(b, 2) is store::MaintStepped::More(true), tag + "-planned setup")
+        unmade_ms[0] = 0L
+        sb_must(core.station_searches.find_planned.is_some(), tag + "-planned held")
+      } else {
+        cfn_put(core, CFN_A, 1, 999, None, doc=Some("{\"id\":\"c-1\",\"title\":\"" + ck_letters(0x5200, 10) + "\"}"))
+        sb_must(core.chat_find_maint_step(b, 1) is store::MaintStepped::More(true), tag + "-fast setup")
+      }
+      // 0ms left after COMMIT: skip probe entirely and return More(true).
+      end_ms[0] = maxms
+      checks[0] = 0
+      let t0 = clock.look()
+      let st0 = core.chat_find_maint_step(b, 64)
+      sb_must(st0 is store::MaintStepped::More(true) && checks[0] == 0 && clock.look() - t0 == maxms, tag + "-" + mode + ": 0ms left skipped probe")
+      // 1ms left on wrap probe: budget.ms == Some(1L), and Out stays conservatively More(true).
+      end_ms[0] = 0L
+      checks[0] = 0
+      saw_ms[0] = -2L
+      out_next[0] = true
+      if mode == "fast" {
+        let wrap_b = Some(sql::budget(steps=Some(100000000L), ms=Some(maxms), give_way=false))
+        unmade_ms[0] = maxms - 1L
+        let st1 = core.chat_find_maint_step(wrap_b, 64)
+        unmade_ms[0] = 0L
+        sb_must(st1 is store::MaintStepped::More(true) && checks[0] == 1 && saw_ms[0] == 1L, tag + "-fast: wrap probe got 1ms budget and Out stayed More(true)")
+      }
+      out_next[0] = false
+      end_ms[0] = 0L
+      let mut drained = false
+      for _ in 0..<8 {
+        if core.chat_find_maint_step(b, 64) is store::MaintStepped::More(false) {
+          drained = true
+          break
+        }
+      }
+      sb_must(drained && sb_left_keyed(core) == 0 && ck_check(core.db, "allmade-" + tag + "-" + mode) == 0, tag + "-" + mode + ": drained cleanly")
+      core.stop()
+      sb_done(clock, s)
+    }
+  }
 }
