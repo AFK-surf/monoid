@@ -36,7 +36,7 @@ export const tabScreen = (targetId: string) => `browser:${targetId}`;
 type Page = { id: string; workspace: string | null; generation: string | undefined; browser: PagesBrowser; account: AccountBrowser | null };
 /// A page being opened: asked again meanwhile, the same one (only within the same workspace and sign-in); closed
 /// meanwhile (`cancelled`), what it opened is closed as it comes (`shut`).
-type Opening = { workspace: string | null; generation: string | undefined; promise: Promise<string>; cancelled: boolean; shut: Promise<void> | null };
+type Opening = { workspace: string | null; generation: string | undefined; promise: Promise<string>; cancelled: boolean; closeReason?: PoolBrowserEnd; shut: Promise<void> | null };
 
 export class LoginPages {
   readonly #browser: PagesBrowser;
@@ -46,7 +46,7 @@ export class LoginPages {
   readonly #listeners = new Set<(key: string) => void>();
   readonly #opening = new Map<string, Opening>();
   /// Pages being closed, by key: every caller waits for the one end.
-  readonly #closing = new Map<string, Promise<void>>();
+  readonly #closing = new Map<string, { generation: string | undefined; promise: Promise<void> }>();
   /// Pages whose end was not confirmed (an account's Chrome still there), by key: asked again as they are waited for.
   readonly #stuck = new Map<string, Page>();
   /// The account home each login's page opened (or began to open) in, one entry an open: its Chromes confirmed gone by
@@ -72,7 +72,17 @@ export class LoginPages {
         this.#pages.delete(key);
         this.#urls.delete(key);
         // (an account's Chrome goes with its sign-in's tab: ended in the background, waited for as `closed`)
-        if (page.account !== null && !this.#closing.has(key)) this.#track(key, this.#shut(key, page, "tab_closed"));
+        if (page.account !== null) {
+          const ending = this.#closing.get(key);
+          this.#track(
+            key,
+            page.generation,
+            (async () => {
+              if (ending !== undefined) await ending.promise.catch(() => {});
+              await this.#shut(key, page, "tab_closed");
+            })(),
+          );
+        }
         this.#tell(key);
       }
     });
@@ -134,6 +144,7 @@ export class LoginPages {
       if (had.workspace !== ws) return Promise.reject(new Error("this login page is already open in another workspace"));
       return Promise.resolve(had.browser.screenOf?.(had.id) ?? tabScreen(had.id));
     }
+    if (this.#pages.has(key)) void this.close(key, "tab_closed");
     const pending = this.#opening.get(key);
     if (pending) {
       if (pending.workspace !== ws) return Promise.reject(new Error("this login page is already opening in another workspace"));
@@ -143,39 +154,42 @@ export class LoginPages {
     }
     const openOpts: OpenTabOptions | undefined = options ? { ...options, workspace: ws } : undefined;
     const home = this.#accounts !== null ? (options?.home?.() ?? null) : null;
-    if (home !== null) this.#homes.set(key, { home });
+    const priorEnding = this.#closing.get(key);
     const opening: Opening = { workspace: ws, generation, promise: null as unknown as Promise<string>, cancelled: false, shut: null };
-    opening.promise = (async () => {
-      // (an end under way, or one not confirmed, of this login's page or of its account's Chrome: waited for first)
-      // (one whose process ended with its passkeys unkept stays refused to its own sign-in alone: this one goes on)
-      await this.closed(key).catch((e) => {
-        if (!(e instanceof PasskeysNotKept)) throw e;
-      });
-      if (opening.cancelled) throw new Error("the sign-in ended while its page opened");
-      let page: Page;
-      if (home !== null) {
-        const { browser, targetId } = await this.#accounts!.open(home, generation ?? key, url, openOpts ?? {});
-        page = { id: targetId, workspace: ws, generation, browser: browser.browser, account: browser };
-      } else {
-        if (openOpts?.poolEgress !== undefined) {
-          throw new Error("egress_source_ip requires an isolated account X11 browser; refusing to fall back to the station default browser");
+    opening.promise = Promise.resolve()
+      .then(async () => {
+        if (opening.cancelled) throw new Error("the sign-in ended while its page opened");
+        // (an end under way, or one not confirmed, of this login's page or of its account's Chrome: waited for first)
+        // (one whose process ended with its passkeys unkept stays refused to its own sign-in alone: this one goes on)
+        await this.#drainBeforeOpen(key, priorEnding, opening);
+        if (opening.cancelled) throw new Error("the sign-in ended while its page opened");
+        let page: Page;
+        if (home !== null) {
+          this.#homes.set(key, { home });
+          const { browser, targetId } = await this.#accounts!.open(home, generation ?? key, url, openOpts ?? {});
+          page = { id: targetId, workspace: ws, generation, browser: browser.browser, account: browser };
+        } else {
+          if (openOpts?.poolEgress !== undefined) {
+            throw new Error("egress_source_ip requires an isolated account X11 browser; refusing to fall back to the station default browser");
+          }
+          const id = openOpts ? await this.#browser.openTab(url, openOpts) : await this.#browser.openTab(url);
+          page = { id, workspace: ws, generation, browser: this.#browser, account: null };
         }
-        const id = openOpts ? await this.#browser.openTab(url, openOpts) : await this.#browser.openTab(url);
-        page = { id, workspace: ws, generation, browser: this.#browser, account: null };
-      }
-      if (opening.cancelled) {
-        // Closed while it opened: what it opened goes too, its end what the close waits for.
-        opening.shut = this.#shut(key, page, "cancelled");
-        throw new Error("the sign-in ended while its page opened");
-      }
-      this.#pages.set(key, page);
-      this.#urls.set(key, page.browser.tabUrl?.(page.id) ?? null);
-      log.info("logins", "a login's page opened in the station's browser", { login: key, own: page.account !== null });
-      this.#tell(key);
-      return page.browser.screenOf?.(page.id) ?? tabScreen(page.id);
-    })().finally(() => {
-      if (this.#opening.get(key) === opening) this.#opening.delete(key);
-    });
+        if (opening.cancelled) {
+          // Closed while it opened: what it opened goes too, its end what the close waits for.
+          opening.shut = this.#shut(key, page, opening.closeReason ?? "cancelled");
+          opening.shut.catch(() => {});
+          throw new Error("the sign-in ended while its page opened");
+        }
+        this.#pages.set(key, page);
+        this.#urls.set(key, page.browser.tabUrl?.(page.id) ?? null);
+        log.info("logins", "a login's page opened in the station's browser", { login: key, own: page.account !== null });
+        this.#tell(key);
+        return page.browser.screenOf?.(page.id) ?? tabScreen(page.id);
+      })
+      .finally(() => {
+        if (this.#opening.get(key) === opening) this.#opening.delete(key);
+      });
     this.#opening.set(key, opening);
     return opening.promise;
   }
@@ -191,12 +205,13 @@ export class LoginPages {
     const pageOurs = page !== undefined && ours(page.generation);
     const openingOurs = opening !== undefined && ours(opening.generation);
     if (!pageOurs && !openingOurs) {
-      if (ending !== undefined) return ending;
+      if (ending !== undefined && ours(ending.generation)) return ending.promise;
       const stuck = this.#stuck.get(key);
-      return stuck !== undefined ? this.#track(key, this.#shut(key, stuck, reason)) : Promise.resolve();
+      return stuck !== undefined && ours(stuck.generation) ? this.#track(key, stuck.generation, this.#shut(key, stuck, reason)) : Promise.resolve();
     }
     if (openingOurs) {
       opening!.cancelled = true;
+      opening!.closeReason = reason;
       this.#opening.delete(key);
     }
     if (pageOurs) {
@@ -204,14 +219,19 @@ export class LoginPages {
       this.#urls.delete(key);
       this.#tell(key);
     }
-    return this.#track(key, (async () => {
-      if (ending !== undefined) await ending.catch(() => {});
-      if (openingOurs) {
-        await opening!.promise.catch(() => {});
-        await opening!.shut;
-      }
-      if (pageOurs) await this.#shut(key, page!, reason);
-    })());
+    const closingGen = pageOurs ? page!.generation : openingOurs ? opening!.generation : generation;
+    return this.#track(
+      key,
+      closingGen,
+      (async () => {
+        if (ending !== undefined) await ending.promise.catch(() => {});
+        if (openingOurs) {
+          await opening!.promise.catch(() => {});
+          await opening!.shut;
+        }
+        if (pageOurs) await this.#shut(key, page!, reason);
+      })(),
+    );
   }
 
   /// Once `key`'s page has ended (none: at once): an account's Chrome's process confirmed gone, whether a page of it
@@ -219,9 +239,9 @@ export class LoginPages {
   /// confirmed is asked again here).
   async closed(key: string): Promise<void> {
     const ending = this.#closing.get(key);
-    if (ending !== undefined) await ending;
+    if (ending !== undefined) await ending.promise;
     const stuck = this.#stuck.get(key);
-    if (stuck !== undefined) await this.#track(key, this.#shut(key, stuck));
+    if (stuck !== undefined) await this.#track(key, stuck.generation, this.#shut(key, stuck));
     const entry = this.#homes.get(key);
     if (entry !== undefined && this.#accounts !== null && !this.#pages.has(key) && !this.#opening.has(key)) {
       await this.#accounts.closedHome(entry.home);
@@ -230,19 +250,48 @@ export class LoginPages {
     }
   }
 
-  #track(key: string, p: Promise<void>): Promise<void> {
+  async #drainBeforeOpen(
+    key: string,
+    priorEnding: { generation: string | undefined; promise: Promise<void> } | undefined,
+    opening: Opening,
+  ): Promise<void> {
+    const ignorePasskeys = (e: unknown) => {
+      if (!(e instanceof PasskeysNotKept)) throw e;
+    };
+    if (priorEnding !== undefined) await priorEnding.promise.catch(ignorePasskeys);
+    if (opening.cancelled) return;
+    const stuck = this.#stuck.get(key);
+    if (stuck !== undefined) await this.#track(key, stuck.generation, this.#shut(key, stuck)).catch(ignorePasskeys);
+    if (opening.cancelled) return;
+    const prevHome = this.#homes.get(key);
+    if (prevHome !== undefined && this.#accounts !== null) {
+      await this.#accounts.closedHome(prevHome.home).catch(ignorePasskeys);
+      if (this.#homes.get(key) === prevHome) this.#homes.delete(key);
+    }
+  }
+
+  #track(key: string, generation: string | undefined, p: Promise<void>): Promise<void> {
+    const entry: { generation: string | undefined; promise: Promise<void> } = { generation, promise: null as unknown as Promise<void> };
     const tracked = p.finally(() => {
-      if (this.#closing.get(key) === tracked) this.#closing.delete(key);
+      if (this.#closing.get(key) === entry) this.#closing.delete(key);
     });
-    this.#closing.set(key, tracked);
+    entry.promise = tracked;
+    this.#closing.set(key, entry);
     // (a caller that does not wait is not left an unhandled refusal: the next to wait hears it)
     tracked.catch(() => {});
     return tracked;
   }
 
   async #shut(key: string, page: Page, reason?: PoolBrowserEnd): Promise<void> {
+    let tabError: unknown = null;
+    let hasTabError = false;
     try {
       await page.browser.closeTab(page.id, reason);
+    } catch (e) {
+      tabError = e;
+      hasTabError = true;
+    }
+    try {
       if (page.account !== null) await this.#accounts!.close(page.account);
     } catch (e) {
       // (one whose process ended, its passkeys unkept, is nothing to ask again: refused by its account's Chromes)
@@ -250,6 +299,7 @@ export class LoginPages {
       throw e;
     }
     if (this.#stuck.get(key) === page) this.#stuck.delete(key);
+    if (hasTabError) throw tabError;
   }
 
   #tell(key: string) {
