@@ -1913,14 +1913,17 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                   JobUpkeep => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done) { Some(r) => r; None => continue }
                   JobUpkeepFresh => match upkeep_gate.request(waits, box, data, jobs, clock_now_ms(w), done, fresh=true) { Some(r) => r; None => continue }
                   StopJob(id) => if id == "" {
-                    admin_stop_job(w,db,jobs,id)
+                    reply(400, "{\"error\":\"missing job id\"}")
                   } else {
                     match is_schedule_job(db, id) {
                       Ok(true) => match handle_stop_schedule_job_at(clock_now_ms(w), db, jobs, pending_move_stops, id, done) {
                         Some(r) => r
                         None => continue
                       }
-                      Ok(false) => admin_stop_job(w,db,jobs,id)
+                      Ok(false) => match admin_stop_job_async(w, db, jobs, remoting, id, fn(r : host_http::Reply) -> Unit { let _ = done.send(r) }) {
+                        Some(r) => r
+                        None => continue
+                      }
                       Err(e) => reply(500, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))])))
                     }
                   }

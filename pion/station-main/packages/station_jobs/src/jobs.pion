@@ -970,7 +970,7 @@ fn JobManager::last_lines(self : JobManager, job : JobRecord) -> String {
   }
 }
 
-fn is_remote_job(job : JobRecord) -> Bool {
+pub fn is_remote_job(job : JobRecord) -> Bool {
   station_common::str_has_prefix(job.id, "remote_") || station_common::str_has_prefix(job.session, "remote:")
 }
 
@@ -1380,6 +1380,7 @@ pub fn JobManager::stop(
     }
     None => ()
   }
+  let mut vanished_followed = false
   match self.followed_jobs.get(id) {
     Some(pgid) => {
       if self.still_ours(job, pgid) {
@@ -1393,13 +1394,24 @@ pub fn JobManager::stop(
         self.persist_job(job)
         return Ok(job)
       }
+      // Keep vanished followed jobs distinct from ownership-transfer `unfollow`:
+      // drop from `followed_jobs` so `poll_followed` does not re-finalize, without
+      // calling `on_unfollowed` so `JobSchedule::delay` still observes the transition
+      // to `Stopped` and recomputes CPU slots / queued waiters via `on_adopted_ended`.
       self.followed_jobs.remove(id)
-      (self.on_unfollowed)(id)
+      vanished_followed = true
     }
     None => ()
   }
-  // Not running (Queued backoff or already ended): never signal a stale pgid!
+  // Not running under `JobManager` (`active_by_job` or live `followed_jobs`):
+  // never signal a stale pgid! A remote job that is neither unspawned (`queued`)
+  // nor a vanished adopted followed job is owned outside `JobManager` (e.g. `#jobs` /
+  // `Remoting.procs`) and must be stopped through its owner rather than marked
+  // `Stopped` with `on_remote_changed` while its process may still be running.
   if job_state_is_up(job.state) {
+    if is_remote_job(job) && !job.queued && !vanished_followed {
+      return Ok(job)
+    }
     self.set_state(job, JobState::Stopped)
     job.pgid = None
     job.queued = false

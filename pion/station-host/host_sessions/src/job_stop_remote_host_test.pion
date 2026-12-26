@@ -1,0 +1,308 @@
+// Host-level integration tests for stopping remote tasks and vanished adopted jobs:
+// 1. Two-station `DsHarness`: `admin_stop_job` on a live `#jobs`-owned remote task routes
+//    through `#jobs` (`hosts.jobs.stop`) so the caller is NOT prematurely notified `stopped`
+//    while the process is still running, and receives `stopped` once the signaled process exits.
+// 2. Adopted vanished followed job: stopping it does not prematurely erase `JobSchedule.adopted`
+//    via `on_unfollowed`, so `JobSchedule::delay` invokes `resume_jobs_queue`, immediately
+//    recovering `busyCpuSlots`/`freeCpuSlots` (without waiters) and admitting a queued waiter
+//    at the next 250ms tick (with waiters).
+
+import "base_codec"
+import "host_native"
+import "host_shim"
+import "proc"
+import "station_jobs"
+import "station_sys"
+
+fn jsrh_acquire_shell(w : World) -> Unit {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let tmp = station_sys::tmpdir() + "/sf-jsrh-shell-" + host_shim::pid().to_string()
+  ds_must(station_sys::mkdir_p(tmp), "mkdir tmp")
+  ds_must(host_native::acquire_shell(tmp), "acquire_shell")
+}
+
+fn jsrh_sched_int(j : base_codec::Json, key : String) -> Int {
+  match prop(j, key) {
+    Num(n, _) => n.to_int()
+    _ => -1
+  }
+}
+
+fn jsrh_adopt_vanished_setup(
+  w : World,
+  h : DsHarness,
+  id : String,
+  schedule : JobSchedule,
+) -> proc::Child {
+  let jobs = h.b.remoting.jobs
+  jobs.on_unfollowed = fn(jid : String) -> Unit { let _ = schedule.adopted.remove(jid) }
+  jobs.on_job_changed = fn(j : station_jobs::JobRecord) -> Unit {
+    let _ = persist_job_state(h.b.db, schedule, j, jobs=Some(jobs))
+  }
+  h.b.plane.set_host_scheduling(base_codec::json_obj([("taskCpuSlots", base_codec::json_int(1))]))
+  let argv : Array[String] = if station_sys::os_name() == "win32" {
+    ["cmd", "/c", "ping -n 30 127.0.0.1 >nul"]
+  } else {
+    ["/bin/sh", "-c", "sleep 30"]
+  }
+  let child = match proc::child_spawn(w, argv, proc::spawn_options()) {
+    Ok(c) => c
+    Err(e) => panic("child_spawn failed: " + e.to_string())
+  }
+  let pgid = proc::child_pid(child)
+  let now = h.clock[0]
+  let started = station_sys::proc_start_time_ms(pgid).unwrap_or(now)
+  let rec = station_jobs::JobRecord::{
+    id,
+    session: "remote:ws1:station-A:s1",
+    name: "adopted-vanished",
+    command: "sleep 30",
+    cwd: h.b.data,
+    port: None,
+    token: "tok-" + id,
+    state: station_jobs::JobState::Running,
+    pgid: Some(pgid),
+    start_time_ms: Some(started),
+    exit_code: None,
+    started_at: started,
+    ended_at: None,
+    restarts: 0,
+    log_path: jobs.jobs_dir + "/logs/" + id + ".log",
+    watch: false,
+    queued: false,
+    screen: false,
+    small: false,
+    ran_at: Some(started),
+    notices: [],
+    next_restart_at: None,
+    stop_deadline_at: None,
+  }
+  let _ = hydrate_job_asks(h.b.db, jobs.asks)
+  match persist_new_job(h.b.db, jobs.asks, rec, base_codec::json_obj([("cpus", base_codec::json_int(1))]), None) {
+    Ok(_) => ()
+    Err(e) => panic("persist adopted job: " + e)
+  }
+  ds_must(jobs.adopt_from_store(rec, now), "adopt live process")
+  schedule.adopted.add(id)
+  h.b.remoting.resume_jobs_queue()
+  h.drain()
+  let s_before = h.b.plane.host_scheduling_in("ws1")
+  ds_must(
+    jsrh_sched_int(s_before, "busyCpuSlots") == 1 && jsrh_sched_int(s_before, "freeCpuSlots") == 0,
+    "adopted job holds 1 cpu slot: " + base_codec::json_stringify(s_before),
+  )
+  child
+}
+
+test "admin_stop_job routes live #jobs-owned remote task through #jobs without premature stopped notice" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("admin-stop-live")
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  let term_marker = h.b.data + "/term_seen.flag"
+  let cmd = "trap 'echo term > \"" + term_marker + "\"; sleep 0.25; exit 0' TERM; sleep 30 & wait $!"
+  let started = ds_task(
+    h,
+    [
+      ("key", base_codec::json_str("k-live")),
+      ("action", base_codec::json_str("run")),
+      ("command", base_codec::json_str(cmd)),
+    ],
+  )
+  ds_must(started is Ok(_), "task run started")
+  let mut job_id = ""
+  for _ in 0..<200 {
+    h.drain()
+    for ev in h.b.remoting.procs.keys() {
+      if let Some(p) = h.b.remoting.procs.get(ev) {
+        job_id = p.id
+      }
+    }
+    if job_id != "" { break }
+    let _ = h.pump_shell_events(25L)
+  }
+  ds_must(job_id != "" && h.b.remoting.procs.keys().length() == 1, "remote task is live in Remoting.procs")
+
+  let stop_reply : Array[Option[host_http::Reply]] = [None]
+  let sync_reply = admin_stop_job_async(
+    w,
+    h.b.db,
+    h.b.remoting.jobs,
+    h.b.remoting,
+    job_id,
+    fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
+  )
+  ds_must(sync_reply.is_none(), "admin_stop_job on live #jobs task must defer reply to hosts.jobs.stop")
+  // Pump only the immediate host dispatch (without advancing through the 250ms TERM trap).
+  h.b.engine.tr.drain()
+  let _ = h.pump_plane(h.b)
+  let _ = h.pump_plane(h.a)
+  h.a.engine.tr.drain()
+  // While the process is still alive (in its 250ms TERM trap), station A must NOT mark delivered=true.
+  if h.b.remoting.procs.keys().length() > 0 {
+    let out_mid = ds_read_json(ds_outgoing_path(h.a, "s1", "k-live"))
+    ds_must(
+      !(prop(out_mid, "delivered") is Bool(true)),
+      "caller must not mark task delivered while remote process is still running: " + base_codec::json_stringify(out_mid),
+    )
+    ds_must(stop_reply[0].is_none(), "admin_stop_job must not reply before process exits")
+  }
+  // Wait for the signaled process to actually exit and deliver terminal stopped state.
+  let mut reaped = false
+  for _ in 0..<200 {
+    h.advance(50L)
+    if h.b.remoting.procs.keys().length() == 0 && stop_reply[0].is_some() {
+      reaped = true
+      break
+    }
+    let _ = h.pump_shell_events(25L)
+  }
+  ds_must(reaped, "remote task process must be signaled and reaped")
+  match stop_reply[0] {
+    Some(r) => ds_must(r.status == 200, "admin_stop_job replied 200 after exit: " + r.status.to_string())
+    None => panic("missing async admin_stop_job reply")
+  }
+  ds_must(station_sys::lstat_raw(term_marker).is_some(), "live #jobs task actually received SIGTERM")
+  let out_end = ds_read_json(ds_outgoing_path(h.a, "s1", "k-live"))
+  ds_must(
+    prop(out_end, "delivered") is Bool(true),
+    "caller receives delivered=true after exit: " + base_codec::json_stringify(out_end),
+  )
+  match h.b.remoting.jobs.get(job_id) {
+    Some(j) => ds_must(j.state is Stopped && !j.queued && j.pgid is None, "station-B job persisted Stopped after exit")
+    None => panic("station-B job missing after stop")
+  }
+  match ds_task(h, [("key", base_codec::json_str("k-live")), ("action", base_codec::json_str("get"))]) {
+    Ok(v) => ds_must(field(prop(v, "job"), "state") == "stopped", "caller task.get sees stopped: " + base_codec::json_stringify(v))
+    Err(e) => panic("task.get failed: " + e)
+  }
+  h.close()
+}
+
+test "admin_stop_job on vanished adopted remote job notifies peer and frees CPU slots immediately" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("admin-stop-vanished")
+  let schedule = JobSchedule::new()
+  let child = jsrh_adopt_vanished_setup(w, h, "remote_admin_van", schedule)
+
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+
+  let stop_reply : Array[Option[host_http::Reply]] = [None]
+  let sync_reply = admin_stop_job_async(
+    w,
+    h.b.db,
+    h.b.remoting.jobs,
+    h.b.remoting,
+    "remote_admin_van",
+    fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
+  )
+  ds_must(sync_reply.is_none(), "admin_stop_job on remote job routes through hosts.jobs.stop")
+  h.drain()
+  match stop_reply[0] {
+    Some(r) => ds_must(r.status == 200, "admin_stop_job on vanished remote job returned 200: " + r.status.to_string())
+    None => panic("missing async admin_stop_job reply for vanished remote job")
+  }
+  let s_after = h.b.plane.host_scheduling_in("ws1")
+  ds_must(
+    jsrh_sched_int(s_after, "busyCpuSlots") == 0 && jsrh_sched_int(s_after, "freeCpuSlots") == 1,
+    "admin_stop_job recovered CPU slots for vanished adopted remote job: " + base_codec::json_stringify(s_after),
+  )
+  h.close()
+}
+
+test "stopping vanished adopted job without waiters frees CPU slots on next schedule.delay tick" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("vanished-no-waiter")
+  let schedule = JobSchedule::new()
+  let child = jsrh_adopt_vanished_setup(w, h, "remote_van_nowait", schedule)
+
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+
+  let now = h.clock[0]
+  ds_must(h.b.remoting.jobs.stop("remote_van_nowait", now, true).is_ok(), "stop vanished adopted job")
+  ds_must(schedule.adopted.contains("remote_van_nowait"), "schedule.adopted retains stopped adopted job until delay observes it")
+
+  let _ = schedule.delay(
+    h.b.remoting.jobs,
+    now + 250L,
+    5000L,
+    on_adopted_ended=Some(fn() -> Unit { h.b.remoting.resume_jobs_queue() }),
+  )
+  h.drain()
+  ds_must(schedule.adopted.length() == 0, "schedule.adopted cleared after delay")
+  let s_after = h.b.plane.host_scheduling_in("ws1")
+  ds_must(
+    jsrh_sched_int(s_after, "busyCpuSlots") == 0 && jsrh_sched_int(s_after, "freeCpuSlots") == 1,
+    "CPU slots recovered immediately without waiters: " + base_codec::json_stringify(s_after),
+  )
+  h.close()
+}
+
+test "stopping vanished adopted job with queued waiter admits waiter at 250ms delay tick" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("vanished-waiter")
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  let schedule = JobSchedule::new()
+  let child = jsrh_adopt_vanished_setup(w, h, "remote_van_wait", schedule)
+
+  // Queue a second remote task while the adopted job holds the sole CPU slot.
+  let q_res = ds_task(
+    h,
+    [
+      ("key", base_codec::json_str("k-waiter")),
+      ("action", base_codec::json_str("run")),
+      ("command", base_codec::json_str("echo waiter-ok")),
+    ],
+  )
+  ds_must(q_res is Ok(_), "queued waiter accepted")
+  h.drain()
+  let s_queued = h.b.plane.host_scheduling_in("ws1")
+  ds_must(
+    jsrh_sched_int(s_queued, "busyCpuSlots") == 1 && jsrh_sched_int(s_queued, "queuedTasks") == 1,
+    "waiter is queued while adopted holds slot: " + base_codec::json_stringify(s_queued),
+  )
+  ds_must(h.b.remoting.procs.keys().length() == 0, "waiter has not spawned yet")
+
+  // Adopted process vanishes and is stopped.
+  let _ = proc::child_kill_tree(w, child)
+  let _ = proc::child_wait(w, child)
+  proc::child_close(w, child)
+
+  let now = h.clock[0]
+  ds_must(h.b.remoting.jobs.stop("remote_van_wait", now, true).is_ok(), "stop vanished adopted job")
+  let mut woke = 0
+  let _ = schedule.delay(
+    h.b.remoting.jobs,
+    now + 250L,
+    5000L,
+    on_adopted_ended=Some(fn() -> Unit {
+      woke += 1
+      h.b.remoting.resume_jobs_queue()
+    }),
+  )
+  ds_must(woke == 1, "on_adopted_ended fired on +250ms tick")
+  // Drain WITHOUT advancing clock to 5.5s fallback timer — waiter must run and deliver now!
+  let mut delivered = false
+  for _ in 0..<200 {
+    h.drain()
+    let out = ds_read_json(ds_outgoing_path(h.a, "s1", "k-waiter"))
+    if prop(out, "delivered") is Bool(true) {
+      delivered = true
+      break
+    }
+    let _ = h.pump_shell_events(25L)
+  }
+  ds_must(delivered, "queued waiter admitted and finished without 5.5s fallback timer")
+  let s_done = h.b.plane.host_scheduling_in("ws1")
+  ds_must(
+    jsrh_sched_int(s_done, "busyCpuSlots") == 0 && jsrh_sched_int(s_done, "freeCpuSlots") == 1 && jsrh_sched_int(s_done, "queuedTasks") == 0,
+    "CPU slots and queuedTasks clean after waiter completes: " + base_codec::json_stringify(s_done),
+  )
+  h.close()
+}

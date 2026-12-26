@@ -70,7 +70,8 @@ test "JobManager::stop clears queued, unfollows vanished followed jobs, and noti
     "vanished followed remote task transitions to Stopped",
   )
   expect(!jm.followed_jobs.contains("remote_f1"), "removed from followed_jobs")
-  expect(unfollowed.length() == 1 && unfollowed[0] == "remote_f1", "on_unfollowed called for vanished followed job")
+  expect(unfollowed.length() == 0, "vanished followed stop keeps on_unfollowed distinct from ownership transfer")
+  expect(jm.poll_followed(2600L).length() == 0, "poll_followed does not re-finalize vanished job")
   expect(signals.length() == 0, "stale pgid was never signalled")
   expect(remote_events.length() == 2 && remote_events[1] == "remote_f1:stopped:false", "on_remote_changed fired for vanished followed remote task")
   expect(
@@ -79,7 +80,20 @@ test "JobManager::stop clears queued, unfollows vanished followed jobs, and noti
   )
   check_activity(jm)
 
-  // 3) Non-remote queued local job: stop clears queued without firing on_remote_changed.
+  // 3) Live `#jobs`-owned remote task (running, not queued, not in active_by_job or followed_jobs):
+  // JobManager::stop must NOT prematurely mark it Stopped or fire on_remote_changed.
+  let externally_owned = g5_job("remote_ext1", JobState::Running, Some(888))
+  let _ = jm.load_from_store(externally_owned)
+  let unchanged = match jm.stop("remote_ext1", 2800L, true) {
+    Ok(j) => j
+    Err(e) => panic("stop externally owned remote task failed: " + e)
+  }
+  expect(unchanged.state is Running && unchanged.pgid == Some(888), "externally owned remote task stays Running")
+  expect(remote_events.length() == 2, "externally owned remote task does not prematurely emit on_remote_changed")
+  expect(events.length() == 4, "externally owned remote task is not prematurely persisted as Stopped")
+  check_activity(jm)
+
+  // 4) Non-remote queued local job: stop clears queued without firing on_remote_changed.
   let local_queued = JobRecord::{ ..g5_job("local_q1", JobState::Queued, None), session: "local-chat", queued: true }
   expect(jm.adopt_from_store(local_queued, 1000L), "adopt queued local job")
   let stopped_l = match jm.stop("local_q1", 3000L, true) {
