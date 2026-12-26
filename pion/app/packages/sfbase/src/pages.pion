@@ -376,7 +376,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
   // (whether a window of this run beside the first shows that chat now (window_chat.pion): the page here then only
   // says it is there, its chat's reader held as ever, the window's to read it by; made again as it comes back)
   let held = signals::ref_new(false)
-  v.pick_kept(fn() {
+  v.pick(fn() {
     match app.nav.page_of(serial) {
       Some((Chat(r), _)) => {
         was.v = r.station + "\u{1}" + r.session
@@ -535,7 +535,7 @@ pub fn chat_page_made(v : view::View, src : Source, serial : Int, over? : (view:
       // (a new chat: nothing here, its own nodes over it, below)
       _ => ()
     }
-  }, at_once=true, keeps=true, keep_if=fn(k) { k.1 == writings_gen.untracked() }, loc="src/sfbase/pages.pion@stillfail")
+  }, at_once=true, loc="src/sfbase/pages.pion@stillfail")
   // (a new chat made as nodes (`new_node`): over the column, the page while it is the
   // new chat; become its chat (its first words sent: Nav::become), leaving over it as its scene does (new_leave_ms:
   // View::show's `leave`, how far it has left its View::going), nothing of it pressed, focused or read out as it
