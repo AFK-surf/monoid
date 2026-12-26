@@ -6,7 +6,7 @@
 // whole tree each time (a Linux station lost on the test channel, 2026-11-15). Here only what the owner names is
 // listed, off the main thread (fs/promises), and no more than `most` directories are watched.
 import { type Dirent, watch as nodeWatch } from "node:fs";
-import { readdir } from "node:fs/promises";
+import { lstat, readdir, stat } from "node:fs/promises";
 import { join } from "node:path";
 
 /// A directory's watch, not recursive: `changed` is told the name of what changed in it (null: something did).
@@ -31,11 +31,22 @@ export type Followed = {
 /// directories let in than `most` (those past it not followed).
 export type Scanned = { failed?: Error; over?: true };
 
+type WatchedEntry = { watch: { close(): void }; identity: string | null; detached: boolean };
+
+async function dirIdentity(path: string, followLink: boolean): Promise<string | null> {
+  try {
+    const st = followLink ? await stat(path) : await lstat(path);
+    return st.isDirectory() ? `${st.dev}:${st.ino}` : null;
+  } catch {
+    return null;
+  }
+}
+
 export class FollowedTree {
   readonly root: string;
   readonly #f: Followed;
   readonly #watch: Watch;
-  readonly #watches = new Map<string, { close(): void }>();
+  readonly #watches = new Map<string, WatchedEntry>();
   #scanning: Promise<Scanned> | null = null;
   #again = false;
   #closed = false;
@@ -48,7 +59,7 @@ export class FollowedTree {
 
   /// Tests: the watch of the directory at `rel` ("" the root), as the system gave it.
   watchOf(rel: string): unknown {
-    return this.#watches.get(rel);
+    return this.#watches.get(rel)?.watch;
   }
 
   /// The directories watched now, relative to the root.
@@ -87,9 +98,9 @@ export class FollowedTree {
         result.over = true;
         return;
       }
-      found.add(rel);
       // The watch first, then the listing: what comes in between is told.
-      if (!this.#add(rel, result)) return;
+      if (!(await this.#ensure(rel, result))) return;
+      found.add(rel);
       let entries: Dirent[] = [];
       try {
         entries = await readdir(rel === "" ? this.root : join(this.root, rel), { withFileTypes: true });
@@ -104,32 +115,79 @@ export class FollowedTree {
     await walk("");
     // A scan cut short lets nothing go: what it did not reach may still be there.
     if (result.failed === undefined && !this.#closed) {
-      for (const [rel, w] of this.#watches) {
+      for (const [rel, entry] of [...this.#watches]) {
         if (found.has(rel)) continue;
-        w.close();
-        this.#watches.delete(rel);
+        this.#drop(rel, entry);
       }
     }
     return result;
   }
 
-  #add(rel: string, result: Scanned): boolean {
-    if (this.#watches.has(rel)) return true;
+  #closeEntry(entry: WatchedEntry): void {
+    entry.detached = true;
     try {
-      const w = this.#watch(rel === "" ? this.root : join(this.root, rel), (name) => {
-        if (this.#closed) return;
+      entry.watch.close();
+    } catch {}
+  }
+
+  #drop(rel: string, entry: WatchedEntry): void {
+    if (this.#watches.get(rel) === entry) this.#watches.delete(rel);
+    this.#closeEntry(entry);
+  }
+
+  async #ensure(rel: string, result: Scanned): Promise<boolean> {
+    const path = rel === "" ? this.root : join(this.root, rel);
+    const existing = this.#watches.get(rel);
+    if (existing !== undefined) {
+      const id = await dirIdentity(path, rel === "");
+      if (this.#closed) return false;
+      if (id === null) {
+        this.#drop(rel, existing);
+        return false;
+      }
+      if (existing.identity !== null && existing.identity === id) return true;
+      if (existing.identity === null) {
+        existing.identity = id;
+        return true;
+      }
+      // Another directory was created under the same path (dev:ino changed): replace the stale watch.
+      this.#drop(rel, existing);
+      return this.#open(rel, path, id, result);
+    }
+    // Open synchronously before awaiting stat/lstat so the first watch starts immediately.
+    if (!this.#open(rel, path, null, result)) return false;
+    const entry = this.#watches.get(rel);
+    const id = await dirIdentity(path, rel === "");
+    if (this.#closed || entry === undefined || this.#watches.get(rel) !== entry) return false;
+    if (id === null) {
+      this.#drop(rel, entry);
+      return false;
+    }
+    entry.identity = id;
+    return true;
+  }
+
+  #open(rel: string, path: string, identity: string | null, result: Scanned): boolean {
+    try {
+      const entry: WatchedEntry = { watch: { close() {} }, identity, detached: false };
+      const w = this.#watch(path, (name) => {
+        if (this.#closed || entry.detached) return;
         this.#f.changed(name === null ? rel : rel === "" ? name : `${rel}/${name}`);
       });
+      entry.watch = w;
+      if (this.#closed) {
+        this.#closeEntry(entry);
+        return false;
+      }
       w.on("error", (e) => {
-        if (this.#watches.get(rel) !== w) return;
-        w.close();
-        this.#watches.delete(rel);
+        if (this.#watches.get(rel) !== entry) return;
+        this.#drop(rel, entry);
         this.#f.failed?.(e);
       });
-      this.#watches.set(rel, w);
+      this.#watches.set(rel, entry);
       return true;
     } catch (e) {
-      const code = (e as NodeJS.ErrnoException).code;
+      const code = (e as NodeJS.ErrnoException | null)?.code;
       // gone since it was listed: nothing to follow
       if (code !== "ENOENT" && code !== "ENOTDIR") result.failed = e as Error;
       return false;
@@ -138,7 +196,8 @@ export class FollowedTree {
 
   close(): void {
     this.#closed = true;
-    for (const w of this.#watches.values()) w.close();
+    const entries = [...this.#watches.values()];
     this.#watches.clear();
+    for (const entry of entries) this.#closeEntry(entry);
   }
 }
