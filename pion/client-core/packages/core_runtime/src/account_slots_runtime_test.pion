@@ -1295,7 +1295,7 @@ test "a promoted account keeps its own change of push language" {
 }
 
 test "a promoted account registers the new phone address after removing the old one" {
-  for early in [true, false] {
+  for leave_at in [1, 2, 3] {
     let h = Harness::new()
     let a = sl_account("a")
     let b = sl_account("b")
@@ -1332,12 +1332,19 @@ test "a promoted account registers the new phone address after removing the old 
       settle(peer)
       sl_must(dev.stopped && is_primary_slot(peer) && peer.core.notify_on, "promotion")
     }
-    if early { leave() }
+    if leave_at == 1 { leave() }
     h.reply(first, 204, "")
     let pending = take(slot_dev(dev))
     sl_must(rcc_method(pending) == "DELETE" && call_header(pending, "authorization") == "Bearer " + b.access, "second removal")
-    if !early { leave() }
+    if leave_at == 2 { leave() }
     h.reply(pending, 204, "")
+    if leave_at == 3 {
+      let first_post = take(dev)
+      sl_must(rcc_method(first_post) == "POST" && call_header(first_post, "authorization") == "Bearer " + a.access,
+        "the first account has started registering the new address")
+      leave()
+      h.reply(first_post, 204, "")
+    }
     let fresh = take(peer)
     sl_must(rcc_method(fresh) == "POST" && call_header(fresh, "authorization") == "Bearer " + b.access &&
       bytes_to_str(fresh.bytes.unwrap_or(Bytes::new(0))).contains("\"token\":\"new\""), "the remaining account registers the new address")

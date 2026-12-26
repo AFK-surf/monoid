@@ -807,8 +807,8 @@ fn ClientCore::call_push_register(self : ClientCore, id : Int64, params : base_c
       self.reply_later(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "storage_error", message: e }))
       return
     }
-    let device = self.push_device(slots)
-    device.push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+    self.push_device(slots).push_registered_k(fn(r : Result[Unit, protocol::CoreError]) -> Unit {
+      let device = self.push_device(slots)
       // (`#registered`: given, the push says a notice while no page is in view)
       match r {
         Ok(_) => {
@@ -979,13 +979,11 @@ pub fn ClientCore::push_accounts_changed(self : ClientCore) -> Unit {
 /// of notices or its language changed since it was given (`lang`, `shows`); what each took kept (`with`), the last
 /// refusal said after.
 fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::CoreError]) -> Unit) -> Unit {
-  let (host, exec) = match (self.asks.host, self.cloud_op_exec) {
-    (Some(h), Some(e)) => (h, e)
-    _ => {
-      k(Ok(()))
-      return
-    }
+  guard self.asks.host is Some(host) && self.cloud_op_exec.is_some() else {
+    k(Ok(()))
+    return
   }
+  let slots = self.slot_peers
   let gen = self.push_store.gen
   self.push_store.read(host.kept, fn(got : Result[Option[Bytes], String]) -> Unit {
     if self.push_store.gen != gen {
@@ -1007,9 +1005,10 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
         return
       }
     }
+    let device = self.push_device(slots)
     let subs : Array[String] = []
-    for a in self.auth_store.accounts {
-      if !self.push_console(a.sub) {
+    for a in device.auth_store.accounts {
+      if !device.push_console(a.sub) {
         subs.push(a.sub)
       }
     }
@@ -1025,8 +1024,8 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
       }
       _ => ()
     }
-    let code = self.lang
-    let shows = self.push_shows()
+    let code = device.lang
+    let shows = device.push_shows()
     let was_shows = base_codec::json_get(raw, "shows").unwrap_or(base_codec::json_null())
     let same_lang = match base_codec::json_get(raw, "lang") {
       Some(base_codec::Json::Str(l)) => l == code
@@ -1062,14 +1061,15 @@ fn ClientCore::push_registered_k(self : ClientCore, k : (Result[Unit, protocol::
         left.push(s)
       }
     }
-    self.push_give_k(PushGiving::{ host, exec, reg, code, shows, with, left, at: 0, failed: None, gen, k })
+    self.push_give_k(PushGiving::{ host, slots, reg, code, shows, with, left, at: 0, failed: None, gen, k })
   })
 }
 
 /// What `push_registered_k` carries from one account to the next.
 struct PushGiving {
   host : AsksHost
-  exec : (String, String, String, Option[base_codec::Json], Bool, () -> Bool, (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit
+  // The first account may sign out while its POST is in flight.
+  slots : Option[SlotPeers]
   reg : base_codec::Json
   code : String
   shows : base_codec::Json
@@ -1105,8 +1105,9 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
     return
   }
   let sub = g.left[g.at]
+  let device = self.push_device(g.slots)
   let still = fn() -> Bool {
-    for a in self.auth_store.accounts {
+    for a in device.auth_store.accounts {
       if a.sub == sub {
         return true
       }
@@ -1114,16 +1115,16 @@ fn ClientCore::push_give_k(self : ClientCore, g : PushGiving) -> Unit {
     false
   }
   // (an account signed out meanwhile is given nothing, as `push_gone_k` tells none)
-  if !still() {
+  guard still() && device.cloud_op_exec is Some(exec) else {
     self.push_give_k(PushGiving::{ ..g, at: g.at + 1 })
     return
   }
-  (g.exec)(sub, "POST", "/v1/push", Some(g.reg), false, still, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
+  exec(sub, "POST", "/v1/push", Some(g.reg), false, still, fn(r : Result[base_codec::Json, protocol::CoreError]) -> Unit {
     match r {
       Ok(_) => {
         g.with.push(sub)
-        if g.code != self.lang && self.push_store.gen == g.gen {
-          self.push_core(sub).unwrap_or(self).push_language_k(sub)
+        if g.code != device.lang && self.push_store.gen == g.gen {
+          device.push_core(sub).unwrap_or(device).push_language_k(sub)
         }
         self.push_give_k(PushGiving::{ ..g, at: g.at + 1 })
       }
