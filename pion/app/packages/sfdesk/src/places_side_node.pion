@@ -979,11 +979,15 @@ fn profile_side_row_node(line : view::View, src : sfbase::Source, w : sfbase::Wo
     let r = signals::untracked(now)
     sfbase::profile_carry(r.station, r.id, settings::field(r.said, "profile"))
     let at = sfbase::profile_shown_at(r.station, r.id)
-    sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
+    let sync_call = signals::ref_new(true)
     sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(w.id, route)), at, fn() {
+      if sync_call.v {
+        sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
+      }
       sfbase::place_pick.put(sfbase::place_key(w.id, "profiles"), route)
       sfbase::show_chosen()
     })
+    sync_call.v = false
   }
   // (what is wrong with it, in its tone's words, on a line of its own; the station it runs on is its page's to say)
   let row_lines = fn(ls : view::View) {

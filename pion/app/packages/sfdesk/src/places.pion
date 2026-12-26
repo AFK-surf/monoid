@@ -530,13 +530,15 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
             Some(w) => signals::untracked(fn() { place_route(src, w, "profiles") }) == Some(route)
             Option::None => false
           }
-          if !same {
-            sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
-          }
+          let sync_call = signals::ref_new(true)
           sfbase::show_answered(src, sfbase::decision_open(sfbase::route_asks(ws, route)), at, fn() {
+            if !same && sync_call.v {
+              sfbase::profiles_interaction_open("Setting Profile", "sidebar", true)
+            }
             sfbase::place_pick.put(sfbase::place_key(ws, "profiles"), route)
             sfbase::show_chosen()
           })
+          sync_call.v = false
         }, on_back=core.pop, frame=frame, said?=said, width=width, tips?=tips, bar_actions?=match bar_actions {
           Some(_) =>
           Some(fn(make, side) {
