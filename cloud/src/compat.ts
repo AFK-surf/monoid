@@ -9,7 +9,7 @@ const PREFIX = "stillfail";
 
 /** `primary` and its aliases (a comma-separated list of origins), primary first, no empties. */
 export function originList(primary: string, aliases?: string): string[] {
-  const list = [primary, ...(aliases ?? "").split(",").map((o) => o.trim())].filter(Boolean);
+  const list = [primary.trim(), ...(aliases ?? "").split(",").map((o) => o.trim())].filter(Boolean);
   return [...new Set(list)];
 }
 
@@ -52,7 +52,7 @@ export function header(from: Request | Headers, name: string): string | null {
 
 /** What a station's `x-stillfail-version` is shown as in a refusal's span and line: printable ASCII, 40 at most. */
 export function shownVersion(version: string | null): string | null {
-  const shown = (version ?? "").replace(/[^\x20-\x7e]/g, "").slice(0, 40).trim();
+  const shown = (version ?? "").replace(/[^\x20-\x7e]/g, "").trim().slice(0, 40).trim();
   return shown === "" ? null : shown;
 }
 
