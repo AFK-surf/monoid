@@ -28,6 +28,7 @@ fn ws_written(w : World, tag : String, letter~ : Bool = false, told~ : Bool = tr
   (dir, db, owner, run)
 }
 
+// `owner` goes at 2200, what its process has yet to read marked delivered: what a station from before left, naming none of it.
 fn ws_hand_over(dir : String, db : sql_db::Db, owner : TurnOwner) -> Unit {
   let slot = osr_make_warm(WS_KEY, "t")
   owner.warm.set(WS_KEY, slot)
@@ -35,8 +36,12 @@ fn ws_hand_over(dir : String, db : sql_db::Db, owner : TurnOwner) -> Unit {
   let engine = r2_test_engine(dir, owner.events)
   let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
   debug_assert(handed.get(WS_KEY) == Some("t"), "handed over with its process")
+  handed_unread_marked(db, with_handed_unread(db, owner, [ws_left()]), 2200L, fn(why : String) -> Unit { panic(why) })
   engine.close()
 }
+
+// The turn as what is handed over says it.
+fn ws_left() -> base_codec::Json { sched_j("{\"key\":\"" + WS_KEY + "\",\"turn\":{\"id\":\"t\"}}") }
 
 // The next station, following the turn on the process left.
 fn ws_follow(w : World, dir : String, db : sql_db::Db) -> (TurnOwner, Running) {

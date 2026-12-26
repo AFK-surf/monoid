@@ -125,7 +125,7 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
     if writes.length() == 0 || taken[taken.length() - 1].id != names {
       seq += 1
       taken.push(MarkTaken::{ seq, first: false, id: names, text: "" })
-      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
     }
     writes[writes.length() - 1].pending.hold((kind, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
     if kind != 2 { said = true }

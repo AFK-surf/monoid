@@ -73,7 +73,8 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // `turn` none), each followed as a compaction (actor_run_lifecycle.pion's snapshot `compacting`, `compacted_k`).
 // `reopen`: the sessions handed over whose process no longer runs as the session would (a snapshot's `stale` or
 // `restart`): a turn followed on it ends it as it ends, and no later turn takes it up (`.who` kept stale).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), by_stop~ : Bool = false) -> Unit {
+// `unread`: what each turn's agent had yet to read (handed_unread.pion).
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), by_stop~ : Bool = false, unread~ : Map[String, String] = Map::new()) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   let recover_cut_off = auto_resume_cut_off || crash_resume
   // (a turn a person's afresh is stopping is followed as a switching one is: stopped quietly, gone on with after)
@@ -96,7 +97,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Some(turn) => {
         cmft_mount(key)
         let stop_this = stop_requested.get(key) == Some(turn)
-        match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this) {
+        match follow_left_turn(w, s, db, owner, runners, id, key, turn, stop_requested=stop_this, unread=unread.get(key).unwrap_or("")) {
           Ok(_) => ()
           Err(why) => {
             // (one asked to stop is ended below, once what its process holds unread was looked at:
@@ -123,7 +124,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   }
   adopt_owed_reopens(owner, runners, reopen)
   // (each Codex app-server left with turns under way on it: taken up as its profile's, those turns followed)
-  follow_codex_turns(w, s, e, db, owner, handed, recover_cut_off~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~)
+  follow_codex_turns(w, s, e, db, owner, handed, recover_cut_off~, stop_requested=stop_requested, has_snapshot=has_snapshot, switching=quiet, interrupt_pending~, unread~)
   // (before any of the rest ends its turn)
   written_ids_left(w, db, owner, stop_requested, fn(msg : String) -> Unit { io_eprintln(w, msg) })
   written_steers_left(db, owner, fn(msg : String) -> Unit { io_eprintln(w, msg) })
@@ -517,7 +518,7 @@ fn left_turn_tools_lost(runners : String, id : String, said : String, port : Int
 // followed as their session's launch now says them (`plan`), on the session open on their process.
 // `compact`: its runner left compacting its context (Node's snapshot `compacting`, no turn named): followed as the
 // compaction it is, `turn` its id in memory alone, ended as one (`finish_compaction`).
-fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String, stop_requested~ : Bool = false, compact~ : Bool = false) -> Result[Unit, String] {
+fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, runners : String, id : String, key : String, turn : String, stop_requested~ : Bool = false, compact~ : Bool = false, unread~ : String = "") -> Result[Unit, String] {
   let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(key)]) {
     Ok(Some(r)) => r
     Ok(None) => return Err("its session is gone")
@@ -600,7 +601,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // (a Vibe handed over told what it has unread itself)
   let asks = adopted_run.queue.enabled && !compact && !(kind is Vibe && said_json is Obj(_))
   adopted_run.queue.asking = asks
-  match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
+  let input = RunnerInput::{ ..input, mark: unread_taken_up(db, owner, key, adopted_run, unread, fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) }) }
   owner.active_put(key, adopted_run)
   if !compact { ledger_mark_adopted(owner, key, adopted_run.turn) }
   sync_owner_read_procs(owner)

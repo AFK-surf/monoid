@@ -1,34 +1,54 @@
-// What the agent of a turn was written and has yet to read as its station hands over. That station marks it delivered:
-// the mark is for a next station from before, which reads nothing else and would write it a second time. It tells nobody
-// of the mark, and names the messages in what it hands over (`unread`). The next takes the marks off as it begins, so each
-// message waits again as it did, and is delivered as the agent reads it, or given again where the turn ends first. Left
-// marked, a message was shown as read minutes before it was, and one that Codex or MAR never read was lost. (Vibe's are
-// handed over unmarked, with the batches it was written: vibe_handover.pion.)
+// What the agent of a turn was written and has yet to read as its station hands over. It is named in what is handed over
+// (`unread`), a mark a write as its runner has them (written_marks.pion), with what the agent knows the write by: the
+// runner is not asked, for one from before names none, and that of a Codex app-server keeps the last 64 of all its
+// chats. The next station has it in flight as it takes the turn up: it waits as it did, is delivered as the agent reads
+// it, and is given again where the turn ends first. (Vibe's goes with the batches it was written: vibe_handover.pion.)
+//
+// A next station from before reads `delivered_at` alone, and would write it a second time: once what is handed over is
+// written, it is marked delivered as well, which the next one takes off as it begins. Left on, a message was shown as
+// read minutes before it was, and one that Codex or MAR never read was lost. (The marking may go 7 days after this
+// shipped, the taking off 7 days after that.)
 
 import "base_codec"
 import "sql_db"
 import "station_store"
 
-struct HandedUnread {
-  turn : String
-  refs : Array[(Int, base_codec::Json, base_codec::Json)]
+// As a turn is left to its runner: what its agent read is delivered, what it did not stays in flight. The station's own
+// notices given with that are let go of: its process has them, and what is handed over would say them again.
+fn unread_left(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, at : Int64) -> Result[Unit, sql_db::SqlError] {
+  let q = run.queue
+  // (of a runtime whose reads the next station does not hear, all is taken for read)
+  if !q.apart { q.read = q.seq }
+  commit_read_steers(db, owner, key, run, at)?
+  for b in q.written {
+    let own = PendingInput::{ ..b.pending, deliveries: [], choices: [] }
+    let _ = commit_pending_input(db, owner.notices, key, own, at, turn=run.turn, after=b.notices_after, read=false)?
+  }
+  Ok(())
 }
 
-// `p`, about to be marked so. (Of a runtime whose reads the next station does not hear it stays marked, and is no `unread`.)
-fn SteerQueue::hand_unread(self : SteerQueue, db : sql_db::Db, key : String, p : PendingInput) -> Unit {
-  if !self.enabled { return }
-  for r in written_refs(p) { if mark_waits(db, key, r) is Ok(true) { self.handed.set(ref_name(r), r) } }
+// (what a person's stop let go of is none of it)
+fn unread_marks(db : sql_db::Db, key : String, run : Running) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  if !run.queue.apart { return out }
+  for b in run.queue.written {
+    let p = PendingInput::{ ..b.pending, deliveries: [], choices: [] }
+    for r in written_refs(b.pending) { if mark_waits(db, key, r) is Ok(true) { p.hold(r) } }
+    let mark = written_mark(run.turn, Some(p))
+    if mark != "" { out.push(base_codec::json_str(if b.id == "" { mark } else { mark_known(mark, b.id, text=codex_text_named(b.text)) })) }
+  }
+  out
 }
 
-fn with_handed_unread(owner : TurnOwner, snaps : Array[base_codec::Json]) -> Array[base_codec::Json] {
+fn with_handed_unread(db : sql_db::Db, owner : TurnOwner, snaps : Array[base_codec::Json]) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   for snap in snaps {
-    match (snap, owner.active.get(field(snap, "key"))) {
-      (Obj(fs), Some(run)) if run.queue.handed.length() > 0 && field(prop(snap, "turn"), "id") == run.turn => {
-        let refs : Array[base_codec::Json] = []
-        for name in run.queue.handed.keys() { let r = run.queue.handed[name]; refs.push(base_codec::json_arr([base_codec::json_int(r.0), r.1, r.2])) }
+    let key = field(snap, "key")
+    let unread = match owner.active.get(key) { Some(run) => unread_marks(db, key, run); None => [] }
+    match snap {
+      Obj(fs) if unread.length() > 0 => {
         let fields : Array[(String, base_codec::Json)] = fs.copy()
-        base_codec::json_obj_set(fields, "unread", base_codec::json_obj([("refs", base_codec::json_arr(refs))]))
+        base_codec::json_obj_set(fields, "unread", base_codec::json_arr(unread))
         out.push(base_codec::json_obj(fields))
       }
       _ => out.push(snap)
@@ -37,50 +57,51 @@ fn with_handed_unread(owner : TurnOwner, snaps : Array[base_codec::Json]) -> Arr
   out
 }
 
-fn handed_unread(sessions : Array[base_codec::Json]) -> Map[String, HandedUnread] {
-  let out : Map[String, HandedUnread] = Map::new()
+// By session, as `marks_of` reads them.
+fn handed_unread(sessions : Array[base_codec::Json]) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
   for snap in sessions {
-    let refs = mark_refs(prop(snap, "unread"))
-    if refs.length() > 0 { out.set(field(snap, "key"), HandedUnread::{ turn: field(prop(snap, "turn"), "id"), refs }) }
+    let unread = prop(snap, "unread")
+    if unread is Arr(marks) && marks.length() > 0 { out.set(field(snap, "key"), base_codec::json_stringify(unread)) }
   }
   out
 }
 
-// As the station begins, before a turn is taken up or ended as cut off: the marks taken off. A turn over by then (none of
-// `handed.turns`: `reconcile_claimed_handover`) was settled by another station.
-fn handed_unread_waits(db : sql_db::Db, handed : ClaimedHandover, log_err : (String) -> Unit) -> Unit {
-  for key in handed.unread.keys() { if handed.turns.get(key) != Some(handed.unread[key].turn) { let _ = handed.unread.remove(key) } }
-  if handed.unread.length() == 0 { return }
-  let off = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-    for key in handed.unread.keys() {
-      for r in handed.unread[key].refs {
-        let (table, mark) = WRITTEN_KINDS[r.0]
-        let _ = t.run_thread_entry_json("UPDATE " + table + " SET " + mark + "=NULL WHERE session=?1 AND thread=?2 AND n=?3", [base_codec::json_str(key), r.1, r.2], r.1)?
+// Those of the turns `turns` names delivered at `at`, or (null) waiting.
+fn unread_stamped(db : sql_db::Db, unread : Map[String, String], turns : Map[String, String], at : base_codec::Json) -> Result[Unit, sql_db::SqlError] {
+  if unread.length() == 0 { return Ok(()) }
+  db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    for key in unread.keys() {
+      for m in marks_of(unread[key], turns.get(key).unwrap_or("")) {
+        for r in mark_refs(m) {
+          let (table, mark) = WRITTEN_KINDS[r.0]
+          let _ = t.run_thread_entry_json("UPDATE " + table + " SET " + mark + "=?4 WHERE session=?1 AND thread=?2 AND n=?3", [base_codec::json_str(key), r.1, r.2, at], r.1)?
+        }
       }
     }
     Ok(())
   })
-  if let Err(e) = off { log_err("messages not read left as delivered: " + e.message) }
 }
 
-// The turns taken up: what waits in each is told again, for an app may have read its count while the marks were on.
-fn handed_unread_taken_up(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover) -> Unit {
-  for key in handed.unread.keys() {
-    let run = match owner.active.get(key) { Some(r) if r.turn == handed.unread[key].turn => r; _ => continue }
-    // (what a Claude Code process holds is known without its runner's word: written_steers.pion)
-    if run.queue.asking && !run.queue.exact { for r in handed.unread[key].refs { run.queue.handed.set(ref_name(r), r) } }
-    match station_store::count_pending_in_tx(db, key) { Ok(n) => told_session_pending(owner, key, n, running=true); Err(_) => () }
-  }
+// `sessions` as they were handed over, now that they are written.
+fn handed_unread_marked(db : sql_db::Db, sessions : Array[base_codec::Json], at : Int64, log_err : (String) -> Unit) -> Unit {
+  if let Err(e) = unread_stamped(db, handed_unread(sessions), handed_turns(sessions), sql_db::int64_to_json(at)) { log_err("messages not read not marked: " + e.message) }
 }
 
-// Those of `turn`'s that its runner, heard now, does not name with what its agent knows them by: a runner from before
-// names none (written_marks.pion), and its agent may have them. Read, as the station before left them, and never given
-// a second time.
-fn SteerQueue::handed_unnamed(self : SteerQueue, marks : String, turn : String) -> Array[(Int, base_codec::Json, base_codec::Json)] {
-  if self.handed.length() == 0 { return [] }
-  for m in marks_of(marks, turn) { if field(m, "id") != "" { for r in mark_refs(m) { let _ = self.handed.remove(ref_name(r)) } } }
-  let out : Array[(Int, base_codec::Json, base_codec::Json)] = []
-  for name in self.handed.keys() { out.push(self.handed[name]) }
-  self.handed = Map::new()
-  out
+// As the next station begins, before a turn is taken up or ended as cut off. (A turn over by then, none of
+// `handed.turns` after `reconcile_claimed_handover`, was settled by another station.)
+fn handed_unread_waits(db : sql_db::Db, handed : ClaimedHandover, log_err : (String) -> Unit) -> Unit {
+  if let Err(e) = unread_stamped(db, handed.unread, handed.turns, base_codec::json_null()) { log_err("messages not read left as delivered: " + e.message) }
+}
+
+// A turn taken up, before the thread that follows it: `unread` is in flight in it. Answers what that thread is told
+// before it reads anything on (`RunnerInput::mark`), for the first it hears may say that one was read and the turn is
+// over. (Claude Code's is told through its mailbox: written_steers.pion.)
+fn unread_taken_up(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, unread : String, log_err : (String) -> Unit) -> String {
+  let mut first = ""
+  let done = if run.queue.exact { written_steers_taken_up(db, key, run, run.input) } else { written_marks_taken(db, key, run, unread, fn(line : String) -> Bool { first = line; true }) }
+  if let Err(e) = done { log_err("messages not read not taken up: " + e.message) }
+  // (an app may have read what waits while the marks were on)
+  if unread != "" { match station_store::count_pending_in_tx(db, key) { Ok(n) => told_session_pending(owner, key, n, running=true); Err(_) => () } }
+  first
 }

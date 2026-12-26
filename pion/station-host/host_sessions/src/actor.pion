@@ -575,7 +575,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         if let Err(e) = stopped_back_read(db, owner) { not_looked("the turns taken back not read: " + e.message) }
       })
       let turns_open = turns_left(db)
-      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen,by_stop=last_stop.is_some())
+      adopt_left_turns(w,s,engine,db,owner,handed.turns,auto_resume_cut_off=eff_auto_resume,crash_resume=eff_crash_resume,stop_requested=merged_stop_requested,has_snapshot=handed.has_snapshot,switching=handed.switching,interrupt_pending=handed.interrupt_pending,afresh=handed.afresh,mid_waiting=handed.mid_waiting,compacting=handed.compacting,reopen=handed.reopen,by_stop=last_stop.is_some(),unread=handed.unread)
       if looked_back || !owner.leaving() {
         let under_way = match turns_open { Ok(l) => l.open.length() > 0; Err(_) => true }
         looked_back = true
@@ -583,7 +583,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
       }
       // (this process told to stop before it was through: that stop is the next one's to look back at, as it was kept)
       let unseen = !looked_back && last_stop.is_some() && owner.leaving()
-      take_up_changed_runs(owner,handed.changed_runs); handed_unread_taken_up(db,owner,handed)
+      take_up_changed_runs(owner,handed.changed_runs)
       starting.to(SUB_START_WAITS)
       settle_and_restore_handed(db,owner,handed,owner.wall_ms(w),owner.mono_ms(),owed=Some(engine.owed),db_stop=startup_db_stop)
       starting.to(SUB_START_INBOX)

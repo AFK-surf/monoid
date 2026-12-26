@@ -232,7 +232,7 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
     let marks = [InputMark::{ letter: false, thread: base_codec::json_int(i), n: base_codec::json_int(1) }]
     run.mark_unread_deliveries(marks)
     let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "batch" }
-    run.queue.written.push(WrittenInput::{ seq: i, notices_after: 0L, pending, text: "" })
+    run.queue.written.push(WrittenInput::{ seq: i, notices_after: 0L, pending, text: "", id: "" })
   }
   let handed : Map[String, String] = Map::new()
   handed.set(key, run.turn)
@@ -282,9 +282,9 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "batch steer hold: only a surviving non-Vibe runner commits the written prefix at takeover" (w : World) {
+test "batch steer hold: what was written and not read is delivered by no hand-over, its runner surviving or not, but where no read of it is heard" (w : World) {
   station_sys::set_world(w)
-  let run_case = fn(tag : String, runtime : String, survive : Bool, expect_stamped : Bool) -> Unit {
+  let run_case = fn(tag : String, runtime : String, survive : Bool) -> Unit {
     let dir = fo_temp("batch-ho-steer-" + tag)
     let db = hr_open_db(dir)
     let owner = wt_test_owner(dir)
@@ -300,36 +300,36 @@ test "batch steer hold: only a surviving non-Vibe runner commits the written pre
       owner.warm.set(key, slot)
       let _ = slot.joined.send(false)
     }
-    for seq in 1..<4 {
+    // (one at a time where no read is heard)
+    let heard = runtime != "devin"
+    let count = if heard { 2 } else { 1 }
+    for seq in 1..=count + 1 {
       let text = "msg-ho-" + tag + seq.to_string()
       dreg_insert_incoming(db, key, false, 100 + seq, text, 2010L)
       debug_assert(pt_deliver(w, db, owner, key, [], [], 2050L).is_ok())
-      if seq < 3 {
+      if seq <= count {
         debug_assert(run.input.try_recv() is Ok(Some(_)))
         debug_assert(batch_receipt(db, owner, key, turn, seq, BatchReceipt::Wrote, 2100L).is_ok())
       }
       debug_assert(dreg_stamp_of(db, key, false, text) == -1L)
     }
-    debug_assert(run.queue.written.length() == 2 && run.pending.is_some())
+    debug_assert(run.queue.written.length() == count && run.pending.is_some() == heard)
     let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 2200L }, wait_ms=0L)
     if survive {
       debug_assert(handed.get(key) == Some(turn), tag + " handed over")
     } else {
       debug_assert(handed.get(key).is_none(), tag + " not handed over")
     }
-    for seq in 1..<4 {
-      let stamp = dreg_stamp_of(db, key, false, "msg-ho-" + tag + seq.to_string())
-      debug_assert(stamp == (if expect_stamped && seq < 3 { 2200L } else { -1L }), tag + seq.to_string())
-    }
-    debug_assert(run.pending.is_some())
-    debug_assert(run.queue.written.length() == (if expect_stamped { 0 } else { 2 }))
+    for seq in 1..=count + 1 { debug_assert(dreg_stamp_of(db, key, false, "msg-ho-" + tag + seq.to_string()) == (if heard || seq > count { -1L } else { 2200L }), tag + seq.to_string()) }
+    debug_assert(run.pending.is_some() == heard && run.queue.written.length() == (if heard { 2 } else { 0 }))
     engine.close()
     db.close()
     let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
   }
-  run_case("claude-live", "claude", true, true)
-  run_case("claude-dead", "claude", false, false)
-  run_case("vibe-live", "vibe", true, false)
+  run_case("claude-live", "claude", true)
+  run_case("claude-dead", "claude", false)
+  run_case("vibe-live", "vibe", true)
+  run_case("devin-live", "devin", true)
 }
 
 fn batch_failed_turn(w : World, pending : Bool, queued : Bool = false) -> Unit {
@@ -411,7 +411,7 @@ test "batch steer hold: Codex pairs numbered RPCs and user echoes in either orde
     frame(echo)
     let reports = rdl_drain_requests(input.sessions)
     debug_assert(reports.length() == 2)
-    debug_assert(reports[0] is SteerReceipt(_, _, written, Wrote) && written == i)
+    debug_assert(reports[0] is SteerReceipt(_, _, written, Took(name)) && written == i && name == id.to_string())
     debug_assert(reports[1] is SteerReceipt(_, _, read, Echo) && read == i)
   }
 }
