@@ -1582,6 +1582,8 @@ fn window_shell_tree(root : view::View, src : sfbase::Source, wid : Int) -> Unit
       .Bar
     } else if sh is .Stacked {
       .Band
+    } else if sfbase::app.nav.top() == .Place("monoid-link") && sfbase::monoid_link_available() {
+      .At(sfbase::monoid_link_window_keys_middle())
     } else if sh is .Taped {
       if sfbase::page_over_all(sfbase::app.nav.top()) {
         .Bar

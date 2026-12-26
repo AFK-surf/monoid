@@ -185,6 +185,7 @@ fn station_params(ask : link_ui::StationAsk, workspace : String) -> codec::Json 
       ("task", codec::Json::String(r.task)),
       ("inviterName", codec::Json::String(r.inviter_name)),
       ("again", if r.again { codec::Json::True } else { codec::Json::False }),
+      ("box_suite", codec::Json::Number(r.box_suite.to_double(), Option::None)),
     ])
     link_ui::StationAsk::Enter(request, token) => of("enter", request, [("token", codec::Json::String(token))])
     link_ui::StationAsk::Cancel(request) => of("cancel", request, [])
@@ -291,6 +292,7 @@ fn make_embedded_host(calls : Option[Channel[link_ui::StationCall]]) -> link_ui:
     on_mend_ai: None,
     sign_in_code: None,
     link_station: calls,
+    app_version: None,
     room_statuses: None,
     ai_sessions: None,
     window_keys: None,
@@ -357,10 +359,8 @@ fn window_keys_over(frame : sfbase::MonoidLinkFrame) -> link_ui::WindowKeys {
     none
   } else if frame.is_mobile {
     link_ui::WindowKeys::{ ..none, band: sf::window_keys_band_now() }
-  } else if frame.window > 0 {
-    link_ui::WindowKeys::{ ..none, room: sf::window_keys_room_at(link_ui::window_buttons_middle()) + 12.0 }
   } else {
-    link_ui::WindowKeys::{ ..none, room: sf::window_keys_room(roots=ui::tree_corner_roots_now()) + 12.0 }
+    link_ui::WindowKeys::{ ..none, room: sf::window_keys_room_at(link_ui::window_buttons_middle()) + 12.0 }
   }
 }
 
@@ -383,7 +383,7 @@ fn mend_ai(src : sfbase::Source, why : link_ui::AiTrouble) -> Option[() -> Unit]
     // (the AI that comes is the one a new chat begins with: chosen there)
     link_ui::AiTrouble::UsedUp(_) => Some(fn() { sfbase::open_page(.NewChat) })
     link_ui::AiTrouble::NotInWorkspace => Some(fn() { sfpages::open_workspaces(src, sf::Anchor::Unanchored) })
-    link_ui::AiTrouble::SignedOut | link_ui::AiTrouble::Other => None
+    link_ui::AiTrouble::SignedOut | link_ui::AiTrouble::KeptOut(_) | link_ui::AiTrouble::Other => None
   }
 }
 
@@ -887,6 +887,7 @@ fn sflink_mount(parent : view::View, src : sfbase::Source, frame : sfbase::Monoi
         on_mend_ai: None,
         sign_in_code: None,
         link_station: None,
+        app_version: None,
         room_statuses: None,
         ai_sessions: None,
         window_keys: None,

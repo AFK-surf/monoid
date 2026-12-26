@@ -201,6 +201,7 @@ test "signing in to the app from monoid.link's page signs in to monoid.link with
   })
   sl_state.with_lock(fn(st : SflinkState) -> Unit { st.worker_running = false })
   t.dispose()
+  sflink_account_changed("", "", "")
   pion_sflink_set_data_dir(str_data_ptr("\u{0}"))
   let _ = fs::remove_dir(w, dir)
   sfbase::account_principal_sig.set(principal)
