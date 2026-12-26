@@ -659,6 +659,9 @@ fn check_node(p : Program, i : Int, roots : Array[String]) -> Result[Int, CelErr
     if ta != ty_dyn && ta != ty_num && ta != ty_str && ta != ty_list {
       return Err(cel_err("CEL_TYPE", n.pos, "'+' of a " + ty_name(ta)))
     }
+    if tb != ty_dyn && tb != ty_num && tb != ty_str && tb != ty_list {
+      return Err(cel_err("CEL_TYPE", n.pos, "'+' of a " + ty_name(tb)))
+    }
     return Ok(if ta != ty_dyn { ta } else { tb })
   }
   if !ty_ok(ta, ty_num) || !ty_ok(tb, ty_num) {
