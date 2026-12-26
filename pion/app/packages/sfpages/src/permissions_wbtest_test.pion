@@ -49,7 +49,7 @@ test "权限 on a Mac: the app's grants and the Helper's apart, those not given 
         Option::None => panic("no " + s + " at " + at)
       }
     }
-    let lines = (middle("辅助功能") + middle("QCC 操作鼠标和键盘")) / 2.0
+    let lines = (middle("辅助功能") + middle("Quick control computer 操作鼠标和键盘")) / 2.0
     if (middle("允许") - lines).abs() > 3.0 { panic("the button off its row's middle: \{middle("允许")} for \{lines} at " + at) }
     if w > 1000.0 && (top("通知") - top("麦克风") - (top("麦克风") - top("辅助功能"))).abs() > 0.5 { panic("rows not as high: " + at) }
     t.click(.Button, label="打开系统设置")

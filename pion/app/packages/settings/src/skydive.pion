@@ -1054,7 +1054,7 @@ pub fn skydive_capsule_window_spec(
   let pairs : Array[(String, codec::Json)] = [
     ("role", codec::Json::String("skydive-capsule")),
     ("skydiveCapsule", codec::Json::True),
-    ("title", codec::Json::String("QCC")),
+    ("title", codec::Json::String(tr("web-pages.skydive.title"))),
     ("panel", codec::Json::True),
     ("borderless", codec::Json::True),
     ("clear", codec::Json::True),

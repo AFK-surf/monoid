@@ -121,8 +121,8 @@ test "all web-pages.skydive.* i18n keys resolve via sf::t" {
       panic("missing i18n translation for " + k)
     }
   }
-  if sf::t("web-pages.skydive.title") != "QCC" {
-    panic("web-pages.skydive.title must be QCC, got " + sf::t("web-pages.skydive.title"))
+  if sf::t("web-pages.skydive.title") != "Quick control computer" {
+    panic("web-pages.skydive.title must use the full display name, got " + sf::t("web-pages.skydive.title"))
   }
 }
 
