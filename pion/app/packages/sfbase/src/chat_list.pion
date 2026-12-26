@@ -615,10 +615,19 @@ pub fn switch_carried(sw : ChatSwitchStation, count : Int, stands : (Int) -> Str
 }
 
 ///|
-/// Whether the chat's last message already says how agent `a` stands (a notice's NoticeStanding): the row that would say
-/// it is at work stays away till something newer comes.
-pub fn standing_said(m : Message, a : Agent) -> Bool {
-  m.system && a.key != "" && notice_stands_of(m) == a.key
+/// The agents (their sessions) whose rows a chat's messages end with, each saying how one stands (a notice's
+/// NoticeStanding) with nothing newer under them: the row that would say one of them is at work stays away till
+/// something newer comes. Of the `count` messages, `stands` gives the session whose standing the `i`th says, "" none.
+pub fn standing_last(count : Int, stands : (Int) -> String) -> Array[String] {
+  let out : Array[String] = []
+  let mut i = count
+  while i > 0 {
+    i -= 1
+    let key = stands(i)
+    guard key != "" else { break }
+    out.push(key)
+  }
+  out
 }
 
 ///|
@@ -636,18 +645,9 @@ fn chat_entry_tail(out : Array[Entry], v : ChatView) -> Unit {
     }
   }
   if !v.newer {
-    let trailing = if v.outbox.is_empty() && v.messages.length() > 0 {
-      Some(v.messages[v.messages.length() - 1])
-    } else {
-      Option::None
-    }
+    let stood = if v.outbox.is_empty() { standing_last(v.messages.length(), fn(i) { notice_stands_of(v.messages[i]) }) } else { [] }
     for a in v.agents {
-      if at_work(a) {
-        match trailing {
-          Some(m) if standing_said(m, a) => continue
-          _ => out.push(.Working(a))
-        }
-      }
+      if at_work(a) && !stood.contains(a.key) { out.push(.Working(a)) }
     }
   }
   if !v.newer && !v.archived {

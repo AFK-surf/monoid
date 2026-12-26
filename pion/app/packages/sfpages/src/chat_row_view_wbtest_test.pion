@@ -54,11 +54,15 @@ test "Chat rows keep their bindings asleep across working updates" {
     update("append", 38, sfbase::ChatView::{ ..cv.get(), messages: collections::arr_concat(rows, [msg(21)]) })
     update("projects", 50, sfbase::ChatView::{ ..cv.get(), folders: true })
     // Only cp19 names Late. Joining or leaving costs 5 to 7 bindings even in the taller windows.
-    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
+    let late = sfbase::Agent::{ ..a, key: "late", status: "idle", runtime: "codex", maker: "openai" }
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], late] })
     update("removed", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
     update("hide", 50, sfbase::ChatView::{ ..cv.get(), folders: false })
-    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "late", status: "idle" }] })
-    update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "", status: "idle" }] })
+    update("agent", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], late] })
+    update("empty", 10, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..late, key: "" }] })
+    // One with the picture of the agent at work also names that one's row, or unnames it: that row's bindings, no more.
+    update("twin", 20, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0], sfbase::Agent::{ ..a, key: "twin", status: "idle" }] })
+    update("untwinned", 20, sfbase::ChatView::{ ..cv.get(), agents: [cv.get().agents[0]] })
     t.run_for(1000.0)
     let first = msg(22)
     let joined = sfbase::Agent::{ ..a, key: "new", status: "idle" }

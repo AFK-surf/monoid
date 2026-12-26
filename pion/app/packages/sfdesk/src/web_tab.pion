@@ -401,6 +401,7 @@ fn web_window_tabs_node(n : view::View, app_src : sfbase::Source, src : sfbase::
           let label = if w.blanks.contains(t) { sf::t("web-pages.screen.newTab") } else { match web_tab_names(t) { Some((name, _)) => name; None => "" } }
           (label, sf::t("web-pages.chat.close", args=[("name", label)]))
         },
+        keeps_end: fn(_) { false },
         mark: fn(v, _, bright) {
           sf::icon_node(v, "web", side_tab_mark_side, .By(fn() { if bright() { sf::theme().p.text } else { sf::theme().p.muted } })) |> ignore
         },

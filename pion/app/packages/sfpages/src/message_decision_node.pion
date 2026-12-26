@@ -1046,6 +1046,7 @@ fn chat_move_failed_node(v : view::View, src : sfbase::Source, here : MessageNod
     others.push(.Dismiss(sf::t("web-main.chat.switchStation.dismiss")))
     Standing::{
       face: .Mark("move"),
+      who: Option::None,
       ring: .Stopped,
       title: sf::t("web-main.chat.moveFailedTitle", args=[("station", to_name)]),
       goes: "",

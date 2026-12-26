@@ -123,6 +123,13 @@ fn agent_avatar_node(v : view::View, maker : () -> String, runtime : () -> Strin
 }
 
 ///|
+/// Whether agent `a`'s picture (agent_avatar_node's) is that of another of chat `v`'s agents as well: it does not tell
+/// which of them a row is.
+fn agent_picture_shared(a : sfbase::Agent, v : sfbase::ChatView) -> Bool {
+  collections::arr_any(v.agents, fn(g) { g.key != a.key && sf::maker_marks_alike(a.maker, agent_runtime(a.runtime), g.maker, agent_runtime(g.runtime)) })
+}
+
+///|
 /// A place's mark on the corner of the picture `v` holds (place_corner's): over it, 14 round, 6 past its right and
 /// foot, on the list's ground with a line round it; its platform's (`@sf.place_mark_name`'s) for `surface`, none for "".
 fn place_corner_node(v : view::View, surface : () -> String) -> Unit {
@@ -150,7 +157,9 @@ fn person_avatar_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 }
 
 ///|
-/// A name over its message (message_name's) in `v`: `name` in the accent's ink, 240 at most, cut short past it; one of
+/// A name over its message (message_name's) in `v`: `name` in the accent's ink, 240 at most, cut short past it (an
+/// agent's in its middle: its end tells it from another of the same model), or said whole where what stands under it is
+/// for that one alone (`whole`: a waiting row's, its buttons'); one of
 /// the chat's agents' (`agent`) opens its history beside the chat (its model picker under it with 实验性功能's
 /// `agentClickModel` on, its card then opened by no rest: message_agent_card_node), another chat's agent's (`from`, its
 /// link) that chat;
@@ -159,13 +168,14 @@ fn person_avatar_node(v : view::View, src : sfbase::Source, here : MessageNodeHe
 /// message_agent_card_node). Each as it changes: one that comes to be of the chat's agents after its row was made (the
 /// chat's agents said after its messages) given its card and its hand then, nothing made again; none watched for so
 /// where it can never be one (`may_be_agent` false: a person's row).
-fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, name : () -> String, agent : () -> String, from : () -> String, may_be_agent? : Bool) -> Unit {
+fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, name : () -> String, agent : () -> String, from : () -> String, may_be_agent? : Bool, whole? : Bool) -> Unit {
   let may_be_agent = match may_be_agent { Some(x) => x, None => true }
+  let whole = match whole { Some(x) => x, None => false }
 
   // (in a picture of the chat being shared, only words: what it would open is the chat's, not the picture's)
   let goes = fn() { here.picture is Option::None && (agent() != "" || from() != "") }
   v.box(fn(b) {
-    sf::style_node(b, fn() { msg_name_room }, loc="src/sfpages/message_head_node.pion@stillfail")
+    sf::style_node(b, fn() { if whole { msg_name_whole_room } else { msg_name_room } }, loc="src/sfpages/message_head_node.pion@stillfail")
     let press = fn() {
       let a = signals::untracked(agent)
       if a != "" && signals::untracked(fn() { sfbase::agent_click_model_feature.get() }) {
@@ -195,14 +205,23 @@ fn message_name_node(v : view::View, src : sfbase::Source, here : MessageNodeHer
     }
     b.says(.By(fn() { if goes() { Some(view::said(view::Role::Link, label=name())) } else { Option::None } }), loc="src/sfpages/message_head_node.pion@stillfail") |> ignore
     b.box(fn(w) {
-      w
-      .words_runs(.By(fn() { [text::span(name(), underline=sf::lit_node(b) && goes())] }), loc="src/sfpages/message_head_node.pion@stillfail")
-      .words_look(.By(fn() { ui::style_words(msg_name) }), loc="src/sfpages/message_head_node.pion@stillfail")
-      .ink(.By(fn() { if sf::comma_look() { sf::theme().p.text } else { ui::style_ink(msg_name) } }), loc="src/sfpages/message_head_node.pion@stillfail")
-      .cuts(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail")
-      .min_width(.Is(Some(0.0)), loc="src/sfpages/message_head_node.pion@stillfail")
-      .allow_ellipsis(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail")
-      |> ignore
+      if whole {
+        w.words(.By(name), loc="src/sfpages/message_head_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(msg_name_whole) }), loc="src/sfpages/message_head_node.pion@stillfail")
+        // (only words in pieces take an underline, and those break unevenly: its ink shows a hand over it)
+        .ink(.By(fn() { if sf::comma_look() != (sf::lit_node(b) && goes()) { sf::theme().p.text } else { ui::style_ink(msg_name) } }), loc="src/sfpages/message_head_node.pion@stillfail")
+        |> ignore
+      } else {
+        w
+        .words_runs(.By(fn() { [text::span(name(), underline=sf::lit_node(b) && goes())] }), loc="src/sfpages/message_head_node.pion@stillfail")
+        .words_look(.By(fn() { ui::style_words(msg_name) }), loc="src/sfpages/message_head_node.pion@stillfail")
+        .ink(.By(fn() { if sf::comma_look() { sf::theme().p.text } else { ui::style_ink(msg_name) } }), loc="src/sfpages/message_head_node.pion@stillfail")
+        .cuts(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail")
+        .allow_ellipsis(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail")
+        |> ignore
+        if may_be_agent { w.cut_middle(.Is(true), loc="src/sfpages/message_head_node.pion@stillfail") |> ignore }
+      }
+      w.min_width(.Is(Some(0.0)), loc="src/sfpages/message_head_node.pion@stillfail") |> ignore
     }, loc="src/sfpages/message_head_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/message_head_node.pion@stillfail")

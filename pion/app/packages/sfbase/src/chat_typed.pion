@@ -274,6 +274,7 @@ fn ct_agent(a : core_bus::TypedChatAgent) -> Agent {
     about: match lt { Some(t) => match t.about { Some(ab) => Some(ab.seq.to_double()); Option::None => Option::None }; Option::None => Option::None },
     station_auto: a.station_auto,
     held: a.held.unwrap_or(false),
+    nth: a.nth.unwrap_or(0L).to_int(),
   }
 }
 

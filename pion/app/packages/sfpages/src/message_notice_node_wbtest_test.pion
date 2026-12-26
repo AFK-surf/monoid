@@ -293,8 +293,8 @@ fn nt_rooms() -> Array[(Double, Double, Bool)] {
 
 ///|
 /// Each of `cases` (its name, the notice, what the core's doing says, whether what stands behind it is shown) in every
-/// room, with nothing wrong with it.
-fn nt_sweep(cases : Array[(String, sfbase::Message, Option[codec::Json], Bool)]) -> Unit {
+/// room of chat `view`, with nothing wrong with it.
+fn nt_sweep(cases : Array[(String, sfbase::Message, Option[codec::Json], Bool)], view~ : sfbase::ChatView = nt_view()) -> Unit {
   let wrong : Array[String] = []
   for c in cases {
     let (name, m, doing, open) = c
@@ -302,7 +302,7 @@ fn nt_sweep(cases : Array[(String, sfbase::Message, Option[codec::Json], Bool)])
       let (w, scale, comma) = room
       let opened : sf::LiveMap[String, Bool] = sf::LiveMap::new()
       if open { opened.put(m.ts, true) }
-      let t = nt_new(w, nt_src(doing=fn() { doing }), fn() { m }, opened=opened, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
+      let t = nt_new(w, nt_src(doing=fn() { doing }), fn() { m }, opened=opened, view=fn() { view }, platform=if w < 700.0 { 2 } else { 0 }, comma=comma)
       if scale != 1.0 {
         t.set_font_scale(scale)
         t.run_for(ui::move_most_ms)
