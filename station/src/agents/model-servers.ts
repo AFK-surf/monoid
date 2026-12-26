@@ -404,6 +404,8 @@ export class ModelServers {
   /// Whether every session of before has been taken up (`settled`): none is ended for want of users until then.
   private ready = false;
   private closed = false;
+  private closeWake!: () => void;
+  private readonly closing = new Promise<void>((resolve) => (this.closeWake = resolve));
   private ports: Record<string, number> | null = null;
   /// The port each server's sessions were last given (`at`), kept so a station started again knows it.
   private given: Record<string, number> = {};
@@ -423,6 +425,17 @@ export class ModelServers {
     return done;
   }
 
+  /// Waits `ms` on this manager's clock, returning false at once if `close()` runs first.
+  private waitUntil(ms: number): Promise<boolean> {
+    if (this.closed) return Promise.resolve(false);
+    let cancel = () => {};
+    // timer: a retry with a backoff until a deadline, cancelled at once on close
+    const done = new Promise<boolean>((resolve) => {
+      cancel = this.time.after(ms, () => resolve(true));
+    });
+    return Promise.race([done, this.closing.then(() => false)]).finally(cancel);
+  }
+
   /// Server `id`'s address for a session opening on it, started first where it is not running; fails with why, for
   /// people (`Said`), where it cannot be. Every call while one start is going on waits for that start.
   ensure(id: string, model?: string): Promise<string> {
@@ -434,14 +447,17 @@ export class ModelServers {
     e.pressedUntil = 0;
     if (e.starting) return e.starting;
     return this.begin(e, async () => {
+      if (this.closed) throw new Error("the station is stopping");
       // (a person's own is used only while it still runs; gone, the station starts its own where it may, and the
       // sessions that were on the other are started again)
       if (e.state === "up" && e.external && (await e.recipe.external?.().catch(() => null)) !== e.port) {
         this.cold(e);
       }
+      if (this.closed) throw new Error("the station is stopping");
       if (e.state === "up" && e.port !== null) return address(e.port);
       // (one being ended is waited for, never joined: a session given its address would be cut off as it goes)
       if (e.state === "stopping" && !(await this.finishEnd(e))) throw new Said(coded(e.error ?? this.notEnded(e)));
+      if (this.closed) throw new Error("the station is stopping");
       return this.start(e, model);
     });
   }
@@ -495,11 +511,11 @@ export class ModelServers {
     const e = this.entries.get(id);
     if (!e) return false;
     const now = this.time.now();
-    if (e.looked === null || now - e.looked >= OFFERED_MS) {
+    if (!this.closed && (e.looked === null || now - e.looked >= OFFERED_MS)) {
       e.looked = now;
       this.time.spawn(async () => {
         const runs = (await e.recipe.missing()) === null;
-        if (runs === e.runs) return;
+        if (this.closed || runs === e.runs) return;
         e.runs = runs;
         this.deps.changed?.();
       });
@@ -616,7 +632,7 @@ export class ModelServers {
         await process.end();
       } catch (error) {
         log.warn("agents::model-servers", "a model server did not end", { server: e.recipe.id, error: String(error) });
-        if (e.state !== "stopping") return true;
+        if (e.state !== "stopping" || this.closed) return true;
         e.error = this.notEnded(e);
         this.tell(e);
         this.idleOff(e);
@@ -665,11 +681,14 @@ export class ModelServers {
   }
 
   private async start(e: Entry, model?: string): Promise<string> {
+    if (this.closed) throw new Error("the station is stopping");
     const recipe = e.recipe;
     const missing = await recipe.missing();
+    if (this.closed) throw new Error("the station is stopping");
     if (missing !== null) return this.failed(e, missing);
     // One a person runs themselves is used as it is; with none, one the station never starts says what to open.
     const theirs = (await recipe.external?.().catch(() => null)) ?? null;
+    if (this.closed) throw new Error("the station is stopping");
     if (theirs !== null) {
       e.external = true;
       e.process = null;
@@ -690,18 +709,37 @@ export class ModelServers {
     let port: number;
     try {
       port = await this.portFor(e);
+      if (this.closed) throw new Error("the station is stopping");
       const cmd = await recipe.command(port, model);
+      if (this.closed) throw new Error("the station is stopping");
       if (cmd === null) return this.failed(e, recipe.closed ?? { key: "station.modelServer.notInstalled", args: { name: recipe.name } });
       const starting = (this.deps.start ?? ((r, p) => startServer(this.deps.data, r, p, undefined, cmd, () => !this.closed && this.time.now() < deadline)))(recipe, port);
+      let cancelLate = () => {};
       // timer: a deadline (a runner that never says it started)
-      const late = this.time.sleep(Math.max(0, deadline - this.time.now())).then(() => null);
-      process = await Promise.race([starting, late]);
-      if (process === null) {
-        // (what it starts after all is ended, never left running unheld)
-        void starting.then((made) => made.end()).catch(() => undefined);
+      const late = new Promise<"late">((resolve) => {
+        cancelLate = this.time.after(Math.max(0, deadline - this.time.now()), () => resolve("late"));
+      });
+      const result = await Promise.race([
+        starting.then((made) => ({ kind: "started" as const, made })),
+        late.then(() => ({ kind: "late" as const })),
+        this.closing.then(() => ({ kind: "closed" as const })),
+      ]).finally(cancelLate);
+      if (result.kind === "closed" || this.closed) {
+        if (result.kind === "started") result.made.detach();
+        else void starting.then((made) => made.detach()).catch(() => undefined);
+        throw new Error("the station is stopping");
+      }
+      if (result.kind === "late") {
+        // (what it starts after all is ended, unless the station stopped meanwhile, then detached)
+        void starting.then((made) => (this.closed ? made.detach() : made.end())).catch(() => undefined);
         return this.notReady(e);
       }
+      process = result.made;
     } catch (error) {
+      if (this.closed) {
+        process?.detach();
+        throw new Error("the station is stopping");
+      }
       if (error instanceof Said) throw error;
       if (process !== null) await process.end().catch(() => undefined);
       log.warn("agents::model-servers", "a model server did not start", { server: recipe.id, error: String(error) });
@@ -725,9 +763,22 @@ export class ModelServers {
     void process.exited.then(() => (gone = true));
     const healthy = this.deps.healthy ?? ((at: number) => healthyAt(at, e.recipe.health ?? "/health"));
     for (let step = 0; ; step++) {
-      if (await healthy(port).catch(() => false)) break;
+      if (this.closed) {
+        process.detach();
+        throw new Error("the station is stopping");
+      }
+      const ok = await Promise.race([healthy(port).catch(() => false), this.closing.then(() => false)]);
+      if (this.closed) {
+        process.detach();
+        throw new Error("the station is stopping");
+      }
+      if (ok) break;
       // (one that went as it started is told at once, not waited for until the deadline)
       await Promise.resolve();
+      if (this.closed) {
+        process.detach();
+        throw new Error("the station is stopping");
+      }
       if (gone) return this.failed(e, { key: "station.modelServer.exited", args: { name: e.recipe.name, detail: lastLine(process.errors()) } });
       if (this.time.now() >= deadline) {
         // (who is on one taken up is not known until the sessions of before are taken up: not ended before then)
@@ -738,8 +789,14 @@ export class ModelServers {
         await process.end().catch((error) => log.warn("agents::model-servers", "a model server that did not answer did not end", { server: e.recipe.id, error: String(error) }));
         return this.notReady(e);
       }
-      // timer: a retry with a backoff until a deadline (a server being started answers nothing until it listens)
-      await Promise.race([process.exited, this.time.sleep(Math.min(READY_STEPS_MS[Math.min(step, READY_STEPS_MS.length - 1)]!, Math.max(1, deadline - this.time.now())))]);
+      await Promise.race([
+        process.exited,
+        this.waitUntil(Math.min(READY_STEPS_MS[Math.min(step, READY_STEPS_MS.length - 1)]!, Math.max(1, deadline - this.time.now()))),
+      ]);
+    }
+    if (this.closed) {
+      process.detach();
+      throw new Error("the station is stopping");
     }
     this.hold(e, process, port);
     return address(port);
@@ -785,10 +842,11 @@ export class ModelServers {
     // timer: a retry after a failure, with a backoff (a server that went under its sessions is started again)
     e.restartOff = this.time.after(RESTART_WAITS_MS[e.restarts++]!, () => {
       e.restartOff = null;
-      if (e.starting !== null || e.state !== "cold" && e.state !== "failed") return;
+      if (this.closed || e.starting !== null || e.state !== "cold" && e.state !== "failed") return;
       return this.begin(e, () => this.start(e)).then(
         () => undefined,
         () => {
+          if (this.closed) return;
           this.restartLater(e, e.error ?? why);
           this.tell(e);
         },
@@ -860,21 +918,33 @@ export class ModelServers {
   /// the server (`look`): none is ended under a session.
   takeUp(): Promise<void> {
     return this.serial(async () => {
+      if (this.closed) return;
       const found = this.deps.found ?? ((r: Recipe) => foundServers(this.deps.data, r));
       await this.readPorts();
+      if (this.closed) return;
       for (const e of this.entries.values()) {
+        if (this.closed) return;
         // (where the sessions of before were last given it, a person's own too: what a new address is compared with)
         if (e.port === null) e.port = this.given[e.recipe.id] ?? null;
         // (whether it can run here is known before the pages first ask: `offered` answers at once, right)
         e.runs = (await e.recipe.missing().catch(() => undefined)) === null;
         e.looked = this.time.now();
+        if (this.closed) return;
         if (e.state !== "cold") continue;
         const all = await found(e.recipe).catch((error): Found[] => {
           log.warn("agents::model-servers", "a model server of before was not looked for", { server: e.recipe.id, error: String(error) });
           return [];
         });
+        if (this.closed) {
+          for (const f of all) f.process.detach();
+          return;
+        }
         if (all.length === 0) continue;
         const kept = (await this.readPorts())[e.recipe.id];
+        if (this.closed) {
+          for (const f of all) f.process.detach();
+          return;
+        }
         const newest = all.reduce((a, b) => (b.startedAt > a.startedAt ? b : a));
         const mine = all.find((f) => f.port === kept) ?? newest;
         e.spares = all.filter((f) => f !== mine).map((f) => f.process);
@@ -893,6 +963,7 @@ export class ModelServers {
   async close() {
     if (this.closed) return;
     this.closed = true;
+    this.closeWake();
     await this.queue.catch(() => undefined);
     await this.keeping;
     for (const e of this.entries.values()) {
@@ -1051,11 +1122,11 @@ export function sameStart(started: number | null, recorded: number): Alive {
 }
 
 export type Supervised = {
-  connect(): RunnerLink;
+  connect(wanted?: () => boolean): RunnerLink;
   alive(): Promise<Alive>;
   /// Signals the process group itself, its runner not asked.
   kill(signal: "TERM" | "KILL"): Promise<void>;
-  sleep(ms: number): Promise<void>;
+  sleep(ms: number, signal?: AbortSignal): Promise<void>;
   errors(): string;
 };
 
@@ -1066,34 +1137,87 @@ export type Supervised = {
 export function supervise(o: Supervised): ServerProcess {
   let left = false;
   let isGone = false;
+  const watchStop = new AbortController();
+  const exitStop = new AbortController();
+  let wakeWatch!: () => void;
+  const watchStopped = new Promise<void>((resolve) => (wakeWatch = resolve));
   let gone!: () => void;
   const exited = new Promise<void>((resolve) => (gone = () => {
+    if (isGone) return;
     isGone = true;
+    exitStop.abort();
+    watchStop.abort();
+    wakeWatch();
     resolve();
   }));
-  let link = o.connect();
-  const watch = async (watched: RunnerLink): Promise<void> => {
-    const what = await Promise.race([watched.exited.then(() => "exited" as const), watched.closed.then(() => "closed" as const)]);
-    if (left || isGone || link !== watched) return;
-    if (what === "exited") return gone();
-    for (let n = 0; !left && !isGone; n++) {
-      if ((await o.alive()) === "no") return gone();
-      // timer: a retry with a backoff (a runner whose connection closed is reached again), then a look at this machine
-      await o.sleep(RECONNECT_MS[Math.min(n, RECONNECT_MS.length - 1)]!);
-      if (left || isGone) return;
-      const next = o.connect();
-      if (await next.opened) {
-        link = next;
-        return watch(next);
+  const wanted = () => !left && !isGone;
+  const waitWatch = (ms: number): Promise<void> => {
+    if (left || isGone) return Promise.resolve();
+    const sleeping = Promise.resolve().then(() => o.sleep(ms, watchStop.signal));
+    sleeping.catch(() => undefined);
+    return Promise.race([sleeping, watchStopped]).catch(() => undefined);
+  };
+  const waitExit = (ms: number): Promise<void> => {
+    if (isGone) return Promise.resolve();
+    const sleeping = Promise.resolve().then(() => o.sleep(ms, exitStop.signal));
+    sleeping.catch(() => undefined);
+    return Promise.race([exited, sleeping]).catch(() => undefined);
+  };
+  let link = o.connect(wanted);
+  let connecting: RunnerLink | null = null;
+  const watch = async (): Promise<void> => {
+    let watched: RunnerLink | null = link;
+    while (!left && !isGone) {
+      if (watched !== null) {
+        const what = await Promise.race([
+          watched.exited.then(() => "exited" as const, () => "closed" as const),
+          watched.closed.then(() => "closed" as const, () => "closed" as const),
+          watchStopped.then(() => "stopped" as const),
+        ]);
+        if (left || isGone || what === "stopped" || link !== watched) return;
+        if (what === "exited") return gone();
+        watched = null;
+      }
+      for (let n = 0; !left && !isGone && watched === null; n++) {
+        const state = await Promise.resolve().then(() => o.alive()).catch(() => "unknown" as const);
+        if (left || isGone) return;
+        if (state === "no") return gone();
+        // timer: a retry with a backoff (a runner whose connection closed is reached again), then a look at this machine
+        await waitWatch(RECONNECT_MS[Math.min(n, RECONNECT_MS.length - 1)]!);
+        if (left || isGone) return;
+        let next: RunnerLink;
+        try {
+          next = o.connect(wanted);
+        } catch {
+          continue;
+        }
+        connecting = next;
+        const opened = await Promise.resolve().then(() => next.opened).catch(() => false);
+        if (left) {
+          if (connecting === next) {
+            connecting = null;
+            if (opened) next.detach();
+          }
+          return;
+        }
+        connecting = null;
+        if (isGone) {
+          if (opened) next.done();
+          return;
+        }
+        if (opened) {
+          link = next;
+          watched = next;
+        }
       }
     }
   };
-  void watch(link);
+  void watch().catch(() => undefined);
   return {
     exited,
     async end() {
       link.signal("TERM");
-      await Promise.race([exited, o.sleep(5_000)]);
+      await waitExit(5_000);
       // Its runner did not end it, or is not reached: by its process group, while that is known to be the one started.
       for (const signal of ["TERM", "KILL"] as const) {
         if (isGone) break;
@@ -1101,15 +1225,23 @@ export function supervise(o: Supervised): ServerProcess {
         if (alive === "no") gone();
         if (alive !== "yes") break;
         await o.kill(signal);
-        await Promise.race([exited, o.sleep(5_000)]);
+        await waitExit(5_000);
         if ((await o.alive()) === "no") gone();
       }
       if (!isGone) throw new Error("the model server did not end");
       link.done();
     },
     detach() {
+      if (left) return;
       left = true;
+      watchStop.abort();
+      wakeWatch();
       link.detach();
+      if (connecting !== null) {
+        const pending = connecting;
+        connecting = null;
+        pending.detach();
+      }
     },
     errors: o.errors,
   };
@@ -1121,10 +1253,14 @@ function attached(info: RunnerInfo): ServerProcess {
   let errors = "";
   const alive = async (): Promise<Alive> => (groupAlive(info.pgid) ? sameStart(await platform.startTimeOf(info.pgid).catch(() => null), info.startedAt) : "no");
   return supervise({
-    connect: () => {
-      const conn = new RunnerConnection(info, (stream, text) => {
-        if (stream === "err") errors = `${errors}${text}\n`.slice(-ERRORS_KEPT);
-      });
+    connect: (wanted) => {
+      const conn = new RunnerConnection(
+        info,
+        (stream, text) => {
+          if (stream === "err") errors = `${errors}${text}\n`.slice(-ERRORS_KEPT);
+        },
+        wanted,
+      );
       return { opened: conn.opened, exited: conn.exited, closed: conn.closed, signal: (s) => conn.signal(s, true), done: () => conn.done(), detach: () => leave(conn.detach()) };
     },
     alive,
@@ -1132,7 +1268,21 @@ function attached(info: RunnerInfo): ServerProcess {
       if ((await alive()) !== "yes") return;
       signalGroup(info.pgid, signal === "TERM" ? "SIGTERM" : "SIGKILL");
     },
-    sleep: wall.sleep,
+    sleep: (ms, signal) => {
+      if (signal?.aborted) return Promise.resolve();
+      return new Promise<void>((resolve) => {
+        const onAbort = () => {
+          stop();
+          resolve();
+        };
+        // timer: a retry backoff or shutdown wait for the runner's connection, cancelled on detach or exit
+        const stop = wall.after(ms, () => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        });
+        signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    },
     errors: () => errors,
   });
 }
