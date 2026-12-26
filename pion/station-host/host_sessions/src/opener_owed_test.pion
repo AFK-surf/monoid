@@ -249,7 +249,7 @@ test "opener_owed: a leader's station never reached is given up after a week, an
   jno_must_run(a.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','c',1)", [])
   a.ends("c", "t1", at=remote_now() - OPENER_OWED_MS - 1000L)
   let mut asked = 0
-  while a.plane.input.try_recv() is Ok(Some(msg)) {
+  while asked <= OPENER_OWED_TRIES && a.plane.input.try_recv() is Ok(Some(msg)) {
     match msg { host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) => { asked += 1; reply.tell_unreached("offline"); oo_answers(a) }; _ => () }
     match a.remote.opener_asks.get(owed_key("", "c")) { Some(ask) => a.remote.opener_asks_tick(ask.due); None => () }
   }

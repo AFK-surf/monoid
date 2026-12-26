@@ -26,12 +26,22 @@ pub fn opener_owed_kept(t : sql_db::Db, station : String, child : String, parent
   }
 }
 
-/// The row of `child` on `station` owes `parent`, its leader, what `was` kept too, first.
+fn owed_at(owed : base_codec::Json) -> Int64 { match base_codec::json_get(owed, "at") { Some(Num(n, _)) => n.to_int64(); _ => 0L } }
+
+/// The row of `child` on `station` owes `parent`, its leader, what `was` kept too, each where it ended.
 pub fn opener_owed_take(t : sql_db::Db, station : String, child : String, parent : String, was : Array[base_codec::Json]) -> Result[Unit, sql_db::SqlError] {
   if was.length() == 0 { return Ok(()) }
   let own = opener_owed_kept(t, station, child, parent)?
   let on = owed_moves_db(t, child)
   let _ = job_runs::opener_owed_clear(on, station, child)?
-  for list in [was, own] { for o in list { let _ = job_runs::opener_owe(on, station, child, o)? } }
+  let all : Array[base_codec::Json] = []
+  for list in [was, own] {
+    for o in list {
+      let mut i = all.length()
+      while i > 0 && owed_at(all[i - 1]) > owed_at(o) { i = i - 1 }
+      all.insert(i, o)
+    }
+  }
+  for o in all { let _ = job_runs::opener_owe(on, station, child, o)? }
   Ok(())
 }

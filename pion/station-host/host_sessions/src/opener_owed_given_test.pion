@@ -68,10 +68,14 @@ test "opener_owed: one read by a turn still under way is not said again as the s
 
 test "opener_owed: all gone as its reader began, the reader's own file says whether it is told again" (w : World) {
   station_sys::set_world(w)
-  for file in ["had", "never", "unsure", "unsure, spoke since"] {
-    let a = og_station(w, "st-a")
+  for how in ["had", "never", "never, though it said it read", "unsure", "unsure, spoke since", "never, told as the station started"] {
+    let first = og_station(w, "st-a")
+    let a = if how.contains("started") { first.again(w) } else { first }
+    let file = if how.starts_with("never") { "never" } else { how }
     let name = a.begins("p1")
     debug_assert(name != "", "named, though no message is in it")
+    // (its input was emptied, the model heard nothing)
+    if how.contains("said") { debug_assert(handle_turn_read(a.db, a.owner, "p", "p1", at_ms=WID_AT).is_ok() && a.owes() == "/c:t1:all_done", "owed still: " + a.owes()) }
     if file == "had" || file == "never" { wid_file(a.data, wid_answer(1000L) + (if file == "had" { wid_user(name) } else { "" })) }
     if file == "unsure, spoke since" { jno_must_run(a.db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,900,'1.900','message','agent','p','on it',2060)", []) }
     let b = a.cut(w, "p1")

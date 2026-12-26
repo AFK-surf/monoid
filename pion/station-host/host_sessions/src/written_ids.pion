@@ -6,9 +6,9 @@ import "station_sys"
 
 // What each message written to Claude Code was named by (its line's `uuid`), kept before the write. Claude Code keeps
 // that name in its session file with the message (a prompt's `uuid`, a queued one's `source_uuid`) as it takes it. Where
-// the station, the runner and Claude Code all went at once, nobody is left to ask what it had: the file is, as where Claude Code alone went (written_held.pion `written_gone`). One it has is
-// not given again. One it never had, though the store says delivered, is. Where that is not certain the store is
-// believed as before. The rows of a turn go as the next begins.
+// the station, the runner and Claude Code all went at once, or Claude Code alone (written_held.pion `written_gone`),
+// nobody is left to ask what it had: the file is. One it has is not given again. One it never had, though the store says
+// delivered, is. Where that is not certain the store is believed as before. The rows of a turn go as the next begins.
 let WRITTEN_IDS_DDL : String = "CREATE TABLE IF NOT EXISTS written_ids (session TEXT NOT NULL, turn TEXT NOT NULL, uuid TEXT NOT NULL, sid TEXT NOT NULL, at INTEGER NOT NULL, kind INTEGER NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, uuid, kind, thread, n)) WITHOUT ROWID"
 
 fn written_ids_kept(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] { db.has_schema("table", "written_ids") }

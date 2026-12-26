@@ -781,10 +781,11 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
   },recheck_peer_auth=Some(recheck),spooled_path=spooled_path)
 }
 
-// A session archived: its prepared remote tasks, remote rooms, views, vault runs and forwards closed.
-fn Remoting::archived(self : Remoting, session : String, db : Option[sql_db::Db] = None) -> Unit {
+// A session archived, or gone to another station (`moved`: what it is owed is told there): its prepared remote tasks,
+// remote rooms, views, vault runs and forwards closed.
+fn Remoting::archived(self : Remoting, session : String, db : Option[sql_db::Db] = None, moved~ : Bool = false) -> Unit {
   self.notices.clear(session)
-  let _ = job_runs::opener_owed_gone(owed_rows(self.db, session), session)
+  if moved { self.notices.look = true } else { let _ = job_runs::opener_owed_gone(owed_rows(self.db, session), session) }
   self.notices.forget_calls(session)
   self.close_session(session)
   self.computer_trees.with_lock(fn(items) {

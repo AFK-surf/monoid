@@ -1,0 +1,207 @@
+// What a chat's leader is owed (opener_owed.pion) as the leader goes to another station by a hand-over of its own steps,
+// as its turn is given back, and where the station that takes it over cannot keep it.
+import "base_codec"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// Chat `c` on one station, its leader `p` on another, going to a third.
+fn om_three(w : World) -> (OoStation, OoStation, OoStation) {
+  let a = oo_station(w, "st-a")
+  let b = oo_station(w, "st-b")
+  let d = oo_station(w, "st-d")
+  a.chat("c")
+  a.opened("", "c", "st-b", "p")
+  b.chat("p")
+  b.opened("st-a", "c", "", "p")
+  d.chat("p")
+  jno_must_run(b.db, "UPDATE sessions SET running=0 WHERE key='p'", [])
+  jno_must_run(d.db, "UPDATE sessions SET running=0,ws='coming:" + OO_WS + "' WHERE key='p'", [])
+  (a, b, d)
+}
+
+fn OoStation::keeps(self : OoStation) -> String {
+  ot_said(self.db, "SELECT CAST(COUNT(*) AS TEXT) AS said FROM hub_relay_dedup")
+}
+
+test "opener_owed: a leader handed to another station hears there what it had yet to read here, whenever it came" (w : World) {
+  station_sys::set_world(w)
+  for when in ["before", "staged", "committed"] {
+    let (a, b, d) = om_three(w)
+    let end = fn() -> Unit {
+      a.ends("c", "t1")
+      debug_assert(oo_carry(a, b) == 1 && a.owes() == "" && b.owes() == "st-a/c:t1:all_done", when + ", taken over: " + a.owes() + b.owes())
+      debug_assert(b.heard("p").length() == (if when == "committed" { 0 } else { 1 }), when + ": " + b.heard("p").join("|"))
+    }
+    if when == "before" { end() }
+    let row = match b.db.first("SELECT * FROM opened_chats WHERE parent='p'", []) { Ok(Some(r)) => handoff_row_to_json(r); _ => panic("no row") }
+    debug_assert(d.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "p", row, "st-b", "st-d", "") }).is_ok() && d.owes() == "", "staged")
+    b.owner.failover.handoff_in_flight.set("p", 99L)
+    if when == "staged" { end() }
+    debug_assert(handoff_chat_commit_source_db(b.db, b.data, "move-p", "p", "st-d", 2L, 2L, 0L, 3000L).is_ok(), "committed")
+    if when == "committed" { end() }
+    // Looked through while it is neither here nor there: nothing told, nothing let go of.
+    b.owner.notices.look = true
+    b.remote.tell_owed()
+    debug_assert(oo_carry(b, d) == 0 && b.owes() == "st-a/c:t1:all_done", when + ", in between: " + b.owes())
+    jno_must_run(d.db, "UPDATE sessions SET ws=NULL WHERE key='p'", [])
+    debug_assert(d.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "p", "st-b") }).is_ok(), "activated")
+    handle_native_chat_activate_done(w, b.db, b.owner, b.remote, b.data, "p", OO_WS, OO_WS, "st-d", 2L, 2L, "", true, None, 99L)
+    debug_assert(b.owes() == "st-a/c:t1:all_done", when + ", its new station has yet to answer: " + b.owes())
+    b.remote.tell_owed()
+    debug_assert(b.heard("p").length() == 0 && oo_carry(b, d) == 1 && b.owes() == "", when + ", told on: " + b.owes())
+    let heard = d.heard("p")
+    debug_assert(heard.length() == 1 && heard[0].contains("words of t1") && d.owes() == "st-a/c:t1:all_done", when + ": " + heard.join("|"))
+    a.close()
+    b.close()
+    d.close()
+  }
+}
+
+test "opener_owed: a chat here whose leader is on its way elsewhere keeps what it owes till that is there" (w : World) {
+  station_sys::set_world(w)
+  let a = oo_station(w, "st-a")
+  let b = oo_station(w, "st-b")
+  a.chat("p")
+  a.chat("c")
+  a.opened("", "c", "", "p")
+  b.chat("p")
+  b.opened("st-a", "c", "", "p")
+  jno_must_run(a.db, "UPDATE sessions SET running=0 WHERE key='p'", [])
+  debug_assert(handoff_chat_commit_source_db(a.db, a.data, "move-p", "p", "st-b", 2L, 2L, 0L, 3000L).is_ok(), "committed")
+  a.ends("c", "t1")
+  debug_assert(a.heard("p").length() == 0 && a.owes() == "/c:t1:all_done", "kept: " + a.owes())
+  a.owner.failover.handoff_in_flight.set("p", 99L)
+  handle_native_chat_activate_done(w, a.db, a.owner, a.remote, a.data, "p", OO_WS, OO_WS, "st-b", 2L, 2L, "", true, None, 99L)
+  a.remote.tell_owed()
+  debug_assert(oo_carry(a, b) == 1 && a.owes() == "" && b.heard("p").length() == 1, a.owes() + b.heard("p").join("|"))
+  a.close()
+  b.close()
+}
+
+test "opener_owed: a leader handed on in the turn it was told in is told again where it goes on, unless it spoke since" (w : World) {
+  station_sys::set_world(w)
+  for spoke in [false, true] {
+    let a = og_station(w, "st-a")
+    let b = oo_station(w, "st-b")
+    b.chat("p")
+    b.opened("st-a", "c", "", "p")
+    let _ = a.begins("p1")
+    if spoke { jno_must_run(a.db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,900,'1.900','message','agent','p','on it',?1)", [sql_db::int64_to_json(WID_AT + 5L)]) }
+    let _ = a.owner.active.remove("p")
+    a.engine.end_or_owe("p", "p1", "aborted", base_codec::json_str("other: handed_off"), 3000L)
+    a.went("p", "st-b")
+    debug_assert(oo_carry(a, b) == (if spoke { 0 } else { 1 }) && a.owes() == "", a.owes())
+    debug_assert(b.heard("p").length() == (if spoke { 0 } else { 1 }), b.heard("p").join("|"))
+    a.close()
+    b.close()
+  }
+}
+
+// The turn all that waits for `p` was given to fails with nothing done.
+fn OoStation::fails(self : OoStation, turn : String) -> Unit {
+  let _ = requeue_zero_output_failed_turn(None, self.db, self.owner, "p", turn, "cc", "rate limit", TurnFailKind::RateLimit, emit_log=false)
+}
+
+fn OoStation::given(self : OoStation, turn : String) -> Unit {
+  r2_seed_turn(self.db, "p", turn, "cc", "job", 500L)
+  let r = r2_make_run("cc", turn, ["cc"])
+  r.opening = true
+  r.pending = Some(PendingInput::{ deliveries: [], notices_upto: self.owner.notices.serial, choices: [], widgets: [], moved: false, newest: "" })
+  self.owner.active.set("p", r)
+  debug_assert(handle_turn_written(self.db, self.owner, "p", turn, 900L).is_ok() && self.heard("p").length() == 0, "given")
+}
+
+fn om_one(w : World) -> OoStation {
+  let a = oo_station(w, "st-a")
+  a.chat("p")
+  a.chat("q")
+  a.chat("c")
+  a.opened("", "c", "", "p")
+  jno_must_run(a.db, "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(1,'chat','CHAT','1','c',1),(2,'chat','CHAT','2','p',2)", [])
+  a
+}
+
+test "opener_owed: what a failed turn gives back goes to no other leader of the chat, nor to the one before" (w : World) {
+  station_sys::set_world(w)
+  for how in ["me", "person"] {
+    let a = om_one(w)
+    a.ends("c", "t1")
+    a.given("p1")
+    let was = lead_was(a.db, "c")
+    debug_assert(a.db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] { lead_here(t, "c", "q", how, 1200L) }) is Ok(true))
+    a.remote.lead_changed(OO_WS, "c", how, was, 1200L, "q")
+    a.fails("p1")
+    debug_assert(!a.owes().contains("t1:") && !a.heard("p").join("|").contains("words of t1"), how + ": " + a.owes() + a.heard("p").join("|"))
+    let b = a.again(w)
+    debug_assert(!(b.heard("p").join("|") + b.heard("q").join("|")).contains("words of t1"), how + ": " + b.heard("q").join("|"))
+    b.close()
+  }
+}
+
+test "opener_owed: what a failed turn gives back stands where it ended, and never costs the newest" (w : World) {
+  station_sys::set_world(w)
+  let a = om_one(w)
+  a.ends("c", "t1", at=1000L)
+  a.given("p1")
+  a.ends("c", "t2", at=2000L)
+  a.fails("p1")
+  debug_assert(a.owes() == "/c:t1:all_done,t2:all_done", "in turn: " + a.owes())
+  let b = a.again(w)
+  let heard = b.heard("p")
+  debug_assert(heard.length() == 2 && heard[0].contains("words of t1") && heard[1].contains("words of t2"), heard.join("|"))
+  b.close()
+  let a = om_one(w)
+  for i in 1..<9 { a.ends("c", "t" + i.to_string(), at=1000L * i.to_int64()) }
+  a.given("p1")
+  a.ends("c", "t9", at=9000L)
+  a.fails("p1")
+  let b = a.again(w)
+  let heard = b.heard("p")
+  debug_assert(heard.length() == 8 && heard[0].contains("words of t2") && heard[0].contains("1 earlier ends") && heard[7].contains("words of t9"), b.owes())
+  b.close()
+}
+
+test "opener_owed: one struck off and given back stands where it ended, not where the row is full of later ones" (w : World) {
+  station_sys::set_world(w)
+  for later in [1, 8] {
+    let a = om_one(w)
+    a.ends("c", "t1", at=1000L)
+    let owes = owes_through(a.owner.notices.snapshot_through("p", a.owner.notices.serial))
+    a.reads("p")
+    debug_assert(a.owes() == "" && owes.length() == 1, "struck off")
+    let want : Array[String] = if later < 8 { ["t1:all_done"] } else { [] }
+    for i in 2..<(2 + later) { a.ends("c", "t" + i.to_string(), at=1000L * i.to_int64()); want.push("t" + i.to_string() + ":all_done") }
+    debug_assert(owes[0].owed_again(a.db) is Ok(true) && a.owes() == "/c:" + want.join(","), a.owes())
+    a.close()
+  }
+}
+
+test "opener_owed: a leader's station whose store is locked is asked again" (w : World) {
+  station_sys::set_world(w)
+  let (a, b, d) = om_three(w)
+  debug_assert(b.db.set_busy_timeout_ms(0).is_ok())
+  a.ends("c", "t1")
+  owe_locked(b.db, fn() -> Unit { debug_assert(oo_carry(a, b) == 1, "asked") })
+  debug_assert(a.owes() == "/c:t1:all_done" && b.owes() == "" && a.remote.opener_asks_delay(login_now()) > 0L, "owed still, asked again later: " + a.owes())
+  a.remote.opener_asks_tick(0L, peer="st-b")
+  debug_assert(oo_carry(a, b) == 1 && a.owes() == "" && b.heard("p").length() == 1, a.owes() + b.heard("p").join("|"))
+  a.close()
+  b.close()
+  d.close()
+}
+
+test "opener_owed: a leader's station that cannot keep one yet takes it later, and forgets that it was asked" (w : World) {
+  station_sys::set_world(w)
+  let (a, b, d) = om_three(w)
+  debug_assert(station_store::hub_inbox_ensure(b.db).is_ok() && b.db.set_busy_timeout_ms(0).is_ok())
+  jno_must_run(b.db, "ALTER TABLE opened_chats DROP COLUMN owed", [])
+  a.ends("c", "t1")
+  owe_locked(b.db, fn() -> Unit { debug_assert(oo_carry(a, b) == 1, "asked") })
+  debug_assert(a.owes() == "/c:t1:all_done" && b.keeps() == "0" && b.heard("p").length() == 0, "not taken: " + a.owes() + b.keeps())
+  a.remote.opener_asks_tick(0L, peer="st-b")
+  debug_assert(oo_carry(a, b) == 1 && a.owes() == "" && b.owes() == "st-a/c:t1:all_done" && b.heard("p").length() == 1, "taken and kept: " + b.owes())
+  a.close()
+  b.close()
+  d.close()
+}

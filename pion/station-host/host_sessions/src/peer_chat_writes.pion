@@ -353,18 +353,18 @@ fn owed_from_peer(db : sql_db::Db, ws : String, station : String, ask : base_cod
   let (parent,child,id) = (field(ask,"to"),field(ask,"session"),field(ask,"id"))
   if id == "" { return Ok(None) }
   station_store::hub_inbox_ensure(db)?
+  // (missing where the store was locked as this station started: asked again till it is there, never told from memory)
+  station_store::ensure_opener_owed(db)?
   let now = remote_now()
   let owed = base_codec::json_obj([
     ("id",base_codec::json_str(id)),("state",base_codec::json_str(field(ask,"state"))),("words",base_codec::json_str(field(ask,"words"))),
     ("at",sql_db::int64_to_json(now)),("more",prop(ask,"more")),
   ])
-  let (first,kept) = db.tx(fn(t : sql_db::Db) -> Result[(Bool,Bool),sql_db::SqlError] {
-    if !station_store::hub_relay_put_tx(t,station_store::opener_told_key(ws,parent,child,id),now)? { return Ok((false,false)) }
-    Ok((true,job_runs::opener_owe(owed_rows(t,child),station,child,owed)?))
+  // (one the row has already is told from there)
+  let first = db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    Ok(station_store::hub_relay_put_tx(t,station_store::opener_told_key(ws,parent,child,id),now)? && job_runs::opener_owe(owed_rows(t,child),station,child,owed)?)
   })?
-  if !first { return Ok(Some(None)) }
-  // (a store that could not keep it: told from memory)
-  Ok(if kept { Some(Some(OwedToOpener::{station,child,parent,owed:with_key(owed,"parent",base_codec::json_str(parent))})) } else { None })
+  Ok(Some(if first { Some(OwedToOpener::{station,child,parent,owed:with_key(owed,"parent",base_codec::json_str(parent))}) } else { None }))
 }
 
 /// What a station told of a chat before the chat or its leader went to another, told on by it to the leader where it is
@@ -388,7 +388,7 @@ fn peer_owed_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : ba
   match owed_from_peer(db,ws,text_column(row,"child_station"),ask)? {
     Some(Some(o)) => on_owed(parent,owed_row_text(row,child,field(ask,"title"),field(ask,"link"),o.owed),o)
     Some(None) => ()
-    None => return Err(reject("the store does not keep it now, busy"))
+    None => ()
   }
   told(true)
 }

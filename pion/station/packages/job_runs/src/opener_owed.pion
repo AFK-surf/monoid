@@ -34,8 +34,8 @@ pub fn opener_owed_id_of(owed : base_codec::Json) -> String {
   match base_codec::json_get(owed, "id") { Some(Str(s)) => s; _ => "" }
 }
 
-/// Keeps `owed` for the leader of chat `child` (`child_station` "": a chat here), in the caller's transaction. False
-/// where nobody leads it, or it is owed already.
+/// Keeps `owed` for the leader of chat `child` (`child_station` "": a chat here), in the caller's transaction. One that
+/// says whose it is (`parent`) is kept for that leader alone. False where nobody leads it, or it is owed already.
 pub fn opener_owe(on : RunsDb, child_station : String, child : String, owed : base_codec::Json) -> Result[Bool, sql_db::SqlError] {
   let id = opener_owed_id_of(owed)
   if id == "" || child == "" { return Ok(false) }
@@ -43,6 +43,7 @@ pub fn opener_owe(on : RunsDb, child_station : String, child : String, owed : ba
   " json_set(json_remove(owed,'$[0]'),'$[0].more',COALESCE(json_extract(owed,'$[0].more'),0)+COALESCE(json_extract(owed,'$[1].more'),0)+1)" +
   " ELSE " + KEPT + " END,'$[#]',json_set(json(?3),'$.parent',parent))" +
   " WHERE child_station=?1 AND child=?2 AND (led IS NULL OR led!=0)" +
+  " AND parent=COALESCE(json_extract(?3,'$.parent'),parent)" +
   " AND NOT EXISTS (SELECT 1 FROM json_each" + KEPT + " j WHERE json_extract(j.value,'$.id')=?4)"
   let n = unless_old((on.run)(sql, [
     base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(base_codec::json_stringify(owed)),
@@ -88,6 +89,22 @@ pub fn opener_owed_unread(on : RunsDb, child_station : String, child : String, i
   unless_old((on.run)(
     each_owed("json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN " + value + " ELSE j.value END)"),
     [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
+  ))
+}
+
+/// Puts back `owed` of leader `parent`, struck off before its leader's turn failed with nothing done: where it was, by when
+/// it ended. Not where the row is full of later ones, nor of another leader's since.
+pub fn opener_owed_back(on : RunsDb, child_station : String, child : String, parent : String, owed : base_codec::Json) -> Result[Int, sql_db::SqlError] {
+  let kept = "(SELECT value,CAST(key AS REAL) AS k FROM json_each" + KEPT + " UNION ALL SELECT json(?4)," +
+  "COALESCE((SELECT MIN(key)-0.5 FROM json_each" + KEPT + " j WHERE json_extract(j.value,'$.at')>json_extract(?4,'$.at')),1e9))"
+  unless_old((on.run)(
+    "UPDATE opened_chats SET owed=(SELECT json_group_array(json(value)) FROM (SELECT value FROM " + kept + " ORDER BY k))" +
+    " WHERE child_station=?1 AND child=?2 AND parent=?3 AND (led IS NULL OR led!=0) AND json_array_length" + KEPT + "<?6" +
+    " AND NOT EXISTS (SELECT 1 FROM json_each" + KEPT + " j WHERE json_extract(j.value,'$.id')=?5)",
+    [
+      base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent),
+      base_codec::json_str(base_codec::json_stringify(owed)), base_codec::json_str(opener_owed_id_of(owed)), base_codec::json_int(OPENER_OWED_MOST),
+    ],
   ))
 }
 
