@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "hostapi"
 import "motion"
@@ -672,4 +673,45 @@ test "beta_download_target: each platform's test version" {
     let got = sfbase::beta_download_target(c.0, c.1)
     if got != c.2 { panic("platform \{c.0} feed " + c.1 + ": " + got + ", not " + c.2) }
   }
+}
+
+///|
+test "关于 offers 下载测试版 when workspaces arrives as a native view_mark string head" {
+  let mark = codec::Json::String("view workspaces beta")
+  let make_view = fn(beta : Option[Bool]) {
+    core_bus::TypedView::Workspaces(core_bus::TypedWorkspacesView::{
+      accounts: core_bus::Rows::of([
+        core_bus::TypedWorkspaceAccount::{
+          account: core_bus::TypedWorkspaceAccountInfo::{ sub: "lin-beta", email: "lin@example.com", name: "Lin", picture: "" },
+          workspaces: core_bus::Rows::of([]),
+          owned_workspaces: Option::None,
+          invitations: core_bus::Rows::of([]),
+          loaded: true,
+          own_picture: Option::None,
+          beta,
+          blocked: Option::None,
+          error: Option::None,
+        },
+      ]),
+    })
+  }
+  let marked_over = fn(s : sfbase::Source) {
+    sfbase::Source::{ ..s, topic_read: fn(name, params) {
+      let got = s.topic(name, params).get().snapshot()
+      if name != "workspaces" { return got }
+      sfbase::Topic::{ ..got, value: Some(mark), version: got.version + 1 }
+    } }
+  }
+  let was = sfbase::chats_typed_lookup.v
+  sfbase::set_test_channel(Option::None)
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(make_view(Some(true))) } else { was(v) } }
+  let t_on = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")], over=marked_over)
+  let shown = t_on.find("下载测试版") is Some(_)
+  sfbase::chats_typed_lookup.v = fn(v) { if physical_equal(v, mark) { Some(make_view(Some(false))) } else { was(v) } }
+  let t_off = setting_tester(.About, 390.0, platform=2, env=[("STILLFAIL_PRODUCT", "monoid")], over=marked_over)
+  let hidden = t_off.find("下载测试版") is Option::None
+  sfbase::chats_typed_lookup.v = was
+  sfbase::set_test_channel(Option::None)
+  if !shown { panic("下载测试版 missing under native view_mark() head with beta=true") }
+  if !hidden { panic("下载测试版 shown under native view_mark() head with beta=false") }
 }

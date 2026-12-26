@@ -287,16 +287,16 @@ fn beta_download_offered(core : settings::Core) -> Bool {
   if sfbase::is_test_channel() || sf::product() != "monoid" {
     return false
   }
-  match (core.topic)("workspaces", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(entries)) => {
-      for e in entries {
-        if settings::flag(Some(e), "beta") {
+  match sfbase::workspaces_view_of((core.topic)("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => {
+      for a in wv.accounts.items {
+        if a.beta == Some(true) {
           return true
         }
       }
       false
     }
-    _ => false
+    None => false
   }
 }
 

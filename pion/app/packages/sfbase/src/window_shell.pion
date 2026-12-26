@@ -759,9 +759,11 @@ pub fn tab_workspace_begin() -> Unit {
 /// Whether every account's workspaces were read whole (`loaded`, no `error`): only then is a workspace the tab kept and
 /// not among them gone, not one a failed read left out for now.
 pub fn workspaces_read_whole(src : Source) -> Bool {
-  match src.topic("workspaces", collections::ordered_map_new()).get().value {
-    Some(codec::Json::Array(accounts)) if !accounts.is_empty() =>
-    collections::arr_iter(accounts).all(fn(a) { settings::flag(Some(a), "loaded") && settings::field(Some(a), "error") is Option::None })
+  match workspaces_view_of(src.topic("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) if wv.accounts.length() > 0 =>
+    { for a in wv.accounts.items {
+      if !a.loaded || a.error is Some(_) { return false }
+    }; true }
     _ => false
   }
 }

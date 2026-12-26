@@ -171,6 +171,24 @@ fn sl_loaded(e : base_codec::Json) -> Bool {
   }
 }
 
+fn entry_of(v : base_codec::Json, sub : String) -> Option[base_codec::Json] {
+  match v {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        match base_codec::json_get(x, "account") {
+          Some(acct) => match base_codec::json_get(acct, "sub") {
+            Some(base_codec::Json::Str(s)) => if s == sub { return Some(x) }
+            _ => ()
+          }
+          None => ()
+        }
+      }
+      None
+    }
+    _ => None
+  }
+}
+
 fn sl_entry(value : String, sub : String) -> base_codec::Json {
   match base_codec::json_parse(value) {
     base_codec::JsonParseResult::Ok(v) => match entry_of(v, sub) {

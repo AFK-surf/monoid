@@ -94,7 +94,7 @@ fn tab_src(base : sfbase::Source, away : Elsewhere, calls : Array[(String, Strin
                 }
                 if away.failing {
                   m.set("loaded", codec::Json::False)
-                  m.set("error", codec::Json::String("network"))
+                  m.set("error", codec::Json::Object(collections::ordered_map_from_array([("code", codec::Json::String("network")), ("message", codec::Json::String("network"))])))
                 }
                 codec::Json::Object(m)
               }

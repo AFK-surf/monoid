@@ -39,27 +39,20 @@ pub let client_feature_keys : Array[String] = [
   "profiles", "stations", "vault", "remote", "connects", "mcp", "plugins", "archiving", "backup",
 ]
 
-fn org_allows(o : Option[codec::Json], key : String) -> Bool {
-  !(settings::field(o, key) is Some(codec::Json::False))
-}
-
 ///|
 /// Takes what workspace entry `w` of id `ws` says of its org, hidden features and what is on for everyone in it; whether
 /// the org and whether any of the features changed.
-fn workspace_policy_note(ws : String, w : codec::Json) -> (Bool, Bool) {
-  let o = settings::field(Some(w), "org")
-  let id = settings::text(o, "id")
-  let name = settings::text(o, "name")
-  let org = if id == "" && name == "" {
-    Option::None
-  } else {
+fn workspace_policy_note(ws : String, w : core_bus::TypedWorkspaceSummary) -> (Bool, Bool) {
+  let org = match w.org {
+    Some(o) if o.id != "" || o.name != "" =>
     Some(WorkspaceOrg::{
-      id,
-      name,
-      guests: org_allows(o, "allow_guests"),
-      byod: org_allows(o, "allow_byod_station"),
-      xshare: org_allows(o, "allow_external_xshare"),
+      id: o.id,
+      name: o.name,
+      guests: o.allow_guests != Some(false),
+      byod: o.allow_byod_station != Some(false),
+      xshare: o.allow_external_xshare != Some(false),
     })
+    _ => Option::None
   }
   let mut org_moved = false
   if collections::ordered_map_get_mapkey(workspace_org_meta, ws) != org {
@@ -70,11 +63,14 @@ fn workspace_policy_note(ws : String, w : codec::Json) -> (Bool, Bool) {
     org_moved = true
   }
   let hidden : Array[String] = []
-  for k in settings::items(settings::field(Some(w), "ui_config"), "hidden") {
-    match k {
-      codec::Json::String(s) if s != "" && !hidden.contains(s) => hidden.push(s)
-      _ => ()
+  match w.ui_config {
+    Some(uc) => match uc.hidden {
+      Some(hs) => { for s in hs.items {
+        if s != "" && !hidden.contains(s) { hidden.push(s) }
+      } }
+      None => ()
     }
+    None => ()
   }
   let was = collections::ordered_map_get_mapkey(workspace_hidden_known, ws).unwrap_or([])
   let mut hidden_moved = false
@@ -82,18 +78,9 @@ fn workspace_policy_note(ws : String, w : codec::Json) -> (Bool, Bool) {
     if hidden.is_empty() { workspace_hidden_known.remove(ws) } else { workspace_hidden_known.set(ws, hidden) }
     hidden_moved = true
   }
-  let said : Array[(String, Bool)] = []
-  match settings::field(Some(w), "features") {
-    Some(codec::Json::Object(fs)) => {
-      collections::ordered_map_each(fs, fn(k, v) {
-        match v {
-          codec::Json::True => said.push((k, true))
-          codec::Json::False => said.push((k, false))
-          _ => ()
-        }
-      })
-    }
-    _ => ()
+  let said : Array[(String, Bool)] = match w.features {
+    Some(fs) => fs.items.to_array()
+    None => []
   }
   if collections::ordered_map_get_mapkey(workspace_features_known, ws).unwrap_or([]) != said {
     if said.is_empty() { workspace_features_known.remove(ws) } else { workspace_features_known.set(ws, said) }

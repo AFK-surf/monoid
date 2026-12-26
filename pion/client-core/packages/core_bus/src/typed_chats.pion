@@ -57,6 +57,7 @@ pub enum TypedView {
   StationPart(TypedStationPart)
   Handover(TypedHandoverView)
   Tags(TypedTagsView)
+  Workspaces(TypedWorkspacesView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -560,6 +561,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::StationPart(x), TypedView::StationPart(y)) => x == y
     (TypedView::Handover(x), TypedView::Handover(y)) => x == y
     (TypedView::Tags(x), TypedView::Tags(y)) => x == y
+    (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
     _ => false
   }
 }

@@ -925,7 +925,8 @@ pub fn workspace_owner_set(ws : String, owner : String) -> Unit {
 /// never inside a computed getter). Workspaces that disappeared from all signed-in accounts are marked revoked and
 /// synchronously stripped of their previous owner's resources without falling back to the first signed-in account.
 pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
-  guard v is Some(codec::Json::Array(accounts)) else { return }
+  guard workspaces_view_of(v) is Some(wv) else { return }
+  let accounts = wv.accounts.items
   let seen : collections::OrderedMap[String, String] = collections::ordered_map_new()
   let present_owners : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let pending_owners : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
@@ -937,7 +938,7 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
   let listed_ws : collections::OrderedMap[String, Bool] = collections::ordered_map_new()
   let mut has_core_owned = false
   for a in accounts {
-    if settings::field(Some(a), "ownedWorkspaces") is Some(codec::Json::Array(_)) {
+    if a.owned_workspaces is Some(_) {
       has_core_owned = true
       break
     }
@@ -945,34 +946,23 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
   // Pass 1: collect all present/loaded/pending accounts and Core-declared ownership without making ownership decisions,
   // eliminating any sensitivity to account ordering ([A, B] vs [B, A]).
   for a in accounts {
-    let s = Some(a)
-    let acc = settings::field(s, "account")
-    let sub = settings::text(acc, "sub")
-    let owner = if sub != "" { sub } else { settings::text(acc, "email") }
+    let owner = if a.account.sub != "" { a.account.sub } else { a.account.email }
     if owner == "" {
       continue
     }
     present_owners.set(owner, true)
-    let is_blocked = match settings::field(s, "blocked") {
-      Some(codec::Json::String(b)) => b != ""
-      Some(codec::Json::True) => true
-      _ => false
-    }
-    if is_blocked {
+    if a.blocked is Some(b) && b != "" {
       loaded_owners.set(owner, true)
       continue
     }
-    let acc_loaded = match settings::field(s, "loaded") {
-      Some(codec::Json::False) => false
-      _ => true
-    }
-    let ws_list = settings::items(s, "workspaces")
+    let acc_loaded = a.loaded
+    let ws_list = a.workspaces.items
     if !acc_loaded {
       pending_owners.set(owner, true)
     } else {
       loaded_owners.set(owner, true)
       for w in ws_list {
-        let id = settings::text(Some(w), "id")
+        let id = w.id
         if id != "" {
           match collections::ordered_map_get_mapkey(loaded_members, id) {
             Some(m) => m.set(owner, true)
@@ -986,16 +976,17 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
       }
     }
     if has_core_owned {
-      for ow in settings::items(s, "ownedWorkspaces") {
-        guard ow is codec::Json::String(id) && id != "" else { continue }
-        if !collections::ordered_map_contains_mapkey(core_owned, id) {
-          core_owned.set(id, (owner, acc_loaded))
-        }
+      match a.owned_workspaces {
+        Some(owned) => { for id in owned.items {
+          if id != "" && !collections::ordered_map_contains_mapkey(core_owned, id) {
+            core_owned.set(id, (owner, acc_loaded))
+          }
+        } }
+        None => ()
       }
       for w in ws_list {
-        let id = settings::text(Some(w), "id")
-        if id != "" {
-          listed_ws.set(id, true)
+        if w.id != "" {
+          listed_ws.set(w.id, true)
         }
       }
     }
@@ -1040,32 +1031,19 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
   } else {
     let mut earlier_unloaded_empty = false
     for a in accounts {
-      let s = Some(a)
-      let acc = settings::field(s, "account")
-      let sub = settings::text(acc, "sub")
-      let owner = if sub != "" { sub } else { settings::text(acc, "email") }
+      let owner = if a.account.sub != "" { a.account.sub } else { a.account.email }
       if owner == "" {
         continue
       }
-      let is_blocked = match settings::field(s, "blocked") {
-        Some(codec::Json::String(b)) => b != ""
-        Some(codec::Json::True) => true
-        _ => false
-      }
-      if is_blocked {
-        continue
-      }
-      let acc_loaded = match settings::field(s, "loaded") {
-        Some(codec::Json::False) => false
-        _ => true
-      }
-      let ws_list = settings::items(s, "workspaces")
+      if a.blocked is Some(b) && b != "" { continue }
+      let acc_loaded = a.loaded
+      let ws_list = a.workspaces.items
       if !acc_loaded {
-        if ws_list.is_empty() {
+        if ws_list.length() == 0 {
           earlier_unloaded_empty = true
         }
         for w in ws_list {
-          let id = settings::text(Some(w), "id")
+          let id = w.id
           if id != "" && !collections::ordered_map_contains_mapkey(seen, id) {
             let was_revoked = collections::ordered_map_get_mapkey(workspace_revoked, id) == Some(true)
             if earlier_unloaded_empty && collections::ordered_map_get_mapkey(workspace_owners, id) != Some(owner) {
@@ -1083,7 +1061,7 @@ pub fn workspace_owners_sync_json(v : Option[codec::Json]) -> Unit {
         continue
       }
       for w in ws_list {
-        let id = settings::text(Some(w), "id")
+        let id = w.id
         if id != "" && !collections::ordered_map_contains_mapkey(seen, id) && !collections::ordered_map_contains_mapkey(pending_ws, id) {
           if earlier_unloaded_empty && collections::ordered_map_get_mapkey(workspace_owners, id) != Some(owner) {
             pending_ws.set(id, true)

@@ -558,7 +558,7 @@ pub struct ClientCore {
   mut pending_device_meta : Option[(base_codec::Json, String)]
   // (the other accounts signed in here beside this one, each with its own core: their `workspaces` entries put in
   // with this one's, `cc_slots.pion`)
-  mut workspaces_merge : Option[(base_codec::Json) -> base_codec::Json]
+  mut workspaces_merge : Option[(core_bus::TypedWorkspacesView) -> core_bus::TypedWorkspacesView]
   // (the other accounts' cores signed in here, for what is said of all of them together: `cc_slot_peers.pion`)
   mut slot_peers : Option[SlotPeers]
   // (its own listener on `auth`, let go of as it leaves a tracker it shares, `leave_shared_auth`)

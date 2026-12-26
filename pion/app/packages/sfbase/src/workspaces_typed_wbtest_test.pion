@@ -1,0 +1,37 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "signals"
+
+let wt_workspaces : String = "[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\",\"name\":\"Lin\",\"picture\":\"\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Core\",\"role\":\"member\",\"stations\":2,\"members\":5,\"org\":{\"id\":\"o1\",\"name\":\"Org\",\"allow_guests\":false},\"ui_config\":{\"chats_mine_only\":true,\"hidden\":[\"board\"]},\"features\":{\"plugins\":true}}],\"ownedWorkspaces\":[\"ws1\"],\"invitations\":[{\"id\":\"inv1\",\"workspace\":\"ws2\",\"name\":\"Team\",\"role\":\"admin\",\"inviter\":\"Kai\",\"expires_at\":1800000000}],\"loaded\":true,\"ownPicture\":true,\"beta\":true}]"
+
+test "workspaces read as a struct via view_mark, last_said, topic_value_held, and JSON fallback" {
+  let mark = codec::Json::String("view 1")
+  guard core_bus::view_read("workspaces", wt_workspaces) is Some(view) else { panic("not workspaces") }
+  let plain = workspaces_view_of(Some(tt_codec(wt_workspaces)))
+  guard plain is Some(pw) && pw.accounts.length() == 1 && pw.accounts.items[0].workspaces.items[0].members == Some(5) else { panic("plain json") }
+  if dl_marked(mark, view, fn() { workspaces_view_of(Some(mark)) }) != plain { panic("typed view_mark") }
+  if workspaces_view_of(Some(mark)) is Some(_) { panic("bare mark") }
+  last_said_set([])
+  dl_marked(mark, view, fn() { last_put(made_source(), "workspaces", collections::ordered_map_new(), "workspaces", mark) })
+  if workspaces_view_of(Some(mark)) != plain { panic("last_said") }
+  let held_val : signals::Ref[Option[codec::Json]] = signals::ref_new(Some(mark))
+  let held_err : signals::Ref[Option[codec::Json]] = signals::ref_new(Option::None)
+  let rev : signals::Signal[Int] = signals::signal(0)
+  let src = held_test_source(held_val, held_err, rev)
+  let held = topic_value_held(src, "workspaces", collections::ordered_map_new())
+  if workspaces_view_of(held.get()) != plain { panic("held initial") }
+  held_val.v = Option::None
+  rev.set(1)
+  if workspaces_view_of(held.get()) != plain { panic("held across re-ask") }
+  if (settings::workspaces_view_read.v)(Some(mark)) != plain { panic("settings reader") }
+  last_said_set([])
+  if workspaces_view_of(Some(mark)) is Some(_) { panic("not let go of") }
+  let no_stations = tt_codec("[{\"account\":{\"sub\":\"u1\",\"email\":\"lin@example.com\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Core\"}],\"loaded\":true}]")
+  guard workspaces_view_of(Some(no_stations)) is Some(ns) && ns.accounts.items[0].workspaces.items[0].stations is Option::None else { panic("missing stations must stay None") }
+  let ns_src = Source::{ ..made_source(), topic_read: fn(name, _) {
+    if name == "workspaces" { Topic::{ value: Some(no_stations), error: Option::None, version: 1 } } else { Topic::{ value: Option::None, error: Option::None, version: 0 } }
+  } }
+  if workspace_station_count(ns_src, "ws1") is Some(_) { panic("workspace_station_count must return None when stations missing") }
+}

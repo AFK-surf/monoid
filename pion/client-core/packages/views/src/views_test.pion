@@ -7,6 +7,7 @@
 // - `project_workspaces`, `project_workspace`, `project_stations`, `project_accounts`, `project_vaults` conform stripping
 
 import "base_codec"
+import "core_bus"
 import "session_state"
 import "effect"
 import "i18n"
@@ -1351,12 +1352,14 @@ test "workspace_view: workspaces, stations, accounts, and vaults strictly strip 
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let ws_grp0 = match ws_list { base_codec::Json::Arr(xs) => xs[0]; _ => panic("expected workspaces array") }
-  assert(j_bool(ws_grp0, "loaded"))
-  let w0 = j_arr(ws_grp0, "workspaces")[0]
-  assert_eq(j_str(w0, "name"), "Core Team")
-  assert(base_codec::json_get(w0, "cloud_keys").is_none())
-  assert(base_codec::json_get(w0, "members").is_none())
+  assert_eq(ws_list.accounts.length(), 1)
+  let ws_grp0 = ws_list.accounts.items[0]
+  assert(ws_grp0.loaded)
+  let w0 = ws_grp0.workspaces.items[0]
+  assert_eq(w0.name, "Core Team")
+  assert(w0.members is None)
+  let w0_wire = core_bus::view_text(core_bus::TypedView::Workspaces(ws_list)).1
+  assert(!w0_wire.contains("cloud_keys") && !w0_wire.contains("\"members\""))
 
   let st_list = match project_stations(db, "ws-1") {
     sql::SqlResult::Ok(v) => v
@@ -2047,44 +2050,44 @@ test "project_workspaces uses /v1/me SSOT for order, stations, invitations, mult
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let groups = vt_array(projected)
+  let groups = projected.accounts.items
   assert_eq(groups.length(), 2)
   // Account 0 (u-kai) MUST NOT inherit u-lin's workspaces or invitations.
-  assert_eq(j_arr(groups[0], "workspaces").length(), 0)
-  assert_eq(j_arr(groups[0], "invitations").length(), 0)
-  assert(!j_bool(groups[0], "loaded"))
+  assert_eq(groups[0].workspaces.length(), 0)
+  assert_eq(groups[0].invitations.length(), 0)
+  assert(!groups[0].loaded)
   // Account 1 (u-lin) follows /v1/me order (ws-z then ws-a), omits ws-stale, outputs integer `stations`, joins detail emoji/icon/locked, and projects conformed invitations.
-  assert(j_bool(groups[1], "loaded"))
-  let wss = j_arr(groups[1], "workspaces")
+  assert(groups[1].loaded)
+  let wss = groups[1].workspaces.items
   assert_eq(wss.length(), 2)
-  assert_eq(j_str(wss[0], "id"), "ws-z")
-  assert_eq(j_str(wss[0], "name"), "Zeta")
-  assert_eq(j_opt_int(wss[0], "stations").unwrap_or(-1), 3)
-  assert(base_codec::json_get(wss[0], "stationsCount").is_none())
-  assert_eq(j_str(wss[0], "icon"), "zap")
-  assert_eq(j_str(wss[1], "id"), "ws-a")
-  assert_eq(j_str(wss[1], "role"), "admin")
-  assert_eq(j_opt_int(wss[1], "stations").unwrap_or(-1), 1)
-  assert_eq(j_str(wss[1], "emoji"), "🦊")
-  assert(j_bool(wss[1], "locked"))
-  let invs = j_arr(groups[1], "invitations")
+  assert_eq(wss[0].id, "ws-z")
+  assert_eq(wss[0].name, "Zeta")
+  assert_eq(wss[0].stations, Some(3))
+  assert_eq(wss[0].icon, Some("zap"))
+  assert_eq(wss[1].id, "ws-a")
+  assert_eq(wss[1].role, "admin")
+  assert_eq(wss[1].stations, Some(1))
+  assert_eq(wss[1].emoji, Some("🦊"))
+  assert_eq(wss[1].locked, Some(true))
+  let invs = groups[1].invitations.items
   assert_eq(invs.length(), 1)
-  assert_eq(j_str(invs[0], "id"), "inv-1")
-  assert_eq(j_str(invs[0], "workspace"), "ws-new")
-  assert_eq(j_str(invs[0], "name"), "Invited Team")
-  assert_eq(j_str(invs[0], "role"), "member")
-  assert_eq(j_str(invs[0], "inviter"), "Kai")
-  assert_eq(j_opt_int64(invs[0], "expires_at").unwrap_or(0L), 1800000000L)
-  assert(base_codec::json_get(invs[0], "secret_token").is_none())
+  assert_eq(invs[0].id, "inv-1")
+  assert_eq(invs[0].workspace, "ws-new")
+  assert_eq(invs[0].name, "Invited Team")
+  assert_eq(invs[0].role, "member")
+  assert_eq(invs[0].inviter, "Kai")
+  assert_eq(invs[0].expires_at, Some(1800000000L))
+  let proj_wire = core_bus::view_text(core_bus::TypedView::Workspaces(projected)).1
+  assert(!proj_wire.contains("stationsCount") && !proj_wire.contains("secret_token"))
 
   // Deferred tombstone (`me_doc_override=Some(Null)`) clears stale SQLite rows even when disk DB couldn't be written.
   let tomb = match project_workspaces(db, accounts=accts, active_sub="u-lin", active_me_loaded=false, me_doc_override=Some(base_codec::json_null())) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let tomb_groups = vt_array(tomb)
-  assert_eq(j_arr(tomb_groups[1], "workspaces").length(), 0)
-  assert_eq(j_arr(tomb_groups[1], "invitations").length(), 0)
+  let tomb_groups = tomb.accounts.items
+  assert_eq(tomb_groups[1].workspaces.length(), 0)
+  assert_eq(tomb_groups[1].invitations.length(), 0)
 
   // Foreign `/v1/me` identity mismatch (`me_sub != active_sub`, including top-level `sub` with `user: null`)
   // MUST fail closed and hide workspaces + invitations instead of falling back to SQLite rows.
@@ -2092,15 +2095,15 @@ test "project_workspaces uses /v1/me SSOT for order, stations, invitations, mult
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let mm_groups = vt_array(mismatch)
-  assert_eq(j_arr(mm_groups[0], "workspaces").length(), 0)
-  assert_eq(j_arr(mm_groups[0], "invitations").length(), 0)
+  let mm_groups = mismatch.accounts.items
+  assert_eq(mm_groups[0].workspaces.length(), 0)
+  assert_eq(mm_groups[0].invitations.length(), 0)
   let null_user_mismatch_doc = parse_json_or_null("{\"user\":null,\"sub\":\"u-lin\",\"workspaces\":[{\"id\":\"ws-z\",\"name\":\"Zeta\",\"role\":\"owner\",\"stations\":1}],\"invitations\":[{\"id\":\"inv-1\",\"workspace\":\"ws-new\",\"name\":\"N\",\"role\":\"member\",\"inviter\":\"K\"}]}")
   let mm2 = match project_workspaces(db, accounts=accts, active_sub="u-kai", active_me_loaded=true, me_doc_override=Some(null_user_mismatch_doc)) {
     sql::SqlResult::Ok(v) => v
     sql::SqlResult::Err(e) => panic(e.message)
   }
-  let mm2_groups = vt_array(mm2)
-  assert_eq(j_arr(mm2_groups[0], "workspaces").length(), 0)
-  assert_eq(j_arr(mm2_groups[0], "invitations").length(), 0)
+  let mm2_groups = mm2.accounts.items
+  assert_eq(mm2_groups[0].workspaces.length(), 0)
+  assert_eq(mm2_groups[0].invitations.length(), 0)
 }

@@ -504,10 +504,9 @@ fn pick_own_picture(core : settings::Core, sub : String) -> Unit {
 /// Whether the account `sub` shows a picture of its own (the `workspaces` topic's `ownPicture`), rather than its
 /// sign-in's.
 fn own_picture_of(core : settings::Core, sub : String) -> Bool {
-  match (core.topic)("workspaces", collections::ordered_map_new()).get().value {
-    Some(Array(entries)) =>
-    collections::arr_iter(entries).any(fn(e) { settings::text(settings::field(Some(e), "account"), "sub") == sub && settings::flag(Some(e), "ownPicture") })
-    _ => false
+  match sfbase::workspaces_view_of((core.topic)("workspaces", collections::ordered_map_new()).get().value) {
+    Some(wv) => { for e in wv.accounts.items { if e.account.sub == sub && e.own_picture == Some(true) { return true } }; false }
+    None => false
   }
 }
 

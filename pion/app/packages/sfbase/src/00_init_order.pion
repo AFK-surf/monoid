@@ -5750,4 +5750,5 @@ let init_station_reads : Unit = {
   settings::doing_read.v = doing_of
   settings::keeping_read.v = fn(v) { downloads_view_of(v).1 }
   settings::pending_logins_read.v = station_part_logins_of
+  settings::workspaces_view_read.v = workspaces_view_of
 }

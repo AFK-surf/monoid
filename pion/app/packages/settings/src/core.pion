@@ -529,24 +529,23 @@ pub fn workspace_of(address : String) -> String {
 /// The workspace `id` and the account it is reached through, from the `workspaces` topic (AccountWorkspaces).
 pub fn here_of(core : Core, id : String, name : String) -> Here {
   let ws = (core.topic)("workspaces", collections::ordered_map_new()).get()
-  match ws.value {
-    Some(Array(accounts)) =>
-    { for a in accounts {
-      for w in items(Some(a), "workspaces") {
-        if text(Some(w), "id") == id {
-          let acc = field(Some(a), "account")
+  match (workspaces_view_read.v)(ws.value) {
+    Some(wv) =>
+    { for a in wv.accounts.items {
+      for w in a.workspaces.items {
+        if w.id == id {
           return Here::{
             workspace: id,
-            name: text(Some(w), "name"),
-            sub: text(acc, "sub"),
-            email: text(acc, "email"),
-            person: text(acc, "name"),
-            picture: text(acc, "picture"),
+            name: w.name,
+            sub: a.account.sub,
+            email: a.account.email,
+            person: a.account.name,
+            picture: a.account.picture,
           }
         }
       }
     } }
-    _ => ()
+    None => ()
   }
   Here::{ workspace: id, name: name, sub: "", email: "", person: "", picture: "" }
 }
