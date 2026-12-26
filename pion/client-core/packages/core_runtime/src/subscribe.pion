@@ -278,7 +278,11 @@ fn runtime_subscribe(
   mark.sample_opening(opening)
   // (read ahead, what follows a page shown waits for it: `runtime_chat_shown`)
   if ahead { sess.core.chat_ahead_began(id) } else { sess.core.note_fresh_chat_subscribe(topic) }
-  match evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening) {
+  let is_chat = topic.name == "chat"
+  let make_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
+  let eval_opt = evaluate_runtime_topic(sess, id, topic, shown=true, opening=opening)
+  if is_chat { sess.telemetry.steps.note_part("chat", "make", make_from, unsafe { pion_core_mono_us() }) }
+  match eval_opt {
     Some(ev) => {
       let val_opt : Option[base_codec::Json] = match ev {
         protocol::CoreEvent::Value(_, v, _) => Some(v)
@@ -334,10 +338,12 @@ fn runtime_subscribe(
       }
       if opening is Some(t) { t.holders.append(id) }
       // (what the stations' streams and ways are asked for follows what is shown: `stations` reads their machines)
+      let shown_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
       sess.core.host_topics_moved(topic)
       // (a station shown now is active at once: its mesh's idle steer woken, `topics.ts` `start`)
       // (and a chat opened by its session with no thread here, an archived one's: its detail read, `views.ts` `#sources`)
       if !ahead { sess.core.chat_topic_shown(topic) }
+      if is_chat { sess.telemetry.steps.note_part("chat", "shown", shown_from, unsafe { pion_core_mono_us() }) }
       if err_opt.is_some() {
         sess.core.router.kept.forget(topic)
         sess.core.router.clear_active_kept_tokens(topic)
@@ -347,7 +353,9 @@ fn runtime_subscribe(
         protocol::CoreEvent::View(_, core_bus::TypedView::Chat(now_view)) => {
           let fo = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
           let emit_from = sess.core.spent_from()
+          let emit_step_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
           let _ = emit_runtime_chat_view(sess, sub, now_view, changed=false, asked=Some((have, from_id)))
+          if is_chat { sess.telemetry.steps.note_part("chat", "emit", emit_step_from, unsafe { pion_core_mono_us() }) }
           sess.core.spent_to("chat.emit", emit_from)
           (fo, have.is_some() && sub.kept_token == have)
         }
@@ -370,7 +378,9 @@ fn runtime_subscribe(
             }
           }
           let fo = if waiting { None } else { take_runtime_chat_opening(sess, sub) }
+          let emit_step_from = if is_chat { unsafe { pion_core_mono_us() } } else { 0L }
           emit_runtime(sess, sub, out_ev)
+          if is_chat { sess.telemetry.steps.note_part("chat", "emit", emit_step_from, unsafe { pion_core_mono_us() }) }
           (fo, out_ev is protocol::CoreEvent::Same(_))
         }
       }
