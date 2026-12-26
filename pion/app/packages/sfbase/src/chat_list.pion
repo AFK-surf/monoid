@@ -1775,6 +1775,7 @@ pub fn Reading::loading_message(self : Reading, seq : Double) -> Bool {
 
 /// Send, Jump to latest and the bell all replace the previous destination here.
 /// Even a visible tail needs a request when the core could still replace it with an older page.
+/// Return whether this call requested the page. A visible tail can scroll immediately.
 pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String) -> Bool {
   let chat = r.station + "\u{1}" + r.session
   let rd = reading_of(chat)
@@ -1793,7 +1794,7 @@ pub fn chat_latest_now(src : Source, r : ChatRef, v : ChatView, what : String) -
   }, failed=fn() {
     if rd.end_page(latest, gen) && chat_generation(chat) == gen { take_latest(chat) |> ignore }
   })
-  v.newer
+  true
 }
 
 ///|
