@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <string.h>
 
+// what it exits with where nothing was changed: installed as administrator, and run without those rights
+#define STATION_UNINSTALL_REFUSED 5
+
 // bin/stillfail.ps1's `function Uninstall`, as it is there
 static const char station_uninstall_ps[] =
     "function Uninstall([bool] $purge) {\n"

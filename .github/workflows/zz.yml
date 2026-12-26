@@ -1,0 +1,21 @@
+name: zz-win-setup (scratch, never merged)
+on:
+  push:
+    branches: [scratch/win-setup]
+permissions: { contents: read }
+jobs:
+  setup:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with: { sparse-checkout: "zz\npion/app", sparse-checkout-cone-mode: false }
+      - shell: cmd
+        run: |
+          for /f "usebackq delims=" %%i in (`"C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do call "%%i\VC\Auxiliary\Build\vcvars64.bat"
+          cd pion\app && mkdir ..\..\o && cl.exe -nologo -O2 -W3 -utf-8 windows\setup.c -Fe..\..\o\setup.exe -Fo..\..\o\
+      - shell: powershell
+        run: powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -File zz\main.ps1
+      - if: always()
+        uses: actions/upload-artifact@v7
+        with: { name: pictures, path: "C:\\zz\\*.png", retention-days: 2 }

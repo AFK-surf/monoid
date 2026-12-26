@@ -429,7 +429,7 @@ fn local_retry_adds(s : Option[codec::Json]) -> Bool {
 
 ///|
 /// Whether what went wrong is the installer's or the token's (重试 offered): not what the station's own acts said
-/// (busy, run by hand, no service, its data's move), nothing being done to it now.
+/// (busy, run by hand, no service, its data's move, 卸载本机 Station: 重试 would install it), nothing being done to it now.
 fn local_failed_retries(s : Option[codec::Json]) -> Bool {
   if settings::text(s, "doing") != "" || !settings::local_station_managed() {
     return false
@@ -437,7 +437,7 @@ fn local_failed_retries(s : Option[codec::Json]) -> Bool {
   match settings::text(s, "failed") {
     "" => settings::local_enroll_failed() != ""
     "busy" | "byHand" | "noService" => false
-    e => !e.starts_with("move")
+    e => !e.starts_with("move") && !e.starts_with("stillfail uninstall: ")
   }
 }
 
