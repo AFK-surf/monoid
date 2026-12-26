@@ -77,28 +77,34 @@ fn rs_figures_node(r : view::View, core : settings::Core, address : String, v : 
   let tiles_now = signals::computed(fn(_) { settings::items(v(), "tiles") }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
   let tiles = fn() { tiles_now.get() }
   r.box(fn(ts) {
-    sf::style_node(ts, fn() { rs_tiles() }, loc="src/sfpages/resources_node.pion@stillfail")
-    ts.wraps(.Is(Some(rs_flow_lines)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-    ts.each(fn() { collections::arr_makei((tiles().length() + 1) / 2, fn(k) { k }) }, fn(k) { k }, fn(pair, k) {
-      let k = k.untracked()
-      sf::style_node(pair, fn() { rs_tile_pair() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
-      // (never narrower than its tiles at their least, so a pair without the room on its line goes under the other)
-      pair
-      .shrink(.Is(0.0), loc="src/sfpages/resources_node.pion@stillfail")
-      .min_width(.By(fn() {
-        let n = collections::cmp_minimum(2, tiles().length() - k * 2).to_double()
-        Some(n * rs_tile_least + sf::dmax(n - 1.0, 0.0) * rs_tile_gap)
-      }), loc="src/sfpages/resources_node.pion@stillfail")
-      |> ignore
-      for i in (k * 2)..<(k * 2 + 2) {
-        pair.show(fn() { i < tiles().length() }, fn(t) {
-          // (as wide as a tile is at least, so a pair that has not the room on its line goes under the other: rs_tile_box's)
-          t.grow(.Is(1.0), loc="src/sfpages/resources_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail").min_width(.Is(Some(rs_tile_least)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
-          let tile = signals::computed(fn(_) { collections::arr_get(tiles(), i) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
-          rs_tile_node(t, fn() { tile.get() })
-        }, loc="src/sfpages/resources_node.pion@stillfail")
-      }
-    }, loc="src/sfpages/resources_node.pion@stillfail")
+    sf::style_node(ts, fn() { ui::style(w=.Full) }, loc="src/sfpages/resources_node.pion@stillfail")
+    ts.by_room(fn(grid, room) {
+      sf::style_node(grid, fn() { rs_tiles() }, loc="src/sfpages/resources_node.pion@stillfail")
+      grid.wraps(.Is(Some(rs_flow_lines)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+      let columns_fit = fn() { room.width() >= 2.0 * rs_tile_least * ui::font_scale() + rs_tile_gap }
+      grid.each(fn() { collections::arr_makei((tiles().length() + 1) / 2, fn(k) { k }) }, fn(k) { k }, fn(pair, k) {
+        let k = k.untracked()
+        sf::style_node(pair, fn() { rs_tile_pair() }, in_row=true, loc="src/sfpages/resources_node.pion@stillfail")
+        // (never narrower than its tiles at their least, so a pair without the room on its line goes under the other)
+        pair
+        .row(.By(columns_fit), loc="src/sfpages/resources_node.pion@stillfail")
+        .shrink(.Is(0.0), loc="src/sfpages/resources_node.pion@stillfail")
+        .min_width(.By(fn() {
+          if !columns_fit() { return Some(room.width()) }
+          let n = collections::cmp_minimum(2, tiles().length() - k * 2).to_double()
+          Some(n * rs_tile_least + sf::dmax(n - 1.0, 0.0) * rs_tile_gap)
+        }), loc="src/sfpages/resources_node.pion@stillfail")
+        |> ignore
+        for i in (k * 2)..<(k * 2 + 2) {
+          pair.show(fn() { i < tiles().length() }, fn(t) {
+            // (as wide as a tile is at least, so a pair that has not the room on its line goes under the other: rs_tile_box's)
+            t.grow(.Is(1.0), loc="src/sfpages/resources_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/resources_node.pion@stillfail").min_width(.Is(Some(rs_tile_least)), loc="src/sfpages/resources_node.pion@stillfail") |> ignore
+            let tile = signals::computed(fn(_) { collections::arr_get(tiles(), i) }, same=fn(a, b) { a == b }, loc="src/sfpages/resources_node.pion@stillfail")
+            rs_tile_node(t, fn() { tile.get() })
+          }, loc="src/sfpages/resources_node.pion@stillfail")
+        }
+      }, loc="src/sfpages/resources_node.pion@stillfail")
+    }, loc="src/sfpages/resources_node.pion@stillfail") |> ignore
   }, loc="src/sfpages/resources_node.pion@stillfail")
   |> ignore
   let shown = fn() { rs_shown_of(address) }
