@@ -464,7 +464,12 @@ fn chat_list_in_tx(db : sql_db::Db, caller : base_codec::Json, args : base_codec
 
 fn chat_query(db : sql_db::Db, session : String, tool : String, args : base_codec::Json, caller_ws : String = "", home_ws : String = "", own_station : String = "", now : Int64 = 0L, data : String = "", people : Option[host_connects::PeopleNames] = None, cloud : Option[base_codec::Json] = None) -> Result[String,sql_db::SqlError] {
   let caller = base_codec::json_str(session)
-  let limit = match prop(args,"limit") { Null => 30; Num(n,_) if n >= 1.0 && n <= 200.0 && sql_db::double_is_i64_integer(n) => n.to_int(); _ => return Err(reject("limit must be between 1 and 200")) }
+  let limit = match prop(args,"limit") {
+    Null => 30
+    Num(n,_) if tool != "chat_list" && n == 0.0 => 30
+    Num(n,_) if n >= 1.0 && n <= 200.0 && sql_db::double_is_i64_integer(n) => n.to_int()
+    _ => return Err(reject("limit must be between 1 and 200"))
+  }
   let count = base_codec::json_int(limit)
   let lines = StringBuilder()
   if tool == "chat_list" {

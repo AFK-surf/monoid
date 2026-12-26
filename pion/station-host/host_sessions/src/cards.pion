@@ -97,6 +97,7 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
           Obj(items) => items.copy()
           _ => return PostGuard::Immediate(text_result("invalid held post", true))
         }
+        let send_kind = field(args, "kind")
         match args {
           Obj(pairs) => {
             for pair in pairs {
@@ -105,6 +106,7 @@ fn hold_or_resolve_post(db : sql_db::Db, owner : TurnOwner, session : String, ar
                 "send" | "to" => ()
                 "kind" | "done" | "need" | "for" | "seconds" | "watch" | "about" =>
                 base_codec::json_obj_set(fields, name, value)
+                _ if is_empty_optional_post_arg(name, value, send_kind) => ()
                 _ =>
                 return PostGuard::Immediate(
                   text_result("send takes only the destination and state of the held post", true),
