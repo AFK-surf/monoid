@@ -1350,3 +1350,67 @@ test "top older spinner spins only while view.older is reading, never while idle
     panic("expected 0 top spinner lines after view.older returns to idle (got \{back_lines})")
   }
 }
+
+///|
+test "Jump to latest supersedes a pending Find outside the chat window" {
+  let l = long_chat()
+  let (_, w, h, platform) = long_screens[1]
+  new_run()
+  let base = long_source(l)
+  let pending : Array[() -> Unit] = []
+  let latest = signals::ref_new(0)
+  let route = fn(params : codec::Json) {
+    (settings::text(Some(params), "station"), settings::number(Some(params), "thread"))
+  }
+  let target = signals::ref_new(("", 0.0))
+  let src : sfbase::Source = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "chat.latest" {
+      if route(params) != target.v { panic("wrong chat") }
+      latest.v += 1
+      done(Ok(codec::Json::Null))
+    } else if name == "chat.around" && pending.is_empty() {
+      if settings::number(Some(params), "seq") != 20.0 { panic("expected the hit at 20") }
+      target.v = route(params)
+      pending.push(fn() {
+        ui::came_from_outside()
+        // The core answers an overtaken jump with a null seq and leaves the window alone.
+        if latest.v > 0 {
+          done(Ok(codec::Json::Object(collections::ordered_map_from_array([("seq", codec::Json::Null)]))))
+        } else {
+          (base.call)(name, params, done)
+        }
+      })
+    } else {
+      (base.call)(name, params, done)
+    }
+  } }
+  sfbase::open_chat(long_ref)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, begun=fn() {
+    sfbase::window_tall.v = h
+  }, loc="src/sfapp/chat_window_wbtest_test.pion@stillfail")
+  long_run(t, l, long_opened_ms)
+  t.move_to(800.0, 400.0)
+  t.wheel(800.0, 400.0, -600.0)
+  long_run(t, l, long_rest_ms)
+  find_typed(t, "第20条")
+  long_run(t, l, sfpages::find_typing_ms + long_rest_ms)
+  if pending.length() != 1 || latest.v != 0 || l.last.get() != long_count || long_drawn(t, long_count, h) {
+    panic("expected a pending find above the latest page")
+  }
+  guard float_pill_button(t, sf::t("web-main.chat.toLatest")) is Some(b) else { panic("missing jump to latest") }
+  let (x, y, bw, bh) = b.rect
+  t.tap(x + bw / 2.0, y + bh / 2.0)
+  long_run(t, l, ui::move_most_ms * 3.0)
+  if !long_drawn(t, long_count, h) { panic("the press did not reach the end") }
+  (pending[0])()
+  long_run(t, l, long_opened_ms)
+  if !long_drawn(t, long_count, h) { panic("the old hit took the reader away from the end") }
+  if latest.v != 1 { panic("expected one request to supersede the hit") }
+  if sfbase::toast_words() == sf::t("web-main.chat.messageGone") { panic("the hit was cancelled, not missing") }
+  t.click(.Button, label=sf::t("web-main.find.close"))
+  long_run(t, l, ui::move_most_ms)
+  find_typed(t, "第20条")
+  long_run(t, l, sfpages::find_typing_ms + long_opened_ms)
+  if !long_drawn(t, 20, h) { panic("a new find did not reach the same hit") }
+  pending.clear()
+}

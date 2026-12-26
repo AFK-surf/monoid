@@ -381,6 +381,26 @@ fn chat_jump_target(rs : ChatBodyNow, target : Double) -> (Option[Double], Optio
 // moved to 00_init_order.pion: find_goes
 
 ///|
+/// Retire the target and its pending reply together, leaving a later Find free to ask for the same message.
+fn ChatJump::cancel_target(jump : ChatJump, chat : String) -> Unit {
+  sfbase::go_tos.remove(chat)
+  sfbase::go_to_elsewhere.remove(chat)
+  sfbase::go_to_passages.remove(chat)
+  sfbase::go_to_asks.remove(chat)
+  sfbase::go_to_words.remove(chat)
+  sfbase::go_back_offsets.remove(chat)
+  sfbase::go_back_pieces.remove(chat)
+  sfbase::go_to_around.remove(chat)
+  find_goes.remove(chat)
+  jump.around = -1.0
+  jump.around_in_flight = false
+  jump.around_gen += 1
+  jump.beyond = -1.0
+  jump.beyond_asked = -1.0
+  jump.ask_to = -1.0
+}
+
+///|
 /// Chat `r`'s list (`jump` what it keeps of it, `place`, its rows `rows`, its view `view`, `width` wide, `scroll` what it
 /// scrolls by): what it has in sight kept
 /// (whether it is away from its end; where the reader is, for a go-to inside the chat to keep: sfbase's Reading,
@@ -571,23 +591,8 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     }
   })
   |> ignore
-  // (given up: nothing left to go to, said where the chat had messages and none is it)
   let give_up = fn(said : Bool) {
-    sfbase::go_tos.remove(chat)
-    sfbase::go_to_elsewhere.remove(chat)
-    sfbase::go_to_passages.remove(chat)
-    sfbase::go_to_asks.remove(chat)
-    sfbase::go_to_words.remove(chat)
-    sfbase::go_back_offsets.remove(chat)
-    sfbase::go_back_pieces.remove(chat)
-    sfbase::go_to_around.remove(chat)
-    find_goes.remove(chat)
-    jump.around = -1.0
-    jump.around_in_flight = false
-    jump.around_gen += 1
-    jump.beyond = -1.0
-    jump.beyond_asked = -1.0
-    jump.ask_to = -1.0
+    jump.cancel_target(chat)
     if said {
       sfbase::toast_later(sf::t("web-main.chat.messageGone"))
     }
@@ -940,6 +945,15 @@ fn chat_to_newest(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
     return
   }
   let cv = signals::untracked(view)
+  let chat = r.station + "\u{1}" + r.session
+  if jump.around >= 0.0 && collections::ordered_map_get_mapkey(sfbase::go_tos, chat) == Some(jump.around) {
+    let pending = jump.around_in_flight
+    jump.cancel_target(chat)
+    // Even at the end the core needs chat.latest to stop an earlier chat.around from replacing the page.
+    if pending && !cv.newer && cv.thread is Some(th) {
+      chat_request_latest(src, r, cv, th)
+    }
+  }
   // (where it could not be had, the list no longer waiting for it: chat_goes_to's `newer`)
   if !chat_latest_ask(src, r, jump, cv) {
     chat_to_end(jump, place)
@@ -1760,6 +1774,11 @@ fn chat_ask_press(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
 fn chat_beyond_ask(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, cv : sfbase::ChatView, target : Double) -> Unit {
   guard !cv.offline && cv.thread is Some(th) && jump.beyond_asked != target else { return }
   jump.beyond_asked = target
+  chat_request_latest(src, r, cv, th)
+}
+
+///|
+fn chat_request_latest(src : sfbase::Source, r : sfbase::ChatRef, cv : sfbase::ChatView, th : Double) -> Unit {
   (src.call)(
     "chat.latest",
     codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(sfbase::chat_thread_station(r, cv))), ("thread", codec::Json::Number(th, Option::None))])),
