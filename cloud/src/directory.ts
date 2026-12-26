@@ -615,6 +615,10 @@ export class CoreDirectory extends DurableObject<Env> {
     return this.#stations.isStation(station);
   }
 
+  isStationOnline(station: string): boolean {
+    return this.#sockets.presence(station).length > 0;
+  }
+
   stationConnected(station: string, version: string | null, caps = ""): { frame: string | null; gen: number } {
     return this.#stations.stationConnected(station, version, caps);
   }

@@ -1413,6 +1413,16 @@ export class Station extends ProductionStation {
   holdOpening() {
     this.#late.hold();
   }
+  #onlineLate = new LateOpening();
+  holdOnline() {
+    this.#onlineLate.hold();
+  }
+  letOnline() {
+    this.#onlineLate.go();
+  }
+  override async isOnline(): Promise<boolean> {
+    return this.#onlineLate.through(super.isOnline());
+  }
   openingHeld() {
     return this.#late.held();
   }
