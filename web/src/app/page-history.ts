@@ -60,14 +60,15 @@ export class PageHistory {
   readonly #linkAt: () => string;
   /** The number of the entry the tab is at. */
   #at: number;
-  /** The entry number the app's own history is at (differs from `#at` while on a refused `push`). */
+  /** The entry number the app's own history is at (differs from `#at` after a failed `push` or `go`). */
   #appAt: number;
-  /** The highest entry number backed by the tab on the current branch. */
+  /** The lowest and highest entry numbers backed by the tab on the current branch. */
+  #minBacked: number;
   #backedTip: number;
-  /** App entry numbers whose `pushState` threw, so the tab has no slot for them. */
+  /** App entry numbers with no browser slot on the current branch. */
   readonly #missing = new Set<number>();
   /** Where a `go` the app asked for lands, till it has. */
-  #landing: { at: number; path: string; timer: ReturnType<typeof setTimeout> } | null = null;
+  #landing: { at: number; path: string | null; push: { at: number; path: string } | undefined; swapTo: number | undefined; timer: ReturnType<typeof setTimeout> } | null = null;
   /** Changes the app asked for while the browser is still moving to another entry. */
   readonly #queued: Place[] = [];
 
@@ -78,6 +79,7 @@ export class PageHistory {
     this.#linkAt = linkAt;
     this.#at = numberOf(port.state()) ?? 0;
     this.#appAt = this.#at;
+    this.#minBacked = this.#at;
     this.#backedTip = this.#at;
   }
 
@@ -115,15 +117,70 @@ export class PageHistory {
     return raw > 0 ? raw - skipped : raw + skipped;
   }
 
+  #prevBackedBefore(at: number): number | null {
+    for (let k = at - 1; k >= this.#minBacked; k -= 1) {
+      if (!this.#missing.has(k)) return k;
+    }
+    return null;
+  }
+
+  #nextBackedAfter(at: number): number | null {
+    for (let k = at + 1; k <= this.#backedTip; k += 1) {
+      if (!this.#missing.has(k)) return k;
+    }
+    return null;
+  }
+
+  #pushAt(next: number, path: string): void {
+    if (this.#backedTip >= next) this.#backedTip = next - 1;
+    try {
+      this.#port.push({ sf: next }, path);
+      this.#missing.delete(next);
+      this.#at = next;
+      this.#backedTip = next;
+    } catch {
+      this.#missing.add(next);
+    }
+  }
+
   #tryPushMissingTip(target: number, path: string): void {
     if (this.#at !== this.#backedTip || target <= this.#backedTip) return;
+    this.#pushAt(target, path);
+  }
+
+  #swapSlot(target: number, path: string): void {
+    const oldAt = this.#at;
+    const state = this.#port.state();
     try {
-      this.#port.push({ sf: target }, path);
+      this.#port.replace({ ...(typeof state === "object" && state !== null ? state : {}), sf: target }, path);
       this.#missing.delete(target);
+      this.#missing.add(oldAt);
+      if (this.#backedTip === oldAt) this.#backedTip = target;
       this.#at = target;
-      this.#backedTip = target;
     } catch {
-      // Still refused: stay parked on `#at` without overwriting it.
+      // Browser refused replaceState: keep the slot as-is without losing track of `#at`.
+    }
+  }
+
+  #startGo(target: number, browserBy: number, path: string | null, extra?: { push?: { at: number; path: string }; swapTo?: number }): void {
+    // The browser may resolve another history.go against the same entry until this one lands.
+    // Arm the expected landing before calling history.go so a synchronous popstate matches it cleanly.
+    const timer = setTimeout(() => {
+      // A traversal the browser ignores, for example past the end, never sends popstate.
+      this.#landing = null;
+      if (extra?.push !== undefined) this.#missing.add(extra.push.at);
+      this.#drain();
+    }, LANDING_TIMEOUT_MS);
+    const landing = { at: target, path, push: extra?.push, swapTo: extra?.swapTo, timer };
+    this.#landing = landing;
+    try {
+      this.#port.go(browserBy);
+    } catch {
+      if (this.#landing === landing) {
+        clearTimeout(timer);
+        this.#landing = null;
+        if (extra?.push !== undefined) this.#missing.add(extra.push.at);
+      }
     }
   }
 
@@ -142,62 +199,45 @@ export class PageHistory {
       const target = this.#appAt + place.by;
       if (this.#missing.has(target)) {
         this.#appAt = target;
-        this.#tryPushMissingTip(target, place.path);
+        if (target > this.#backedTip) {
+          this.#tryPushMissingTip(target, place.path);
+          return;
+        }
+        const nextBacked = this.#nextBackedAfter(target);
+        if (nextBacked === null) return;
+        const browserBy = this.#browserSteps(this.#at, nextBacked);
+        if (browserBy === 0) {
+          this.#swapSlot(target, place.path);
+          return;
+        }
+        this.#startGo(nextBacked, browserBy, place.path, { swapTo: target });
         return;
       }
+      if (target >= this.#minBacked && target <= this.#backedTip) this.#appAt = target;
       const browserBy = this.#browserSteps(this.#at, target);
       if (browserBy === 0) {
         this.#appAt = target;
         this.#put(place.path);
         return;
       }
-      // The browser may resolve another history.go against the same entry until this one lands.
-      // Arm the expected landing before calling history.go so a synchronous popstate matches it cleanly.
-      const timer = setTimeout(() => {
-        // A traversal the browser ignores, for example past the end, never sends popstate.
-        this.#landing = null;
-        this.#drain();
-      }, LANDING_TIMEOUT_MS);
-      const landing = { at: target, path: place.path, timer };
-      this.#landing = landing;
-      try {
-        this.#port.go(browserBy);
-      } catch {
-        if (this.#landing === landing) {
-          clearTimeout(timer);
-          this.#landing = null;
-        }
-      }
+      this.#startGo(target, browserBy, place.path);
       return;
     }
     if (place.kind === "push") {
       const next = this.#appAt + 1;
+      this.#appAt = next;
       this.#clearMissingFrom(next);
-      if (this.#backedTip >= next) this.#backedTip = next - 1;
-      if (this.#at >= next) {
-        // The tab is parked on a discarded forward entry ahead of `#appAt`: reuse its slot instead of duplicating `sf`.
-        try {
-          this.#port.replace({ sf: next }, place.path);
-          this.#at = next;
-          this.#appAt = next;
-          this.#backedTip = next;
-        } catch {
-          this.#appAt = next;
-          if (this.#at > next) this.#missing.add(next);
-          if (this.#at > this.#backedTip) this.#backedTip = this.#at;
-        }
+      if (this.#at < next) {
+        this.#pushAt(next, place.path);
         return;
       }
-      try {
-        this.#port.push({ sf: next }, place.path);
-        this.#at = next;
-        this.#appAt = next;
-        this.#backedTip = next;
-      } catch {
-        // Browser refused pushState (for example rate-limited): track the missing slot so later moves stay aligned.
-        this.#appAt = next;
+      // Browser is parked at or ahead of `next`: step back to a valid predecessor so `pushState` truncates stale forward entries.
+      const pred = this.#prevBackedBefore(next);
+      if (pred === null) {
         this.#missing.add(next);
+        return;
       }
+      this.#startGo(pred, this.#browserSteps(this.#at, pred), null, { push: { at: next, path: place.path } });
       return;
     }
     if (this.#appAt !== this.#at) {
@@ -215,8 +255,16 @@ export class PageHistory {
     const at = numberOf(this.#port.state());
     if (landing !== null && at === landing.at) {
       this.#at = at;
-      this.#appAt = at;
-      this.#put(landing.path);
+      if (landing.push !== undefined) {
+        this.#pushAt(landing.push.at, landing.push.path);
+      } else if (landing.swapTo !== undefined) {
+        this.#swapSlot(landing.swapTo, landing.path!);
+      } else {
+        this.#appAt = at;
+        if (at < this.#minBacked) this.#minBacked = at;
+        if (at > this.#backedTip) this.#backedTip = at;
+        if (landing.path !== null) this.#put(landing.path);
+      }
       this.#drain();
       return;
     }
@@ -236,17 +284,19 @@ export class PageHistory {
       // Landed on a pre-existing browser entry whose number collided with a refused push: relocate by link.
       this.#at = at;
       this.#appAt = at;
+      this.#minBacked = at;
       this.#backedTip = at;
       this.#missing.clear();
       this.#went({ go: 0, link: this.#linkAt() });
       return;
     }
     const by = at - this.#appAt;
+    this.#at = at;
+    if (at < this.#minBacked) this.#minBacked = at;
+    if (at > this.#backedTip) this.#backedTip = at;
     // (the entry it is at already: nothing went anywhere)
     if (by === 0) return;
-    this.#at = at;
     this.#appAt = at;
-    if (at > this.#backedTip) this.#backedTip = at;
     this.#went({ go: by, link: this.#linkAt() });
   }
 }

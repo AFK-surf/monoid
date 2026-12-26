@@ -259,12 +259,13 @@ test("failed pushState in the middle (A -> B -> C(fail) -> D) keeps browser and 
   assert.equal(app.now, "/o/ws/st/d");
   assert.equal(tab.here(), "/o/ws/st/d");
 
-  // In-app Back D -> C -> B -> A and Forward A -> B -> C -> D never overwrite D or A.
+  // In-app Back D -> C -> B -> A and Forward A -> B -> C -> D keep tab.here() aligned and heal C.
   app.appBack();
   tab.land();
   assert.equal(app.now, "/o/ws/st/c");
+  assert.equal(tab.here(), "/o/ws/st/c", "paused on missing middle entry C must show C's URL, not D's");
   app.replace("/o/ws/st/c-renamed");
-  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d"]);
+  assert.equal(tab.here(), "/o/ws/st/c-renamed");
 
   app.appBack();
   tab.land();
@@ -283,23 +284,130 @@ test("failed pushState in the middle (A -> B -> C(fail) -> D) keeps browser and 
   app.appForward();
   tab.land();
   assert.equal(app.now, "/o/ws/st/c-renamed");
+  assert.equal(tab.here(), "/o/ws/st/c-renamed");
   app.appForward();
   tab.land();
   assert.equal(app.now, "/o/ws/st/d");
   assert.equal(tab.here(), "/o/ws/st/d");
-  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d"]);
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c-renamed", "/o/ws/st/d"]);
+});
 
-  // Branching from unbacked C (in-app Back D -> C, then open E) reuses slot sf: 3 instead of duplicating it.
-  app.appBack();
-  tab.land();
-  app.open("/o/ws/st/e");
-  assert.equal(app.now, "/o/ws/st/e");
-  assert.equal(tab.here(), "/o/ws/st/e");
-  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/e"]);
-  assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 3]);
-  tab.person(-1);
-  assert.equal(app.now, "/o/ws/st/b");
-  assert.equal(tab.here(), "/o/ws/st/b");
+test("branching from a missing middle entry truncates forward history so discarded entries cannot be reached", () => {
+  // Case 1: A -> B -> C(push rejected) -> D -> E, back twice to C, then open F.
+  const tab1 = new FaultyTab("/");
+  const app1 = new AppHistory(tab1);
+  app1.start("/o/ws/st/a");
+  app1.open("/o/ws/st/b");
+  tab1.failPush = 1;
+  app1.open("/o/ws/st/c");
+  app1.open("/o/ws/st/d");
+  app1.open("/o/ws/st/e");
+  assert.deepEqual(tab1.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d", "/o/ws/st/e"]);
+
+  app1.appBack();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/d");
+  assert.equal(tab1.here(), "/o/ws/st/d");
+
+  app1.appBack();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/c");
+  assert.equal(tab1.here(), "/o/ws/st/c", "paused on missing middle entry C must show C's URL");
+
+  app1.open("/o/ws/st/f");
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/f");
+  assert.equal(tab1.here(), "/o/ws/st/f");
+  assert.equal(tab1.at, tab1.entries.length - 1, "browser Forward must be disabled after branching");
+  assert.ok(!tab1.urls().includes("/o/ws/st/e"), "discarded forward entry E must be truncated");
+  tab1.person(1);
+  assert.equal(tab1.here(), "/o/ws/st/f");
+  assert.deepEqual(app1.went, []);
+
+  // Case 2: replaceState also throws on D -> C (browser stays parked on D with E ahead), then open F steps back to B before pushing F.
+  const tab2 = new FaultyTab("/");
+  const app2 = new AppHistory(tab2);
+  app2.start("/o/ws/st/a");
+  app2.open("/o/ws/st/b");
+  tab2.failPush = 1;
+  app2.open("/o/ws/st/c");
+  app2.open("/o/ws/st/d");
+  app2.open("/o/ws/st/e");
+
+  app2.appBack();
+  tab2.land();
+  tab2.failReplace = 1;
+  app2.appBack();
+  tab2.land();
+  assert.equal(app2.now, "/o/ws/st/c");
+  assert.deepEqual(tab2.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d", "/o/ws/st/e"]);
+
+  app2.open("/o/ws/st/f");
+  tab2.land();
+  assert.equal(app2.now, "/o/ws/st/f");
+  assert.equal(tab2.here(), "/o/ws/st/f");
+  assert.deepEqual(tab2.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/f"]);
+  assert.deepEqual(tab2.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 3]);
+  assert.equal(tab2.at, tab2.entries.length - 1, "browser Forward must be disabled after step-back push");
+  tab2.person(1);
+  assert.equal(tab2.here(), "/o/ws/st/f");
+  assert.deepEqual(app2.went, []);
+  tab2.person(-1);
+  assert.equal(app2.now, "/o/ws/st/b");
+  assert.equal(tab2.here(), "/o/ws/st/b");
+});
+
+test("consecutive in-app backs after a go() throw or timeout stay aligned and do not overwrite B", (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+
+  // Case 1: first in-app back C -> B throws synchronously, second in-app back B -> A lands on A with [A, B, C] intact.
+  const tab1 = new FaultyTab("/");
+  const app1 = new AppHistory(tab1);
+  app1.start("/o/ws/st/a");
+  app1.open("/o/ws/st/b");
+  app1.open("/o/ws/st/c");
+
+  tab1.failGo = 1;
+  app1.appBack();
+  assert.equal(app1.now, "/o/ws/st/b");
+
+  app1.appBack();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/a");
+  assert.equal(tab1.here(), "/o/ws/st/a");
+  assert.deepEqual(tab1.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c"], "B must not be overwritten into [A, A, C]");
+  assert.deepEqual(app1.went, []);
+
+  app1.appForward();
+  tab1.land();
+  assert.equal(app1.now, "/o/ws/st/b");
+  assert.equal(tab1.here(), "/o/ws/st/b");
+
+  // Case 2: first in-app back C -> B produces no popstate (times out), second in-app back B -> A lands on A with [A, B, C] intact.
+  const tab2 = new FaultyTab("/");
+  const app2 = new AppHistory(tab2);
+  app2.start("/o/ws/st/a");
+  app2.open("/o/ws/st/b");
+  app2.open("/o/ws/st/c");
+
+  const origGo = tab2.go.bind(tab2);
+  let dropNextGo = true;
+  tab2.go = (by: number) => {
+    if (dropNextGo) {
+      dropNextGo = false;
+      tab2.moves.push(`go ${by}`);
+      return;
+    }
+    origGo(by);
+  };
+  app2.appBack();
+  app2.appBack();
+  t.mock.timers.tick(1_000);
+  tab2.land();
+  assert.equal(app2.now, "/o/ws/st/a");
+  assert.equal(tab2.here(), "/o/ws/st/a");
+  assert.deepEqual(tab2.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c"], "timeout on C -> B must not cause B -> A to overwrite B");
+  assert.deepEqual(app2.went, []);
 });
 
 test("reloaded tab with pre-existing forward entry relocates by link when browser hits a colliding refused push number", () => {
@@ -404,27 +512,32 @@ test("synchronous popstate during port.go matches the pending landing without bo
 test("synchronous throw from port.go cancels its timeout so a staggered navigation is not drained early", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const tab = new FaultyTab("/");
-  const { h, went } = page(tab);
-  h.place({ kind: "replace", path: "/o/ws/st/a", by: 0 });
-  h.place({ kind: "push", path: "/o/ws/st/b", by: 1 });
-  h.place({ kind: "push", path: "/o/ws/st/c", by: 1 });
+  const app = new AppHistory(tab);
+  app.start("/o/ws/st/a");
+  app.open("/o/ws/st/b");
+  app.open("/o/ws/st/c");
 
-  // t = 0ms: first go throws synchronously and must cancel its 1000ms timer.
+  // t = 0ms: first back (C -> B) throws synchronously and must cancel its 1000ms timer.
   tab.failGo = 1;
-  assert.doesNotThrow(() => h.place({ kind: "go", path: "/o/ws/st/b", by: -1 }));
+  assert.doesNotThrow(() => app.appBack());
+  assert.equal(app.now, "/o/ws/st/b");
 
-  // t = 500ms: a second (in-flight) go starts with a queued push behind it (its own timeout is at t = 1500ms).
+  // t = 500ms: second back (B -> A) starts in flight with a queued push(D) behind it (its own timeout is at t = 1500ms).
   t.mock.timers.tick(500);
-  h.place({ kind: "go", path: "/o/ws/st/b", by: -1 });
-  h.place({ kind: "push", path: "/o/ws/st/d", by: 1 });
+  app.appBack();
+  app.open("/o/ws/st/d");
+  const movesBeforeTick = tab.moves.length;
 
-  // t = 1000ms: if the first go's timer was not cleared, it fires here and prematurely drains push(d) onto C.
+  // t = 1000ms: if the first go's timer was not cleared, it fires here and prematurely drains push(d) before landing on A.
   t.mock.timers.tick(500);
-  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c"], "old timer must not clear the newer landing or drain push(d) early");
+  assert.equal(tab.moves.length, movesBeforeTick, "old timer must not clear the newer landing or trigger queued moves early");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/c"], "old timer must not drain push(d) early");
 
-  // Landing the second go moves to B and only then drains push(d) over C.
+  // Landing the second go moves to A and only then drains push(d) over [B, C].
   tab.land();
-  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/b", "/o/ws/st/d"]);
-  assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1, 2]);
-  assert.deepEqual(went, []);
+  assert.equal(app.now, "/o/ws/st/d");
+  assert.equal(tab.here(), "/o/ws/st/d");
+  assert.deepEqual(tab.urls(), ["/o/ws/st/a", "/o/ws/st/d"]);
+  assert.deepEqual(tab.entries.map((e) => (e.state as { sf: number }).sf), [0, 1]);
+  assert.deepEqual(app.went, []);
 });
