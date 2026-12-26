@@ -231,7 +231,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          key: pion-updater-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/updater/pion.lock') }}
           restore-keys: |
             pion-updater-git-v1-
             pion-station-git-v2-

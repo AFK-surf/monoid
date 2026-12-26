@@ -502,7 +502,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-host-v3-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-host-v3-187b218e2519c7260fd1cf9930919dea294ff5296a4cc0bdf3fbf7e84b217648`);
+    assert.equal(out.git_key, `pion-station-git-host-v3-c66fd25840bf9505cfc7a0da1e69773a67f5c54f32ab32e4629739b90c3a9404`);
     assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${hostSources}`);
     assert.equal(out.seed_key, `pion-cas-v2-other-${tc}-${hostSources}`);
     // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
@@ -520,7 +520,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-v2-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-v2-787761148813b0b91f02e598f468c03f8a29d24a966bf4c92242038a98732b90`);
+    assert.equal(out.git_key, `pion-station-git-v2-7364df0ae74c42a60ed4c2d5137fdaa2bfe5c5504a1ae39e18e9bdfbdaf78afd`);
     assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${stationSources}`);
   }
 
@@ -528,8 +528,19 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   assert.equal(coreOut.git_scope, "core", "station-host-token scope");
   assert.equal(coreOut.git_prefix, "pion-client-core-git-v2-");
   assert.equal(coreOut.git_seed_prefix, "");
-  assert.equal(coreOut.git_key, `pion-client-core-git-v2-38411fa5edb462e479a8d704c847c2737a5b325e107b78b1579a0958440cb646`);
+  assert.equal(coreOut.git_key, `pion-client-core-git-v2-732acc6a75acc39f47dd4689486c0c061d30c688da09ccd5998f6a32ae6d717e`);
   assert.equal(coreOut.key, `pion-cas-v2-station-host-token-0cd2a62a0e7c7dd19cd1a83f75bc1b030996b2a71f82354c32a923f3fd02145b-47c1215b5f3e3a99e36b09d5a3cac95f0afe32f16f505b4b10179c5c23ebe242`);
+
+  // A new pionc can make again what an older one checked out, so its pin alone moves the checkouts' key: kept by the
+  // lockfiles alone, the old ones are an exact hit that main never saves over.
+  for (const [slot, pin] of [["station-host", "station"], ["main-unit-linux-x64", "station"], ["station-host-token", "app"]] as const) {
+    const before = runKey(slot);
+    put(`pion/${pin}/TOOLCHAIN`, "another pin");
+    const bumped = runKey(slot);
+    put(`pion/${pin}/TOOLCHAIN`);
+    assert.notEqual(bumped.git_key, before.git_key, `${slot}: the pin moves git_key`);
+    assert.equal(bumped.git_prefix, before.git_prefix, `${slot}: a miss still finds the last checkouts`);
+  }
 
   // Standalone updater scope (isolated cache budget 128 MB, shared pion-updater-git-v1- key, seeded from station).
   const updaterDir = mkdtempSync(join(tmpdir(), "pion-cas-updater-"));
@@ -554,9 +565,12 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       assert.match(out.git_key!, /^pion-updater-git-v1-[0-9a-f]{64}$/);
       assert.match(out.key!, new RegExp(`^pion-cas-v2-${slot}-[0-9a-f]{64}-[0-9a-f]{64}$`));
     }
+    const kept = runKey("natives-updater-win32-x64", "", updaterDir).git_key;
+    writeFileSync(join(updaterDir, "pion/station/TOOLCHAIN"), "another pin\n");
+    assert.notEqual(runKey("natives-updater-win32-x64", "", updaterDir).git_key, kept, "the pin moves git_key");
     assert.equal(runKey("natives-win32-x64", "updater:win32-x64 station-pion:win32-x64", updaterDir).git_scope, "host");
     assert.equal(runKey("natives-win32-x64", "updater:win32-x64 pion-reader:win32-x64", updaterDir).git_scope, "station");
-    // Real repo lock digest matches pion-updater-git-v1-<locks> (never pin the live lockfile hash).
+    // Real repo digest matches pion-updater-git-v1-<hash> (never pin the live lockfile hash).
     const realUpdater = runKeyCli("natives-updater-win32-x64", "updater:win32-x64", root);
     const expectedLocksHash = hashScope("updater", root, undefined, cleanGitEnv()).split(":")[2];
     assert.match(expectedLocksHash!, /^[0-9a-f]{64}$/);

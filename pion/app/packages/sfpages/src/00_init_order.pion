@@ -209,6 +209,18 @@ fn pf_model_row() -> ui::Style {
   css_kept("row w=Cut px=S2_5 gap=S2 align=ACenter")
 }
 
+fn pf_rt_head() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter justify=JBetween")
+}
+
+fn pf_rt_mid() -> ui::Style {
+  css_kept("row gap=S1_5 align=ACenter")
+}
+
+fn pf_rt_btns() -> ui::Style {
+  css_kept("row gap=S0_5 align=ACenter")
+}
+
 // origin: accounts.mbt:3988:1:38:38
 let pf_model_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
 
@@ -5785,14 +5797,14 @@ fn bubble_embedded_words() -> ui::Style {
 }
 
 // origin: message_words_node.mbt:911:1:32:40
-let mine_installed : sfbase::Install = sfbase::Install::{
+let mine_installed : core_bus::TypedRuntimeInstall = core_bus::TypedRuntimeInstall::{
   runtime: "",
   state: "installed",
   title: "",
-  note: "",
-  action: "",
+  note: Option::None,
+  action: Option::None,
   percent: Option::None,
-  detail: "",
+  detail: Option::None,
 }
 
 // origin: message_words_node.mbt:1029:1:29:29

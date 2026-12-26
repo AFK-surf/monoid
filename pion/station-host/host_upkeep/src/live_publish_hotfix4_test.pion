@@ -682,24 +682,26 @@ test "hotfix4: pre-prewrite warm failure retries unlocked when contended and val
   rig_n.db.close()
   ca_cleanup(rig_n.root)
 
-  // 3) Unlocked C1 GET 404 in delete_batch + B0 contention retries before locked leaf/bundle work.
+  // 3) Unlocked C1 GET 404 in delete_batch retries unlocked (0 lock entries on failure attempt).
   let rig_d = CaRig::new()
   let (t_d, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_d, false, false)
   let (r_d, queued_d) = w8d_seed_multi_bucket_delete(rig_d, t_d, ["B0"], "hf4-c1-404")
   let base_d = rig_d.bucket.send("kept")
   let mut d_fails = 0
   let mut d_side = false
+  let mut d_lock_entries = 0
+  let mut d_was_locked = false
+  let mut d_locked_leaf = 0
+  let mut d_locked_bundle = 0
+  let mut d_locked_puts = 0
   let mut d_root = ""
-  let mut d_r1_lock = false
-  let mut d_r2 = false
-  let mut d_r1_leaf = 0
-  let mut d_r1_bundle = 0
-  let mut d_r2_puts = 0
   let mut d_markers : Array[(String, String)] = []
   let cloud_d = esu_cloud_with_hooks(rig_d, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if !d_side && d_r1_lock && !d_r2 && catalog_write_locks_held() == 0 { d_r2 = true }
-    if !d_side && d_fails == 0 && catalog_write_locks_held() == 0 && method == "GET" && key.ends_with("/fence.enc") {
+    let locked = catalog_write_locks_held() > 0
+    if !d_side && d_fails > 0 && locked && !d_was_locked { d_lock_entries += 1 }
+    if !d_side && d_fails > 0 { d_was_locked = locked }
+    if !d_side && d_fails == 0 && !locked && method == "GET" && key.ends_with("/fence.enc") {
       d_fails += 1
       d_side = true
       let r = with_catalog_write_lock(t_d, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
@@ -713,20 +715,16 @@ test "hotfix4: pre-prewrite warm failure retries unlocked when contended and val
       debug_assert(r.is_ok(), "c1 mut ok")
       return hf4_not_found()
     }
-    if !d_side && d_fails > 0 && catalog_write_locks_held() > 0 {
-      if !d_r2 {
-        d_r1_lock = true
-        if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_root { d_r1_leaf += 1 }
-        if key.contains("/objects/bundle/") { d_r1_bundle += 1 }
-      } else if method == "PUT" && w8b_is_idx_enc(key) {
-        d_r2_puts += 1
-      }
+    if !d_side && d_fails > 0 && locked {
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) != d_root { d_locked_leaf += 1 }
+      if key.contains("/objects/bundle/") { d_locked_bundle += 1 }
+      if method == "PUT" && w8b_is_idx_enc(key) { d_locked_puts += 1 }
     }
     base_d(method, url, h, body)
   }, fn() {})
   live_ok(cloud_d.delete_batch(rig_d.db, queued_d, Map::new(), try_only=false))
-  debug_assert(d_fails == 1 && d_r2 && d_r1_leaf == 0 && d_r1_bundle == 0 && d_r2_puts == 0,
-    "c1 r1 leaf=" + d_r1_leaf.to_string() + " b=" + d_r1_bundle.to_string() + " r2=" + d_r2_puts.to_string())
+  debug_assert(d_fails == 1 && d_lock_entries == 1 && d_locked_leaf == 0 && d_locked_bundle == 0 && d_locked_puts == 0,
+    "c1 entries=" + d_lock_entries.to_string() + " leaf=" + d_locked_leaf.to_string() + " b=" + d_locked_bundle.to_string() + " puts=" + d_locked_puts.to_string())
   let vd = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
   debug_assert(live_ok(vd.get(r_d.manifest_key)).is_none(), "c1 delete removed manifest")
   for pair in d_markers { debug_assert(live_ok(vd.get(pair.0)) == Some(pair.1), "c1 B0 marker preserved") }

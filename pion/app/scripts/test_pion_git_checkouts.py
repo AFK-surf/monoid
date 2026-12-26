@@ -264,14 +264,22 @@ exec "$REAL_GIT" "$@"
     def test_keys_and_publication(self) -> None:
         with patch.object(cache, "INVAR", self.invar):
             locks = (self.app, self.ui)
+            pin = self.root / "TOOLCHAIN"
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
 
             def keys():
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    cache.keys(locks)
+                    cache.keys(locks, pin)
                 return dict(line.split("=") for line in buf.getvalue().splitlines())
 
             original = keys()
+            # A new pionc makes the partial checkouts again. It takes Invar's whole commits.
+            pin.write_text("2" * 40 + "\n", encoding="utf-8")
+            self.assertNotEqual(keys()["deps"], original["deps"])
+            self.assertEqual(keys()["invar"], original["invar"])
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
+            self.assertEqual(keys(), original)
             lock(self.ui, [(self.invar, self.irevs[1], "packages/ui")])
             self.assertNotEqual(keys()["invar"], original["invar"])
             self.assertEqual(keys()["deps"], original["deps"])

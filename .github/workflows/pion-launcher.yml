@@ -79,7 +79,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-launcher-git-v1-${{ hashFiles('pion/launcher/pion.lock') }}
+          key: pion-launcher-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/launcher/pion.lock') }}
           restore-keys: |
             pion-launcher-git-v1-
             pion-station-git-v2-
@@ -177,7 +177,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-launcher-git-v1-${{ hashFiles('pion/launcher/pion.lock') }}
+          key: pion-launcher-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/launcher/pion.lock') }}
           restore-keys: |
             pion-launcher-git-v1-
             pion-station-git-v2-
