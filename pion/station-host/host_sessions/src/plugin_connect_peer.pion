@@ -20,6 +20,7 @@ import "host_runtime"
 import "host_upkeep"
 import "plugin_proto" as proto
 import "sql_db"
+import "station_store"
 
 let PLUGIN_ORIGIN : String = "plugin"
 
@@ -71,10 +72,13 @@ fn plugin_post_open(job : ConnectPostJob) -> RemotePostStep {
   }
   let holder = host_upkeep::plugin_connect_holder(job.data, job.want_ws, id)
   if holder == "" { return refused("no station holds the plugin " + id + "'s connect now") }
+  // Recheck after the wait in the post pool. Carry the scope to the holder for its own check.
+  let shared = job.reply_ts_opt == Some(station_store::WORKSPACE_THREAD)
+  if shared && !station_store::plugin_workspace_open(job.want_ws, id) { return refused("workspace channel not approved here") }
   if holder == field(remote_connects_here(job.data), "station") {
     return match plugin_connect_post(job.want_ws, job.connect_id, job.channel, job.text, card) { Ok(ts) => RemotePosted(Ok(remote_post_out_plain(ts))); Err(e) => refused(e) }
   }
-  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, job.channel, job.text, card, [], held_by=holder) {
+  match remote_connect_post_open(job.stop, job.plane, job.data, job.want_ws, job.connect_id, job.channel, if shared { station_store::WORKSPACE_THREAD } else { job.channel }, job.text, card, [], held_by=holder) {
     Some(step) => step
     None => refused("the plugin " + id + "'s connect is not reached")
   }
@@ -87,6 +91,7 @@ fn plugin_connect_call(data : String, here : String, ws : String, id : String, r
   let args = values(prop(request, "args"))
   let arg = fn(i : Int) -> base_codec::Json { if i < args.length() { args[i] } else { base_codec::json_null() } }
   let channel = field(arg(0), "channel")
+  if field(arg(0), "threadTs") == station_store::WORKSPACE_THREAD && !station_store::plugin_workspace_open(ws, id) { return Err("workspace channel not approved here") }
   match proto::connect_thread(id, channel) { Ok(_) => (); Err(e) => return Err(e.message) }
   let card = match arg(3) {
     Obj(_) => match plugin_card_out(base_codec::json_stringify(arg(3))) { Some(c) => Some(c); None => return Err("a plugin's connect takes an options or text card alone") }

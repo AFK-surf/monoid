@@ -453,7 +453,8 @@ fn handle_connect_inbound_in_db(
       return Ok(false)
     }
     let body = fn() -> Result[Bool, sql_db::SqlError] {
-      let default_key = ev.connect_id + ":" + ev.channel + ":" + ev.thread_ts
+      let key_connect = if workspace_channel(ev) { host_upkeep::plugin_route_id(target_ws_str, plugin_of_connect(ev.connect_id).unwrap_or("")) } else { ev.connect_id }
+      let default_key = key_connect + ":" + ev.channel + ":" + ev.thread_ts
       let key = if single {
         let args = [base_codec::json_str(ev.connect_id),base_codec::json_str(home_ws_str),base_codec::json_str(target_ws_str)]
         let binding = t.first("SELECT b.session_key FROM bindings b JOIN sessions s ON s.key=b.session_key WHERE b.connect=?1 AND COALESCE(s.ws,?2)=?3 LIMIT 1",args)?

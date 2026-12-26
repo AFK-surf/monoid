@@ -7,6 +7,7 @@ import "host_connects"
 import "host_mesh"
 import "host_plugins"
 import "host_runtime"
+import "host_upkeep"
 import "host_vault"
 import "sql_db"
 import "station_jobs"
@@ -208,16 +209,59 @@ test "workspace channel: a full subscription queues with a live world, existing 
   let owner = wt_test_owner(data)
   let ws = "ws_cap"
   let ev = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: PID, ws, author: "plugin:" + PID + ":a", channel: "room", text: "hi", ts: "1" }, trusted=true)
-  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}],\"pluginBinds\":{\"ws_cap\":{\"plugin:acme.claims\":{\"runtime\":\"claude\",\"model\":\"sonnet\"}}}}"
+  let cfg = "{\"profiles\":[{\"id\":\"cc\",\"runtime\":\"claude\",\"home\":\"homes/cc\",\"access\":{\"kind\":\"subscription\"},\"model\":\"sonnet\",\"maxConcurrentSessions\":1},{\"id\":\"idle\",\"runtime\":\"claude\",\"home\":\"homes/idle\",\"access\":{\"kind\":\"subscription\"},\"model\":\"other\"}],\"pluginBinds\":{\"ws_cap\":{\"plugin:acme.claims\":{\"runtime\":\"claude\",\"profiles\":[\"cc\",\"idle\"],\"model\":\"sonnet\"}}}}"
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", cfg.to_bytes()), "config")
   let _ = station_store::open_plugin_identities(ws, [], PID_MEMBERS, trusted=[PID])
   owner.active.set("busy", nac_fake_running("cc", "busy", 1L))
+  let unbound = acp_fixture_json(cfg.replace("\"profiles\":[\"cc\",\"idle\"],", ""))
+  pcx_ck(workspace_channel_run(Some(w), db, owner, unbound, Some(ws), ev, 1L).0 is Some(r) && r.profile == "cc", "an idle account without sonnet is not a fallback")
   pcx_ck(handle_connect_inbound(Some(w), db, owner, ev), "new chat accepted at capacity")
+  pcx_ck(pcx_text(db, "SELECT profile AS v FROM sessions") == "cc" && pcx_text(db, "SELECT profiles AS v FROM sessions").contains("idle"), "keep both bound accounts for recovery")
   let key = pcx_text(db, "SELECT key AS v FROM sessions")
   pcx_ck(key != "" && nac_run_deliver(db, owner, 2000L).length() == 0 && owner.failover.cap_queue.is_queued(key), "waits on the account queue")
+  pcx_ck(nac_run_deliver(db, owner, 3000L).length() == 0 && owner.failover.cap_queue.is_queued(key), "a retry cannot spill onto the idle account")
+  let th = pcx_count(db, "SELECT about_thread AS n FROM turns WHERE session_key='" + key + "'")
+  let n = pcx_count(db, "SELECT about_n AS n FROM turns WHERE session_key='" + key + "'")
+  let words = host_upkeep::config_lang(w, data)
+  let post = fn() { station_said_post(db, owner.poster(), ss_sayer(), ws, th, n, key, words=Some(words)) }
+  let job = match post() { Some(j) => j; None => panic("queue notice missing") }
+  pcx_ck(job.text == mark_station_notice(words.tr("station.connect.pluginQueued", [])) && job.card_raw.is_none(), "only the generic queue notice leaves: " + job.text)
+  pcx_ck(station_sys::write_file_atomic(data + "/config.json", cfg.replace("\"other\"", "\"sonnet\"").to_bytes()), "idle now serves sonnet")
+  pcx_ck(nac_run_deliver(db, owner, 4000L).length() == 1 && pcx_text(db, "SELECT profile AS v FROM sessions") == "idle", "retry uses the recovered account")
   pcx_ck(station_sys::write_file_atomic(data + "/config.json", "{".to_bytes()), "unreadable bind")
   pcx_ck(handle_connect_inbound(Some(w), db, owner, host_connects::ConnectInboundEvent::{ ..ev, message_ts: "2" }), "an existing conversation does not read the bind")
   let _ = station_store::open_plugin_identities(ws, [], [])
+  pcx_ck(post().is_none(), "revoked channel cannot receive even a generic notice")
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "workspace channel: the same plugin channel in two workspaces has two independent conversations" (w : World) {
+  station_sys::set_world(w)
+  let (db, data) = pid_start("two")
+  let run = InboundRun::{ runtime: "agy", model: Some("gemini-helium"), profile: "g", pinned: true, profiles: base_codec::json_null(), effort: base_codec::json_null() }
+  for ws in ["ws_one", "ws_two"] {
+    let _ = station_store::open_plugin_identities(ws, [], PID_MEMBERS, trusted=[PID])
+    for ts in ["1", "2"] {
+      let ev = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: PID, ws, author: "plugin:" + PID + ":a", channel: "shared", text: ws, ts }, trusted=true)
+      pcx_ck(handle_connect_inbound_in_db(db, data, Some("ws_one"), 11L, ev, picked=Some(run)) is Ok(true), "take " + ws + ts)
+    }
+    pcx_ck(pcx_count(db, "SELECT COUNT(*) AS n FROM deliveries d JOIN sessions s ON s.key=d.session WHERE s.ws='" + ws + "'") == 2L, "both messages in " + ws)
+    let _ = station_store::open_plugin_identities(ws, [], [])
+  }
+  pcx_ck(pcx_count(db, "SELECT COUNT(*) AS n FROM sessions") == 2L && pcx_count(db, "SELECT COUNT(DISTINCT thread) AS n FROM deliveries") == 2L, "separate sessions and threads")
+  // Simulate a thread opened by the version that did not scope the key.
+  let old = "plugin:" + PID + ":shared:@workspace"
+  let current = pcx_text(db, "SELECT key AS v FROM sessions WHERE ws='ws_one'")
+  pcx_ck(current != old, "new keys include the workspace")
+  for col in ["sessions SET key", "thread_sessions SET session", "deliveries SET session"] {
+    let name = if col.starts_with("sessions ") { "key" } else { "session" }
+    pcx_ck(db.run("UPDATE " + col + "=?1 WHERE " + name + "=?2", [base_codec::json_str(old), base_codec::json_str(current)]).is_ok(), "legacy fixture")
+  }
+  let _ = station_store::open_plugin_identities("ws_one", [], PID_MEMBERS, trusted=[PID])
+  let ev = plugin_inbound_event(host_plugins::ConnectMessage::{ plugin: PID, ws: "ws_one", author: "plugin:" + PID + ":b", channel: "shared", text: "later", ts: "3" }, trusted=true)
+  pcx_ck(handle_connect_inbound_in_db(db, data, Some("ws_one"), 12L, ev) is Ok(true) && pcx_count(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + old + "'") == 3L, "reuse the unscoped thread without a new model pick")
+  let _ = station_store::open_plugin_identities("ws_one", [], [])
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }
@@ -267,6 +311,14 @@ test "workspace channel: one context per channel, station model choice, separate
   let acp = acp_fixture_json("{\"profiles\":[{\"id\":\"acp-a\",\"runtime\":\"acp\",\"home\":\"homes/acp-a\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"fixture\"}}],\"pluginBinds\":{\"ws_channels\":{\"plugin:acme.claims\":{\"runtime\":\"acp\",\"profiles\":[\"acp-a\"]}}}}")
   let (chosen, why) = workspace_channel_run(Some(w), db, owner, acp, Some(ws), first, 10L)
   pcx_ck(chosen is Some(r) && r.pinned && r.profile == "acp-a" && why == "", "one ACP account")
+  let single = base_codec::json_stringify(acp).replace("\"profiles\":[\"acp-a\"]", "\"profile\":\"acp-a\"")
+  for suffix in ["", ",\"profiles\":null"] {
+    let bind = acp_fixture_json(single.replace("\"profile\":\"acp-a\"", "\"profile\":\"acp-a\"" + suffix))
+    pcx_ck(workspace_channel_run(Some(w), db, owner, bind, Some(ws), first, 10L).0 is Some(r) && r.profile == "acp-a", "omitted and null profiles agree")
+  }
+  pcx_ck(station_sys::mkdir_p(data + "/share") && station_sys::write_file_atomic(data + "/share/pool.json", "{\"profile_mode\":\"console_only\"}".to_bytes()), "console policy")
+  pcx_ck(workspace_channel_run(Some(w), db, owner, acp, Some(ws), first, 10L).0.is_none(), "a local ACP profile is refused before creation")
+  pcx_ck(station_sys::write_file_atomic(data + "/share/pool.json", "{}".to_bytes()), "reset policy")
   pcx_ck(take(first, "gemini-helium") is Ok(true), "first sender")
   pcx_ck(take(event("bob", "b", "room-1"), "other") is Ok(true), "second sender")
   let key = pcx_text(db, "SELECT key AS v FROM sessions WHERE profile='google'")
