@@ -63,6 +63,7 @@ pub enum TypedView {
   Workspaces(TypedWorkspacesView)
   Memberships(TypedMembershipsView)
   ChatGpus(TypedChatGpusView)
+  PreviewLoad(TypedPreviewLoadView)
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -572,6 +573,7 @@ pub fn typed_view_same(a : TypedView, b : TypedView) -> Bool {
     (TypedView::Workspaces(x), TypedView::Workspaces(y)) => x == y
     (TypedView::Memberships(x), TypedView::Memberships(y)) => x == y
     (TypedView::ChatGpus(x), TypedView::ChatGpus(y)) => x == y
+    (TypedView::PreviewLoad(x), TypedView::PreviewLoad(y)) => x == y
     _ => false
   }
 }
