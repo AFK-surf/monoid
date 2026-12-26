@@ -1,5 +1,6 @@
 import "base_codec"
 import "host_runtime"
+import "host_upkeep"
 import "station_drivers"
 import "station_sys"
 
@@ -99,8 +100,9 @@ fn codex_link_lost(w : World, account : AccountRunner, state : CodexState, run :
 // Whether the app-server of the runner `pid` of `id` is certainly gone, and its runner: what was given to it is at work
 // no more. `late`: the runner is there and hears nothing on its socket, so it is ended by signal, with its agent's
 // process group. Otherwise only a runner that is gone already counts, and what it left of its agent is ended.
-// Only as `<id>.json` names them, and only while each began when it says: a pid used again is never signalled.
-fn old_app_server_gone(runners : String, id : String, pid : Int, late : Bool) -> Result[Unit, String] {
+// Only as `<id>.json` names them, and only while each began when it says: a pid used again is never signalled,
+// and a runner whose pid a process that is no runner has (`taken`) is gone.
+fn old_app_server_gone(runners : String, id : String, pid : Int, late : Bool, taken~ : (Int) -> Bool = host_upkeep::runner_pid_taken) -> Result[Unit, String] {
   let doc = match station_sys::read_file_strict(runners + "/" + id + ".json") {
     Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(e) => return Err("corrupt runner metadata " + id + ": " + e) }
     Err(_) => return Err("cannot read runner metadata " + id)
@@ -112,14 +114,16 @@ fn old_app_server_gone(runners : String, id : String, pid : Int, late : Bool) ->
     let info = station_drivers::RunnerInfo::{ id: id, runner_pid: p, pid: p, pgid: p, started_at: started_at, program: "", args: [], socket: "", keeps: false, pty: false, cwd: None }
     station_drivers::is_runner_live_strict(info, true, station_sys::proc_start_time_ms(p))
   }
-  if !late { wait_pid_exited(pid, RUNNER_GONE_MS)? }
+  let late = late && !taken(pid)
+  if !late { wait_runner_exited(pid, RUNNER_GONE_MS, taken~)? }
   else if !began(pid) { return Err("runner pid " + pid.to_string() + " is not known to be " + id) }
   let agent = json_int64_field(doc, "pid").to_int()
   let known = agent > 1 && json_int64_field(doc, "pgid").to_int() == agent
   if known && began(agent) { let _ = station_sys::proc_kill(agent, station_sys::SIG_KILL, true) }
   if late {
-    let _ = station_sys::proc_kill(pid, station_sys::SIG_KILL, false)
-    wait_pid_exited(pid, CODEX_KILLED_MS)?
+    // (it may have ended with its agent, and its pid been given out again)
+    if !taken(pid) { host_upkeep::kill_named_runner(pid, started_at) }
+    wait_runner_exited(pid, CODEX_KILLED_MS, taken~)?
   }
   if !known { return Err("runner metadata " + id + " names no agent") }
   // (after its runner, whose child it is until then)
