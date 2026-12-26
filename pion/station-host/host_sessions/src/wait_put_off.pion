@@ -24,9 +24,11 @@ fn put_wait_off(
   let _ = wait_till(db, owner, key, last, due, seconds, now_ms, now_mono_ms)
 }
 
-// The wait of `key`, by its turn `last`, is over at `due_mono_ms`, and its chat told so. One due later than that yet is
-// brought forward only as the store takes its new time too (false: it did not), or its chat would be tried at another time
-// than it says.
+// timer: backoff. A try put off whose chat could not be told so is looked at again after this, and its chat told then.
+let UNTOLD_LOOK_MS : Int64 = 30000L
+
+// The wait of `key`, by its turn `last`, is over at `due_mono_ms`, and its chat told so. Where the store does not take that
+// time (false), its chat says another: one due later yet is not brought forward, one put off is looked at again soon.
 fn wait_till(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -39,7 +41,10 @@ fn wait_till(
 ) -> Bool {
   let sooner = match owner.waiting.get(key) { Some(t) => due_mono_ms < t.due_mono_ms; None => false }
   let told = tell_wait(db, owner, key, last, now_ms + due_mono_ms - now_mono_ms)
-  if told || !sooner { owner.waiting.set(key, WaitingTimer::{ due_mono_ms, seconds: if seconds > 0L { seconds } else { 1L } }) }
+  if told || !sooner {
+    let soon = now_mono_ms + UNTOLD_LOOK_MS
+    owner.waiting.set(key, WaitingTimer::{ due_mono_ms: if told || due_mono_ms < soon { due_mono_ms } else { soon }, seconds: if seconds > 0L { seconds } else { 1L } })
+  }
   told
 }
 

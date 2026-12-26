@@ -897,7 +897,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let _ = refill_failover(Some(w), db, owner, cfg, home, now_ms, srow, key, pinned)
   let pinned_now = match sql_db::row_val(srow, "profile_pinned") { Num(n, _) => n != 0.0; _ => false }
   let held = if asked && retrying { 0L } else { waiting_wake_held(Some(w), db, owner, srow, refill, retrying && !borrowing, owner.wall_ms(w)) }
-  if held > 0L { put_wait_off(db, owner, key, last, held, secs, now_ms, now_mono_ms); return true }
+  if held > 0L { put_wait_off(db, owner, key, last, held, secs, now_ms, now_mono_ms); net_waits_account(owner, key, last); return true }
   let rt = text_column(srow, "runtime")
   if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) { owner.release_slot(key); return false }
   if !asked && !admit_auto(w, db, owner, cfg, home, srow, key, pinned_now, now_ms, WaitingWake(last, secs)) { return true }

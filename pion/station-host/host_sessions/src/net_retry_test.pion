@@ -164,22 +164,22 @@ test "net retry: chats that lose their model together wait each for a time of it
 }
 
 test "net retry: a held start is not made again once a turn of its own began, whatever that one ends by" (w : World) {
-  wpo_run(w, "net-dropped", ["s1"], fn(r) {
+  wpo_run(w, "net-dropped", ["s1"], fn(s, r) {
     wpo_start_lost(r, "s1", "u1")
     // A person writes within the 30 s: their turn begins with all that was said to it.
     r.clock.advance(5_000L)
     rk_said_since(r.db, r.clock)
-    debug_assert(deliver_pending(w, r.s, r.engine, r.db, r.owner).is_ok(), "looked at")
+    debug_assert(deliver_pending(w, s, r.engine, r.db, r.owner).is_ok(), "looked at")
     let sent = bpr_launched(r.told)
     debug_assert(sent.length() == 1 && sent[0].contains("hi") && sent[0].contains("add this too"), "given with what was held: " + sent.join("|"))
     debug_assert(!r.owner.waiting.contains("s1"), "the held start let go")
     let turn = r.owner.active["s1"].turn
     debug_assert(handle_turn_written(r.db, r.owner, "s1", turn, r.clock.now_wall()).is_ok() && !r.owner.failed_input.contains("s1"), "what it held given as that prompt goes")
-    wpo_is((r.after)(25_000L), "", "no start besides at 30 s")
+    wpo_is((r.after)(s, 25_000L), "", "no start besides at 30 s")
     // It fails otherwise: left for a person.
     debug_assert(!actor_handle_ended_with(None, None, r.engine, r.db, r.owner, "s1", turn, Some("prompt is too long for the context window"), r.owner.data, r.clock.now_wall(), r.clock.now_mono()), "left for a person")
     debug_assert(r.owner.retries.count_of(RetryCountKind::NetStarts, "s1") == 0 && !r.owner.waiting.contains("s1"), "nothing held to make again")
-    wpo_is((r.after)(600_000L), "", "nor later")
+    wpo_is((r.after)(s, 600_000L), "", "nor later")
   })
 }
 
