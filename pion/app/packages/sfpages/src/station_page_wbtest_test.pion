@@ -117,7 +117,7 @@ test "a failed software update shows its reason without a hover" {
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
     let reason = "文件可能已加密或损坏，请检查文件加密软件"
-    let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("failed")), ("shownText", codec::Json::String("0.1.6814")), ("failedText", codec::Json::String("更新失败")), ("message", codec::Json::String(reason))]))
+    let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", codec::Json::String("failed")), ("shownText", codec::Json::String("0.1.6814")), ("failedText", codec::Json::String("更新失败")), ("message", codec::Json::String(reason))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { typed_software_of(update) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -137,7 +137,7 @@ test "a station's update said beside its name keeps clear of the name" {
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.1.8100")), ("done", codec::Json::String("已更新到 0.1.8100，agent 未中断")), ("channel", codec::Json::String("beta")), ("auto", codec::Json::True)]))
+    let update : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.1.8100")), ("done", codec::Json::String("已更新到 0.1.8100，agent 未中断")), ("channel", codec::Json::String("beta")), ("auto", codec::Json::True)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { typed_software_of(update) }, true, fn() { false }, fn() { true }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -177,7 +177,7 @@ test "an incomplete Codex offers its manager an explicit npm repair" {
       if name == "software.update" { calls.push(params) }
       done(Ok(codec::Json::Null))
     } }
-    let codex : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("codex")), ("name", codec::Json::String("Codex")), ("installed", codec::Json::True), ("repairable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.166.0")), ("note", codec::Json::String("Codex 缺少执行组件"))]))
+    let codex : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("codex")), ("name", codec::Json::String("Codex")), ("installed", codec::Json::True), ("newer", codec::Json::False), ("updatable", codec::Json::False), ("repairable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("0.166.0")), ("note", codec::Json::String("Codex 缺少执行组件"))]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { typed_software_of(codex) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -2227,7 +2227,7 @@ test "retrying a failed restore asks first and stays with the same station page"
     } }, rig_workspace)
     let row = settings::obj([
       ("id", settings::str("station")), ("name", settings::str("Station")), ("state", settings::str("failed")),
-      ("installed", codec::Json::True), ("updatable", codec::Json::True), ("latest", settings::str("0.1.1300")),
+      ("installed", codec::Json::True), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("latest", settings::str("0.1.1300")),
       ("overridden", if scenario == "ordinary" { codec::Json::False } else { codec::Json::True }),
     ])
     let token = [1]
@@ -2294,7 +2294,7 @@ test "an overridden station with autoWhen shows override status, hides auto swit
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let row_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版（基于 0.1.1288）")), ("latest", codec::Json::String("0.1.1300")), ("overridden", codec::Json::True), ("overrideBase", codec::Json::String("0.1.1288")), ("overrideKind", codec::Json::String("overlay")), ("overrideNote", codec::Json::String("mm2 overview 扇出热修复")), ("autoWhen", codec::Json::Array([codec::Json::String("#8270"), codec::Json::String("FB-123")])), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
+    let row_json : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版（基于 0.1.1288）")), ("latest", codec::Json::String("0.1.1300")), ("overridden", codec::Json::True), ("overrideBase", codec::Json::String("0.1.1288")), ("overrideKind", codec::Json::String("overlay")), ("overrideNote", codec::Json::String("mm2 overview 扇出热修复")), ("autoWhen", codec::Json::Array([codec::Json::String("#8270"), codec::Json::String("FB-123")])), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let rt = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { typed_software_of(row_json) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -2318,7 +2318,7 @@ test "an overridden station with autoHeld shows paused note and restore button c
     sf::presenters_reset()
     sf::set_words(sfbase::fill)
     let src = sffixture::fixture("settings")
-    let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版")), ("overridden", codec::Json::True), ("autoHeld", codec::Json::True), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
+    let held : codec::Json = codec::Json::Object(collections::ordered_map_from_array([("id", codec::Json::String("station")), ("name", codec::Json::String("Station")), ("installed", codec::Json::True), ("newer", codec::Json::False), ("updatable", codec::Json::True), ("state", codec::Json::String("idle")), ("shownText", codec::Json::String("本地替换版")), ("overridden", codec::Json::True), ("autoHeld", codec::Json::True), ("channel", codec::Json::String("stable")), ("auto", codec::Json::False)]))
     let core = sfbase::settings_core(src, rig_workspace)
     let t = station_part_tester(fn(p) {
       software_row_node(p, core, "ws1/st1", fn() { typed_software_of(held) }, true, fn() { false }, fn() { false }, fn() { true }, sf::TipLayer::new(fn() { Option::None }))
@@ -4082,6 +4082,7 @@ test "FB-153: retrying clears old inline error, updating state hides RPC error, 
       ("id", settings::str(id)),
       ("name", settings::str(name)),
       ("installed", codec::Json::False),
+      ("newer", codec::Json::False),
       ("updatable", codec::Json::True),
       ("state", settings::str(state)),
       ("shownText", settings::str("未安装")),
@@ -4465,6 +4466,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
       ("id", settings::str("copilot")),
       ("name", settings::str("GitHub Copilot")),
       ("installed", if copilot_installed { codec::Json::True } else { codec::Json::False }),
+      ("newer", codec::Json::False),
       ("updatable", codec::Json::True),
       ("state", settings::str(copilot_state)),
       ("shownText", settings::str(if copilot_installed { "1.0.2" } else { "未安装" })),
@@ -4491,6 +4493,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
         ("id", settings::str("acp")),
         ("name", settings::str("ACP")),
         ("installed", codec::Json::True),
+        ("newer", codec::Json::False),
         ("updatable", codec::Json::False),
         ("state", settings::str("idle")),
         ("shownText", settings::str("版本未知")),
@@ -4501,6 +4504,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
         ("id", settings::str("kiro")),
         ("name", settings::str("Kiro")),
         ("installed", codec::Json::False),
+        ("newer", codec::Json::False),
         ("updatable", codec::Json::False),
         ("state", settings::str("idle")),
         ("shownText", settings::str("未安装")),
@@ -4511,6 +4515,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
         ("id", settings::str("mistral")),
         ("name", settings::str("Mistral Vibe")),
         ("installed", codec::Json::False),
+        ("newer", codec::Json::False),
         ("updatable", codec::Json::True),
         ("state", settings::str("idle")),
         ("shownText", settings::str("未安装")),
@@ -4551,7 +4556,16 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
           sf::group_node(p, fn(g) {
             software_list_node(g, core, "ws1/st1", fn() {
               match rows {
-                codec::Json::Array(xs) => collections::arr_map(xs, sfbase::software_version_from_json)
+                codec::Json::Array(xs) => {
+                  let out : Array[core_bus::TypedSoftwareVersion] = []
+                  for x in xs {
+                    match sfbase::software_version_from_json(x) {
+                      Some(v) => out.push(v)
+                      Option::None => panic("invalid software update fixture")
+                    }
+                  }
+                  out
+                }
                 _ => []
               }
             }, true, fn() { false }, fn() { true }, fn() { true }, fn(id) { id == "mistral" }, tips)
@@ -4657,6 +4671,7 @@ test "uninstalled runtime rows hide 未安装 and place 安装 inline at the tra
       ("id", settings::str("copilot")),
       ("name", settings::str("GitHub Copilot")),
       ("installed", if installed { codec::Json::True } else { codec::Json::False }),
+      ("newer", codec::Json::False),
       ("updatable", codec::Json::True),
       ("state", settings::str(state)),
       ("shownText", settings::str(if installed { "1.0.2" } else { "未安装" })),

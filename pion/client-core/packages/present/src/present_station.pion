@@ -381,20 +381,21 @@ fn present_overview_with_parts(
 ) -> OverviewShownTyped {
   let mut v = value
   let known = if fit_only { [] } else { runtime_words() }
+  // (the core's own words, always of their shape: whether an overview fits never turns on them)
   let permissions = match station {
-    Some(st) => po_permissions_shown(cj_at(v, "permissions"), st, c)
-    None => None
+    Some(st) if !fit_only => po_permissions_shown(cj_at(v, "permissions"), st, c)
+    _ => None
   }
   v = match permissions {
     Some(p) => cj_with(v, "permissions", po_permissions_json(p))
     None => cj_without(v, "permissions")
   }
-  let elevation = po_elevation_shown(cj_at(v, "elevation"), c.lang)
+  let elevation = if fit_only { None } else { po_elevation_shown(cj_at(v, "elevation"), c.lang) }
   v = match elevation {
     Some(e) => cj_with(v, "elevation", po_service_json(e.on, e.busy, e.line, e.failed, e.can_change))
     None => cj_without(v, "elevation")
   }
-  let screen_service = po_screen_service_shown(cj_at(v, "screenService"), c.lang)
+  let screen_service = if fit_only { None } else { po_screen_service_shown(cj_at(v, "screenService"), c.lang) }
   v = match screen_service {
     Some(s) => cj_with(v, "screenService", po_service_json(s.on, s.busy, s.line, s.failed, s.can_change))
     None => cj_without(v, "screenService")

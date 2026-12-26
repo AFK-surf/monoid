@@ -297,3 +297,21 @@ test "a window of an allowance that does not say what is left is not read as one
     _ => panic("profiles round-trip failed")
   }
 }
+
+test "software_version_read decodes via derive(Json) and keeps required-field strictness" {
+  let ok = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":42,\"checkedAt\":1795189320000}"
+  match software_version_read(ok) {
+    Some(sv) => {
+      if sv.id != "claude" || sv.name != "Claude Code" || !sv.installed || sv.newer || !sv.updatable || sv.state != "idle" { panic("required fields mismatch") }
+      if sv.downgrade || sv.uninstallable || sv.repairable || sv.earlier.items.length() != 0 || sv.auto_when.items.length() != 0 { panic("default bool/list mismatch") }
+      if sv.shown_text != "" || sv.tip_text != "" || sv.updating_text != "" || sv.failed_text != "" { panic("default text mismatch") }
+      if sv.percent != Some(42L) || sv.checked_at != Some(1795189320000L) { panic("optional i64 mismatch") }
+    }
+    None => panic("valid software version rejected")
+  }
+  let missing_newer = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"updatable\":true,\"state\":\"idle\"}"
+  if software_version_read(missing_newer) is Some(_) { panic("missing required newer must fail") }
+  if software_version_read("{not json") is Some(_) { panic("invalid json must fail") }
+  let bad_percent = "{\"id\":\"claude\",\"name\":\"Claude Code\",\"installed\":true,\"newer\":false,\"updatable\":true,\"state\":\"idle\",\"percent\":\"42\"}"
+  if software_version_read(bad_percent) is Some(_) { panic("wrong optional field type must fail") }
+}
