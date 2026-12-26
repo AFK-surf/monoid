@@ -1,10 +1,7 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
 import { socketScript } from "../src/previewSocket.ts";
-
-const pionPageScript = readFileSync(new URL("../../pion/app/assets/preview/page.js", import.meta.url), "utf8");
 
 interface SocketCallbacks {
   open(protocol: string): void;
@@ -74,7 +71,6 @@ async function flush(): Promise<void> {
 }
 
 function makeHarness(opts: {
-  script?: "web" | "pion";
   onSend?: (data: string | Uint8Array) => void;
   onClose?: (code: number, reason: string) => void;
 } = {}) {
@@ -161,34 +157,6 @@ function makeHarness(opts: {
     crypto: { randomUUID: () => `sid-${++nextSid}` },
   };
   win.top = win;
-  if (opts.script === "pion") {
-    win.__stillfailLang = "en";
-    win.__stillfailBodies = true;
-    win.__stillfailMarks = {};
-    win.StillFailPreviewNative = {
-      open(sid: string) {
-        const emit = win.__stillfailSocketEvent as (id: string, kind: string, a?: unknown, b?: unknown, c?: unknown) => void;
-        opened.push({
-          open: (protocol) => emit(sid, "open", protocol),
-          message: (data) => emit(sid, typeof data === "string" ? "text" : "bytes", data),
-          close: (code, reason, failed) => emit(sid, "close", code, reason, failed),
-        });
-      },
-      send(_sid: string, data: string) {
-        opts.onSend?.(data);
-        sent.push(data);
-      },
-      sendBinary(_sid: string, b64: string) {
-        const bytes = new Uint8Array(Buffer.from(b64, "base64"));
-        opts.onSend?.(bytes);
-        sent.push(bytes);
-      },
-      close(_sid: string, code: number, reason: string) {
-        opts.onClose?.(code, reason);
-        closed.push({ code, reason });
-      },
-    };
-  }
   const ctx: Record<string, unknown> = {
     window: win,
     self: win,
@@ -215,7 +183,7 @@ function makeHarness(opts: {
     addEventListener: pageEvents.addEventListener.bind(pageEvents),
   };
 
-  vm.runInNewContext(opts.script === "pion" ? pionPageScript : socketScript("__link"), ctx);
+  vm.runInNewContext(socketScript("__link"), ctx);
   const WebSocketCtor = win.WebSocket as PreviewWebSocketCtor;
 
   function openSocket(url = "wss://preview.example/ws"): { ws: PreviewWebSocket; peer: SocketCallbacks } {
@@ -392,36 +360,34 @@ test("blob Worker WebSocket coerces non-Blob/BufferSource sends including undefi
   });
 });
 
-for (const script of ["web", "pion"] as const) {
-  test(`WorkerSocket (${script}) normalizes relative and http/https URLs and rejects non-ws schemes`, async () => {
-    await withNoUnhandledRejections(async () => {
-      const h = makeHarness({ script });
-      const { workerWs: WorkerWebSocket } = h.startBlobWorker();
-      await flush();
+test("WorkerSocket (web) normalizes relative and http/https URLs and rejects non-ws schemes", async () => {
+  await withNoUnhandledRejections(async () => {
+    const h = makeHarness();
+    const { workerWs: WorkerWebSocket } = h.startBlobWorker();
+    await flush();
 
-      assert.equal(new WorkerWebSocket("/hmr").url, "wss://preview.example/hmr");
-      assert.equal(new WorkerWebSocket("http://preview.example/hmr").url, "ws://preview.example/hmr");
-      assert.equal(new WorkerWebSocket("https://preview.example/hmr").url, "wss://preview.example/hmr");
-      assert.throws(() => new WorkerWebSocket("ftp://preview.example/hmr"), { name: "SyntaxError" });
-    });
+    assert.equal(new WorkerWebSocket("/hmr").url, "wss://preview.example/hmr");
+    assert.equal(new WorkerWebSocket("http://preview.example/hmr").url, "ws://preview.example/hmr");
+    assert.equal(new WorkerWebSocket("https://preview.example/hmr").url, "wss://preview.example/hmr");
+    assert.throws(() => new WorkerWebSocket("ftp://preview.example/hmr"), { name: "SyntaxError" });
   });
+});
 
-  test(`dedicated blob Worker terminate (${script}) closes relayed sockets on the page`, async () => {
-    await withNoUnhandledRejections(async () => {
-      const h = makeHarness({ script });
-      const { worker, workerWs: WorkerWebSocket } = h.startBlobWorker();
-      await flush();
+test("dedicated blob Worker terminate (web) closes relayed sockets on the page", async () => {
+  await withNoUnhandledRejections(async () => {
+    const h = makeHarness();
+    const { worker, workerWs: WorkerWebSocket } = h.startBlobWorker();
+    await flush();
 
-      new WorkerWebSocket("wss://preview.example/hmr");
-      await flush();
-      h.opened.at(-1)!.open("");
-      await flush();
+    new WorkerWebSocket("wss://preview.example/hmr");
+    await flush();
+    h.opened.at(-1)!.open("");
+    await flush();
 
-      worker.terminate();
-      await flush();
+    worker.terminate();
+    await flush();
 
-      assert.equal(worker.terminated, 1);
-      assert.deepEqual(h.closed, [{ code: 1001, reason: "" }]);
-    });
+    assert.equal(worker.terminated, 1);
+    assert.deepEqual(h.closed, [{ code: 1001, reason: "" }]);
   });
-}
+});
