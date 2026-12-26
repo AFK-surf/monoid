@@ -75,7 +75,7 @@ fn drawer_of_rows(platform : Int, comma : Bool, rows : Array[(String, (view::Vie
 }
 
 ///|
-test "a phone's drawer: a row with a switch, a select or steps is as high as its plain row; with a note, or a title of two lines, its words keep their room from its edges; pressed just inside the edge its switch is by, that switch turns" {
+test "a phone's drawer: a row with a switch, a select or steps is as high as its plain row; with a note, its title as far down as in one without; with a title of two lines, its words keep their room from its edges; pressed just inside the edge its switch is by, that switch turns" {
   let long = "这一行的标题写得很长，旁边还有一个开关，一行放不下，要折成两行才看得完"
   for comma in [false, true] {
     for platform in [1, 2] {
@@ -94,6 +94,7 @@ test "a phone's drawer: a row with a switch, a select or steps is as high as its
             button_node(steps, fn() { "+" }, fn() { }, compact=true, loc="src/controls/consolidated_parts_wbtest.pion:step@ui") |> ignore
           }, loc="src/controls/consolidated_parts_wbtest.pion:steps@ui")
         }),
+        switch("说明前的开关", ""),
         switch("有说明的开关", "说明一行"),
         switch("说明后的开关", ""),
         switch(long, ""),
@@ -107,7 +108,7 @@ test "a phone's drawer: a row with a switch, a select or steps is as high as its
         (y, h)
       }
       let least = row("普通行").1
-      for name in ["第一个开关", "第二个开关", "选择", "字号", "说明后的开关"] {
+      for name in ["第一个开关", "第二个开关", "选择", "字号", "说明前的开关", "说明后的开关"] {
         let (_, h) = row(name)
         if (h - least).abs() > 0.5 { panic("\{about}: \{name} \{h} high, the plain row \{least}") }
       }
@@ -118,13 +119,14 @@ test "a phone's drawer: a row with a switch, a select or steps is as high as its
         let off = wy + wh / 2.0 - (y + h / 2.0)
         if off.abs() > 1.0 { panic("\{about}: \{name}'s words \{off} off its middle") }
       }
-      // (a note: as far from the row's edges as a choice row's words are, the switch on the title's line)
+      // (a note: the title's middle as far down as a title alone's, as much under the note as over the title, the switch
+      // on the title's line)
       let (y, h) = row("有说明的开关")
       let (ty, th) = words("有说明的开关")
       let (ny, nh) = words("说明一行")
       let over = ty - y
       let under = y + h - (ny + nh)
-      if (over - compact_choice_over(true)).abs() > 1.0 || (under - compact_choice_over(true)).abs() > 1.0 {
+      if (over + th / 2.0 - least / 2.0).abs() > 0.5 || (under - over).abs() > 0.5 {
         panic("\{about}: a row with a note \{h} high, \{over} over its title, \{under} under its note")
       }
       let (_, sy, _, sh) = t.get(.Switch, label="有说明的开关").rect
@@ -137,24 +139,25 @@ test "a phone's drawer: a row with a switch, a select or steps is as high as its
       if wy - ly < menu_row_over - 0.5 || ly + lh - (wy + wh) < menu_row_over - 0.5 {
         panic("\{about}: a title of two lines \{wy - ly} under its row's top, \{ly + lh - (wy + wh)} over its foot")
       }
-      // (a switch has the finger to the edges of a row of one line, to the top of one with a note, and none of the row's
-      // beside it)
-      for name in ["第一个开关", "第二个开关", "有说明的开关", "说明后的开关"] {
-        let (sx, _, sw, _) = t.get(.Switch, label=name).rect
-        turned.clear()
-        t.tap(sx + sw / 2.0, row(name).0 + 1.0)
-        t.run_for(ui::move_most_ms)
-        if turned != [name] { panic("\{about}: pressed just inside \{name}'s top, turned \{turned.join(", ")}") }
-      }
-      for name in ["第一个开关", "第二个开关", "说明后的开关"] {
-        let (sx, _, sw, _) = t.get(.Switch, label=name).rect
-        let (y, h) = row(name)
-        turned.clear()
-        t.tap(sx + sw / 2.0, y + h - 1.0)
-        t.run_for(ui::move_most_ms)
-        if turned != [name] { panic("\{about}: pressed just inside \{name}'s foot, turned \{turned.join(", ")}") }
-      }
       { let f = t.audit(); if f != [] { panic("\{about}: " + f.join("; ")) } }
+      // (a switch has the finger to the edges of a row of one line, to the top of one with a note, and none of the row's
+      // beside it, at the usual size of words and at the least)
+      for scale in [1.0, 0.85] {
+        t.set_font_scale(scale)
+        t.run_for(ui::move_most_ms)
+        let press = fn(name : String, y : Double) {
+          let (sx, _, sw, _) = t.get(.Switch, label=name).rect
+          turned.clear()
+          t.tap(sx + sw / 2.0, y)
+          t.run_for(ui::move_most_ms)
+          if turned != [name] { panic("\{about}, words at \{scale}: pressed just inside the edge of \{name}, turned \{turned.join(", ")}") }
+        }
+        for name in ["第一个开关", "第二个开关", "说明前的开关", "有说明的开关", "说明后的开关"] {
+          let (y, h) = row(name)
+          press(name, y + 0.25)
+          if name != "有说明的开关" { press(name, y + h - 0.25) }
+        }
+      }
       t.leave()
     }
   }

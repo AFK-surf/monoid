@@ -812,10 +812,10 @@ pub fn panel_control_row_node(parent : view::View, title : () -> String, control
   }
   parent.box(made_for=loc, fn(r) {
     // (a title alone as high as the panel's other rows, its words as far from the row's edges as theirs, the control's
-    // room for the hand the row's height and nothing over and under it; with a note, as far from them as a choice row's,
-    // the control on the title's first line)
+    // room for the hand the row's height and nothing over and under it; with a note, a choice row's at least, and its
+    // first line as far down as a title alone stands: the control on it has that room within the row too)
     style_node(r, fn() {
-      let over = if noted() { room(compact_choice_over(true)) } else { ui::Space::S0 }
+      let over = if noted() { room(dmax(compact_choice_over(true), (theme().items.least - line_end_height(r)) / 2.0)) } else { ui::Space::S0 }
       pg_said_row_square().then(ui::style(min_h=.Fixed(theme().items.least), py=over)).then(panel_row_in_node(r))
     }, loc="src/controls/panel_parts_node.pion@ui")
     r.box(fn(line) {
