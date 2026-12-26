@@ -60,7 +60,8 @@ test("a leader on another station is told of an end though both machines lose po
   await given("the leader busy", () => linesOf(join(c.out, "prompts.log")).some((l) => l.startsWith("alpha ") && l.includes("hold-this-turn")), c.logs);
   await endTurn("second end");
   await given("the leader's station owes it now", () => owedOn(a.data, b.id).length === 1 && owedOn(b.data, "").length === 0, c.logs);
-  const owed = JSON.stringify(owedOn(a.data, b.id));
+  // (as it was here before that station took it over: `over` counts those that had it)
+  const owed = JSON.stringify(owedOn(a.data, b.id).map((o) => ({ ...o, over: undefined })));
   await cut(0);
   await cut(1);
   // (as the other machine's disk has it where the answer never reached it)
