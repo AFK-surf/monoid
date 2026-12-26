@@ -252,7 +252,7 @@ pub fn signal_granted(e : reg::InstalledPlugin) -> Bool {
 /// The plugins of reckoning `rk` that may signal now: usable here and granted `sched.signal`.
 pub fn Reckoning::signalling(self : Reckoning) -> Array[String] {
   let out : Array[String] = []
-  for e in self.entries() {
+  for e in self.registry.entries {
     match self.usable(e.id) {
       Ok(u) if signal_granted(u) => out.push(u.id)
       _ => ()

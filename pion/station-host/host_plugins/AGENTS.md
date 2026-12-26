@@ -120,9 +120,6 @@ between its full stations, on `pion/plugin_registry` (the model, the approval ch
   bound chats alone, on the chat's driver with the calling session's secrets. It wakes the agent by a key of its
   manifest's sentences: never its words. What it shows (`ChatShow`, in memory) and answers a member's ask with go to
   that member alone. A binding ends with its chat (archived, deleted, handed over), its store after its last op. A socket's reader waits where the inbox is full: nothing it read is dropped.
-- A plugin the station comes with (`bundled.pion`; its files under `station/assets`) is pinned by its manifest's hash in
-  the binary and checked once at start; a chat plugin alone. The pin stands for approval and the experiment switch, and
-  an installed entry of its id never runs. What may run is `Reckoning::entries`, never `registry.entries`.
 - A provider plugin (`providers.pion`) is asked or run only as granted (`provider`). A `credentials` provider is told who
   asks (`plugin`) beside the key and host, or any plugin declaring the same key would be given the secret; its own
   requests' secrets never come from a provider; what it gives is never logged, kept or told an agent, nor are its
