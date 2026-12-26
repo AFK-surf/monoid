@@ -121,6 +121,17 @@ pub fn shortcuts_node(v : view::View, core : settings::Core, on_back~ : () -> Un
   let shown_in = fn(group : String) -> Array[codec::Json] {
     collections::ordered_map_get_mapkey(shown_by_group_c.get(), group).unwrap_or([])
   }
+  // Restoring defaults may filter out the action while the page still takes keys.
+  v.reacts(fn() {
+    let action = settings::keys_recording.get()
+    if action == "" || action == settings::keys_searching || !looked() { return false }
+    for a in listed() {
+      if settings::text(Some(a), "action") == action {
+        return !shown_in(settings::text(Some(a), "group")).contains(a)
+      }
+    }
+    false
+  }, fn(hidden) { if hidden { stop() } })
   // how the composer sends: one of two ways (`sendKey`), not keys of its own
   let send = fn() { settings::field(keymap(), "send") }
   let sending = fn(v : view::View) {
