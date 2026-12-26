@@ -227,11 +227,18 @@ pub fn page_marks_remove(p : ServicePage, _site : ui::NativeView, n : Int) -> Un
 
 ///|
 /// A script that asks the page something and has it say the answer (`p: "shot"`, `k` the putting it belongs to,
-/// `t` what was asked); `then` after a frame or two of the page's (once a scroll is drawn).
+/// `t` what was asked). Wait for the page to measure a mark before sending its position.
 pub fn shot_ask(k : Int, t : String, expr : String, drawn? : Bool) -> String {
   let drawn = match drawn { Some(v) => v, None => false }
 
-  let say = "window.invarHost.post(JSON.stringify({p:\"shot\",k:\{k},t:\"\{t}\",v:\{expr}}))"
+  let post = fn(value : String) {
+    "window.invarHost.post(JSON.stringify({p:\"shot\",k:\{k},t:\"\{t}\",v:\{value}}))"
+  }
+  let say = if t == "place" {
+    "void (async()=>{let v;try{v=await \{expr}}catch{v=null}" + post("v") + "})()"
+  } else {
+    post(expr)
+  }
   if drawn {
     "requestAnimationFrame(()=>requestAnimationFrame(()=>" + say + "))"
   } else {
@@ -334,7 +341,7 @@ pub fn shot_said(p : ServicePage, site : ui::NativeView, said : codec::Json) -> 
               }
             }
           } else {
-            // out of sight: scrolled into the middle, and asked again once that is drawn
+            // Ask the page to center the mark and measure it again.
             s.wait = ShotWait::Place(true)
             page_say(p, shot_ask(s.k, "place", "__stillfailMarks.place(\{n},true)", drawn=true))
           }

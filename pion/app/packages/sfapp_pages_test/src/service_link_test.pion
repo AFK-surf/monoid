@@ -297,7 +297,7 @@ fn check_marked_shot(place : String, png : (Int, Int), viewport_w : Double, box 
   t.view_says(site, "{\"p\":\"shot\",\"k\":1,\"t\":\"y0\",\"v\":0}")
   t.frame()
   t.frame()
-  if !(ran(t, site).contains("__stillfailMarks.place(1,false)")) { panic("assertion failed at service_link_test.mbt:278: expected true") }
+  if !(ran(t, site).contains("await __stillfailMarks.place(1,false)")) { panic("assertion failed at service_link_test.mbt:278: expected true") }
   // (the mark no longer on the page: place says null)
   t.view_says(site, "{\"p\":\"shot\",\"k\":1,\"t\":\"place\",\"v\":null}")
   t.frame()
