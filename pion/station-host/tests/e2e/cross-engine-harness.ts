@@ -6,7 +6,7 @@
 // this module's `after`.
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo } from "node:net";
 import { createServer as httpServer, request as httpRequest } from "node:http";
 import { randomBytes } from "node:crypto";
@@ -81,8 +81,9 @@ function linkOrStage(src: string, dest: string, tag: string) {
 // ── what a run leaves: its directories and processes, ended as the file ends ──
 export const dirs: string[] = [];
 export const fresh = (what: string) => {
-  // (short: a runner's and the status's Unix sockets are at most 104 bytes on macOS)
-  const dir = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), `sft-${what}-`));
+  // (short: a runner's and the status's Unix sockets are at most 104 bytes on macOS; its real path, as /tmp is a link
+  // there and the two stations would keep one directory under two names)
+  const dir = mkdtempSync(join(process.platform === "darwin" ? realpathSync("/tmp") : tmpdir(), `sft-${what}-`));
   dirs.push(dir);
   return dir;
 };
