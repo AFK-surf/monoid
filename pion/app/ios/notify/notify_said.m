@@ -712,19 +712,25 @@ static NSString *sf_said(NSDictionary *words, NSDictionary *c, NSNumber *monoid)
   return sf_tr(words, c[@"key"], args.count > 0 ? args : nil, monoid);
 }
 
-// One line, whitespace collapsed, at most 140 characters (an ellipsis ending one cut short): noticeText.ts `line`.
+// One line, at most 140 code points including the ellipsis, as in shared/plain.ts `noticeLine`.
 static NSString *sf_line(NSString *text) {
   NSString *flat = sf_trim(sf_replace(rx_spaces, text, YES, ^NSString *(NSTextCheckingResult *m) { (void)m; return @" "; }));
   const NSUInteger max = 140;
   NSUInteger count = 0, at = 0, cut = flat.length;
-  while (at < flat.length) {
+  while (at < flat.length && count < max) {
     if (count == max - 1) cut = at;
     unichar c = [flat characterAtIndex:at];
     at += (c >= 0xD800 && c <= 0xDBFF && at + 1 < flat.length && [flat characterAtIndex:at + 1] >= 0xDC00 && [flat characterAtIndex:at + 1] <= 0xDFFF) ? 2 : 1;
     count++;
   }
-  if (count <= max) return flat;
-  return [sf_trim_end([flat substringToIndex:cut]) stringByAppendingString:@"…"];
+  if (at == flat.length) return flat;
+  // Drop the cluster containing the last code point and any space before it.
+  NSString *prefix = [flat substringToIndex:at];
+  cut = [prefix rangeOfComposedCharacterSequenceAtIndex:cut].location;
+  while (cut > 0 && [prefix characterAtIndex:cut - 1] == ' ') {
+    cut = [prefix rangeOfComposedCharacterSequenceAtIndex:cut - 1].location;
+  }
+  return [[prefix substringToIndex:cut] stringByAppendingString:@"…"];
 }
 
 NSString *sf_push_body(NSString *kind, NSString *codeText, NSDictionary *words, NSString *lang, NSString *origin) {

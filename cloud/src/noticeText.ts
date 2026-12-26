@@ -1,34 +1,9 @@
 // What a notification says ( table), apart from push.ts so the tests can load it outside
 // Workers.
-import { plainText } from "../../shared/plain.ts";
+import { noticeLine as line, plainText } from "../../shared/plain.ts";
 import { tr, type Lang } from "./i18n.ts";
 
-/** Maximum number of code points in a notification line, including the ellipsis. */
-const MAX_TEXT = 140;
-let graphemes: Intl.Segmenter | undefined;
-
-/** Collapse whitespace and shorten the line at a grapheme boundary. */
-export function line(text: string): string {
-  const value = text.replace(/\s+/g, " ").trim();
-  if (value.length <= MAX_TEXT) return value;
-
-  let units = 0;
-  let points = 0;
-  for (const point of value) {
-    units += point.length;
-    if (++points === MAX_TEXT) break;
-  }
-  if (units === value.length) return value;
-
-  // The last code point needs to make way for the ellipsis. Its cluster may extend past the prefix.
-  const prefix = value.slice(0, units);
-  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
-  let cut = 0;
-  for (const { index } of graphemes.segment(prefix)) {
-    if (index > 0 && prefix[index - 1] !== " ") cut = index;
-  }
-  return prefix.slice(0, cut) + "…";
-}
+export { line };
 
 /** A notification's text, by its kind ( table), in the language of the device it goes to: what was said as plain
  * words, Markdown's marks out, as a chat's row shows it (client/core-ts/src/plain.ts). */

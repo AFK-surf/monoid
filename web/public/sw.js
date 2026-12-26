@@ -272,10 +272,37 @@ const { langOf, pushBody, pushWordsComplete } = (() => {
 // end of the rule the client core (pion/client-core views `push_notice_body`) holds too, both to the vectors in
 // client/i18n/push-notice-vectors.json. Pure: no DOM, no storage, no clock. `words` is the catalog of the reader's
 // language the worker fetched (`/push-words/<lang>.json`: every station key and the cloud's notice words).
-const { plainText } = (() => {
+const { noticeLine, plainText } = (() => {
 // A message's text as plain words on a line, one rule for where it is shown in brief: a chat's row and a notice in the
 // core (format.ts plainText), a push still.fail cloud sends (cloud/src/noticeText.ts). Pure: the words a link, a
 // picture and a file are shown as are the caller's, in its own language.
+
+/** Maximum number of code points in a notification line, including the ellipsis. */
+const MAX_TEXT = 140;
+let graphemes                            ;
+
+/** Collapse whitespace and shorten the line at a grapheme boundary. */
+function noticeLine(text        )         {
+  const value = text.replace(/\s+/g, " ").trim();
+  if (value.length <= MAX_TEXT) return value;
+
+  let units = 0;
+  let points = 0;
+  for (const point of value) {
+    units += point.length;
+    if (++points === MAX_TEXT) break;
+  }
+  if (units === value.length) return value;
+
+  // The last code point needs to make way for the ellipsis. Its cluster may extend past the prefix.
+  const prefix = value.slice(0, units);
+  graphemes ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  let cut = 0;
+  for (const { index } of graphemes.segment(prefix)) {
+    if (index > 0 && prefix[index - 1] !== " ") cut = index;
+  }
+  return prefix.slice(0, cut) + "…";
+}
 
 /// What a link, a picture and a file are shown as ([链接], [图片], [文件]).
 
@@ -337,7 +364,7 @@ const LAST_HELD = 0xf8ff;
 
 /// What a link's address names as a picture.
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|heic|avif)(\?[^)\s]*)?$/i;
-return { plainText };
+return { noticeLine, plainText };
 })();
 const { branded, productOf } = (() => {
 // Which product the words are for. The same code is two products: still.fail, and monoid (the company's, its cloud on
@@ -405,8 +432,6 @@ function pushWordsComplete(words         )                     {
 }
 
 const KEY = /^station\.[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)+$/;
-/** How long a notification's text may be, in characters (cloud/src/noticeText.ts MAX_TEXT). */
-const MAX_TEXT = 140;
 
 
 
@@ -469,12 +494,6 @@ function said(words           , c      , origin        )         {
   return tr(words, c.key, Object.keys(args).length > 0 ? args : undefined, origin);
 }
 
-/** One line, whitespace collapsed, at most MAX_TEXT characters (an ellipsis ending one cut short): noticeText.ts `line`. */
-function line(text        )         {
-  const chars = Array.from(text.replace(/\s+/g, " ").trim());
-  return chars.length <= MAX_TEXT ? chars.join("") : chars.slice(0, MAX_TEXT - 1).join("").trimEnd() + "…";
-}
-
 /**
  * A notification's words for a push of `kind` carrying `codeText` (the code's JSON), said from `words` (the catalog of
  * `lang`) as the product whose cloud is at `origin` says them; null where it cannot be said (not a `block` or `failed`,
@@ -498,7 +517,7 @@ function pushBody(kind        , codeText        , words           , lang        
     image: tr(words, "cloud.notice.plain.image"),
     file: tr(words, "cloud.notice.plain.file"),
   });
-  const out = line(tr(words, kind === "block" ? "cloud.notice.block" : "cloud.notice.failed", { text }));
+  const out = noticeLine(tr(words, kind === "block" ? "cloud.notice.block" : "cloud.notice.failed", { text }));
   return out === "" ? null : out;
 }
 
