@@ -73,7 +73,7 @@ fn login_of(w : World, data : String, profile : String) -> (String, Option[Strin
 // `turn` none), each followed as a compaction (actor_run_lifecycle.pion's snapshot `compacting`, `compacted_k`).
 // `reopen`: the sessions handed over whose process no longer runs as the session would (a snapshot's `stale` or
 // `restart`): a turn followed on it ends it as it ends, and no later turn takes it up (`.who` kept stale).
-fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new()) -> Unit {
+fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, handed : Map[String, String], auto_resume_cut_off~ : Bool = false, crash_resume~ : Bool = false, stop_requested~ : Map[String, String] = Map::new(), has_snapshot~ : Bool = false, switching~ : Map[String, String] = Map::new(), interrupt_pending~ : Map[String, String] = Map::new(), afresh~ : Map[String, String] = Map::new(), mid_waiting~ : Map[String, (String, Int64, Int64, Int64)] = Map::new(), compacting~ : Map[String, Bool] = Map::new(), reopen~ : Map[String, Bool] = Map::new(), by_stop~ : Bool = false) -> Unit {
   register_adopted_served_sessions(w, db, owner)
   let recover_cut_off = auto_resume_cut_off || crash_resume
   // (a turn a person's afresh is stopping is followed as a switching one is: stopped quietly, gone on with after)
@@ -148,6 +148,7 @@ fn adopt_left_turns(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     fn(key : String, turn : String) -> Unit { end_cut_off(w, e, db, owner, key, turn) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     crash_resume~,
+    by_stop~,
   )
   register_adopted_served_sessions(w, db, owner)
 }
@@ -230,6 +231,7 @@ fn adopt_cut_off_turns_with(
   on_end_cut_off : (String, String) -> Unit,
   log_err : (String) -> Unit,
   crash_resume~ : Bool = false,
+  by_stop~ : Bool = false,
 ) -> Unit {
   // (what no process here runs, whatever its runtime, a handover named or not: the store says what was under way, and
   // its runner, if any was left, is gone or ended by now, warm.pion `take_up_left_from`)
@@ -247,13 +249,13 @@ fn adopt_cut_off_turns_with(
     match turn_left_under_way(db, key, handed.get(key)) {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
-      Some(turn) if (auto_resume_cut_off || (crash_resume && crash_resumable(db, key))) && session_runtime_of(db, key) != "mar" => {
+      Some(turn) if (auto_resume_cut_off || (crash_resume && crash_resumable(db, key, by_stop~))) && session_runtime_of(db, key) != "mar" => {
         let tid = match db.first("SELECT thread FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(turn), base_codec::json_str(key)]) {
           Ok(Some(r)) => int_column(r, "thread")
           _ => 0L
         }
         note_cut_off_unread(db, owner, key, turn)
-        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=if auto_resume_cut_off { None } else { Some(owner.failover.words_out.get(key) == Some(turn)) }) {
+        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=if auto_resume_cut_off { None } else { Some(owner.failover.words_out.get(key) == Some(turn)) }, by_stop=by_stop && !auto_resume_cut_off) {
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {
@@ -429,7 +431,7 @@ fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwne
 
 // (`words`: the config's, which the station says it in; none, the station's default language. `goes_on`: it waits to go
 // on by itself, which the next process is left: crash_resumes.pion `crash_wait_kept`)
-fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, bind_notice~ : Bool = true, words~ : Option[host_upkeep::Words] = None, goes_on~ : Option[Bool] = None) -> Result[Bool, sql_db::SqlError] {
+fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, bind_notice~ : Bool = true, words~ : Option[host_upkeep::Words] = None, goes_on~ : Option[Bool] = None, by_stop~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     let row = match t.first("SELECT thread, declared, about_n FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(turn), base_codec::json_str(key)])? {
       Some(r) => r
@@ -459,6 +461,7 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
     }
     let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
     match goes_on { Some(unread) => crash_wait_kept(t, key, turn, unread)?; None => () }
+    if by_stop { stop_resume_counted(t, key, at)? }
     Ok(true)
   })
 }
@@ -632,6 +635,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
     input.inbox.stop()
     let kept = followed_let_go(leave, stop, result.is_ok() && !lost, link.broke.is_some()) && match agent { Ok(a) => (a.leavable)(); Err(_) => false }
     match agent { Ok(a) => { let snap = (a.close)(kept); if kept { let _ = told.send(snap) } }; Err(_) => () }
+    if result.is_err() { input.failed_on(link.said_run()) }
     // (`stop` is cancelled here only as it ends: one cancelled since it was kept is told so by `followed_taken`)
     let exited = if kept { link.leave(w); false } else { let gone = link.close(w); host_runtime::cancel(stop); gone }
     box.stop()

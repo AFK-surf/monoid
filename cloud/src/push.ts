@@ -12,7 +12,7 @@ import type { Env } from "./env";
 import { APNS_MAX_BYTES, apnsActivity, apnsAlertJson, apnsKeys, apnsPushAny } from "./apns";
 import { activityTag, liveRegistration, type LiveChange } from "./liveActivity";
 import { fcmPushAny, serviceAccounts } from "./fcm";
-import { langOf, requestLang, type Lang } from "./i18n.ts";
+import { isLang, langOf, requestLang, type Lang } from "./i18n.ts";
 import { productOf } from "../../client/i18n/brand.ts";
 import { pushNoticeCode } from "./pushCode.ts";
 import { supersededBy } from "./pushProduct.ts";
@@ -76,6 +76,34 @@ export async function registration(request: Request, env: Env, sub: string, sid:
     else if (validToken(input.token)) await dir.unregisterPush(sub, { token: input.token });
     else return reply({ error: "invalid_request" }, 400);
     return new Response(null, { status: 204 });
+  }
+  if (input.kind === "language") {
+    const kind = input.channel;
+    let address: string;
+    if (kind === "web" && validEndpoint(input.endpoint)) address = input.endpoint;
+    else if (kind === "fcm" && validToken(input.token)) address = input.token;
+    else if (kind === "apns" && validApnsToken(input.token)) address = input.token.toLowerCase();
+    else return reply({ error: "invalid_request" }, 400);
+    const { id, ticket, from, lang } = input;
+    try {
+      if (id === undefined && ticket === undefined && lang === undefined && from === undefined) {
+        return reply(await dir.pushLanguage(sub, sid, kind, address));
+      }
+      if (typeof id !== "string" || typeof ticket !== "string" || !ticket || typeof from !== "string" || !isLang(lang)) {
+        return reply({ error: "invalid_request" }, 400);
+      }
+      const updated = await dir.pushLanguage(sub, sid, kind, address, { id, ticket, from, lang });
+      if (!updated) return reply({ error: "push_changed" }, 409);
+      if (updated === "ticket_changed") return reply({ error: "push_ticket_changed" }, 409);
+      return "ticket" in updated ? reply(updated) : new Response(null, { status: 204 });
+    } catch (error) {
+      // The previous Directory can still be serving requests while the Worker rolls out.
+      if (error instanceof Error && (error instanceof TypeError || error.name === "TypeError") &&
+          (error.message.includes('does not implement the method "pushLanguage"') || error.message.includes("pushLanguage is not a function"))) {
+        return reply({ error: "push_unavailable" }, 503);
+      }
+      throw error;
+    }
   }
   if (input.kind === "liveactivity") {
     const reg = liveRegistration(input, clock.now());

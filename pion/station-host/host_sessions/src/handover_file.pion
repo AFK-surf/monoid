@@ -1209,7 +1209,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         (said, kind)
       }
       None if left.contains(key) && !clearing && (!switched || codex_left_runner(told.get(key).unwrap_or("")) != "") => {
-        if (run.has_steer_written() || run.queue.written.length() > 0) && !run.direct_in_flight() {
+        if (run.has_steer_written() || run.queue.written.length() > 0) && !run.reminder_hides() {
           match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
             Ok(Some(r)) if text_column(r, "runtime") != "vibe" => {
               // A surviving runner keeps its stdin. A next host from before cannot recover

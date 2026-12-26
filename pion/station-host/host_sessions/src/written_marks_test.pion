@@ -17,6 +17,12 @@ fn wm_log(why : String) -> Unit { panic(why) }
 
 fn wm_taken(run : Running) -> String { match run.input.try_recv() { Ok(Some(line)) => line; _ => "" } }
 
+// What its runner's thread is told of one write taken up, under `name` ("": it went under none).
+fn wm_waits(seq : Int, name~ : String = "") -> String { taken_line(seq, [MarkTaken::{ seq, first: false, id: name, text: "" }]) }
+
+// Whether `line` tells it of the first write, by the name it went under.
+fn wm_named(line : String) -> Bool { match taken_of(line) { Some(ts) => ts.length() == 1 && ts[0].seq == 1 && ts[0].id.length() == 36; None => false } }
+
 // The next station on the same process, before its runner said what it took: nothing is written to it.
 fn wm_next(w : World, dir : String, db : sql_db::Db) -> (TurnOwner, Running) {
   let next = wt_test_owner(dir)
@@ -34,6 +40,15 @@ fn wm_mark(letter : Bool, run : Running, first~ : Bool = false) -> String {
   let mark = written_mark("t", run.pending, first~)
   debug_assert(mark.contains("\"refs\":[[" + (if letter { "1" } else { "0" }) + ","), "named: " + mark)
   mark
+}
+
+// The name the one message written to Claude Code went under, and the mark its runner has of it.
+fn wm_kept(db : sql_db::Db) -> (String, String) {
+  let r = match db.first("SELECT uuid,kind,thread,n FROM written_ids", []) { Ok(Some(r)) => r; _ => panic("no name") }
+  let p = PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  p.hold((int_column(r, "kind").to_int(), sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
+  let name = text_column(r, "uuid")
+  (name, written_mark("t", Some(p), uuid=name))
 }
 
 test "written marks: a mark says the turn, its messages, and whether the turn began with them" {
@@ -65,7 +80,7 @@ test "written marks: written as the station went and not noted, a message is not
       let (next, run) = wm_next(w, dir, db)
       let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
       debug_assert(ws_rows(db) == 1L, "kept as its process's")
-      debug_assert(wm_taken(run) == "seq:1\n" && wm_taken(run) == (if first { "seq:1 first\n" } else { "" }), "its runner told to wait for the read")
+      debug_assert(wm_named(wm_taken(run)) && wm_taken(run) == (if first { "seq:1 first\n" } else { "" }), "its runner told to wait for the read")
       debug_assert(pt_deliver(w, db, next, WS_KEY, [], [], 2350L).is_ok() && wm_taken(run) == "" && dreg_stamp_of(db, WS_KEY, letter, "unread words") == -1L, "neither written again nor taken as read")
       debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok())
       debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") == 2400L && ws_rows(db) == 0L && ws_ends(w, dir, db, next).length() == 0, "read: never given again")
@@ -129,6 +144,16 @@ test "written marks: what was read, or handed over as unread, is not taken up a 
   debug_assert(ws_rows(db) == 1L && wm_taken(run) == "" && run.queue.written.length() == 1, "handed over: under way once")
   debug_assert(batch_receipt(db, next, WS_KEY, "t", 1, BatchReceipt::Through, 2400L).is_ok() && ws_rows(db) == 0L && dreg_stamp_of(db, WS_KEY, false, "unread words") >= 0L, "delivered as it is read")
   ws_close(dir, db)
+
+  // (left by a crash as unread, and its runner says that it was read)
+  let (dir, db, _, _) = ws_written(w, "marks-since")
+  let (name, mark) = wm_kept(db)
+  let (next, run) = wm_next(w, dir, db)
+  debug_assert(ws_rows(db) == 1L && run.queue.written.length() == 1, "its thread was told to wait for it")
+  let _ = written_marks_told(db, next, WS_KEY, "t", wm_marks([mark_read(mark)]), 2350L, wm_log)
+  debug_assert(ws_rows(db) == 0L && run.queue.written.length() == 0 && dreg_stamp_of(db, WS_KEY, false, "unread words") == 2350L, "delivered, and no more under way")
+  debug_assert(taken_of(wm_taken(run)) is Some(ts) && ts.length() == 1 && ts[0].seq == 0 && ts[0].id == name, "nor waited for by its thread")
+  ws_close(dir, db)
 }
 
 // The station that took it up went too, before its process replied: its runner still says the turn began with it.
@@ -143,7 +168,7 @@ test "written marks: what a turn began with stays that for every station after, 
     if more { debug_assert(db.exec("INSERT INTO written_steers(session,turn,kind,thread,n) VALUES('" + WS_KEY + "','t',0,1,999)").is_ok()) }
     let (third, run) = wm_next(w, dir, db)
     let _ = written_marks_told(db, third, WS_KEY, "t", marks, 2350L, wm_log)
-    debug_assert(wm_taken(run) == (if more { "" } else { "seq:1 first\n" }) && run.queue.written.length() == 1, "told once more that any reply answers it, with another: " + more.to_string())
+    debug_assert(wm_taken(run) == (if more { "" } else { "seq:1 first\n" }) && run.queue.written.length() == (if more { 2 } else { 1 }), "told once more that any reply answers it, with another: " + more.to_string())
     ws_close(dir, db)
   }
 }
@@ -155,7 +180,7 @@ test "written marks: an error is no reply to what a turn began with" (w : World)
   let over = "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"no\"}\n"
   for said in [failed("authentication_failed") + CARRIED_RESULT, failed("authentication_failed") + over, failed("rate_limit") + over, over] {
     let input = warm_input("")
-    debug_assert(input.inbox.send("seq:1\n") && input.inbox.send("seq:1 first\n"))
+    debug_assert(input.inbox.send(wm_waits(1)) && input.inbox.send("seq:1 first\n"))
     let ended = stream_turn_with(None, "", input, ActiveCredential::{ token: None, known: false }, "", fn(_ : String) -> Result[Unit, String] { panic("written twice") }, fn() -> Result[AgentOutput, String] { Ok(Out(said.to_bytes())) }, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), fn(_ : Int64) {})
     debug_assert(ended.is_err(), "the turn failed: " + said)
     for req in rdl_drain_requests(input.sessions) { debug_assert(!(req is SteerReceipt(_, _, _, Through)), "not read: " + said) }
@@ -182,7 +207,7 @@ test "written marks: what a turn began with is read by its first reply, a later 
   let reply = "{\"type\":\"assistant\",\"message\":{\"id\":\"m\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"hi\"}]}}\n"
   for first in [true, false] {
     let input = warm_input("")
-    debug_assert(input.inbox.send("seq:1\n") && (!first || input.inbox.send("seq:1 first\n")))
+    debug_assert(input.inbox.send(wm_waits(1)) && (!first || input.inbox.send("seq:1 first\n")))
     let receipts = fn() -> Int { let mut n = 0; for req in rdl_drain_requests(input.sessions) { if req is SteerReceipt(_, _, 1, Through) { n += 1 } }; n }
     let mut i = 0
     let mut read_by = -1

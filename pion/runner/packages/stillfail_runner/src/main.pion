@@ -10,6 +10,7 @@ extern "C" fn rr_bind(sock : Ptr, out : Ptr, err : Ptr, shortened : Int) -> Int 
 extern "C" fn rr_spawn(argv : Ptr, cwd : Ptr, c : Int, r : Int) -> Int = "rr_spawn"
 extern "C" fn rr_ready(path : Ptr, meta : Ptr, line : Ptr) -> Int = "rr_ready"
 extern "C" fn rr_clean(path : Ptr, out : Ptr, err : Ptr) -> Unit = "rr_clean"
+extern "C" fn rr_mark_stop(path : Ptr, run : Ptr) -> Int = "rr_mark_stop"
 extern "C" fn rr_relay() -> Int = "rr_relay"
 extern "C" fn rr_poll(buf : Ptr, out : UInt64, err : UInt64, ms : Int) -> Int = "rr_poll"
 extern "C" fn rr_len() -> Int = "rr_len"
@@ -78,6 +79,10 @@ pub fn main(w : World) -> Int {
   let args : Array[String] = []
   for i in 1..<a.cmd.length() { args.push(quote(a.cmd[i])) }
   let pty = if a.cols > 0 { "true,\"cols\":" + a.cols.to_string() + ",\"rows\":" + a.rows.to_string() } else { "false" }
+  // (an agent's alone; after its start, which would inherit it until it runs its own program)
+  let told = base + ".told"
+  let run = unsafe { rr_pid() }.to_string() + " " + time.to_string()
+  let marks = a.cols == 0 && (unsafe { rr_mark_stop(told.as_cstr(), run.as_cstr()) }) == 0
   let info = "{\"id\":" + quote(a.id) +
   ",\"runner\":" + unsafe { rr_pid() }.to_string() +
   ",\"pid\":" + pid.to_string() +
@@ -95,7 +100,7 @@ pub fn main(w : World) -> Int {
     unsafe { rr_clean(path.as_cstr(), out.as_cstr(), err.as_cstr()) }
     return fail(w, "cannot write " + path)
   }
-  serve(a)
+  serve(a, if marks { run } else { "" })
   unsafe { rr_clean(path.as_cstr(), out.as_cstr(), err.as_cstr()) }
   0
 }

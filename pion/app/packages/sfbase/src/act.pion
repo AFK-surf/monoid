@@ -318,6 +318,25 @@ pub fn acted_here_archive(r : ChatRef, archived : Bool) -> String {
 }
 
 ///|
+/// The inbox's key for this failure, also used to follow the write across windows.
+pub fn failure_dismiss_key(failure : String) -> String {
+  "fail:" + failure
+}
+
+///|
+/// Dismiss the same failure from its chat or the bell. Only the inbox takes the prefixed key.
+pub fn dismiss_failure(src : Source, ws : String, failure : String, ok? : (codec::Json) -> Unit, failed? : () -> Unit, of_station? : String) -> Unit {
+  let key = failure_dismiss_key(failure)
+  let what = sf::t("web-main.decisions.dismissWhat")
+  if inbox_on(src) {
+    act(src, what, key, "inbox.dismiss", settings::obj([("workspace", settings::str(ws)), ("key", settings::str(key))]), ok?=ok, failed?=failed, of_station?=of_station)
+  } else {
+    let gone = settings::obj([(ws, codec::Json::Array([settings::str(failure)]))])
+    act(src, what, key, "prefs.set", settings::obj([("failsGone", gone)]), ok?=ok, failed?=failed, of_station?=of_station)
+  }
+}
+
+///|
 /// What the toast saying a chat went into the archive offers (its 撤销): the chat archived by `params` (the
 /// `chat.archive` asked) back in the list, said at once (the core's list has it back), or why not.
 pub fn archive_undo(src : Source, params : collections::OrderedMap[String, codec::Json]) -> () -> Unit {

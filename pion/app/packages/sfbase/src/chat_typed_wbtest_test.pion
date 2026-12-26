@@ -742,6 +742,17 @@ test "message_of_typed maps #17052 notice fields and reuses notice_said_md prefi
 }
 
 ///|
+test "message_of and message_of_typed read a stopped turn with or without its dismissal" {
+  for one in [("", "", false), (",\"failure\":\"f\"", "f", false), (",\"failure\":\"f\",\"dismissed\":true", "f", true)] {
+    let (extra, failure, dismissed) = one
+    let s = "{\"seq\":9,\"ts\":\"t9\",\"system\":true,\"authorKind\":\"stillfail\",\"text\":\"n\",\"notice\":{\"failed\":true,\"words\":\"w\",\"standing\":{\"session\":\"s1\",\"state\":\"stopped\"" + extra + "}}}"
+    for m in [message_of(ctw_parse_codec(s)), message_of_typed(ct_msg(s), Option::None)] {
+      ct_must(m.notice_standing is Some(st) && !st.goes_on() && st.failure == failure && st.dismissed == dismissed, s)
+    }
+  }
+}
+
+///|
 test "message_of keeps prose and tree pointers and chat_read clears JSON messages on empty typed chat" {
   let old_lookup = chats_typed_lookup.v
   kept_reset()

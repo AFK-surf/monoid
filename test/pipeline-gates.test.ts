@@ -3742,6 +3742,30 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
     assert.match(block, /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}/, `${jobName} must bypass find -newer early-exit when prewarmed`);
   }
 
+  const uiCheck = jobBlock(pionUi, "pion-ui-check");
+  assert.match(uiCheck, /needs:\s*\[plan,\s*pion-ui-cold-cas\]/, "pion-ui-check must depend on pion-ui-cold-cas");
+  assert.match(
+    uiCheck,
+    /\(needs\.pion-ui-cold-cas\.result == 'success' \|\| needs\.pion-ui-cold-cas\.result == 'skipped'\)/,
+    "pion-ui-check must allow pion-ui-cold-cas success or skipped",
+  );
+  assert.match(uiCheck, /id:\s*cas-cache\n\s+if:\s*needs\.pion-ui-cold-cas\.result != 'success'/, "pion-ui-check must skip CAS cache restore when prewarmed");
+  assert.match(
+    uiCheck,
+    /if:\s*needs\.pion-ui-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-ui-cold-cas[\s\S]*tar --zstd -xf "\$RUNNER_TEMP\/cold-cas\/pion-ui-cold-cas\.tar\.zst" -C "\$HOME\/\.cache\/pion"[\s\S]*: > "\$RUNNER_TEMP\/pion-ui-cas-start"/,
+    "pion-ui-check must download and unpack pion-ui-cold-cas before marking pion-ui-cas-start",
+  );
+  assert.match(
+    uiCheck,
+    /id:\s*save-budget\n\s+if:[^\n]*\(steps\.cas-cache\.outcome == 'success' \|\| needs\.pion-ui-cold-cas\.result == 'success'\) && steps\.cas-cache\.outputs\.cache-hit != 'true'/,
+    "pion-ui-check save-budget must run when prewarmed cold CAS skipped cas-cache restore",
+  );
+  assert.match(
+    uiCheck,
+    /COLD_CAS_PREWARMED:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result == 'success'\s*\}\}[\s\S]*\[ "\$\{COLD_CAS_PREWARMED:-\}" != "true" \] && \[ -z "\$\(find/,
+    "pion-ui-check must bypass find -newer early-exit when prewarmed",
+  );
+
   const gate = jobBlock(pionUi, "pion-ui-gate");
   assert.match(gate, /- pion-ui-cold-cas\b/);
   assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
@@ -3759,7 +3783,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(planJob, /cold_client_core_pin:\s*\$\{\{\s*steps\.cold-core-pin\.outputs\.cold_client_core_pin\s*\}\}/);
   assert.match(
     planJob,
-    /if:\s*\(steps\.plan\.outputs\.ui_suites == 'true' \|\| \(steps\.plan\.outputs\.client_core_test == 'true' && github\.event_name == 'merge_group'\)\) && github\.event_name != 'schedule'/,
+    /if:\s*\(steps\.plan\.outputs\.ui_suites == 'true' \|\| \(\(steps\.plan\.outputs\.client_core_test == 'true' \|\| steps\.plan\.outputs\.host_win == 'true'\) && github\.event_name == 'merge_group'\)\) && github\.event_name != 'schedule'/,
   );
   assert.match(
     planJob,
@@ -3802,6 +3826,80 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(gate, /- pion-client-core-cold-cas\b/);
   assert.match(gate, /RES_CORE_COLD_CAS:\s*\$\{\{\s*needs\.pion-client-core-cold-cas\.result\s*\}\}/);
   assert.match(gate, /"pion-client-core-cold-cas:\$RES_CORE_COLD_CAS"/);
+});
+
+test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avoids zstd/cache save, and wires both host jobs", () => {
+  assert.ok(
+    Buffer.byteLength(pionUi, "utf8") < 512000,
+    `pion-ui.yml is ${Buffer.byteLength(pionUi, "utf8")} bytes (GitHub Actions hard limit: 512000 bytes)`,
+  );
+  const prewarmScript = readFileSync(
+    new URL("../pion/app/scripts/ci_win_cold_cas_prewarm.sh", import.meta.url),
+    "utf8",
+  );
+  assert.match(prewarmScript, /DEADLINE=150\b/);
+  assert.match(prewarmScript, /PION_TARGET="amd64_win"/);
+  assert.match(prewarmScript, /PION_TARGET="arm64_win"/);
+  const stageFlag = '--target "$PION_TARGET" --emit-staticlib "$RUNNER_TEMP/prewarm-stillfail-${ARCH}.a" pion/app/packages/stillfail';
+  const fullCmd = 'build-stillfail.sh windows "$RUNNER_TEMP/libstillfail_win_${ARCH}.a"';
+  const stageIdx = prewarmScript.indexOf(stageFlag);
+  const fullIdx = prewarmScript.indexOf(fullCmd);
+  assert.ok(stageIdx >= 0, `ci_win_cold_cas_prewarm.sh: missing stillfail checkpoint (${stageFlag})`);
+  assert.ok(fullIdx >= 0, `ci_win_cold_cas_prewarm.sh: missing full prewarm (${fullCmd})`);
+  assert.ok(stageIdx < fullIdx, "ci_win_cold_cas_prewarm.sh: stillfail checkpoint must run before build-stillfail.sh windows");
+  assert.match(prewarmScript, /if \[ "\$stage_rc" -ne 0 \] && \[ "\$stage_rc" -ne 124 \]; then[\s\S]*?exit 1/);
+  assert.match(prewarmScript, /if \[ "\$rc" -ne 0 \] && \[ "\$rc" -ne 124 \]; then[\s\S]*?exit 1/);
+  assert.match(prewarmScript, /taskkill \/\/F/);
+  assert.match(prewarmScript, /-newer "\$RUNNER_TEMP\/cas-build-start"/);
+  assert.match(prewarmScript, /cache pack-ci --drop-ssa --drop-testbin --drop-bin "\$\{used_since\[@\]\}"/);
+  assert.match(prewarmScript, /if \[ "\$committed" -gt 0 \]; then\s+used_since=\(--used-since "\$JOB_START_EPOCH"\)/);
+  assert.doesNotMatch(prewarmScript, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/);
+
+  const planJob = jobBlock(pionUi, "plan");
+  assert.match(planJob, /cold_win_x64_pin:\s*\$\{\{\s*steps\.cold-win-pin\.outputs\.cold_win_x64_pin\s*\}\}/);
+  assert.match(planJob, /cold_win_arm64_pin:\s*\$\{\{\s*steps\.cold-win-pin\.outputs\.cold_win_arm64_pin\s*\}\}/);
+  assert.doesNotMatch(planJob, /pion-ui-cas-host-win/);
+  assert.match(planJob, /id:\s*cold-win-pin[\s\S]*GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*ci_plan_pion_ui\.py --probe-win-cas --github-output "\$GITHUB_OUTPUT"/);
+
+  const gate = jobBlock(pionUi, "pion-ui-gate");
+  for (const [hostJob, coldJob, arch, cap, gateEnv] of [
+    ["pion-app-host-windows", "pion-app-host-windows-cold-cas", "x64", "400", "RES_HOST_WIN_COLD_CAS"],
+    ["pion-app-host-windows-arm64", "pion-app-host-windows-arm64-cold-cas", "arm64", "400", "RES_HOST_WIN_ARM64_COLD_CAS"],
+  ] as const) {
+    const cold = jobBlock(pionUi, coldJob);
+    assert.match(cold, /timeout-minutes:\s*3\b/, coldJob);
+    assert.match(cold, /runs-on:\s*windows-latest\b/, coldJob);
+    assert.match(cold, new RegExp(`PION_CACHE_MAX_MB:\\s*"${cap}"`), coldJob);
+    assert.match(
+      cold,
+      new RegExp(`github\\.event_name == 'merge_group' && needs\\.plan\\.result == 'success' && needs\\.plan\\.outputs\\.host_win == 'true' && needs\\.plan\\.outputs\\.cold_win_${arch}_pin == 'true'`),
+      coldJob,
+    );
+    assert.match(cold, new RegExp(`run:\\s*bash pion/app/scripts/ci_win_cold_cas_prewarm\\.sh ${arch}\\b`), coldJob);
+    assert.doesNotMatch(cold, /check-native-host\.sh|fetch-webview2|win_native_tests|zstd/, coldJob);
+    assert.doesNotMatch(cold, /uses:\s*actions\/cache\/save@/, coldJob);
+    assert.match(cold, /uses:\s*actions\/upload-artifact@v7/, coldJob);
+    assert.match(cold, new RegExp(`name:\\s*pion-app-host-win-${arch}-cold-cas\\b`), coldJob);
+    assert.match(cold, /compression-level:\s*1\b/, coldJob);
+    assert.match(cold, /retention-days:\s*1\b/, coldJob);
+    assert.match(cold, /if-no-files-found:\s*error\b/, coldJob);
+
+    const host = jobBlock(pionUi, hostJob);
+    assert.match(host, new RegExp(`PION_CACHE_MAX_MB:\\s*"${cap}"`), hostJob);
+    assert.match(host, new RegExp(`needs:\\s*\\[plan,\\s*${coldJob}\\]`), hostJob);
+    assert.match(host, new RegExp(`\\(needs\\.${coldJob}\\.result == 'success' \\|\\| needs\\.${coldJob}\\.result == 'skipped'\\)`), hostJob);
+    assert.match(host, new RegExp(`id:\\s*cas-cache\\n\\s*if:\\s*needs\\.${coldJob}\\.result != 'success'`), hostJob);
+    assert.match(
+      host,
+      new RegExp(`if:\\s*needs\\.${coldJob}\\.result == 'success'[\\s\\S]*uses:\\s*actions\\/download-artifact@v8[\\s\\S]*name:\\s*pion-app-host-win-${arch}-cold-cas`),
+      hostJob,
+    );
+    assert.match(host, new RegExp(`Unpack prewarmed cold Windows ${arch === "x64" ? "x64" : "ARM64"} CAS[\\s\\S]*cas`), hostJob);
+
+    assert.match(gate, new RegExp(`- ${coldJob}\\b`), coldJob);
+    assert.match(gate, new RegExp(`${gateEnv}:\\s*\\$\\{\\{\\s*needs\\.${coldJob}\\.result\\s*\\}\\}`), coldJob);
+    assert.match(gate, new RegExp(`"${coldJob}:\\$${gateEnv}"`), coldJob);
+  }
 });
 
 test("pion-ui: test_check_android_java whole-lane path gate fails closed and keeps full input list", () => {
@@ -4967,7 +5065,9 @@ test("pion-ui.yml seeded sparse checkouts use pion-ui-pack-seed cache with plan 
     "pion-app-replay-flows",
     "pion-app-host-build",
     "pion-app-host-windows",
+    "pion-app-host-windows-cold-cas",
     "pion-app-host-windows-arm64",
+    "pion-app-host-windows-arm64-cold-cas",
     "pion-client-core-cold-cas",
     "pion-client-core-test",
     "pion-client-core-contract",

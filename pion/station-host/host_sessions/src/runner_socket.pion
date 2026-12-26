@@ -38,6 +38,9 @@ struct RunnerSocket {
   mut mark : String
   mut told : Bool
   mut marks : String
+  // Which run of the runner it said this is, as it leaves it where the system ends it (stop_ended.pion): "" for one that
+  // leaves nothing.
+  mut run : String
   // The names of the writes not known to be read, and of those read since the last ack, told with the next
   // (`RunnerNames`).
   written : Array[String]
@@ -148,7 +151,7 @@ struct RunnerLinked {
 fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
-  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",written:[],read:[],broke:None}
+  let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",run:"",written:[],read:[],broke:None}
   if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(link)
 }
@@ -248,6 +251,7 @@ fn RunnerSocket::frame(self : RunnerSocket, w : World, raw : Bytes) -> Result[Un
         match prop(j,"out") { Num(n,_) if n >= 0.0 && self.out_from < 0L => self.out_from = n.to_int64(); _ => () }
         match prop(j,"keep") { Num(n,_) if n >= 0.0 => self.kept = n.to_int64(); _ => () }
         self.marks_said(prop(j,"marks"),prop(j,"read"))
+        self.run = field(j,"run")
       }
       Err(_) => ()
     }

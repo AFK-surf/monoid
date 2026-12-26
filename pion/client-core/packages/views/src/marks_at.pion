@@ -14,15 +14,26 @@ fn marks_later(a : Int64, b : Int64) -> Int64 {
 /// When its agents last failed (`marks.ts` `failureOf`'s time): each failed, unexpected or aborted agent's turn's end,
 /// or its start, or the agent's last activity; 0 where none did.
 pub fn failure_at_of(agents : Array[session_state::RawSession]) -> Int64 {
-  let mut at : Int64 = 0L
-  for raw in agents {
+  latest_failure(agents).0
+}
+
+/// The bell has one failure per chat. Only a unique latest turn can dismiss it from a notice.
+fn latest_failure(agents : Array[session_state::RawSession]) -> (Int64, Int) {
+  let mut at = 0L
+  let mut agent = -1
+  for i in 0..<agents.length() {
+    let raw = agents[i]
     let status = session_state::shown_status(raw)
-    if status != "failed" && status != "unexpected" && status != "aborted" {
-      continue
+    if status != "failed" && status != "unexpected" && status != "aborted" { continue }
+    let when = marks_turn_at(raw.as_json())
+    if when > at {
+      at = when
+      agent = i
+    } else if when == at {
+      agent = -1
     }
-    at = marks_later(at, marks_turn_at(raw.as_json()))
   }
-  at
+  (at, agent)
 }
 
 /// An agent's last turn's end, or its start, or the agent's last activity; 0 where it says none.

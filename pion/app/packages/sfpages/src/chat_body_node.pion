@@ -2310,12 +2310,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
 /// the middle of the room over the row `under` its last (that row's room as the list has it; none under it, as far
 /// again as it starts under its own top), so the bands of two messages meet; never a piece of it each row's (2026-11-17:
 /// a long answer's 11 rows each lit apart, a pixel between each where the list set their tops on the pixels). Lit so: the
-/// message gone to whole (its flash, `jump`'s, chat_band_lit), and the last whose menu showed, right clicked or its ⋯'s
-/// (lit while it shows, going as it closes, till another's shows).
+/// message gone to whole (its flash, `jump`'s, chat_band_lit), and the last whose menu lights a whole row, right clicked or
+/// its ⋯'s (lit while it shows, going as it closes, till another's shows). Comma's own text bubbles light themselves.
 fn chat_body_bands(o : view::View, list : ChatBodyList, under : (String) -> Option[String], jump : ChatJump, here : MessageNodeHere) -> (() -> Array[view::ListBand[String]], (view::View, () -> view::ListBand[String]) -> Unit) {
   let menu_last : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   o.reacts(fn() {
-    let k = sfbase::message_menu.get()
+    let k = sfbase::message_row_menu()
     if k != "" {
       k
     } else {

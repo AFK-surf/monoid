@@ -2248,3 +2248,105 @@ test("provider-confirmed app updates all accounts sharing (token, channel, apns_
     await h.close();
   }
 });
+
+test("a language change only updates the current session's existing push registration", async () => {
+  const services = pushServices();
+  const h = await harness({ vapid: await vapidKeys(), push: services.answer });
+  try {
+    const { station, aliceTokens, bobTokens } = await workspace(h);
+    const other = await h.login("alice");
+    const ua = await browser();
+    const endpoint = "https://push.example/send/language";
+    const web = { kind: "web", endpoint, keys: { p256dh: ua.p256dh, auth: ua.auth } };
+    const lookup = { kind: "language", channel: "web", endpoint };
+    const read = async (tokens = aliceTokens) => {
+      const result = await register(h, tokens, "POST", lookup);
+      assert.equal(result.status, 200);
+      return await result.json() as { id: string, ticket: string, lang: string } | null;
+    };
+    const deliver = async () => {
+      const count = services.to(endpoint).length;
+      await notify(h, station, [notice(["alice@example.test"], { kind: "failed", text: "upstream 500", noticeCode: CODE })]);
+      const sent = services.to(endpoint).slice(count);
+      assert.equal(sent.length, 1);
+      return JSON.parse(await decrypt(sent[0]!.body, ua));
+    };
+    assert.equal(await read(), null);
+    assert.equal((await register(h, aliceTokens, "POST", { ...web, lang: "en" })).status, 204);
+    const first = await read();
+    assert.ok(first?.id);
+    assert.equal(await read(other), null);
+    assert.equal(await read(bobTokens), null);
+    const update = { ...lookup, id: first.id, ticket: first.ticket, from: first.lang, lang: "ja" };
+    assert.equal((await register(h, other, "POST", update)).status, 409);
+    assert.equal((await deliver()).lang, "en");
+    assert.equal((await register(h, aliceTokens, "POST", update)).status, 204);
+    assert.equal((await deliver()).lang, "ja");
+    // A lookup abandoned at a proxy reaches the Directory after the English lookup.
+    const english = await read();
+    const lateRead = await read();
+    assert.ok(english && lateRead && english.ticket !== lateRead.ticket);
+    const backToEnglish = { ...update, ticket: english.ticket, from: "ja", lang: "en" };
+    const conflict = await register(h, aliceTokens, "POST", backToEnglish);
+    assert.equal(conflict.status, 409);
+    assert.deepEqual(await conflict.json(), { error: "push_ticket_changed" });
+    assert.equal((await deliver()).lang, "ja");
+    const fresh = await read();
+    assert.equal(fresh?.id, first.id);
+    assert.equal(fresh.lang, "ja");
+    assert.equal((await register(h, aliceTokens, "POST", { ...backToEnglish, ticket: fresh.ticket })).status, 204);
+    assert.equal((await deliver()).lang, "en");
+    const reset = await read();
+    assert.ok(reset);
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, ticket: reset.ticket })).status, 204);
+    // With no outstanding ticket the Directory may ask for confirmation, but must not write.
+    const lost = { ...update, from: "ja", lang: "en" };
+    const again = await register(h, aliceTokens, "POST", lost);
+    assert.equal(again.status, 200);
+    const replacement = await again.json() as { id: string, ticket: string, lang: string };
+    assert.equal(replacement.id, first.id);
+    assert.equal(replacement.lang, "ja");
+    assert.ok(replacement.ticket && replacement.ticket !== first.ticket);
+    // Another delayed request arriving first cannot reserve confirmation for itself.
+    const waiting = await register(h, aliceTokens, "POST", { ...lost, ticket: "also-lost" });
+    assert.equal(waiting.status, 200);
+    assert.deepEqual(await waiting.json(), replacement);
+    assert.equal((await deliver()).lang, "ja");
+    // The latest choice arrives first. The delayed update still names the previous language.
+    const japanese = await read();
+    assert.ok(japanese);
+    assert.equal((await register(h, aliceTokens, "POST", { ...lost, ticket: replacement.ticket })).status, 409);
+    const late = { ...update, ticket: japanese.ticket, from: "ja", lang: "ko" };
+    assert.equal((await register(h, aliceTokens, "POST", { ...late, lang: "en" })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", late)).status, 409);
+    assert.equal((await deliver()).lang, "en");
+    // English again before the Japanese write reaches the Directory. The second read finds English
+    // and needs no write of its own, but the timed-out request must no longer apply.
+    const pending = await read();
+    assert.ok(pending);
+    const back = await read();
+    assert.equal(back?.id, pending.id);
+    assert.equal(back?.lang, "en");
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, ticket: pending.ticket })).status, 409);
+    assert.equal((await deliver()).lang, "en");
+    const stale = { ...update, ticket: back?.ticket };
+    assert.equal((await register(h, aliceTokens, "DELETE", { endpoint })).status, 204);
+    assert.equal((await register(h, aliceTokens, "POST", stale)).status, 409);
+    assert.equal(await read(), null);
+    assert.deepEqual(await (await notify(h, station, [notice(["alice@example.test"])])).json(), { sent: 0 });
+    await register(h, aliceTokens, "POST", { ...web, lang: "en", preview: false });
+    const next = await read();
+    assert.ok(next?.id && next.id !== first.id);
+    assert.equal((await register(h, aliceTokens, "POST", { ...stale, preview: true })).status, 409);
+    const unchanged = await read();
+    assert.equal(unchanged?.id, next.id);
+    assert.equal(unchanged?.lang, next.lang);
+    assert.equal(next.lang, "en");
+    assert.equal("noticeCode" in await deliver(), false);
+    assert.equal((await register(h, aliceTokens, "POST", { ...update, id: next.id, ticket: unchanged?.ticket })).status, 204);
+    assert.equal((await read())?.lang, "ja");
+    assert.equal("noticeCode" in await deliver(), false);
+  } finally {
+    await h.close();
+  }
+});

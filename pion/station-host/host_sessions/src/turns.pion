@@ -53,6 +53,11 @@ fn Running::direct_in_flight(self : Running) -> Bool {
   (self.direct_ack & DIRECT_ACK_BOTH) != 0
 }
 
+// Whether the station's own reminder keeps a message waiting: where it cannot be told which of the two was read.
+fn Running::reminder_hides(self : Running) -> Bool {
+  !self.queue.apart && self.direct_in_flight()
+}
+
 fn Running::clear_direct_written(self : Running) -> Unit {
   self.direct_ack = self.direct_ack & (DIRECT_ACK_READ | STEER_ACK_WRITTEN)
 }
@@ -74,11 +79,11 @@ fn Running::clear_steer_written(self : Running) -> Unit {
 }
 
 fn Running::can_steer_now(self : Running) -> Bool {
-  !self.unread && self.can_send_batch()
+  !self.unread && self.can_send_batch() && !self.direct_in_flight()
 }
 
 fn Running::can_send_batch(self : Running) -> Bool {
-  self.steerable && !self.opening && !self.queue.asking && self.pending.is_none() && (!self.unread || (self.queue.enabled && self.queue.written.length() > 0)) && !self.direct_in_flight()
+  self.steerable && !self.opening && !self.queue.asking && self.pending.is_none() && (!self.unread || (self.queue.enabled && self.queue.written.length() > 0)) && !self.reminder_hides()
 }
 
 fn Running::steer_direct(self : Running, line : String, now_ms : Int64, try_only~ : Bool = false) -> Bool {

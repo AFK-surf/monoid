@@ -756,7 +756,10 @@ fn PublishProjectStepper::finish(self : PublishProjectStepper) -> sql::SqlResult
   if self.has_any_card { cards_in_messages(messages, pending, sending, self.lang, pending_system=row_system, sending_raw~) }
   let under = if self.has_any_install { blocked_under(messages) } else { messages }
   let held = mark_stopped_chat(under, self.chat_agents_raw, self.stops, self.notice_ctx, self.lang, agents_out=self.chat_agents_out)
-  let left = mark_turn_notices(under, self.chat_agents_raw, self.thread, j_bool(self.notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(self.notice_ctx.overview, "cancelRefill"), cap_choices=self.cap_choices, borrow_choices=self.borrow_choices, cut_short=self.cut_short, retries_waiting=store::station_retries_waiting(self.notice_ctx.overview), compacted_at=self.compacted_at, agents_out=self.chat_agents_out, held~, lang=self.lang)
+  let failure = if self.has_any_notice && !self.eff_archived_bool && self.reads.failure_dismissed.is_some() {
+    notice_failure(self.station, self.chat_doc, self.chat_agents_raw, self.viewer_email, self.reads.viewer_id)
+  } else { None }
+  let left = mark_turn_notices(under, self.chat_agents_raw, self.thread, j_bool(self.notice_ctx.overview, "continueFailed"), cancel_refill=j_bool(self.notice_ctx.overview, "cancelRefill"), cap_choices=self.cap_choices, borrow_choices=self.borrow_choices, cut_short=self.cut_short, retries_waiting=store::station_retries_waiting(self.notice_ctx.overview), compacted_at=self.compacted_at, agents_out=self.chat_agents_out, held~, failure~, failure_dismissed=self.reads.failure_dismissed, lang=self.lang)
   let own_thread = match self.thread_rec {
     Some(_) => Some(j_str(self.thread_json, "channel") + "/" + j_str(self.thread_json, "threadTs"))
     None => Some("/")

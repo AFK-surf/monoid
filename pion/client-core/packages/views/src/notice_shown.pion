@@ -524,6 +524,25 @@ fn notice_marked(n : core_bus::TypedNoticeShown, mark : String, key : String) ->
   }
 }
 
+/// The chat list and the open thread can carry different versions of an agent. Give the bell's key
+/// to a notice only when both name the same latest failure, including a turn that ended without a result.
+fn notice_failure(station : String, row : base_codec::Json, agents : Array[session_state::RawSession], email : String, viewer : String) -> Option[(Int, String)] {
+  if json_is_archived(row) || is_led_subchat(row) || session_state::row_state(agents) != Some("failed") { return None }
+  let listed = session_state::raw_sessions_of_row(row)
+  if attention(row, marks_viewer(email, viewer), session_state::row_state(listed), false) != Some("alert") { return None }
+  let (at, i) = latest_failure(listed)
+  let (shown_at, ai) = latest_failure(agents)
+  if i < 0 || ai < 0 || at != shown_at || listed[i].key() != agents[ai].key() { return None }
+  let turn = base_codec::json_get(listed[i].as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
+  let shown = base_codec::json_get(agents[ai].as_json(), "lastTurn").unwrap_or(base_codec::Json::Null)
+  // An interruption can date the bell's alert for another agent's failure, but has no failure badge of its own.
+  let status = session_state::shown_status(listed[i])
+  if session_state::badge_of_status(status) != Some("failed") || status != session_state::shown_status(agents[ai]) ||
+  j_str(turn, "outcome") != j_str(shown, "outcome") ||
+  ca_turn_about(base_codec::json_get(turn, "about")) != ca_turn_about(base_codec::json_get(shown, "about")) { return None }
+  Some((ai, failure_key_at(station, row, at)))
+}
+
 /// The notice a turn names, while its agent still stands where it left it: how it stands there (`TypedNoticeStanding`), and
 /// what it offers: to cancel a retry, to try it again, go on, compact its context or move it to another account; a failure
 /// clearly another's never offering 上报. `agents` are the chat's sessions as its row lists them; `retries_waiting`: their
@@ -545,6 +564,8 @@ pub fn mark_turn_notices(
   compacted_at : Int64 = 0L,
   agents_out : Array[ShownChatAgent] = [],
   held : Array[Int] = [],
+  failure : Option[(Int, String)] = None,
+  failure_dismissed : Option[(String) -> Bool] = None,
   lang~ : String = "zh",
 ) -> Array[Int64] {
   let left : Array[Int64] = []
@@ -624,6 +645,11 @@ pub fn mark_turn_notices(
         }
       }
       for mk in marks { notice = notice_marked(notice, mk, key) }
+      let (failure_key, dismissed) = match (failure, failure_dismissed) {
+        (Some((i, k)), Some(gone)) if i == ai && state == "stopped" && notice.failed =>
+        (Some(k), if gone(k) { Some(true) } else { None })
+        _ => (None, None)
+      }
       notice = core_bus::TypedNoticeShown::{
         ..notice,
         // (what it said to do first is done)
@@ -633,6 +659,8 @@ pub fn mark_turn_notices(
           state,
           at: if state == "retry" { retry_at(turn) } else { None },
           then: if state != "stopped" { notice.then } else { None },
+          failure: failure_key,
+          dismissed,
         }),
       }
       // (a turn put off before it began waits in its account's queue, with nothing said to it too: `session_status` knows
@@ -685,7 +713,7 @@ pub fn mark_stopped_chat(messages : Array[core_bus::TypedChatMessage], agents : 
         let shown = if ["running", "queued"].contains(was.status()) { was.stands("failed", notice.words, lang) } else { was }
         agents_out[ai] = shown_chat_agent_typed(core_bus::TypedChatAgent::{ ..shown.as_typed(), held: Some(true) })
       }
-      let standing = core_bus::TypedNoticeStanding::{ session: raw.key(), state: "stopped", at: None, then: None }
+      let standing = core_bus::TypedNoticeStanding::{ session: raw.key(), state: "stopped", at: None, then: None, failure: None, dismissed: None }
       messages[i] = core_bus::TypedChatMessage::{ ..m, notice: Some(core_bus::TypedNoticeShown::{ ..notice, standing: Some(standing) }) }
       break
     }

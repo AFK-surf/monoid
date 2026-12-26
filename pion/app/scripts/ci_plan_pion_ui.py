@@ -862,12 +862,14 @@ def job_of(run_name: str) -> str:
 
 
 _JOB_LINE = re.compile(r"^  ([A-Za-z0-9_-]+):\s*$")
-_SPARSE_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&[A-Za-z0-9_-]+\s+)?\|\s*$")
+_SPARSE_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*(?:&([A-Za-z0-9_-]+)\s+)?\|\s*$")
+_SPARSE_ALIAS_LINE = re.compile(r"^          (?:INPUT_SPARSE_CHECKOUT|sparse-checkout):\s*\*([A-Za-z0-9_-]+)\s*$")
 
 
 @lru_cache(maxsize=8)
 def _checkouts_cached(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
     out: dict[str, list[str]] = {}
+    anchors: dict[str, list[str]] = {}
     job = None
     block = None
     for line in text.split("\n"):
@@ -883,14 +885,19 @@ def _checkouts_cached(text: str) -> tuple[tuple[str, tuple[str, ...]], ...]:
                     block.append(e.rstrip("/"))
                 continue
             block = None
-        if (
-            job
-            and (line.startswith("          sparse-checkout:") or line.startswith("          INPUT_SPARSE_CHECKOUT:"))
-            and _SPARSE_LINE.match(line)
-        ):
-            if job in out:
-                raise ValueError(f"{job}: two sparse checkouts")
-            block = out[job] = []
+        if job and (line.startswith("          sparse-checkout:") or line.startswith("          INPUT_SPARSE_CHECKOUT:")):
+            sm = _SPARSE_LINE.match(line)
+            if sm:
+                if job in out:
+                    raise ValueError(f"{job}: two sparse checkouts")
+                block = out[job] = []
+                if sm.group(1):
+                    anchors[sm.group(1)] = block
+                continue
+            am = _SPARSE_ALIAS_LINE.match(line)
+            if am and am.group(1) in anchors:
+                if job not in out:
+                    out[job] = list(anchors[am.group(1)])
     return tuple((k, tuple(v)) for k, v in out.items())
 
 
@@ -2370,6 +2377,115 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
     return out
 
 
+WIN_CAS_REF = "refs/heads/main"
+WIN_CAS_PER_PAGE = 100
+WIN_CAS_MAX_PAGES = 10
+
+
+def win_cas_key_base(arch: str, pion_sha: str, lock_hash: str) -> str:
+    return f"pion-ui-cas-host-win-{arch}-v2-{pion_sha}-{lock_hash}-"
+
+
+def has_warm_win_cas_entry(entries: list[dict], base: str, ref: str = WIN_CAS_REF) -> bool:
+    """Return True iff any cache entry on `ref` has `key == base + <lowercase hex src_hash>`."""
+    for entry in entries:
+        if not isinstance(entry, dict) or entry.get("ref") != ref:
+            continue
+        key = entry.get("key")
+        if not isinstance(key, str) or not key.startswith(base):
+            continue
+        suffix = key[len(base):]
+        if re.fullmatch(r"[0-9a-f]+", suffix):
+            return True
+    return False
+
+
+def _default_gh_api(path: str) -> tuple[int, str, str]:
+    proc = subprocess.run(
+        ["gh", "api", path],
+        capture_output=True,
+        text=True,
+        timeout=20,
+        check=False,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def probe_win_cold_cas(
+    repo: str,
+    pion_sha: str,
+    lock_hash: str,
+    *,
+    event_name: str,
+    host_win: str,
+    run_gh_api=_default_gh_api,
+    warn=None,
+    log=None,
+) -> dict[str, bool]:
+    """Probe main's Windows host CAS caches over REST (OS-independent).
+
+    Returns `cold_win_x64_pin` / `cold_win_arm64_pin`. Fails open to `False`
+    on non-`merge_group`, disabled `host_win`, invalid inputs, or API errors
+    so transient failures never launch extra Windows VMs.
+    """
+    warn_fn = warn or (lambda msg: print(f"::warning::{msg}", flush=True))
+    log_fn = log or (lambda msg: print(msg, flush=True))
+    out = {"cold_win_x64_pin": False, "cold_win_arm64_pin": False}
+    if event_name != "merge_group" or host_win != "true":
+        log_fn(f"Windows CAS probe: skipped (host_win={host_win or 'false'}, event={event_name or 'unknown'})")
+        return out
+    if not repo or not re.fullmatch(r"[0-9a-f]{40}", pion_sha) or not re.fullmatch(r"[0-9a-f]+", lock_hash):
+        warn_fn(
+            "Windows CAS probe: invalid inputs; failing open to cold_win_*_pin=false "
+            f"(repo={repo!r}, pion_sha={pion_sha!r}, lock_hash={lock_hash!r})"
+        )
+        return out
+    for arch in ("x64", "arm64"):
+        out_key = f"cold_win_{arch}_pin"
+        base = win_cas_key_base(arch, pion_sha, lock_hash)
+        seen = 0
+        cold = True
+        for page in range(1, WIN_CAS_MAX_PAGES + 1):
+            path = f"repos/{repo}/actions/caches?key={base}&ref={WIN_CAS_REF}&per_page={WIN_CAS_PER_PAGE}&page={page}"
+            try:
+                rc, stdout, stderr = run_gh_api(path)
+            except Exception as exc:
+                warn_fn(f"Windows {arch} CAS probe failed ({type(exc).__name__}: {exc}); failing open to {out_key}=false")
+                cold = False
+                break
+            if rc != 0:
+                detail = (stderr or stdout).strip().splitlines()
+                summary = detail[0] if detail else f"exit {rc}"
+                warn_fn(f"Windows {arch} CAS probe gh api failed ({summary}); failing open to {out_key}=false")
+                cold = False
+                break
+            try:
+                payload = json.loads(stdout)
+            except Exception as exc:
+                warn_fn(f"Windows {arch} CAS probe returned invalid JSON ({type(exc).__name__}: {exc}); failing open to {out_key}=false")
+                cold = False
+                break
+            entries = payload.get("actions_caches") if isinstance(payload, dict) else None
+            if not isinstance(entries, list):
+                warn_fn(f"Windows {arch} CAS probe response missing actions_caches list; failing open to {out_key}=false")
+                cold = False
+                break
+            if has_warm_win_cas_entry(entries, base, WIN_CAS_REF):
+                log_fn(f"Windows {arch} CAS probe: warm pin (found complete hex cache on {WIN_CAS_REF} for {base})")
+                cold = False
+                break
+            seen += len(entries)
+            total = payload.get("total_count")
+            if not entries or len(entries) < WIN_CAS_PER_PAGE or (isinstance(total, int) and not isinstance(total, bool) and seen >= total):
+                log_fn(f"Windows {arch} CAS probe: cold pin (no complete hex cache on {WIN_CAS_REF} for {base}; checked {seen} entries)")
+                break
+            if page == WIN_CAS_MAX_PAGES:
+                warn_fn(f"Windows {arch} CAS probe hit {WIN_CAS_MAX_PAGES}-page cap ({seen} entries, total={total!r}); failing open to {out_key}=false")
+                cold = False
+        out[out_key] = cold
+    return out
+
+
 def read_paths_from_stream(nul: bool) -> list[str]:
     if nul:
         raw = sys.stdin.buffer.read()
@@ -2384,10 +2500,28 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--main", action="store_true", help="Plan a push to main against merge_group tree evidence and main baseline")
     ap.add_argument("--schedule", action="store_true", help="Per-group 5-day cache freshness check (excludes motion and contract jobs)")
     ap.add_argument("--shadow", action="store_true", help="With --main: log the plan, run everything")
+    ap.add_argument("--probe-win-cas", action="store_true", help="Probe main's Windows host CAS caches for merge_group")
+    ap.add_argument("--github-output", default=None, help="File path to append key=value outputs to (defaults to stdout)")
     ap.add_argument("--event", choices=("pull_request", "merge_group", "push"), default=None,
                     help="GitHub event for tiering (pull_request defers heavy host/host_win/web_build/ui_suites/client_core_contract/fullstack unless directly touched)")
     ap.add_argument("--workflow", default=WORKFLOW)
     args = ap.parse_args(argv)
+
+    if args.probe_win_cas:
+        res = probe_win_cold_cas(
+            os.environ.get("GITHUB_REPOSITORY", ""),
+            os.environ.get("PION_SHA", ""),
+            os.environ.get("LOCK_HASH", ""),
+            event_name=os.environ.get("GITHUB_EVENT_NAME", ""),
+            host_win=os.environ.get("HOST_WIN", ""),
+        )
+        lines = "".join(f"{k}={'true' if v else 'false'}\n" for k, v in res.items())
+        if args.github_output:
+            with open(args.github_output, "a", encoding="utf-8") as fh:
+                fh.write(lines)
+        else:
+            sys.stdout.write(lines)
+        return 0
 
     if args.schedule:
         def log(msg: str) -> None:

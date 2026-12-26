@@ -1,5 +1,6 @@
 // A turn of the core's thread that held it long, told (`core.held`, at most one a minute, as `core.flush` is): what
-// the turn was doing, the steps that took most of it, the statements of the most steps in it, and how many statements
+// the turn was doing, the steps that took most of it, the statements that ranked top in it (by duration on Web;
+// by steps on native until aligned), and how many statements
 // it asked and how long they held it, so a wait for the core (`queued_ms`) has a holder and its time a place.
 // `core.held` is 1:1 with client/core-ts store.ts `heldTurn`; `core.fg` (`fg_record`, the foreground turns' bands) is
 // this core's alone.
@@ -407,7 +408,8 @@ fn fg_detail(cpu_from : Int64, cpu_now : Int64, sql_us : Int64, sql_n : Int64, s
 }
 
 /// A turn that began at `t0_us` (`pion_core_mono_us`, the steps' clock) has ended, handling the app's message `raw` (or
-/// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements of the most steps in it
+/// a wake): counted when it held the core `HELD_MS` or more, its holder named and the statements that ranked top in it
+/// (by duration on Web; by steps on native until aligned)
 /// asked of the shell then. A new foreground maximum also asks at 16 ms.
 fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int64, wake : Bool = false) -> Unit {
   unsafe { pion_core_turn_end() }
@@ -527,7 +529,10 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
   let (shown, csw) = (shown_now, csw_delta(csw_from, csw_end))
   let faults = csw_delta(faults_from, faults_end)
   let sched_wait_us = sched_wait_delta(sched_wait_from, sched_wait_end)
-  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=Some(sess.core.db), snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process, seen=seen) {
+  // `cc_maint_wal` skips web (only complete `TRUNCATE` checkpoints in `maint.pion`/`jobs_kept.pion` clear
+  // `wal_dirty_writes` there, not periodic passive checkpoints), so omit it on web to avoid a stale climbing count.
+  let wal_db = if sess.core.maint_web() { None } else { Some(sess.core.db) }
+  match held_count(h, sess.sh, ms, holder, turn=Some(turn), cpu_us=cpu_us, db=wal_db, snapshot=snapshot, shown=shown, csw=csw, faults=faults, sched_wait_us=sched_wait_us, nice=nice_end, process=process, seen=seen) {
     Some(attrs) => {
       let dev = slot_dev(sess)
       let cores : Array[sync::ClientCore] = [dev.core]
@@ -546,7 +551,8 @@ fn held_turn(sess : RuntimeSession, raw : Option[base_codec::Json], t0_us : Int6
 }
 
 /// A turn of `ms` that held the core, `holder` its holder, counted in `h`: where it is the worst yet, what it did
-/// (`turn`) and the statements of the most steps in it asked of `sh` (its `sql.turn`), and, once a minute, what
+/// (`turn`) and the statements that ranked top in it asked of `sh` (its `sql.turn`, by duration on Web and by steps
+/// on native until aligned), and, once a minute, what
 /// `core.held` says (the window of the shell's meter taken), the count begun again.
 fn held_count(
   h : HeldTurns,
@@ -679,6 +685,8 @@ fn held_count(
   if h.worst_dirty > 0L || h.worst_wal.is_some() {
     attrs.push(("stillfail.sql.wal_dirty_writes", base_codec::json_int64(h.worst_dirty)))
   }
+  // On Web, `stillfail.sql.sqlite_ms` includes `endStep` `COMMIT`/`ROLLBACK` (via `onSqlCounted`), whereas
+  // `stillfail.sql.ms` and `stillfail.sql.calls` count only shell-asked statements (`Shell::tally_asks`).
   match h.worst_sqlite_us {
     Some(us) => attrs.push(("stillfail.sql.sqlite_ms", base_codec::json_int64(us / 1000L)))
     None => ()

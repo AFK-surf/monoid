@@ -320,6 +320,7 @@ fn warm_session_run(
   stamp~ : String = "",
   leaving~ : RenewalStop = STATION_RENEWALS,
   broken~ : () -> Bool = fn() -> Bool { false },
+  run~ : () -> Option[String] = fn() -> Option[String] { None },
 ) -> (WarmSessionResult, Bool, Bool) {
   let mut unstarted : Option[WarmTurn] = Some(first)
   let mut first_turn = true
@@ -377,6 +378,7 @@ fn warm_session_run(
         }
       }
     }
+    if error.is_some() { t.input.failed_on(run()) }
     // (its connection broken, nothing more is said to this runner, however whole the reply. It is closed first, as a
     // Claude Code's is that goes with its turn or whose slot was told to close, so that the end says whether the process is
     // over: what it was not said to have read is given again by that, written_held.pion. One not seen to be has its slot go
@@ -539,6 +541,7 @@ fn warm_session(w : World, stamp : String, link : RunnerSocket, stop : host_runt
     force_fold=force_fold,
     stamp=stamp,
     broken=fn() -> Bool { link.broke.is_some() },
+    run=fn() -> Option[String] { link.said_run() },
   )
   wait.close(w)
   if bg_exit_fd >= 0 { tcp_close(w,bg_exit_fd) }

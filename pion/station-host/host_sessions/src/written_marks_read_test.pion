@@ -211,6 +211,9 @@ test "written marks read: a reply shows what the turn began with as read, and no
     let _ = written_marks_told(db, next, WS_KEY, "t", marks, 2350L, wm_log)
     debug_assert(dreg_stamp_of(db, WS_KEY, false, "opening words") == 2350L, "read: " + marks)
     debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") == (if asks { 2350L } else { -1L }), "read only once it asked its model again: " + marks)
+    let mut waits = ""
+    for t in taken_of(wm_taken(run)).unwrap_or([]) { if t.seq > 0 { waits = waits + t.id } }
+    debug_assert(waits == (if asks { "" } else { wm_kept(db).0 }), "its thread waits for the one never read alone: " + marks)
     debug_assert(in_flight(run) == (if asks { 0 } else { 1 }) && pt_deliver(w, db, next, WS_KEY, [], [], 2360L).is_ok() && !wmr_writes(run), "not written again while its process holds it")
     debug_assert(db.exec("UPDATE turns SET declared='final' WHERE id='t'").is_ok())
     let started = ws_ends(w, dir, db, next)
