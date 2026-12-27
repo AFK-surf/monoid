@@ -492,11 +492,10 @@ test "live_publish refreshes snapshot in-place when concurrent commit rotates ca
   let mut leaf_404s = 0
   let mut cas_puts = 0
   let mut fence_reads_unlocked = 0
-  let init_root = match lpu_open(plain_level.client).state { Some(s) => s.root.unwrap_or(""); None => "" }
   let level = lpu_level(target, fn(method, url, headers, body) {
     let named = lpu_key_from_url(target.bucket, url)
-    // Intercept Phase 1B leaf reads (skip Phase 1A's unlocked C1 root GET) and rotate/delete the leaf first so GET returns 404.
-    if method == "GET" && named.contains("/idx/") && !named.ends_with("/idx/" + init_root + ".enc") && catalog_write_locks_held() == 0 && rotations < 5 {
+    // Intercept Phase 1B leaf reads (no catalog write lock held) and rotate/delete the leaf first so GET returns 404.
+    if method == "GET" && named.contains("/idx/") && catalog_write_locks_held() == 0 && rotations < 5 {
       let id = marker_ids[rotations]
       rotations += 1
       let side = with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
@@ -520,7 +519,7 @@ test "live_publish refreshes snapshot in-place when concurrent commit rotates ca
   debug_assert(rotations == 5, "simulated 5 leaf rotations, got " + rotations.to_string())
   debug_assert(leaf_404s == 5, "observed 5 real HTTP 404 leaf reads, got " + leaf_404s.to_string())
   debug_assert(cas_puts == 1, "new CAS object uploaded once without restarting batch, got " + cas_puts.to_string())
-  debug_assert(fence_reads_unlocked == 1, "only Phase 1A plan open runs unlocked; refreshes stayed under short lock, got " + fence_reads_unlocked.to_string())
+  debug_assert(fence_reads_unlocked == 0, "all catalog reopens stayed under short lock")
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   let final_cat = lpu_open(plain_level.client)
   for id in marker_ids {

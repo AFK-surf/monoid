@@ -44,6 +44,7 @@ test "wave9j: live_sync_with plan open runs fence.read and C1 GET unlocked with 
   let b2 = rig.write_batch(2L, 3L, "b2", 128)
   let b3 = rig.write_batch(3L, 4L, "b3", 128)
   let b4 = rig.write_batch(4L, 5L, "b4", 128)
+  let b5 = rig.write_batch(5L, 6L, "b5", 128)
   let base_send = rig.bucket.send(rig.target.bucket)
   let backup = w8h_backup_fn(rig.target)
 
@@ -189,6 +190,50 @@ test "wave9j: live_sync_with plan open runs fence.read and C1 GET unlocked with 
   }
   debug_assert(locked_fence_d == 0 && unlocked_fence_d == 1,
     "steady live_sync_with: locked_fence=" + locked_fence_d.to_string() + " unlocked=" + unlocked_fence_d.to_string())
+
+  // (d2) Concurrent local commit between `catalog_read` and unlocked `fence.enc` GET (`check_read` pin mismatch):
+  //      must retry unlocked without entering `live_publish_claim` and with 0 locked GETs.
+  let marker_g = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+  let val_g = crypto::sha256_hex("w9j-pre-fence-commit".to_bytes())
+  let claim_before_g = CATALOG_LOCK_STATS.with_lock(fn(m) {
+    match m.get("live_publish_claim") { Some(s) => s.count; None => 0 }
+  })
+  let mut fired_g = false
+  let mut in_side_g = false
+  let mut side_ok_g = false
+  let mut unlocked_fence_g = 0
+  let mut locked_fence_g = 0
+  let mut locked_idx_gets_g = 0
+  let level_g = make_level(fn(method, url, headers, body) {
+    if !in_side_g && w9j_is_fence_get(method, url) {
+      if catalog_write_locks_held() > 0 { locked_fence_g += 1 } else { unlocked_fence_g += 1 }
+      if !fired_g {
+        fired_g = true
+        debug_assert(catalog_write_locks_held() == 0, "first fence.enc GET must be unlocked in (d2)")
+        in_side_g = true
+        side_ok_g = w9j_side_commit_live(rig, marker_g, val_g, 1700000002500L).is_ok()
+        in_side_g = false
+      }
+    }
+    if !in_side_g && method == "GET" && url.contains("/idx/") && catalog_write_locks_held() > 0 {
+      locked_idx_gets_g += 1
+    }
+    base_send(method, url, headers, body)
+  })
+  match live_sync_with(rig.db, rig.root, level_g, test_head(6L, [b0, b1, b2, b3, b4, b5], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(0) => ()
+    Ok(n) => panic("subcase d2 missing=" + n.to_string())
+    Err(f) => panic("subcase d2 failed: " + f.why)
+  }
+  let claim_after_g = CATALOG_LOCK_STATS.with_lock(fn(m) {
+    match m.get("live_publish_claim") { Some(s) => s.count; None => 0 }
+  })
+  debug_assert(fired_g && side_ok_g && unlocked_fence_g == 2 && locked_fence_g == 0 && locked_idx_gets_g == 0 && claim_after_g == claim_before_g,
+    "d2 must retry unlocked without claim_op: fired=" + fired_g.to_string() + " side=" + side_ok_g.to_string() +
+    " uf=" + unlocked_fence_g.to_string() + " lf=" + locked_fence_g.to_string() +
+    " li=" + locked_idx_gets_g.to_string() + " claim=" + (claim_after_g - claim_before_g).to_string())
+  debug_assert(live_ok(Catalog::open(rig.client, "w1", ORIGIN, None)).get("x:" + marker_g) == Ok(Some(val_g)), "marker_g preserved")
 
   // (e) Offline timeout on fence.enc GET returns reason="offline" with 0 lock acquisitions.
   let timeout_level = make_level(fn(method, url, headers, body) {
@@ -481,4 +526,63 @@ test "wave9j: >=5s catalog lock slow detail is rate-limited per op while >=30s W
   }
   CATALOG_LOCK_STATS.with_lock(fn(m) { m.clear() })
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+}
+
+test "wave9j: catalog_open_plan_unlocked retries unlocked on !can_upgrade when mod_seq advances after check_read" (w : World) {
+  station_sys::set_world(w)
+  let rig = W8hRig::new("w9j-can-upgrade-race")
+  let b0 = rig.write_batch(0L, 1L, "b0", 128)
+  let backup = w8h_backup_fn(rig.target)
+  let seed_stamp = rig.stamp()
+  match live_sync_with(rig.db, rig.root, rig.level, test_head(1L, [b0], Map::new()), seed_stamp,
+    backup, fn(_) { Ok(Map::new()) }, fn(_) {}, fn(_) {}, None, fn(_) {}) {
+    Ok(_) => ()
+    Err(f) => panic("seed failed: " + f.why)
+  }
+  let write_pin = fn(p : station_replica::FencePin) {
+    let _ = rig.db.run(
+      "UPDATE cloud_fence_pins SET epoch=?1, revision=?2, hash=?3, ledger=?4 WHERE ws='w1' AND origin=?5",
+      [sql_db::int64_to_json(p.epoch), sql_db::int64_to_json(p.revision), base_codec::json_str(p.hash),
+        match p.ledger { Some(l) => base_codec::json_str(l); None => base_codec::json_null() }, base_codec::json_str(ORIGIN)],
+    )
+  }
+  let prev_pin = match live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin {
+    Some(p) => p; None => panic("missing prev_pin")
+  }
+  // Advance S3 fence + DB pin, then roll DB pin back so open() sees new fence while check_read() still sees prev_pin.
+  let _ = live_ok(w9j_side_commit_live(rig, "ffffffffffffffffffffffffffffffff", crypto::sha256_hex("race".to_bytes()), 1700000005000L))
+  let new_pin = match live_ok(catalog_access(rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup)).pin {
+    Some(p) => p; None => panic("missing new_pin")
+  }
+  write_pin(prev_pin)
+  let mut step_opens = 0
+  let mut claim_calls = 0
+  let mut locked_gets = 0
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let race_client = station_replica::S3Client::new(rig.target, fn() { 1700000005000L }, fn(method, url, headers, body) {
+    if method == "GET" && catalog_write_locks_held() > 0 { locked_gets += 1 }
+    base_send(method, url, headers, body)
+  })
+  let res = catalog_open_plan_unlocked(
+    race_client, None, rig.db, rig.target, "w1", ORIGIN, ORIGIN, [], backup,
+    fn() { false }, fn() { false },
+    fn() { claim_calls += 1; Err("must not enter claim_op") },
+    op="w9j_plan_race", claim_op="w9j_claim_race",
+    step_open=fn(open) {
+      step_opens += 1
+      let r = open()
+      if step_opens == 1 {
+        // Simulate concurrent local writer finishing save_catalog_pin + catalog_note_mod after check_read returned Ok.
+        write_pin(new_pin)
+        catalog_note_mod(rig.target, "w1", ORIGIN)
+      }
+      r
+    },
+  )
+  debug_assert(res.is_ok(), "expected unlocked retry to succeed, got: " + match res { Err(e) => e; Ok(_) => "" })
+  debug_assert(step_opens == 2 && claim_calls == 0 && locked_gets == 0,
+    "must retry unlocked without claim_op: opens=" + step_opens.to_string() +
+    " claims=" + claim_calls.to_string() + " locked_gets=" + locked_gets.to_string())
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  rig.close()
 }

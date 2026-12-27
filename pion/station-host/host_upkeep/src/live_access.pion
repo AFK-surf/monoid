@@ -552,6 +552,11 @@ fn catalog_open_plan_unlocked(
         }
       }
     }
+    if (catalog_mod_seq(t, ws, origin) != mod_seq0 || catalog_sweep_seq(t, ws, origin) != sweep_seq0) && retries < max_retries {
+      ro_cat.release_caches()
+      retries += 1
+      continue
+    }
     ro_cat.release_caches()
     let claimed = with_catalog_write_lock(t, ws, origin, stop_wait, fn() -> Result[(Catalog, Int, Int), String] {
       let cat = fallback_open()?
@@ -576,44 +581,21 @@ fn live_open_init(
   open_plan : Option[() -> Result[LiveInit, String]],
 ) -> Result[LiveInit, String] {
   if let Some(f) = open_plan { return f() }
-  let not_found = s3_error_text(station_replica::S3ErrorKind::NotFound)
-  let mut retries = 0
-  while true {
-    if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-    let mod_seq0 = catalog_mod_seq(level.client.target, ws, origin)
-    let sweep_seq0 = catalog_sweep_seq(level.client.target, ws, origin)
-    let cat = match s3_step("publish", fn() { s3_step("catalog", open_catalog) }) {
-      Ok(c) => c
-      Err(e) if e == not_found && catalog_mod_seq(level.client.target, ws, origin) != mod_seq0 && retries < LIVE_MAX_SNAPSHOT_REFRESHES => {
-        retries += 1
-        continue
-      }
-      Err(e) => return Err(e)
-    }
-    let locked = s3_step("fence", fn() {
-      with_catalog_write_lock(level.client.target, ws, origin, fn() { host_runtime::cancelled(level.stop) },
-        fn() -> Result[Option[LiveInit], String] {
-          if catalog_mod_seq(level.client.target, ws, origin) != mod_seq0 ||
-          catalog_sweep_seq(level.client.target, ws, origin) != sweep_seq0 {
-            return Ok(None)
-          }
-          cat.loaded_limit = LIVE_LOADED_LIMIT
-          cat.ensure_warm_loaded_capacity()
-          cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
-          let view = LiveView::new(level.client, ws, origin, cat)?
-          Ok(Some(LiveInit::{ cat: cat, view: view, mod_seq: mod_seq0, sweep_seq: sweep_seq0 }))
-        }, op="live_publish_plan")
-    })?
-    match locked {
-      Some(init) => return Ok(init)
-      None => {
-        cat.release_caches()
-        retries += 1
-        if retries > LIVE_MAX_SNAPSHOT_REFRESHES { return Err("S3 catalog changed repeatedly during upload") }
-      }
-    }
-  }
-  Err("S3 catalog changed repeatedly during upload")
+  // Direct callers passing an opaque `open_catalog` (tests) may carry `CatalogAccess`, so keep it locked.
+  s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,origin,fn() { host_runtime::cancelled(level.stop) },
+    fn() -> Result[LiveInit,String] { s3_step("publish",fn() {
+      let cat = s3_step("catalog",open_catalog)?
+      cat.loaded_limit = LIVE_LOADED_LIMIT
+      cat.ensure_warm_loaded_capacity()
+      cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
+      let view = LiveView::new(level.client,ws,origin,cat)?
+      Ok(LiveInit::{
+        cat:cat,
+        view:view,
+        mod_seq:catalog_mod_seq(level.client.target,ws,origin),
+        sweep_seq:catalog_sweep_seq(level.client.target,ws,origin),
+      })
+    }) },op="live_publish_plan") })
 }
 
 fn live_sync_with(
