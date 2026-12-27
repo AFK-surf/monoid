@@ -6413,10 +6413,12 @@ class PlanLaneGatesTest(unittest.TestCase):
                 ("pion/client-core/test/ci-sqlite.sh",
                  'read -r _ < "$HOME/compiling"\nread -r _ < "$HOME/waited"\necho "BUILT WITH $1"\n"$MAKES" || exit 1\n'
                  'mkdir -p "$2"\necho library > "$2/libsqlite3.so.0"\n'),
-                # (what does not compile is said by the run of the tests: this one's words and status are not)
+                # (what does not compile is said by the run of the tests: this one's words and status are not. It writes the
+                # reach file it is told to, as pionc does)
                 ("pion/app/scripts/ci_core_tests.py",
                  'import os, sys\nwith open("compiling", "w") as fh:\n    fh.write("go\\n")\nwith open("compiled", "w") as fh:\n'
-                 '    fh.write(" ".join(sys.argv[1:]))\nprint("DOES NOT COMPILE")\nraise SystemExit(1)\n'),
+                 '    fh.write(" ".join(sys.argv[1:]))\nopen(sys.argv[sys.argv.index("--write-reach") + 1], "x").close()\n'
+                 'print("DOES NOT COMPILE")\nraise SystemExit(1)\n'),
             ):
                 os.makedirs(os.path.dirname(os.path.join(tmp, path)))
                 with open(os.path.join(tmp, path), "w", encoding="utf-8") as fh:
@@ -6459,6 +6461,8 @@ class PlanLaneGatesTest(unittest.TestCase):
                         with open(compiled, encoding="utf-8") as fh:
                             self.assertRegex(fh.read(), rf"^--release --no-run --write-reach {re.escape(home)}/no-run-reach\.json "
                                                         r"--jobs [0-9]+ pion/client-core$")
+                    # (pionc never writes over one, and main's own run below writes there too when the queue passed the tests)
+                    self.assertFalse(os.path.exists(os.path.join(home, "no-run-reach.json")), said)
 
     def test_core_turn_watch_is_tested_on_each_machine(self) -> None:
         """core_turn_watch.h reads a stopped thread's registers in each machine's own way. Its C test runs on arm64 with

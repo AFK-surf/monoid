@@ -8372,6 +8372,7 @@ jobs:
           if [ -s "$RUNNER_TEMP/sqlite-build.pid" ]; then
             (cd "$test_root" && python3 -B "$GITHUB_WORKSPACE/pion/app/scripts/ci_core_tests.py" --release --no-run \
               --write-reach "$RUNNER_TEMP/no-run-reach.json" --jobs "$(nproc)" pion/client-core) > "$RUNNER_TEMP/compile-ahead.log" 2>&1 || true
+            rm -f "$RUNNER_TEMP/no-run-reach.json"
             echo "The tests compiled beside the SQLite's build: $(( $(date +%s) - T0 ))s"
             timeout 95 tail -s 0.1 --pid="$(cat "$RUNNER_TEMP/sqlite-build.pid")" -f /dev/null || true
             cat "$RUNNER_TEMP/sqlite-build.log" 2>/dev/null || true
