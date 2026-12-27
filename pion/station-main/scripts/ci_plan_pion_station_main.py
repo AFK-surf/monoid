@@ -279,6 +279,7 @@ HOST_E2E_ONLY_EXACT = frozenset({
     "pion/station-host/tests/e2e/message-name-lost.test.ts",
     "pion/station-host/tests/e2e/job-end-notice-kept.test.ts",
     "pion/station-host/tests/e2e/opener-notice-update.test.ts",
+    "pion/station-host/tests/e2e/stop-locked-store.test.ts",
     "pion/station-host/tests/e2e/cmft-auto-tiers.test.ts",
     "pion/station-host/tests/e2e/cmft-dispatch.test.ts",
     "pion/station-host/tests/e2e/cmft-v2-lifecycle.test.ts",
