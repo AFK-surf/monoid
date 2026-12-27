@@ -53,7 +53,7 @@ test "look again: one the store cut short is made again, each time later and a m
       debug_assert(db.run("INSERT INTO nowhere VALUES(1)", []) is Err(_) && owed() == -1L, round + ": none is owed for that")
     }
     // (cut short by no statement: no id for a turn)
-    let cut = look_on(s, owner, db, fn(_s : Scope) -> Result[Unit, String] { Err("cannot allocate turn id") })
+    let cut = look_on(s, owner, db, true, fn(_s : Scope) -> Result[Unit, String] { Err("cannot allocate turn id") })
     debug_assert(cut is Err(_) && waiting_delay_ms(owner, clock.now_mono()) == LOOK_AGAIN_FIRST_MS, "by none that failed: again")
     // (of another chat than the one pressed, which is told nothing of it)
     owner.failover.look_again.due_mono_ms = -1L
@@ -115,6 +115,40 @@ test "look again: one that leaves a chat's message for a write or a read that fa
       la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
       let went = bpr_launched(told)
       debug_assert(went.length() == (if both { 2 } else { 1 }) && went.join("|").contains("s1:") && owed() == -1L, how + ": went as it was made again: " + went.join("|"))
+      for key in ["s1", "s2"] { owner.active[key].input.release(w) }
+    })
+  }
+}
+
+test "look again: one that waited long enough for another's write leaves the rest to the next" (w : World) {
+  // (s1's turn not taken, for a lock waited for `ms`, or for a moment: s2 waits for the next look too, or not)
+  for ms in [LOOK_LOCKED_MS, 0L] {
+    bpr_run(w, "look-locked-" + ms.to_string(), ["s1", "s2"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let at = "waited " + ms.to_string() + " ms"
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE sessions SET profile_pinned=1", [])
+      rn_other_account(db, owner)
+      jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s2'", [])
+      let _ = rn_said(db, owner)
+      jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(2,1,'s2')", [])
+      jno_must_run(db, "CREATE TRIGGER la_full BEFORE INSERT ON turns WHEN NEW.session_key='s1' BEGIN SELECT RAISE(ABORT,'database is locked'); END", [])
+      br_ready(owner)
+      // (each statement as if it took so long)
+      let mut now = 0L
+      db.enable_global_timing(true)
+      db.set_timing_clock(Some(fn() -> Int64 { now += ms * 1000L; now }))
+      let looked = deliver_pending(w, s, engine, db, owner)
+      db.set_timing_clock(None)
+      db.enable_global_timing(false)
+      let sent = bpr_launched(told)
+      debug_assert(looked is Err(_) && sent.length() == (if ms > 0L { 0 } else { 1 }) && !sent.join("|").contains("s1:"), at + ": went: " + sent.join("|"))
+      la_turns_taken(db)
+      br_ready(owner)
+      lg_again(w, s, engine, db, owner, clock, at)
+      let went = bpr_launched(told)
+      debug_assert(went.length() == (if ms > 0L { 2 } else { 1 }) && went.join("|").contains("s1:") && waiting_delay_ms(owner, clock.now_mono()) == -1L, at + ": went as it was made again: " + went.join("|"))
       for key in ["s1", "s2"] { owner.active[key].input.release(w) }
     })
   }
@@ -217,8 +251,8 @@ test "look again: a chat keeps its place in its account's line while the store o
 }
 
 test "look again: only what is said since a chat was put in line takes it past that, once the store takes it so" (w : World) {
-  // (what was said last not read as it was put there: for "room", or for fewer calls ("hour"). As more is said: that it is let
-  // past the cap not written ("room, unwritten"), or which cap it is not read ("hour, unread"))
+  // (what was said last not read as it was to be put there: for "room", or for fewer calls ("hour"). As more is said: that it is
+  // let past the cap not written ("room, unwritten"), or which cap it is not read ("hour, unread"))
   for how in ["room", "hour", "room, unwritten", "hour, unread"] {
     bpr_run(w, "look-past-" + how, ["s1", "s2"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
@@ -230,8 +264,13 @@ test "look again: only what is said since a chat was put in line takes it past t
       }
       if hour { lg_spent(w, db, owner) } else { let _ = rn_fill(owner) }
       lg_says(w, s, engine, db, owner, unread=at_first)
+      if at_first {
+        debug_assert(!owner.failover.cap_queue.is_queued("s1") && bpr_said(db, 1L).length() == 0 && bpr_launched(told).length() == 0, how + ": not in line yet, nor told so")
+        // (more is said before it is: that takes it past nothing)
+        rk_said_since(db, clock)
+        lg_again(w, s, engine, db, owner, clock, how)
+      }
       waits("put there")
-      if at_first { lg_again(w, s, engine, db, owner, clock, how) }
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": looked at")
       waits("nothing more said")
       rk_said_since(db, clock)
@@ -268,6 +307,31 @@ test "look again: a thread's command the store does not take is asked for again,
     lg_again(w, s, engine, db, owner, clock, "not taken")
     debug_assert(lg_commands(w, s, engine, db, owner) == 1 && !has_pending_delivery(db, "s1"), "done, what waited before it let go of")
     debug_assert(asked(s, "done") == 0 && bpr_launched(told).length() == 0 && waiting_delay_ms(owner, clock.now_mono()) == -1L, "once, and nothing is owed")
+  })
+}
+
+test "look again: a thread's commands are done in the order they were said though the store did not take the first, asked for later each time" (w : World) {
+  bpr_run(w, "look-commands", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs-1' WHERE key='s1'", [])
+    let _ = rn_said(db, owner)
+    hs_say(db, 29, "-clear")
+    hs_say(db, 31, "-stop")
+    let waiting = fn() -> Int64 { int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='s1' AND n IN (29,31) AND delivered_at IS NULL"), "n") }
+    // (it takes the second)
+    jno_must_run(db, "CREATE TRIGGER la_not_taken BEFORE UPDATE ON deliveries WHEN OLD.n=29 BEGIN SELECT RAISE(ABORT,'disk full'); END", [])
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "looked at")
+    for wait in [1000L, 2000L, 4000L, 8000L, 16000L, 32000L, 60000L, 60000L] {
+      debug_assert(lg_commands(w, s, engine, db, owner) == 0 && waiting() == 2L, "the second lets go of no first that is not done")
+      let owed = waiting_delay_ms(owner, clock.now_mono())
+      debug_assert(owed == wait, "again in " + owed.to_string() + ", not " + wait.to_string())
+      la_later(w, s, engine, db, owner, clock, wait)
+    }
+    jno_must_run(db, "DROP TRIGGER la_not_taken", [])
+    debug_assert(lg_commands(w, s, engine, db, owner) == 2 && waiting() == 0L && !has_pending_delivery(db, "s1"), "both, and what waited before let go of")
+    debug_assert(text_column(ma_row(db, "SELECT runtime_session_id FROM sessions WHERE key='s1'"), "runtime_session_id") == "" && bpr_launched(told).length() == 0, "its context cleared")
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && lg_commands(w, s, engine, db, owner) == 0 && waiting_delay_ms(owner, clock.now_mono()) == -1L, "once, and nothing is owed")
   })
 }
 

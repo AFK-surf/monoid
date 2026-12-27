@@ -3,10 +3,13 @@
 // the turns cut off go on and what waited is given. This machine's own chats (LOCAL_WORKSPACE) go on throughout.
 import "base_codec"
 import "host_connects"
+import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 import "station_jobs"
 import "station_store"
+import "station_sys"
 
 // Whether the station is in the workspace of `session`'s chat now. One it has no row of (another station's task) is
 // where the station is at all.
@@ -25,10 +28,15 @@ fn out_of_workspace(w : World, data : String, ws : Option[String]) -> Bool {
 
 // Whether a chat of `ws` may begin a turn here, as a look at the inbox asks. Where the station's workspaces could not be
 // read that says nothing of it, and the inbox is looked at again (look_again.pion).
-fn may_begin_in(w : World, owner : TurnOwner, ws : Option[String]) -> Bool {
-  let may = session_member(w, owner.data, ws)
-  if !may && home_workspace_from_disk(owner.data) is Err(_) { look_failed(owner) }
-  may
+fn may_begin_in(owner : TurnOwner, ws : Option[String]) -> Bool {
+  if ws == Some(host_mesh::LOCAL_WORKSPACE) { return true }
+  match host_native::cloud_snapshot(owner.data) {
+    Ok(said) => if base_codec::json_parse(said.raw) is Ok(cloud) { return full_member(cloud, ws) }
+    Err(station_sys::StrictReadErr::NotFound) => return false
+    Err(_) => ()
+  }
+  look_failed(owner)
+  false
 }
 
 // `launch_auto_resume_turn`'s turn kept until the station is in its workspace: true where it is not now. One of a chat
@@ -113,6 +121,6 @@ fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : 
   }
   let report = jobs.relaunch(clock_now_ms(w), Some(fn(id : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] { station_store::lookup_job_status(db, id) }), live=true)
   for id in report.adopted { schedule.adopted.add(id) }
-  waits_back(w, db, owner)
+  waits_taken_up(w, db, owner, owner.mono_ms())
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
 }

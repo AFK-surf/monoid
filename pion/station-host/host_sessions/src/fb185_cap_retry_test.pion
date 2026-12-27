@@ -44,7 +44,7 @@ test "fb185: unavailable switch remembers intent across wakes and restart, auto-
     debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L), "click switch")
     debug_assert(nac_run_deliver(w, db, owner, 110L).length() == 0, "cc2 full")
     let paused = match owner.failover.cap_queue.get("chat") { Some(i) => i; None => panic("missing queued info") }
-    debug_assert(!paused.offered && paused.newest == Some("100.2") && paused.switch_wanted == Some((1L, 2L)), "downgraded offered, updated newest, retained switch_wanted")
+    debug_assert(!paused.offered && paused.newest == "100.2" && paused.switch_wanted == Some((1L, 2L)), "downgraded offered, updated newest, retained switch_wanted")
     debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountCapChoiceUnavailable%'"), "c") == 1L, "exactly one unavailable notice")
     // Repeated wakes while cc2 is still full must stay silent.
     for now in [115L, 120L, 125L] {

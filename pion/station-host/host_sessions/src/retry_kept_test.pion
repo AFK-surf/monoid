@@ -468,13 +468,14 @@ test "retry kept: a try that comes due while the store cannot be read is made on
       jno_must_run(db, "ALTER TABLE " + unread + " RENAME TO unread_away", [])
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       jno_must_run(db, "ALTER TABLE unread_away RENAME TO " + unread, [])
-      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), at + ": to come again")
+      let comes = fn() -> Bool { bpr_launched(told).length() == 0 && (rn_own_try(owner) || owner.failover.look_again.waits is Some(_)) }
+      debug_assert(comes(), at + ": to come again")
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      debug_assert(bpr_launched(told).length() == 0 && rn_own_try(owner), at + ": after a while")
+      debug_assert(comes(), at + ": after a while")
       clock.advance(LOOK_AGAIN_FIRST_MS)
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       // (what it holds asks for its place anew as it is given)
-      if what == "held" { for _ in 0..<2 { lg_lent(w, s, engine, db, owner) } }
+      if what == "borrow" || what == "held" { for _ in 0..<2 { lg_lent(w, s, engine, db, owner) } }
       if what == "borrow" || what == "held" { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, at) }
       if let Some(run) = other { run.input.release(w) }
     })

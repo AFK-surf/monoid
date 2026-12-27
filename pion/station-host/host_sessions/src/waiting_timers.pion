@@ -265,21 +265,18 @@ fn mid_turn_wait_left(owner : TurnOwner, key : String, turn : String, now_mono_m
 // its persisted turn row so acknowledged waiting turns never lose wake-up or get cleared early.
 fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[String, (String, Int64, Int64, Int64)], now_mono_ms : Int64) -> Unit {
   let clk = match owner.hooks { Some(h) => h.clock; None => None }
-  let restored : Map[String, Bool] = Map::new()
+  // (a store from before keeps no count of what a turn declared)
+  let seq = match db.has_column("turns", "state_seq") { Ok(true) => "COALESCE(state_seq,0)"; _ => "0" }
+  let declared = fn(key : String, turn : String) -> Option[Map[String, base_codec::Json]] {
+    match db.first("SELECT wait_seconds, wait_watch, " + seq + " AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL AND declared='waiting'", [base_codec::json_str(turn), base_codec::json_str(key)]) { Ok(row) => row; Err(_) => None }
+  }
   for key in handed_mid.keys() {
     let (snap_turn, left_ms, secs, snap_decl_seq) = handed_mid[key]
     if secs <= 0L || snap_turn == "" { continue }
     match owner.active.get(key) {
       Some(run) if run.turn == snap_turn => {
-        let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-          Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-          Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-            Ok(Some(r)) => (r, 0L)
-            _ => continue
-          }
-          _ => continue
-        }
-        if text_column(row, "declared") != "waiting" { continue }
+        let row = match declared(key, run.turn) { Some(r) => r; None => continue }
+        let dseq = int_column(row, "state_seq")
         if snap_decl_seq > 0L {
           if dseq != snap_decl_seq { continue }
         } else {
@@ -294,27 +291,19 @@ fn restore_mid_turn_waits(db : sql_db::Db, owner : TurnOwner, handed_mid : Map[S
         let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
         let eff_left = if left_ms > 0L { left_ms } else { 0L }
         owner.retries.mid_waits.set(key, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_left, seconds: secs, watch: is_watch, clock: clk, decl_seq: dseq, busy_retry_real_ms: 0L, busy_backoff_ms: 0L })
-        restored.set(key, true)
       }
       _ => ()
     }
   }
   for key in owner.active.keys() {
-    if restored.contains(key) { continue }
     let run = owner.active[key]
-    let (row, dseq) = match db.first("SELECT declared, wait_seconds, wait_watch, COALESCE(state_seq, 0) AS state_seq FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-      Ok(Some(r)) => (r, match sql_db::row_val(r, "state_seq") { Num(d, _) => d.to_int64(); _ => 0L })
-      Err(e) if is_missing_turn_seq_col_err(e) => match db.first("SELECT declared, wait_seconds, wait_watch FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(run.turn), base_codec::json_str(key)]) {
-        Ok(Some(r)) => (r, 0L)
-        _ => continue
-      }
-      _ => continue
-    }
-    if text_column(row, "declared") != "waiting" { continue }
+    // (armed just now, or as it was declared)
+    if mid_turn_wait_left(owner, key, run.turn, now_mono_ms) is Some(_) { continue }
+    let row = match declared(key, run.turn) { Some(r) => r; None => continue }
     let is_watch = is_wait_watch(sql_db::row_val(row, "wait_watch"))
     let eff_secs = wait_seconds_of(row)
     if eff_secs <= 0L { continue }
-    owner.retries.mid_waits.set(key, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_secs * 1000L, seconds: eff_secs, watch: is_watch, clock: clk, decl_seq: dseq, busy_retry_real_ms: 0L, busy_backoff_ms: 0L })
+    owner.retries.mid_waits.set(key, MidTurnWait::{ turn: run.turn, due_mono_ms: now_mono_ms + eff_secs * 1000L, seconds: eff_secs, watch: is_watch, clock: clk, decl_seq: int_column(row, "state_seq"), busy_retry_real_ms: 0L, busy_backoff_ms: 0L })
   }
 }
 
@@ -479,6 +468,10 @@ fn cancel_waiting_for_downgrade(db : sql_db::Db, owner : TurnOwner, due_ws : Arr
 // Arms the waiting timer for `key` if `turn` ended with `declared = 'waiting'` and eligible `outcome`
 // (including `watch: true`, which defaults to `WATCH_WAIT_SECONDS` when `wait_seconds` is omitted).
 fn arm_waiting_after_turn(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt~ : Option[World] = None, now_wall_ms~ : Int64 = 0L) -> Unit {
+  waits_on(owner, db, Map::new(), now_mono_ms, fn() -> Unit { arm_wait_of(db, owner, key, turn, now_mono_ms, w_opt, now_wall_ms) })
+}
+
+fn arm_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, now_mono_ms : Int64, w_opt : Option[World], now_wall_ms : Int64) -> Unit {
   cancel_waiting(owner, key)
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
   let k = base_codec::json_str(key)
@@ -573,13 +566,8 @@ fn restore_waiting_timers(db : sql_db::Db, owner : TurnOwner, handed_waiting : M
 // The last turn of every chat here that waits by it, as the store has it.
 fn waits_in_store(db : sql_db::Db) -> Array[Map[String, base_codec::Json]] {
   match db.read_snapshot_err(fn(e) { e.message }, fn() -> Result[Array[Map[String, base_codec::Json]], String] {
-    let indexed = match db.first("SELECT complete FROM session_recover_wait_meta WHERE id=1", []) {
-      Ok(Some(r)) => match sql_db::row_val(r, "complete") {
-        Num(n, _) => n.to_int64() == 1L
-        _ => false
-      }
-      _ => false
-    }
+    // (a store from before has no such table)
+    let indexed = db.has_schema("table", "session_recover_wait_meta") is Ok(true) && db.first("SELECT 1 FROM session_recover_wait_meta WHERE id=1 AND complete=1", []) is Ok(Some(_))
     let sql = if indexed {
       RECOVER_WAITS_INDEXED_SQL
     } else {
@@ -751,7 +739,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let mut freed = cmft_turns_tick(w, db, owner, now_mono_ms)
   if tiers_expired(w, owner, now_mono_ms) { freed = true }
   if hourly_look_due(db, owner, now_mono_ms) { freed = true }
-  if owner.failover.look_again.take_due(now_mono_ms) { freed = true }
+  if owner.failover.look_again.take_due(now_mono_ms) { owed_again(w, db, owner, now_mono_ms); freed = true }
   if owner.failover.cap_redeliver_pending {
     owner.failover.cap_redeliver_pending = false
     freed = true
@@ -812,7 +800,7 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       Ok(None) => { borrow_abandon(owner, key); continue }
       Err(err) => { put_off(err.message); continue }
     }
-    // (due while the station is out of its workspace: armed again as it is back, `waits_back`)
+    // (due while the station is out of its workspace: armed again as it is back, `waits_taken_up`)
     if out_of_workspace(w, owner.data, optional(text_column(srow, "ws"))) { continue }
     // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
     if e.owed.by.contains(key) { put_off(""); continue }
@@ -855,7 +843,7 @@ fn wake_auto(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : T
   }
   if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) { return }
   // (in no workspace of its chat now: nothing starts, unbound.pion)
-  if !may_begin_in(w, owner, optional(text_column(row, "ws"))) { return }
+  if !may_begin_in(owner, optional(text_column(row, "ws"))) { return }
   if owner.failover.cap_queue.get(key) is Some(info) && info.turn == "" {
     let _ = owner.failover.cap_queue.remove(key)
   }
@@ -1024,7 +1012,7 @@ fn run_waiting_wake(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
       let user_err = if is_missing_or_disabled_profile_error(err) {
         format_missing_profile_user_error(Some(w), owner.data, key, text_column(srow, "runtime"), text_column(srow, "profile"), err)
       } else { err }
-      let _ = finish(w, e, db, key, turn, Some(user_err), opener=owner.opener, fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s))
+      let _ = finish(w, e, db, key, turn, Some(user_err), opener=owner.opener, remote_live=owner.remote_live, fail_kind=failure[0], comma_bridge=Some(owner.comma_bridge.clone()), group_bridge=Some(owner.group_bridge.clone()), data=owner.data, s_opt=Some(s), owner=Some(owner), owe=true)
     }
     Ok(_) => {
       owner.active[key].thread_id = tid_live

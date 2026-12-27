@@ -145,6 +145,14 @@ pub fn put_back(db : sql_db::Db, session : String, ended~ : Option[Int64] = None
   Ok(back > 0)
 }
 
+pub let ASIDE_GIVES_SQL : String = "SELECT 1 FROM deliveries d JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL WHERE d.session=?1 AND d.delivered_at=?2 LIMIT 1"
+
+/// Whether some of what was put aside for `session` by the wait of its turn that ended at `ended` could be given if it waited
+/// again: it is in a thread nobody hid by hand, which the session has not left.
+pub fn aside_gives(db : sql_db::Db, session : String, ended : Int64) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first(ASIDE_GIVES_SQL, [base_codec::json_str(session), aside_since(ended)])?.is_some())
+}
+
 /// A bound on what `pending_handed_db` takes: what came no later than the message `(at, thread, n)` (a thread's
 /// `-stop`: what waited as it came, never what came after it).
 pub struct HandedBound {

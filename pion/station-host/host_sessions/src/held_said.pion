@@ -13,6 +13,16 @@ fn Running::said_unread(self : Running) -> Bool {
   match self.pending { Some(p) => !self.opening && p.deliveries.length() > 0; None => false }
 }
 
+// What was given into the turn that did not say it read it, as `InputBatch::newest_said` has it, and up to which notice.
+fn Running::handed_unread(self : Running) -> (String, Int64) {
+  let marks : Array[InputMark] = []
+  let mut upto = 0L
+  let add = fn(p : PendingInput) -> Unit { for m in p.deliveries { marks.push(m) }; if p.notices_upto > upto { upto = p.notices_upto } }
+  if let Some(p) = self.pending { add(p) }
+  for b in self.queue.written { add(b.pending) }
+  (newest_said_of(marks), upto)
+}
+
 // The notices of a batch alone, for the session `row`.
 fn InputBatch::notices_alone(self : InputBatch, row : Map[String,base_codec::Json]) -> InputBatch {
   // (one message a delivery, the notices after them: `add_delivery`, `add_notices`)

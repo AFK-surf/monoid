@@ -290,10 +290,11 @@ test "written ids: nothing is looked for of a chat handed to another station, or
     debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok())
     wid_file(dir, wid_answer(1000L))
     let run = fn(sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message) } }
+    let over = "INSERT INTO handed_over(session,station,at) VALUES('" + WS_KEY + "','other',2600)"
     match how {
-      "handed" => debug_assert(handoff_chat_finalize_source_db(db, WS_KEY, "W2", 2600L).is_ok())
+      "handed" => { run(over); debug_assert(handoff_chat_finalize_source_db(db, WS_KEY, "W2", 2600L).is_ok()) }
       "handed before" => run("UPDATE sessions SET ws='handed:W2' WHERE key='" + WS_KEY + "'")
-      "handed over" => run("INSERT INTO handed_over(session,station,at) VALUES('" + WS_KEY + "','other',2600)")
+      "handed over" => run(over)
       "cleared" => debug_assert(clear_context_in_tx(db, WS_KEY, "sid", "station.notice.afresh", "afresh", 2600L) is Ok(true))
       _ => run("UPDATE sessions SET ws='" + how + ":W2' WHERE key='" + WS_KEY + "'")
     }

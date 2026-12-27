@@ -704,6 +704,9 @@ pub struct HandoverImportState {
   pub added_rows : Array[(String, Array[(String, base_codec::Json)])]
   pub before_rows : Array[(String, Map[String, base_codec::Json])]
   pub thread_written_class : Array[(Int64, Option[String], Int64, Option[String])]
+  // Whether this hand-over is shown here, only what was said where the chat was meanwhile to come yet (its step says it, so it
+  // is not kept).
+  pub mut shown : Bool
 }
 
 pub fn HandoverImportState::new(
@@ -734,6 +737,7 @@ pub fn HandoverImportState::new(
     added_rows: [],
     before_rows: [],
     thread_written_class: [],
+    shown: false,
   }
 }
 
@@ -798,6 +802,7 @@ pub fn HandoverImportState::clone(self : HandoverImportState) -> HandoverImportS
     added_rows: added_rows,
     before_rows: before_rows,
     thread_written_class: thread_written_class,
+    shown: self.shown,
   }
 }
 
@@ -881,7 +886,8 @@ fn record_before_row_keys(
 /// A chat back where it was finds the rows it left there. Row `copy` of it (primary key `keys`) says how it went on
 /// meanwhile, so while it is on its way here that stands here too: what waits, or was put aside, does so again though it was
 /// marked given as it left, and a wait given up there is not taken up here. What was here is kept for a hand-over called off.
-/// Once it is shown here what becomes of its rows is this station's to say: one sent again changes nothing of them.
+/// Once it is shown here what becomes of its rows is this station's to say: one sent again changes nothing of them, though the
+/// chat be on its way here once more by then, by another hand-over.
 pub fn take_row_back(
   db : sql_db::Db,
   next : HandoverImportState,
@@ -889,6 +895,7 @@ pub fn take_row_back(
   keys : Array[String],
   copy : Map[String, base_codec::Json],
 ) -> Result[Unit, sql_db::SqlError] {
+  if next.shown { return Ok(()) }
   let args : Array[base_codec::Json] = []
   let was = match db.first("SELECT * FROM " + table + " WHERE " + key_is(keys, copy, args), args)? { Some(r) => r; None => return Ok(()) }
   let mut same = true

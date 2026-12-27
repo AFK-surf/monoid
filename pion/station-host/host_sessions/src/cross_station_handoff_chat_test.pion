@@ -310,6 +310,10 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   debug_assert(handoff_handle_chat_prepare(Some(w), db_a, owner_a, dir_a, cloud_a, "station-a", "A", "station-b", "ws-1", back_prep, 35000L).is_ok(), "bounce-back prepare ok")
   let ws_during = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
   debug_assert(ws_during == "coming:ws-1", "bounce-back staged as coming:ws-1")
+  // (the hand-over that took it away told only now that it is shown there)
+  debug_assert(handoff_chat_finalize_source_db(db_a, key, "ws-1", 35001L).is_ok(), "told late")
+  let ws_told = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }
+  debug_assert(ws_told == "coming:ws-1", "on its way back still: " + ws_told)
   let abort_req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str("hid-back-1")), ("session", base_codec::json_str(key))])
   debug_assert(handoff_handle_abort(db_a, owner_a, dir_a, "station-b", "ws-1", abort_req).is_ok(), "bounce-back abort ok")
   let ws_restored = match db_a.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)]) { Ok(Some(r)) => text_column(r, "ws"); _ => "" }

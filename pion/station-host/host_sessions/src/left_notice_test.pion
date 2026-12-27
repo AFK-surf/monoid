@@ -366,6 +366,7 @@ test "left: a message in a thread hidden by hand or left since keeps no press fr
       let said = rn_press(w, s, engine, db, owner, rn_notice(db))
       let sent = bpr_launched(told)
       debug_assert(said == "" && sent.length() == 1 && !sent[0].contains("said elsewhere"), at + ": its turn gone on with, alone: " + said + sent.join("|"))
+      if how == "cancelled" { debug_assert(ln_aside(db) == 1L, at + ": put aside still") }
       owner.active["s1"].input.release(w)
     })
   } }

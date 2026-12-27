@@ -201,9 +201,15 @@ fn handoff_chat_commit_source_db_deltas(
   Ok((delta_entries, delta_deliveries, delta_letters, delta_letter_deliveries))
 }
 
-/// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries.
+/// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries. Nothing of
+/// a chat that is on its way back here by then, or here again: what it brought along is this station's to give.
 fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Unit, String] {
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND COALESCE(s.ws,'') NOT LIKE 'coming:%'", [base_codec::json_str(key)]) {
+      Ok(Some(_)) => ()
+      Ok(None) => return Ok(())
+      Err(e) => return Err(e.message)
+    }
     match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), base_codec::json_str(key)],

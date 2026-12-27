@@ -103,7 +103,8 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       true
     }
     Ok(None) => false
-    Err(_) => { match owner { Some(o) => look_failed(o); None => () }; false }
+    // (a `-stop` after it would let go of it too)
+    Err(_) => { match owner { Some(o) => { o.rooms.drop_thread_commands(key); look_failed(o) }; None => () }; false }
   }
 }
 

@@ -147,6 +147,11 @@ test "handover marks pending messages before and after ANALYZE and without the i
   db.close()
 }
 
+/// Chat chat:s of `db` is st-b's now, as a hand-over there leaves it here.
+fn ho_left(db : sql_db::Db) -> Unit {
+  ho_check(db.exec("UPDATE sessions SET ws='handed:w1' WHERE key='chat:s';INSERT INTO handed_over(session,station,ws,at) VALUES('chat:s','st-b','w1',1)").is_ok(), "handed over")
+}
+
 test "a chat handed over takes along what was put aside, as it is, and asks for it no more here" (w : World) {
   station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("aside")
@@ -169,7 +174,13 @@ test "a chat handed over takes along what was put aside, as it is, and asks for 
   ho_check(state(b) == "2 aside, 3 waits", "there: " + state(b))
   let o = HandOut::{ data, here: "st-a", home: "w1", id: "ho-aside", to: "st-b", to_name: "B", ws: "w1", keys: ["chat:s"], lang: config_lang(w, data), stopped_for: "", no_history: true }
   let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: base_codec::json_null(), given: [] }
+  ho_left(a)
   ho_check(given_there(w, o, a, sent).is_ok() && state(a) == "1 given, 2 given, 3 given", "here: " + state(a))
+  // (told so once more as it is on its way back here, or here again)
+  for back in ["UPDATE sessions SET ws='coming:w1' WHERE key='chat:s'", "UPDATE sessions SET ws='w1' WHERE key='chat:s';DELETE FROM handed_over"] {
+    ho_check(a.exec(back + ";UPDATE deliveries SET delivered_at=NULL WHERE n=3").is_ok(), back)
+    ho_check(given_there(w, o, a, sent).is_ok() && state(a) == "1 given, 2 given, 3 waits", back + ": what it brought along stays: " + state(a))
+  }
   a.close()
   b.close()
   ch_upkeep_cleanup(data)
@@ -228,6 +239,7 @@ test "a chat handed over and back goes on here as it did there: what waits, what
     ho_check(ho_says(b) == "2 aside, 3 waits, 4 waits; letter waits; t1 completed, t2 network: gone", "there: " + ho_says(b))
     let o = HandOut::{ data, here: "st-a", home: "w1", id: "ho-back", to: "st-b", to_name: "B", ws: "w1", keys: ["chat:s"], lang: config_lang(w, data), stopped_for: "", no_history: true }
     let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: base_codec::json_null(), given: [base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat:s")])] }
+    ho_left(a)
     ho_check(given_there(w, o, a, sent).is_ok(), "gone")
     let gone = ho_says(a)
     ho_check(gone == "1 given, 2 given, 3 given, 4 given; letter given; t1 completed, t2 network: gone", "gone from here: " + gone)
@@ -279,9 +291,15 @@ test "what was given or put aside where a chat went stays so, there and back: wh
     }
     let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
     match send_rows(from, [key], true, true, true, sent, false, ask, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
+    ho_left(from)
     let o = HandOut::{ data: from_data, here: "st-a", home: "w1", id, to: "st-b", to_name: "B", ws: "w1", keys: [key], lang: hrb_words(), stopped_for: "", no_history: true }
     match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
     ho_check(shown && ho_says(to) == stands, id + ": " + ho_says(to))
+    // (nor as another hand-over brings it here once more)
+    run(to, "UPDATE sessions SET ws='coming:w1' WHERE key='chat:s'")
+    match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ", on its way again: " + e) }
+    ho_check(ho_says(to) == stands, id + ", on its way again: " + ho_says(to))
+    run(to, "UPDATE sessions SET ws='w1' WHERE key='chat:s'")
     // (said on there: what was put aside first waits again)
     run(to, "UPDATE deliveries SET delivered_at=NULL WHERE n=2")
   }

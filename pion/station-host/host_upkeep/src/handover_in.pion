@@ -616,6 +616,7 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
         s
       }
     }
+    state.shown = jstr(meta,"step") == "shown"
     let mut counts = base_codec::json_get(note,"counts").unwrap_or(counts_zero())
     // (only this hand-over's chats: its sessions' rows, and the threads they take part in as it sends them)
     let platform_kinds = strs(jget(meta,"platformKinds"))

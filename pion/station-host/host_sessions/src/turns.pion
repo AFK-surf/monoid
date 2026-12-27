@@ -294,6 +294,8 @@ fn SessionEngine::start_turn_for(self : SessionEngine, now_ms : Int64, id : Stri
   self.app.gen().counters.now = now_ms.to_double()
   let args = [base_codec::json_str(id), key, base_codec::json_str(kind), by]
   let owed = match key { Str(k) => self.owed.by.get(k); _ => None }
+  // (what that one declared not read now either: no turn begins over it)
+  match (owed, self.app.gen().resources.db) { (Some(o), Some(db)) => if let Err(e) = o.read_state(db) { return Err(e.message) }; _ => () }
   if quiet || owed.is_some() { args.push(base_codec::json_bool(quiet)) }
   match owed { Some(o) => args.push(self.owed.said(o)); None => () }
   self.store("startTurnFor", args, written=fn() -> Unit {
@@ -1050,21 +1052,22 @@ fn retry_failed_checked(w : World, s : Scope, e : SessionEngine, db : sql_db::Db
   if owner.leaving() { return Err(RetryFailedErr::RetryTransient(503, STATION_STOPPING)) }
   let about = retry_failed_preflight_checked(db, owner, key, raw_body)?
   let last = about.2
-  if was_left(last) {
+  let asked = if was_left(last) {
     // (refused while nothing of it is written: it goes to another station, or a process may act on what it holds yet)
     if begins_held(owner, key) || moving_here(owner, key) { return Err(RetryFailedErr::RetryBusy(409, "session is busy")) }
     // (where the store does not take it the person is told, and nothing was let go of)
-    if let Err(err) = left_asked(db, owner, key, last) { return Err(RetryFailedErr::RetryTransient(500, err)) }
+    let any = match left_asked(db, owner, key, last) { Ok(b) => b; Err(err) => return Err(RetryFailedErr::RetryTransient(500, err)) }
     clear_failed_input(owner, key)
-  }
-  let taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, hub_action_key, replayed)
+    Some(any)
+  } else { None }
+  let taken = retry_pressed(w, s, e, db, owner, key, raw_body, about, asked, hub_action_key, replayed)
   // (the place let go of with it may be what a notice beside it waited for)
   if taken is Err(_) || taken is Ok(RetryFailedOutcome::TerminalNotice) { owner.inbox_changed = true }
   keep_own_try(db, owner, key)
   taken
 }
 
-fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, about : (Int64, Map[String, base_codec::Json], Map[String, base_codec::Json], Option[CmftPrepared]), hub_action_key : Option[(station_store::HubInboxScope, Int, String)], replayed : Bool) -> Result[RetryFailedOutcome, RetryFailedErr] {
+fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, raw_body : String, about : (Int64, Map[String, base_codec::Json], Map[String, base_codec::Json], Option[CmftPrepared]), asked : Option[Bool], hub_action_key : Option[(station_store::HubInboxScope, Int, String)], replayed : Bool) -> Result[RetryFailedOutcome, RetryFailedErr] {
   let (thread, srow, last, cmft_prep) = about
   let outcome = optional(text_column(last, "outcome"))
   let detail = optional(text_column(last, "detail"))
@@ -1084,7 +1087,7 @@ fn retry_pressed(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner
   // (its login's station did not lend it a moment ago: asked again, but by a press kept for the answer that came now)
   if !replayed { borrow_clear_error(owner, lend_key(text_column(srow, "profile"), text_column(srow, "ws"))) }
   if !cap_paused && (owner.failed_input.contains(key) || was_left(last) || was_asked(last)) && !held_unanswered(owner, key) {
-    match give_held_now(w, s, e, db, owner, key) { Some(given) => return given; None => () }
+    match give_held_now(w, s, e, db, owner, key, asked) { Some(given) => return given; None => () }
   }
   if !station_sessions::is_retryable_turn(outcome, declared, detail) && !auth_failed {
     return Err(RetryFailedErr::RetryStale(409, "turn is not retryable"))

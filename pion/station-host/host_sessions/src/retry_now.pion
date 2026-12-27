@@ -62,11 +62,19 @@ fn held_as_wait_ends(db : sql_db::Db, owner : TurnOwner, key : String) -> (Bool,
   (left, !left && (!(own_try_since(db, key) is Ok(None)) || held_for_retry_wait(db, owner, key)))
 }
 
-// What is held for `key`, given now by a press. None: nothing of it waits any more, so its turn is gone on with.
-fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String) -> Option[Result[RetryFailedOutcome, RetryFailedErr]] {
+// What is held for `key`, given now by a press. None: nothing of it waits any more, so its turn is gone on with. `asked`:
+// whether what 取消 left waits for that press (`left_asked`).
+fn give_held_now(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, key : String, asked : Option[Bool]) -> Option[Result[RetryFailedOutcome, RetryFailedErr]] {
   // (it goes to another station, or a process may act on what it holds yet: the station's own try waits for that too)
   if begins_held(owner, key) || moving_here(owner, key) { return Some(Err(RetryFailedErr::RetryBusy(409, "session is busy"))) }
-  if has_pending_delivery_checked(db, key, notices=Some(owner.notices)) is Ok(false) { return None }
+  match asked {
+    Some(any) => if !any { return None }
+    None => match has_pending_delivery_checked(db, key, notices=Some(owner.notices)) {
+      Ok(true) => ()
+      Ok(false) => return None
+      Err(err) => return Some(Err(RetryFailedErr::RetryTransient(500, err)))
+    }
+  }
   // (what a turn given up on may have read is given again too: held_said.pion)
   let (held, said) = (owner.failed_input.get(key), owner.failover.held_said.get(key))
   let _ = owner.failover.held_said.remove(key)
@@ -111,6 +119,8 @@ fn own_try_over(owner : TurnOwner, key : String) -> Unit {
 // wake it no more: it is looked at anew.
 fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
+  // (nor is one the process before told of taken up any more, look_again.pion)
+  if let Some(left) = owner.failover.look_again.waits { let _ = left.remove(key) }
   own_try_over(owner, key)
   let _ = owner.failover.cap_queue.remove(key)
   if !owner.active.contains(key) { owner.release_slot(key) }
@@ -151,19 +161,20 @@ fn left_since(db : sql_db::Db, key : String) -> Result[Option[Int64], sql_db::Sq
 fn was_asked(last : Map[String, base_codec::Json]) -> Bool { text_column(last, "outcome") == "failed" && text_column(last, "detail") == "other: stopped" }
 
 // A person asks for what `last` left so (`was_left`): it is a failed turn like any other from here on, and what was put
-// aside with it waits again. Nothing of that is written where none of it can be given now (its thread hidden by hand, or
-// left since).
-fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Result[Unit, String] {
-  let ask = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+// aside with it waits again, where some of that can be given now (its thread hidden by hand, or left since). Whether that or
+// anything else waits for them: nothing is written where none does.
+fn left_asked(db : sql_db::Db, owner : TurnOwner, key : String, last : Map[String, base_codec::Json]) -> Result[Bool, String] {
+  let ended = int_column(last, "ended_at")
+  let ask = fn(t : sql_db::Db, back : Bool) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=?1 AND outcome='failed' AND detail='other: stopped while waiting'", [sql_db::row_val(last, "id")], key)?
-    let _ = station_store::put_back(t, key, ended=Some(int_column(last, "ended_at")))?
+    if back { let _ = station_store::put_back(t, key, ended=Some(ended))? }
     Ok(())
   }
-  let asked = db.tx_err(fn(t : sql_db::Db) -> Result[Unit, Option[String]] {
-    if let Err(err) = ask(t) { return Err(Some(err.message)) }
-    match has_pending_delivery_checked(t, key, notices=Some(owner.notices)) { Ok(true) => Ok(()); Ok(false) => Err(None); Err(err) => Err(Some(err)) }
-  }, fn(err : sql_db::SqlError) -> Option[String] { Some(err.message) })
-  match asked { Err(Some(err)) => Err(err); _ => Ok(()) }
+  db.tx_err(fn(t : sql_db::Db) -> Result[Bool, String] {
+    let back = match station_store::aside_gives(t, key, ended) { Ok(b) => b; Err(err) => return Err(err.message) }
+    if !back && !has_pending_delivery_checked(t, key, notices=Some(owner.notices))? { return Ok(false) }
+    match ask(t, back) { Ok(_) => Ok(true); Err(err) => Err(err.message) }
+  }, fn(err : sql_db::SqlError) -> String { err.message })
 }
 
 // What of `keys` is held for a try that is due now, given. One none of it began for is armed again: the store not
@@ -184,11 +195,11 @@ fn goes_on_here(owner : TurnOwner, key : String) -> Bool {
 // here, or its context was compacted, which ends no turn. Asked of one that left too: none for one handed on, archived or
 // on its way here still, nor for one at work.
 fn restore_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
-  match db.first("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.key=?1 AND s.running=0 AND " + INBOX_SESSION_LIVE + " AND t.ended_at IS NOT NULL AND (t.declared='waiting' OR (t.outcome='failed' AND t.detail LIKE 'rate_limit:%'))", [base_codec::json_str(key)]) {
+  waits_on(owner, db, Map::new(), now_mono_ms, fn() -> Unit { match db.first("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.key=?1 AND s.running=0 AND " + INBOX_SESSION_LIVE + " AND t.ended_at IS NOT NULL AND (t.declared='waiting' OR (t.outcome='failed' AND t.detail LIKE 'rate_limit:%'))", [base_codec::json_str(key)]) {
     Ok(Some(row)) => { restore_wait_row(owner, row, now_wall_ms, now_mono_ms); net_waits_taken(db, owner, only=Some(key)) }
     // (for room on its account, maybe: there already, nobody would tell of it)
     _ => { restore_cap_waits(db, owner, Map::new(), now_mono_ms, only=Some(key)); if owner.failover.cap_queue.is_queued(key) { owner.inbox_changed = true } }
-  }
+  } })
 }
 
 // The station's own try of a turn that waits, armed again where nothing will make it: it was let go of and no turn began,
@@ -198,15 +209,8 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   if goes_on_here(owner, key) { return }
   // timer: backoff.
   let secs = sessions_actors::retry_after(0).to_int64()
-  let due = owner.mono_ms() + secs * 1000L
-  // (not read now: read again as that try is due)
-  if own_try_since(db, key) is Ok(None) {
-    // (queued at its full account, as its chat was told: its place there)
-    if cap_pause_in_db(db, key) is Ok(Some(_)) { restore_cap_waits(db, owner, Map::new(), due, only=Some(key)) }
-    return
-  }
-  match standing_turn(db, key) {
-    Ok(Some(last)) => {
+  waits_on(owner, db, Map::new(), owner.mono_ms(), fn() -> Unit { match standing_turn(db, key) {
+    Ok(Some(last)) if waits_own_try(last) => {
       // (one let go of is its model's to bring forward again)
       if is_net_wait(last) && owner.retries.entry_or_new(key).net_wait is None { owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key))) }
       match team_hold_left(owner, key, owner.mono_ms()) {
@@ -214,6 +218,8 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
         None => put_wait_off(db, owner, key, last, secs * 1000L, secs, owner.wall_ms_opt(None), owner.mono_ms())
       }
     }
-    _ => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
-  }
+    // (queued at its full account, as its chat was told: its place there)
+    Ok(_) => if cap_pause_in_db(db, key) is Ok(Some(_)) { restore_cap_waits(db, owner, Map::new(), owner.mono_ms() + secs * 1000L, only=Some(key)) }
+    Err(_) => ()
+  } })
 }

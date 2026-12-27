@@ -173,15 +173,23 @@ fn fail_unread(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : 
   }
   let said : Array[String] = []
   if all || run.queue.written.length() > 0 {
-    match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }, said~) {
-      Ok(Some(newest)) => if all {
+    let left = match pending_newest_for(db, owner, key, failed=if all { None } else { Some(run) }, said~) {
+      Ok(newest) => newest
+      Err((_, why)) => {
+        match w_opt { Some(w) => io_eprintln(w, why); None => () }
+        // (not read: what the turn was handed, which it may have read)
+        let (words, upto) = run.handed_unread()
+        said.push(words)
+        Some(words + upto.to_string() + "]")
+      }
+    }
+    match left {
+      Some(newest) if newest != NOTHING_WAITED => if all {
         hold_unanswered(owner, key, newest)
         if run.said_unread() { for s in said { owner.failover.held_said.set(key, s) } }
       } else { fail_input(owner, key, newest) }
       // (nothing waits yet: a notice that comes while it may be at work is held too, `deliver_pending`)
-      Ok(None) if all => owner.failover.given_up.set(key, NOTHING_WAITED)
-      Err((_, why)) => match w_opt { Some(w) => io_eprintln(w, why); None => () }
-      _ => ()
+      _ => if all { owner.failover.given_up.set(key, NOTHING_WAITED) }
     }
   } else if let Some(p) = run.pending {
     fail_input(owner, key, p.newest)
@@ -805,7 +813,11 @@ fn cancel_retry(w : World, db : sql_db::Db, owner : TurnOwner, key : String, bod
   wait_let_go(owner,key)
   if stopped { told_session(owner,key) }
   match owner.warm.get(key) { Some(r) => host_runtime::cancel(r.stop); None => () }
-  match post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") { Err(e) => Err((500,e.message)); Ok(_) => Ok(()) }
+  // (canceled by now, whether or not the store takes its words)
+  till_done(Some(w),db,owner,key,"canceled",fn(_w : Option[World], db : sql_db::Db, owner : TurnOwner, later : Bool) -> Bool {
+    (later && owner.active.contains(key)) || post_session_notice(w,db,owner.data,key,"station.notice.retryCanceled") is Ok(_)
+  })
+  Ok(())
 }
 
 // A failure notice's `{thread, seq}` (hub.ts: both whole numbers above 0).

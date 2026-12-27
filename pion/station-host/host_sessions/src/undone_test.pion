@@ -1,0 +1,223 @@
+import "base_codec"
+import "sql_db"
+import "station_sys"
+
+// What a step could not read, or could not write, is not used up with it: it is done with the next look at the inbox, as it
+// would have been at once (look_again.pion).
+
+// While `go` runs the store says nothing of `table`.
+fn un_unread(s : Scope, db : sql_db::Db, table : String, go : (Scope) -> Unit) -> Unit {
+  jno_must_run(db, "ALTER TABLE " + table + " RENAME TO un_away", [])
+  go(s)
+  jno_must_run(db, "ALTER TABLE un_away RENAME TO " + table, [])
+}
+
+// While `go` runs the store takes none of `writes`, each as a trigger has it ("INSERT ON turns").
+fn un_untaken(s : Scope, db : sql_db::Db, writes : Array[String], go : (Scope) -> Unit) -> Unit {
+  for i in 0..<writes.length() { jno_must_run(db, "CREATE TRIGGER un_untaken_" + i.to_string() + " BEFORE " + writes[i] + " BEGIN SELECT RAISE(ABORT,'disk full'); END", []) }
+  go(s)
+  for i in 0..<writes.length() { jno_must_run(db, "DROP TRIGGER un_untaken_" + i.to_string(), []) }
+}
+
+// s1's last turn ended now, so that what it waits for is counted from now.
+fn un_now(db : sql_db::Db, clock : ActorClock) -> Unit { jno_must_run(db, "UPDATE turns SET started_at=?1-10,ended_at=?1 WHERE id='t-s1'", [sql_db::int64_to_json(clock.now_wall())]) }
+
+// How long s1 waits yet (-1: for nothing).
+fn un_left(owner : TurnOwner, clock : ActorClock) -> Int64 { match owner.waiting.get("s1") { Some(t) => t.due_mono_ms - clock.now_mono(); None => -1L } }
+
+// s1 at work on its message, which it read.
+fn un_at_work(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, clock : ActorClock, told : Channel[String]) -> String {
+  un_now(db, clock)
+  lg_says(w, s, engine, db, owner)
+  for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+  clock.advance(1000L)
+  debug_assert(bpr_launched(told).length() == 1 && handle_turn_written(db, owner, "s1", owner.active["s1"].turn, owner.wall_ms(w)).is_ok(), "at work")
+  owner.active["s1"].turn
+}
+
+fn un_over(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, why : Option[String], kind : TurnFailKind) -> Unit {
+  let _ = actor_handle_ended_with(Some(w), Some(s), engine, db, owner, "s1", owner.active["s1"].turn, why, owner.data, owner.wall_ms(w), owner.mono_ms(), fail_kind=kind)
+}
+
+test "undone: an account or a runtime that came, the store not saying which chats want it, is there for them still" (w : World) {
+  for what in ["account", "runtime"] {
+    bpr_run(w, "undone-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      jno_must_run(db, "UPDATE threads SET title='Named'", [])
+      jno_must_run(db, "UPDATE turns SET detail=?1 WHERE id='t-s1'", [base_codec::json_str(if what == "account" { "model: it went silent" } else { "runtime_missing:codex" })])
+      fail_input(owner, "s1", rn_said(db, owner).newest())
+      if what == "account" { let _ = profiles_came(Some(w), db, owner); rn_other_account(db, owner) }
+      un_unread(s, db, "sessions", fn(_s : Scope) -> Unit {
+        let keys = if what == "account" { profiles_came(Some(w), db, owner) } else { runtime_changed(db, owner, "codex", true, true) }
+        debug_assert(keys.length() == 0 && owner.failed_input.contains("s1"), what + ": whose is not known")
+      })
+      la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains("hi") && waiting_delay_ms(owner, clock.now_mono()) == -1L, what + ": gone on with, and nothing is owed: " + sent.join("|"))
+      owner.active["s1"].input.release(w)
+    })
+  }
+}
+
+test "undone: a turn past its account's calls for the hour is stopped though its chat was not read as they were counted" (w : World) {
+  bpr_run(w, "undone-hour", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    let _ = un_at_work(w, s, engine, db, owner, clock, told)
+    lg_spent(w, db, owner)
+    un_unread(s, db, "sessions", fn(_s : Scope) -> Unit { enforce_hourly_cap_running(w, db, owner, owner.wall_ms(w)) })
+    debug_assert(!owner.stopping.contains("s1"), "whose turn it is not known")
+    let run = owner.active["s1"]
+    la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+    debug_assert(owner.stopping.contains("s1"), "stopped")
+    run.input.release(w)
+  })
+}
+
+test "undone: a station's start that did not read what its chats wait for takes it up with the next look, to the same time" (w : World) {
+  for what in ["network", "agent", "held"] {
+    bpr_run(w, "undone-start-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      if what == "held" { rn_hold(w, s, engine, db, owner, "network") } else { rk_waits(db, owner, what); un_now(db, clock) }
+      let due = un_left(owner, clock)
+      clock.advance(10000L)
+      let next = rk_next(owner, clock)
+      un_unread(s, db, "turns", fn(_s : Scope) -> Unit { restore_handed(db, next, ClaimedHandover::none(next.data + "/run"), clock.now_wall(), clock.now_mono(), owed=Some(engine.owed)) })
+      debug_assert(un_left(next, clock) == -1L, what + ": not read")
+      la_later(w, s, engine, db, next, clock, LOOK_AGAIN_FIRST_MS)
+      debug_assert(un_left(next, clock) == due - 10000L - LOOK_AGAIN_FIRST_MS && next.failed_input.contains("s1") == (what == "held"), what + ": waits for " + un_left(next, clock).to_string() + " of " + due.to_string())
+      debug_assert(bpr_launched(told).length() == 0 && deliver_pending(w, s, engine, db, next).is_ok() && bpr_launched(told).length() == 0, what + ": till then")
+    })
+  }
+}
+
+test "undone: what the store did not take of a chat's words is said once it does, once" (w : World) {
+  for what in ["canceled", "failed", "compacted"] {
+    bpr_run(w, "undone-said-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      match what {
+        "canceled" => rn_hold(w, s, engine, db, owner, "network")
+        "failed" => { let _ = un_at_work(w, s, engine, db, owner, clock, told) }
+        _ => {
+          br_ready(owner)
+          jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs-1' WHERE key='s1'", [])
+          debug_assert(compact_chat(w, s, engine, db, owner, "s1").is_ok(), "at work on it")
+        }
+      }
+      let notice = rn_notice(db)
+      let before = bpr_said(db, 1L).length()
+      un_untaken(s, db, ["INSERT ON entries WHEN NEW.author_kind='station'"], fn(s : Scope) -> Unit {
+        if what == "canceled" { debug_assert(cancel_retry(w, db, owner, "s1", notice).is_ok() && un_left(owner, clock) == -1L, "canceled all the same") } else { un_over(w, s, engine, db, owner, if what == "failed" { Some("codex could not start") } else { None }, TurnFailKind::Model) }
+      })
+      let _ = bpr_launched(told)
+      debug_assert(bpr_said(db, 1L).length() == before && !owner.active.contains("s1"), what + ": not said")
+      for _ in 0..<2 { la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS) }
+      let said = bpr_said(db, 1L)
+      let words = match what { "canceled" => "Retry canceled"; "failed" => "codex could not start"; _ => "Context compacted" }
+      // (what waited while its context was compacted goes with that over)
+      debug_assert(said.length() == before + 1 && said[before].contains(words) && bpr_launched(told).length() == (if what == "compacted" { 1 } else { 0 }), what + ": said: " + said.join("|"))
+    })
+  }
+}
+
+test "undone: a chat whose compaction's end the store did not take is idle once it does, and waits on to the same time" (w : World) {
+  for write in ["UPDATE OF running ON sessions WHEN NEW.running=0", "UPDATE OF context_before ON sessions WHEN NEW.context_before IS NULL"] {
+    bpr_run(w, "undone-compacted", ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      rk_waits(db, owner, "network")
+      un_now(db, clock)
+      br_ready(owner)
+      jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs-1' WHERE key='s1'", [])
+      debug_assert(compact_chat(w, s, engine, db, owner, "s1").is_ok() && un_left(owner, clock) == -1L, write + ": at work on it")
+      jno_must_run(db, "UPDATE sessions SET context_before=100 WHERE key='s1'", [])
+      un_untaken(s, db, [write], fn(s : Scope) -> Unit { un_over(w, s, engine, db, owner, None, TurnFailKind::Other) })
+      let _ = bpr_launched(told)
+      la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+      let row = ma_row(db, "SELECT running,context_before IS NULL AS over FROM sessions WHERE key='s1'")
+      debug_assert(int_column(row, "running") == 0L && int_column(row, "over") == 1L, write + ": over")
+      debug_assert(un_left(owner, clock) == 30000L - LOOK_AGAIN_FIRST_MS && bpr_said(db, 1L).join("|") == "Context compacted", write + ": waits for " + un_left(owner, clock).to_string() + ", said: " + bpr_said(db, 1L).join("|"))
+    })
+  }
+}
+
+test "undone: a turn whose end the store did not say or take waits as it said it would, or for its account" (w : World) {
+  for what in ["waits", "limit"] {
+    bpr_run(w, "undone-end-" + what, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      let turn = un_at_work(w, s, engine, db, owner, clock, told)
+      if what == "waits" {
+        jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)])
+        un_unread(s, db, "turns", fn(s : Scope) -> Unit { un_over(w, s, engine, db, owner, None, TurnFailKind::Other) })
+      } else { un_untaken(s, db, ["UPDATE OF ended_at ON turns"], fn(s : Scope) -> Unit { un_over(w, s, engine, db, owner, Some("You've hit your usage limit."), TurnFailKind::RateLimit) }) }
+      debug_assert(!owner.active.contains("s1") && engine.owed.by.contains("s1"), what + ": over, its end owed")
+      clock.advance(OWED_END_FIRST_MS)
+      settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+      la_later(w, s, engine, db, owner, clock, 0L)
+      let last = match standing_turn(db, "s1") { Ok(Some(t)) => t; _ => panic("no turn") }
+      let ended = text_column(last, "outcome") + "/" + text_column(last, "declared")
+      debug_assert(text_column(last, "id") == turn && ended == (if what == "waits" { "completed/waiting" } else { "failed/" }), what + ": ended " + ended)
+      debug_assert((if what == "waits" { un_left(owner, clock) == 60000L || un_left(owner, clock) == 60000L - OWED_END_FIRST_MS } else { un_left(owner, clock) > 0L && owner.failed_input.contains("s1") }) && bpr_launched(told).length() == 0, what + ": waits for " + un_left(owner, clock).to_string())
+    })
+  }
+}
+
+test "undone: a turn's messages the store did not take back as it failed are held for a person once it does" (w : World) {
+  bpr_run(w, "undone-requeued", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    let _ = un_at_work(w, s, engine, db, owner, clock, told)
+    un_untaken(s, db, ["UPDATE OF delivered_at ON deliveries WHEN NEW.delivered_at IS NULL"], fn(s : Scope) -> Unit { un_over(w, s, engine, db, owner, Some("You've hit your usage limit."), TurnFailKind::RateLimit) })
+    debug_assert(!owner.active.contains("s1") && !has_pending_delivery(db, "s1"), "not taken back")
+    la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+    debug_assert(has_pending_delivery(db, "s1") && owner.failed_input.contains("s1") && bpr_launched(told).length() == 0, "taken back, and held")
+    br_ready(owner)
+    debug_assert(retry_failed(w, s, engine, db, owner, "s1", rn_notice(db)).is_ok(), "pressed")
+    for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+    lg_given(w, db, owner, told, "pressed")
+  })
+}
+
+test "undone: a turn the station begins by itself that could not start, its end not taken either, is over once the store takes it" (w : World) {
+  for kind in ["resume", "nudge"] {
+    bpr_run(w, "undone-try-" + kind, ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = br_clock_owner(base, clock)
+      if kind == "nudge" {
+        // (on an account of the station's own: nothing to wait for before it starts)
+        rn_other_account(db, owner)
+        jno_must_run(db, "UPDATE sessions SET profile='alt' WHERE key='s1'", [])
+        let _ = un_at_work(w, s, engine, db, owner, clock, told)
+      } else { rk_waits(db, owner, "network"); un_now(db, clock); br_ready(owner); clock.advance(30000L) }
+      un_untaken(s, db, ["UPDATE OF running ON sessions WHEN NEW.running=1", "UPDATE OF ended_at ON turns WHEN NEW.kind='" + kind + "'"], fn(s : Scope) -> Unit {
+        // (its wait is over; it ended with no state, and is asked for one)
+        if kind == "nudge" { un_over(w, s, engine, db, owner, None, TurnFailKind::Other) } else { fire_due_waiting(w, s, engine, db, owner, clock.now_mono()) }
+      })
+      let open = fn() -> String { text_column(ma_row(db, "SELECT COALESCE(GROUP_CONCAT(kind),'') AS kinds FROM turns WHERE session_key='s1' AND ended_at IS NULL"), "kinds") }
+      debug_assert(open() == kind && !owner.active.contains("s1") && bpr_launched(told).length() == 0, kind + ": begun, and not under way: " + open())
+      clock.advance(OWED_END_FIRST_MS)
+      settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
+      debug_assert(open() == "" && bpr_said(db, 1L).length() == 1, kind + ": over, and said: " + bpr_said(db, 1L).join("|"))
+    })
+  }
+}
+
+test "undone: what was given into a turn given up on is held though the inbox was not read as it was, and so is a notice since" (w : World) {
+  bpr_run(w, "undone-given-up", ["s1"], fn(s, engine, db, base, told) {
+    let clock = ActorClock::new(1700000000000L, 0L)
+    let owner = br_clock_owner(base, clock)
+    let _ = un_at_work(w, s, engine, db, owner, clock, told)
+    hs_say(db, 2, "add this too")
+    let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
+    owner.active.set("s1", Running::{ ..owner.active["s1"], prompt: user_line("its task"), opening: false, queue: steer_queue("codex"), pending: Some(PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }) })
+    un_unread(s, db, "letters", fn(s : Scope) -> Unit { un_over(w, s, engine, db, owner, Some("Codex did not confirm"), TurnFailKind::Unanswered) })
+    debug_assert(held_unanswered(owner, "s1") && owner.failover.held_said.contains("s1"), "held as if it was read")
+    ln_told(w, db, owner, clock)
+    la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0 && has_pending_delivery(db, "s1"), "nothing goes of what it may have read")
+  })
+}

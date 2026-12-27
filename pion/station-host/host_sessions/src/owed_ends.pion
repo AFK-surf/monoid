@@ -14,8 +14,10 @@ struct OwedEnd {
   turn : String
   status : String
   detail : base_codec::Json
-  declared : base_codec::Json
-  wait_seconds : base_codec::Json
+  mut declared : base_codec::Json
+  mut wait_seconds : base_codec::Json
+  // Whether what it declared was not read as it ended: read as its end is written (`read_state`).
+  mut unread : Bool
   // When it ended (wall ms), and why it failed.
   at : Int64
   error : Option[String]
@@ -77,7 +79,7 @@ fn OwedEnds::owe_quiet(
   declared~ : base_codec::Json = base_codec::json_null(), wait_seconds~ : base_codec::Json = base_codec::json_null(),
   notice~ : Option[OwedNotice] = None,
 ) -> Unit {
-  self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
+  self.owe(OwedEnd::{ key, turn, status, detail, declared, wait_seconds, unread: false, at, error: None, notice, quiet: true, opener: None, due_mono_ms: 0L, tries: 0 })
 }
 
 // Ends `turn` of `key`, its session idle; owed where the store does not take it.
@@ -89,6 +91,17 @@ fn SessionEngine::end_or_owe(
   if self.end_turn(turn, status, detail, declared, wait_seconds, stop_key=Some(key)) is Err(_) {
     self.owed.owe_quiet(key, turn, status, detail, at, declared~, wait_seconds~)
   }
+}
+
+// What it declared, asked for by whoever writes its end where it was not read as it ended.
+fn OwedEnd::read_state(self : OwedEnd, db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !self.unread { return Ok(()) }
+  if db.first("SELECT declared,wait_seconds FROM turns WHERE id=?1 AND session_key=?2", [base_codec::json_str(self.turn), base_codec::json_str(self.key)])? is Some(row) {
+    self.declared = sql_db::row_val(row, "declared")
+    self.wait_seconds = sql_db::row_val(row, "wait_seconds")
+  }
+  self.unread = false
+  Ok(())
 }
 
 fn OwedEnd::args(self : OwedEnd) -> Array[base_codec::Json] {
@@ -103,6 +116,7 @@ fn OwedEnd::to_json(self : OwedEnd) -> base_codec::Json {
     ("detail", self.detail),
     ("declared", self.declared),
     ("waitSeconds", self.wait_seconds),
+    ("unread", base_codec::json_bool(self.unread)),
     ("at", sql_db::int64_to_json(self.at)),
     ("error", match self.error { Some(e) => base_codec::json_str(e); None => base_codec::json_null() }),
     ("quiet", base_codec::json_bool(self.quiet)),
@@ -120,7 +134,7 @@ fn OwedEnds::take_up(self : OwedEnds, handed : Array[base_codec::Json]) -> Unit 
     if prop(j, "opener") is Obj(_) { self.telling.set(turn, prop(j, "opener")) }
     self.by.set(key, OwedEnd::{
       key, turn, status, at,
-      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"),
+      detail: prop(j, "detail"), declared: prop(j, "declared"), wait_seconds: prop(j, "waitSeconds"), unread: prop(j, "unread") is Bool(true),
       error: match prop(j, "error") { Str(e) => Some(e); _ => None },
       notice: match prop(j, "stopped") { Str(said) => Some(OwedNotice::Stopped(said)); _ => if prop(j, "cutOff") is Bool(true) { Some(OwedNotice::CutOff) } else { None } },
       quiet: prop(j, "quiet") is Bool(true), opener: None, due_mono_ms: 0L, tries: 0,
@@ -169,7 +183,7 @@ fn settle_owed_ends(
   let landed = e.owed.landed
   e.owed.landed = []
   for o in landed {
-    let _ = say_owed(w_opt, db, owner, o)
+    till_done(w_opt, db, owner, o.key, "said of " + o.turn + " in", fn(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, _later : Bool) -> Bool { say_owed(w_opt, db, owner, o) is Ok(_) })
     owed_end_told(w_opt, db, owner, o, slack_live, false)
   }
   let due : Array[OwedEnd] = []
@@ -186,6 +200,8 @@ fn settle_owed_ends(
         let _ = e.owed.by.remove(o.key)
         match (wrote, o.notice, w_opt) { (true, Some(CutOff), Some(w)) => end_cut_off_told(w, e, db, owner, o.key, o.turn); _ => () }
         if wrote { owed_end_told(w_opt, db, owner, o, slack_live, true) }
+        // (one its account's limit ended says only now that its chat waits for that)
+        match w_opt { Some(w) if wrote && !o.quiet && !all && !goes_on_here(owner, o.key) => arm_waiting_after_turn(db, owner, o.key, o.turn, now_mono_ms, w_opt~, now_wall_ms=owner.wall_ms(w)); _ => () }
       }
       Err(why) => {
         o.put_off(now_mono_ms)
@@ -224,6 +240,7 @@ fn say_owed(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, o : OwedE
 fn write_owed_end(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, o : OwedEnd, lengths : Option[TranscriptLengthsGatherer]) -> Result[Bool, sql_db::SqlError] {
   let k = base_codec::json_str(o.key)
   let write = fn() -> Result[Bool, sql_db::SqlError] {
+    o.read_state(db)?
     if o.notice is Some(CutOff) { return end_cut_off_in_db(db, o.key, o.turn, o.at, words=match w_opt { Some(w) => Some(host_upkeep::config_lang(w, owner.data)); None => None }, owed=e.owed.telling.get(o.turn)) }
     say_owed(w_opt, db, owner, o)?
     if db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND ended_at IS NULL", [base_codec::json_str(o.turn), k])? is None { return Ok(false) }

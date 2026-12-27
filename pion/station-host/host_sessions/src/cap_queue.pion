@@ -23,8 +23,8 @@ struct CapPausedInfo {
   active : Int
   cap : Int
   protection : Bool
-  // What a person had said last as it was queued: more since starts it at once. None: not read then.
-  mut newest : Option[String]
+  // What a person had said last as it was queued: more since starts it at once.
+  mut newest : String
   turn : String
   mut offered : Bool
   mut choice : Option[CapChoice]
@@ -204,20 +204,14 @@ fn CapQueue::enqueue_and_notice(
   info : CapPausedInfo,
   mirror~ : Bool = true,
 ) -> Result[Bool, String] {
-  if !self.enqueue(key, info) { return Ok(false) }
   // A restart loses the in-memory FIFO, not the pause or its notice. Bind back to
   // that exact turn, including whether it offered a choice at the time.
-  match db.first(
-    CAP_LATEST_NOTICE_SQL,
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" && (text_column(r, "profile") == info.profile_id || text_column(r, "profile") == "") => {
-      let restored = cap_restored_pause(db, key, info.profile_id, r)
-      self.queued.set(key, restored)
-      return Ok(false)
-    }
-    _ => ()
+  let told = match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
+    Ok(Some(r)) if text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" && (text_column(r, "profile") == info.profile_id || text_column(r, "profile") == "") => Some(cap_restored_pause(db, key, info.profile_id, r)?)
+    Ok(_) => None
+    Err(e) => return Err(e.message)
   }
+  if !self.enqueue(key, told.unwrap_or(info)) || told.is_some() { return Ok(false) }
   let turn_id = info.turn
   let (text, code) = cap_paused_notice_payload(words, info)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -252,17 +246,19 @@ fn cap_pause_in_db(db : sql_db::Db, key : String) -> Result[Option[String], sql_
   }
 }
 
-/// Returns the latest undelivered direct PERSON message timestamp for `key` (`""` if none; None where it was not read).
+/// Returns the latest undelivered direct PERSON message timestamp for `key` (`""` if none).
 /// System notices (`notices_upto` / `author_kind='station'`) and agent letters never advance this,
 /// so a second notice or letter while queued never jumps the cap queue (`new-account-cap.test.ts:355`).
-fn cap_latest_person_msg(db : sql_db::Db, key : String) -> Option[String] {
+/// Not read, it tells nothing said before from what is said since: whoever asks it puts nobody in line, tells nobody that
+/// it waits and lets nobody past, and the inbox is looked at again.
+fn cap_latest_person_msg(db : sql_db::Db, key : String) -> Result[String, String] {
   match db.first(
     "SELECT e.ts FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
     [base_codec::json_str(key)],
   ) {
-    Ok(Some(r)) => Some(text_column(r, "ts"))
-    Ok(None) => Some("")
-    Err(_) => None
+    Ok(Some(r)) => Ok(text_column(r, "ts"))
+    Ok(None) => Ok("")
+    Err(e) => Err(e.message)
   }
 }
 
@@ -338,12 +334,13 @@ fn cap_any_configured(view : Map[String,String], cfg : base_codec::Json) -> Bool
 
 // Before the first slot snapshot a borrowed account can look uncapped. A pause
 // on disk still requires its owner's grant, even if the local count has fallen.
-fn cap_restore_borrowed(db : sql_db::Db, queue : CapQueue, key : String, profile : String) -> Bool {
+fn cap_restore_borrowed(db : sql_db::Db, queue : CapQueue, key : String, profile : String) -> Result[Bool, String] {
   match db.first(CAP_LATEST_NOTICE_SQL, [base_codec::json_str(key)]) {
     Ok(Some(r)) if text_column(r, "profile") == profile && text_column(r, "outcome") == "failed" && text_column(r, "detail") == "other: session_cap" => {
-      queue.enqueue(key, cap_restored_pause(db, key, profile, r))
+      Ok(queue.enqueue(key, cap_restored_pause(db, key, profile, r)?))
     }
-    _ => false
+    Ok(_) => Ok(false)
+    Err(e) => Err(e.message)
   }
 }
 
@@ -411,7 +408,10 @@ fn cap_check_and_enqueue(
   mirror_external~ : Bool = true,
   trigger_thread~ : Option[Int64] = None,
 ) -> Option[String] {
+  // (asked for a wait or a turn that failed too, with no look at the inbox under way)
+  let hears = hear_failed(owner, db)
   let admitted = cap_decide(w_opt, db, owner, cfg, home, row, key, rt, prof_id, pinned, now_ms, mirror_external~, trigger_thread~)
+  if hears { heard_out(owner, db) }
   match admitted {
     Some(id) => owner.claim_profile(key, id)
     None => owner.unclaim(key)
@@ -459,10 +459,8 @@ fn cap_decide(
   match previous {
     Some(i) if i.profile_id != prof_id => { let _ = queue.remove(key); owner.release_slot(key) }
     Some(i) if !i.offered => match cap_latest_person_msg(db, key) {
-      // (not read as it was queued: what is said from now on is more)
-      Some(ts) if i.newest.is_none() => i.newest = Some(ts)
-      Some(ts) if ts != "" && i.newest != Some(ts) => queue.force_jump(key)
-      _ => ()
+      Ok(ts) => if ts != "" && ts != i.newest { queue.force_jump(key) }
+      Err(_) => return None
     }
     _ => ()
   }
@@ -515,7 +513,7 @@ fn cap_decide(
     }
   }
   let denied = owner.borrow.is_slot_capped(now_ms, key, prof_id)
-  let restored = previous.is_none() && borrowed && cap_restore_borrowed(db, queue, key, prof_id)
+  let restored = if previous.is_none() && borrowed { match cap_restore_borrowed(db, queue, key, prof_id) { Ok(b) => b; Err(_) => return None } } else { false }
   if !denied && previous.is_none() && !restored && !cap_any_configured(owner.borrow.slots_snapshot(), cfg) { return Some(prof_id) }
   // (one the process before let in keeps its place: handover_unstarted.pion)
   if cap_admitted(db, key) == prof_id || owner.place_kept(key, prof_id) {
@@ -635,6 +633,7 @@ fn cap_pause(
   let queue = owner.failover.cap_queue
   let thread_id = cap_notice_thread(db, row, key, trigger_thread)
   if thread_id > 0L {
+    let newest = if offered { "" } else { match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return } }
     let answer = match owner.borrow.slot_capped.get(key) {
       Some(d) if d.profile == prof_id && now_ms - d.at < SLOT_CAPPED_TTL_MS => d.answer
       _ => base_codec::json_null()
@@ -651,7 +650,7 @@ fn cap_pause(
     }
     let protected = match prop(answer, "protection") { Bool(v) => v; _ => protection }
     let info = CapPausedInfo::{ queued_auto: None,
-      profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest: if offered { Some("") } else { cap_latest_person_msg(db, key) },
+      profile_id: prof_id, profile_name: prof_name, active: used, cap: limit, protection: protected, newest,
       turn: "cap:" + key + ":" + now_ms.to_string(), offered, choice: None, switch_wanted: None,
     }
     if queue.enqueue_and_notice(db, cap_words_from_cfg(cfg), key, thread_id, now_ms, info, mirror=mirror_external) is Ok(true) {
@@ -673,7 +672,7 @@ fn keep_auto(owner : TurnOwner, key : String, profile : String, intent : QueuedA
   match queue.get(key) {
     Some(info) => { info.queued_auto = Some(intent); owner.unclaim(key) }
     None => {
-      let _ = queue.enqueue(key, CapPausedInfo::{ queued_auto: Some(intent), profile_id: profile, profile_name: profile, active: 0, cap: 0, protection: false, newest: Some(""), turn: "", offered: false, choice: None, switch_wanted: None })
+      let _ = queue.enqueue(key, CapPausedInfo::{ queued_auto: Some(intent), profile_id: profile, profile_name: profile, active: 0, cap: 0, protection: false, newest: "", turn: "", offered: false, choice: None, switch_wanted: None })
     }
   }
 }
@@ -706,11 +705,7 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
       return false
     }
   }
-  // (made for its wait alone too, with no look at the inbox under way)
-  let hears = hear_failed(owner, db)
-  let queued = cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false).is_some()
-  if hears { heard_out(owner, db) }
-  if queued { return true }
+  if cap_check_and_enqueue(Some(w), db, owner, cfg, home, row, key, rt, profile, pinned, now, mirror_external=false).is_some() { return true }
   keep_auto(owner, key, text_column(row, "profile"), intent)
   remember_cap_group(owner, row, key)
   false
@@ -721,14 +716,15 @@ enum PendingWork {
   AutoWork(String, QueuedAutoTurn)
 }
 
-// The first input replaces the resume in its FIFO position.
-fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
+// The first input replaces the resume in its FIFO position. False: not now, both stay.
+fn cap_place_taken(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   let queue = owner.failover.cap_queue
-  let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return }
-  info.newest = cap_latest_person_msg(db, key)
+  let info = match queue.get(key) { Some(i) if i.queued_auto.is_some() => i; _ => return true }
+  info.newest = match cap_latest_person_msg(db, key) { Ok(ts) => ts; Err(_) => return false }
   abandon_waiting(owner, key)
   info.queued_auto = None
   if info.turn == "" { let _ = queue.remove(key) }
+  true
 }
 
 // With `keep_places`, a place its chat's message takes (`InputWork`'s true) is left in the queue until the message is reached
@@ -769,8 +765,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
       continue
     }
     if let Some(b) = live.get(key) {
-      if !keep_places { cap_place_taken(db, owner, key) }
-      out.push(InputWork(b, true))
+      if keep_places || cap_place_taken(db, owner, key) { out.push(InputWork(b, true)) }
       added.set(key, true)
     } else if let Some(intent) = info.queued_auto { out.push(AutoWork(key, intent)) }
   }
@@ -806,7 +801,7 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
     }
     if matches_null(sql_db::row_val(prev, "ended_at")) { continue }
     // (its account changed since: asked for room there as it is looked at, `cap_check_and_enqueue`)
-    let info = cap_restored_pause(db, key, text_column(row, "paused_on"), row)
+    let info = match cap_restored_pause(db, key, text_column(row, "paused_on"), row) { Ok(i) => i; Err(_) => continue }
     if text_column(prev, "outcome") == "aborted" && text_column(prev, "detail") == "other: cut off by restart" {
       info.queued_auto = Some(ResumeWake(int_column(row, "thread"), cut_off_words(db, owner, key), true, None, text_column(prev, "id")))
     } else {
@@ -814,7 +809,8 @@ fn restore_cap_waits(db : sql_db::Db, owner : TurnOwner, handed : Map[String, (I
       let (left, seconds) = handed.get(key).unwrap_or((0L, wait_seconds_of(prev)))
       let secs = if seconds > 0L { seconds } else { 1L }
       info.queued_auto = Some(WaitingWake(prev, secs))
-      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs })
+      // (one in line that waits for its own account too keeps its place as its context is compacted, not its timer)
+      if !owner.waiting.contains(key) { owner.waiting.set(key, WaitingTimer::{ due_mono_ms: mono + (if left > 0L { left } else { 0L }), seconds: secs }) }
     }
     if owner.failover.cap_queue.enqueue(key, info) { owner.failover.cap_queue.set_rate_cap_kind(key, rate_cap_kind_of(text_column(row, "detail"))); remember_cap_group(owner, row, key) }
   }

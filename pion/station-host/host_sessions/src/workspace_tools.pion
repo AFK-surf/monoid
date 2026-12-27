@@ -292,7 +292,7 @@ fn handle_workspace_back(
     Err(e) => io_eprintln(w, "workspace backIn (" + ws + "): " + e)
     Ok(_) => ()
   }
-  waits_back(w, db, owner)
+  waits_taken_up(w, db, owner, owner.mono_ms())
   // (a notice the station gave a chat meanwhile is kept in memory alone: no row above names it)
   for key in owner.notices.pending.keys() { if !kicked_keys.contains(key) { kicked_keys.push(key) } }
   // (what is queued for its account goes on from here too: its room may have come meanwhile)

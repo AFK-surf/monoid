@@ -536,12 +536,15 @@ fn requeue_zero_output_failed_turn(
   let mut frames = 0
   let mut already_logged = false
   let mut prior_report : Option[ZeroOutputRequeueReport] = None
+  // (what the turn took last: where the inbox is not read once that is back, what is held is what waits up to it)
+  let mut taken = ""
   match owner.failover.turn_deliveries.get(key) {
     Some(l) if l.turn == turn => {
       already_logged = l.logged
       prior_report = l.requeued_report
       if l.batches.length() > 0 {
         let batches = l.batches.copy()
+        taken = batches[batches.length() - 1].pending.newest
         match requeue_committed_batches(db, owner, key, turn, batches) {
           Ok((d, lt, n, f)) => {
             l.batches.clear()
@@ -550,7 +553,17 @@ fn requeue_zero_output_failed_turn(
             notices = n
             frames = f
           }
-          Err(why) => match w_opt { Some(w) => io_eprintln(w, "requeue: failed to restore turn inputs (" + key + "): " + why); None => () }
+          Err(why) => {
+            match w_opt { Some(w) => io_eprintln(w, "requeue: failed to restore turn inputs (" + key + "): " + why); None => () }
+            // (owed from here, once: no other asks for them back)
+            l.batches.clear()
+            let held = taken
+            till_done(w_opt, db, owner, key, "requeued", fn(_w : Option[World], db : sql_db::Db, owner : TurnOwner, later : Bool) -> Bool {
+              if !later || requeue_committed_batches(db, owner, key, turn, batches) is Err(_) { return false }
+              if !owner.active.contains(key) { fail_input(owner, key, held) }
+              true
+            })
+          }
         }
       }
       if emit_log { l.logged = true }
@@ -565,7 +578,7 @@ fn requeue_zero_output_failed_turn(
       let newest = if requeued {
         match pending_newest_for(db, owner, key) {
           Ok(v) => v
-          Err(_) => None
+          Err(_) => Some(taken)
         }
       } else {
         None
