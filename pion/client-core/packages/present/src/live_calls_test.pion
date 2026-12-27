@@ -186,6 +186,7 @@ test "live calls: a turn stopped, or said to be over, leaves nothing for the nex
       steps_cleared(t.view, t.reach())
     } else {
       // Its stream was cut as the turn ended: the session's summary alone says so.
+      t.view.stream_opened()
       t.view.turn_over()
     }
     t.phase("requesting")
@@ -193,6 +194,32 @@ test "live calls: a turn stopped, or said to be over, leaves nothing for the nex
     t.wrote(tl_user())
     t.says("Requesting", "a new turn")
   }
+}
+
+test "live calls: a session that says a turn is over lets go of what a stream before told of, never of what this one did" {
+  let t = lc_turn()
+  t.wrote(tl_user())
+  t.phase("working")
+  t.call("a", "Bash", lc_bash("a"))
+  let calls = t.view.calls
+  t.view.turn_over()
+  t.says("Running a", "the turn before's: this one's stream says its end itself")
+  t.view.stream_opened()
+  if !physical_equal(calls, t.view.calls) { panic("a stream that opened says nothing of them yet") }
+  t.steps(["a"], "working")
+  t.view.turn_over()
+  t.says("Running a", "told by the new stream as it opened")
+  t.view.stream_opened()
+  t.call("b", "Bash", lc_bash("b"))
+  t.view.turn_over()
+  t.ended("b")
+  t.says("Working", "of the two only b was told by the new stream")
+  t.call("a", "Bash", lc_bash("a"))
+  t.says("Running a", "one let go of is not over: a step says it again")
+  t.view.stream_opened()
+  t.call("a", "", lc_bash("a"))
+  t.view.turn_over()
+  t.says("Running a", "the new stream told its arguments")
 }
 
 test "live calls: what the model writes after a call in one message does not end it" {
@@ -374,8 +401,9 @@ test "live calls: a shell's line is read as a shell reads it" {
 struct LcCall {
   id : String
   mut runs : Bool
-  // Whether the app was told of its steps, and knows it is over: its end was told, the model went on, its result was read.
-  mut told : Bool
+  // The stream that told of its steps last, 0 where none did or it was let go of since, and whether the app knows that it
+  // is over: its end was told, the model went on, its result was read.
+  mut told : Int
   mut over : Bool
 }
 
@@ -385,7 +413,11 @@ struct LcWorld {
   // All that the runtime wrote. The app reads it late.
   written : Array[base_codec::Json]
   mut model : Bool
+  // The streams there were, the last of them cut or not.
+  mut stream : Int
   mut cut : Bool
+  // The summary held says that the last turn is over: this one, or still the one before.
+  mut ended : Bool
 }
 
 fn LcWorld::running(self : LcWorld, pick : Int) -> Option[LcCall] {
@@ -395,7 +427,13 @@ fn LcWorld::running(self : LcWorld, pick : Int) -> Option[LcCall] {
 }
 
 fn LcWorld::goes_on(self : LcWorld) -> Unit {
-  for call in self.calls { if call.told { call.over = true } }
+  for call in self.calls { if call.told > 0 { call.over = true } }
+}
+
+/// The summary held says that a turn is over: what the last stream did not tell of is let go of.
+fn LcWorld::turn_over(self : LcWorld) -> Unit {
+  self.turn.view.turn_over()
+  for call in self.calls { if call.told != self.stream && !call.over { call.told = 0 } }
 }
 
 /// One thing that happens. A step told while the stream is cut is lost.
@@ -404,7 +442,7 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
   match what {
     // A command begins, its step told or (a few of Codex's) not.
     0 | 1 | 2 => {
-      let call = LcCall::{ id: "c" + self.calls.length().to_string(), runs: true, told: false, over: false }
+      let call = LcCall::{ id: "c" + self.calls.length().to_string(), runs: true, told: 0, over: false }
       let tool = if pick % 3 == 0 { "Edit" } else { "Read" }
       self.calls.push(call)
       self.model = false
@@ -413,7 +451,7 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
         t.phase("working")
         if what < 2 {
           t.call(call.id, tool, "{}")
-          call.told = true
+          call.told = self.stream
         }
       }
     }
@@ -424,7 +462,7 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
         self.written.push(hi_index_entry("tool_result", call.id, "", "ok"))
         if what == 3 && !self.cut {
           t.ended(call.id)
-          call.told = true
+          call.told = self.stream
           call.over = true
           if pick % 2 == 0 { t.phase("requesting") }
         }
@@ -451,28 +489,45 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
         }
       }
     }
-    // The stream is cut, or opens again and says all there is (nothing where there is nothing).
+    // The stream is cut, or another opens and says all there is: nothing where there is nothing, or its station just
+    // started and knows of none.
     7 => {
       self.cut = !self.cut
       if self.cut { return }
+      self.stream += 1
+      t.view.stream_opened()
+      if self.ended { self.turn_over() }
       let ids : Array[String] = []
       for call in self.calls { if call.runs { ids.push(call.id) } }
-      if ids.length() == 0 && !self.model { return }
+      if pick == 0 || (ids.length() == 0 && !self.model) { return }
       t.steps(ids, if self.model { "responding" } else { "working" }, model=if self.model { "thinking" } else { "" })
       for call in self.calls {
-        if call.runs { call.told = true } else if call.told { call.over = true }
+        if call.runs { call.told = self.stream } else if call.told > 0 { call.over = true }
       }
       if self.model { self.goes_on() }
     }
-    // The turn is stopped, and another begins. Where the stream was cut, the session's summary says so.
-    _ => {
-      if self.cut { t.view.turn_over() } else { steps_cleared(t.view, t.reach()) }
+    // The turn is stopped, and another begins.
+    8 => {
+      if !self.cut { steps_cleared(t.view, t.reach()) }
       for call in self.calls {
         call.runs = false
-        if self.cut && !call.over { call.told = false } else if call.told { call.over = true }
+        if !self.cut && call.told > 0 { call.over = true }
       }
       self.model = false
       self.written.push(tl_user())
+    }
+    // The session's summary comes, or is said again: of a turn that is over, this one or the one before, or that runs.
+    9 => {
+      self.ended = pick % 2 == 0
+      if self.ended { self.turn_over() }
+    }
+    // One told of says its arguments (Claude Code tells its tool first), maybe on another stream.
+    _ => match self.running(pick) {
+      Some(call) if call.told > 0 && !call.over && !self.cut => {
+        t.call(call.id, "", "{}")
+        call.told = self.stream
+      }
+      _ => ()
     }
   }
 }
@@ -483,7 +538,7 @@ fn LcWorld::fault(self : LcWorld) -> Option[String] {
   let mut must = false
   let may : Array[String] = []
   for call in self.calls {
-    if call.told && !call.over { must = true }
+    if call.told > 0 && !call.over { must = true }
     if !call.over { may.push(call.id) }
   }
   if key.starts_with("c") && !may.contains(key) { return Some(key + " is over") }
@@ -492,7 +547,7 @@ fn LcWorld::fault(self : LcWorld) -> Option[String] {
 }
 
 fn lc_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
-  let world = LcWorld::{ turn: lc_turn(), calls: [], written: [tl_user()], model: false, cut: false }
+  let world = LcWorld::{ turn: lc_turn(), calls: [], written: [tl_user()], model: false, stream: 1, cut: false, ended: false }
   for i in 0..<steps.length() {
     world.happens(steps[i].0, steps[i].1)
     match world.fault() {
@@ -500,13 +555,18 @@ fn lc_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
       None => ()
     }
   }
-  None
+  // Whatever was missed, a turn that is over leaves none under way once a stream stands and its summary came.
+  world.happens(8, 0)
+  if world.cut { world.happens(7, 0) }
+  world.happens(9, 0)
+  let left = world.turn.view.calls.open.length()
+  if left > 0 { Some(prop::failure("turn", left.to_string() + " calls left of a turn that is over")) } else { None }
 }
 
 test "live calls: the line names a command that runs and none that is over, however late or lost what it hears is" {
   prop::check_commands("live calls", prop::config(300), fn(rng : prop::Rng) -> Array[(Int, Int)] {
     let steps : Array[(Int, Int)] = []
-    for _ in 0..<30 { steps.push((rng.below(9), rng.below(6))) }
+    for _ in 0..<30 { steps.push((rng.below(11), rng.below(6))) }
     steps
   }, lc_replay, fn(step : (Int, Int)) -> String { "(" + step.0.to_string() + ", " + step.1.to_string() + ")" })
 }

@@ -1073,9 +1073,8 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
         Some(len) => if len > 0 { self.transcript_goes_to(st, key, len - 1) }
         None => ()
       }
-      // (a stream cut as the turn ended says nothing of it once it opens again)
       match self.transcript_view(st, key) {
-        Some(view) if present::hw_num(present::hw_at(s, "lastTurn"), "endedAt").is_some() => view.turn_over()
+        Some(view) if summary_turn_over(s) => view.turn_over()
         _ => ()
       }
     }
@@ -1095,6 +1094,32 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
   }
   self.transcripts.stations_touched = true
   self.session_touch(st, key)
+}
+
+/// Whether a session's summary says that its last turn is over.
+fn summary_turn_over(summary : base_codec::Json) -> Bool {
+  present::hw_num(present::hw_at(summary, "lastTurn"), "endedAt").is_some()
+}
+
+/// A stream of `st` opened (`live-rates-opened`, before anything it tells). A turn that ended while none stood is told of
+/// by its session's summary alone, which can have come already.
+fn ClientCore::live_calls_stream_opened(self : ClientCore, st : String) -> Unit {
+  for k in self.transcripts.views.keys() {
+    if tk_station_of(k) != st { continue }
+    match self.transcripts.views.get(k) {
+      Some(view) if view.stream_opened() => {
+        let key = k.slice(tk(st, "").length(), k.length())
+        match store::session_summary(self.db, st, key) {
+          Some(s) if summary_turn_over(s) => {
+            view.turn_over()
+            self.transcript_touch(st, key)
+          }
+          _ => ()
+        }
+      }
+      _ => ()
+    }
+  }
 }
 
 // ── shown ──

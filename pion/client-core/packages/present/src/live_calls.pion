@@ -94,14 +94,19 @@ fn LiveCalls::clear(self : LiveCalls, held : Int) -> LiveCalls {
   self.keep(fn(_call : LiveCall) -> Bool { false }, held)
 }
 
+/// `ids` forgotten, not over: whether they run is no longer known.
+fn LiveCalls::without(self : LiveCalls, ids : Array[String]) -> LiveCalls {
+  let open : Array[LiveCall] = []
+  for call in self.open {
+    if !ids.contains(call.id) { open.push(call) }
+  }
+  if open.length() == self.open.length() { self } else { LiveCalls::{ ..self, open } }
+}
+
 /// A call's end was told, of one its start was not told of too.
 fn LiveCalls::end(self : LiveCalls, id : String) -> LiveCalls {
   if id.length() == 0 || self.over.contains(id) { return self }
-  let open : Array[LiveCall] = []
-  for call in self.open {
-    if call.id != id { open.push(call) }
-  }
-  LiveCalls::{ ..self, open, over: self.over_with([id]) }
+  LiveCalls::{ ..self.without([id]), over: self.over_with([id]) }
 }
 
 /// A call's start was told. Told again, it says its arguments (Claude Code tells its tool first) and keeps its place.
