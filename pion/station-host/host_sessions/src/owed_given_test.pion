@@ -115,7 +115,7 @@ test "owed given: what a turn over by now had yet to read is not kept for its pr
   let next = wt_test_owner(dir)
   next.failover.owed.take_up(handed)
   jno_must_run(db, "UPDATE turns SET ended_at=3500,outcome='completed' WHERE id='t'", [])
-  debug_assert(settle_owed_given(None, db, next, next.failover.owed, 4000L) && ws_rows(db) == 0L, "no row nothing would let go of")
+  debug_assert(settle_owed_given(db, next, next.failover.owed, 4000L) && ws_rows(db) == 0L, "no row nothing would let go of")
   let started : Array[String] = []
   debug_assert(pt_deliver(w, db, next, WS_KEY, [], started, 4100L).is_ok() && started.length() == 1 && started[0].contains("unread words"), "given again")
   ws_close(dir, db)
@@ -149,7 +149,7 @@ test "owed given: a chat still owed a note is given nothing, whatever waits for 
   let _ = other.close()
   let tries = owed.given_tries
   debug_assert(tries == 1, "one try")
-  owe_locked(db, fn() -> Unit { debug_assert(!settle_owed_given(None, db, owner, owed, owed.given_due - 1L) && owed.given_tries == tries, "asked before it is due, no try") })
+  owe_locked(db, fn() -> Unit { debug_assert(!settle_owed_given(db, owner, owed, owed.given_due - 1L) && owed.given_tries == tries, "asked before it is due, no try") })
   debug_assert(pt_deliver(w, db, owner, WS_KEY, [], started, 4100L).is_ok() && started.length() == 1, "then a turn begins")
   for told in ["Left", "picked blue", "moved note"] { debug_assert(!started[0].contains(told), told + " again: " + started[0]) }
   debug_assert(started[0].contains("unread words"), "with what still waits")
@@ -164,7 +164,7 @@ test "owed given: a note refused for good is let go of, and nothing owed is hand
   debug_assert(owed.hand_on().length() == 0, "nothing of a turn whose acks are not owed")
   let pending = run.queue.written[0].pending
   owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given: pending, unread: no_input() })
-  ea_unnoted(db, false, fn() -> Unit { debug_assert(settle_owed_given(None, db, owner, owed, 4000L), "not tried for ever") })
+  ea_unnoted(db, false, fn() -> Unit { debug_assert(settle_owed_given(db, owner, owed, 4000L), "not tried for ever") })
   debug_assert(owed.given.length() == 0 && owed.delay(4000L) == -1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, "let go of")
   ws_close(dir, db)
 }

@@ -939,8 +939,6 @@ fn deliver_pending_prepare(
   apart~ : Map[String, Bool] = Map::new(),
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  // (one it is still owed of is passed over: `deliver_pending_with`)
-  let _ = settle_owed_given(None, db, owner, owner.failover.owed, owner.mono_ms())
   let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs()) {
     Ok(v) => v
     Err(err) => return Err(err.message)
@@ -1000,6 +998,9 @@ fn deliver_pending_with(
   let failed : Array[String] = []
   let preps : Array[(String, host_runtime::CancelToken, host_runtime::Mailbox[Request])] = []
   let apart : Map[String, Bool] = Map::new()
+  // (here and not in `deliver_pending_prepare`, which those that only look ask too, one within a transaction. A chat it is
+  // still owed of is passed over below)
+  let _ = settle_owed_given(db, owner, owner.failover.owed, owner.mono_ms())
   let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) }, apart~)?
   for prep in preps { on_legacy_prep(s, prep.0, prep.1, prep.2) }
   let batches = cap_order_batches(db, owner, read, keep_places=catch_up.on)
@@ -1018,7 +1019,8 @@ fn deliver_pending_with(
     let (batch, places) = match work {
       InputWork(b, p) => (b, p)
       AutoWork(k, intent) => {
-        if let Some(run) = on_auto && !owner.leaving() { drain_auto(s, db, owner, k, intent, blocked, run) }
+        // (nor does it go on by itself while the store has yet to note what its agent has)
+        if let Some(run) = on_auto && !owner.leaving() && !owner.failover.owed.owes_given(k) { drain_auto(s, db, owner, k, intent, blocked, run) }
         continue
       }
     }

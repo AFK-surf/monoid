@@ -22,6 +22,11 @@ for (const [over, later, running] of (process.env.STOP_TURNS ?? "4,0,0;2,2,2").s
     const holds = ["hold", "hold-later", "hold-last"].map((f) => join(c.out, f));
     for (const f of holds) writeFileSync(f, "");
     const prompts = () => linesOf(join(c.out, "prompts.log"));
+    // The station's note that an agent has its message, made as the message is written to it, is refused from here on:
+    // whether the lock came before it would be chance.
+    const db = new DatabaseSync(join(data, "stillfail.db"));
+    db.exec("PRAGMA busy_timeout = 5000");
+    db.exec("CREATE TRIGGER not_noted BEFORE UPDATE OF delivered_at ON deliveries WHEN NEW.delivered_at IS NOT NULL BEGIN SELECT RAISE(ABORT, 'refused for the test'); END");
     for (const [i, chat] of chats.entries()) {
       const text = `${i < over ? "hold-this-turn" : i < over + later ? "hold-this-later-turn" : "hold-this-last-turn"} fails-and-goes number-${i}-`;
       const r = await http(c.launched[0]!.door, `/admin-api/threads/${chat.thread}/messages`, { body: { text } });
@@ -29,15 +34,17 @@ for (const [over, later, running] of (process.env.STOP_TURNS ?? "4,0,0;2,2,2").s
       await given(`turn ${i} under way`, () => prompts().some((l) => l.includes(`number-${i}-`)), c.logs);
     }
     const { child, door } = c.launched[0]!;
-    const db = new DatabaseSync(join(data, "stillfail.db"));
-    db.exec("PRAGMA busy_timeout = 5000; BEGIN IMMEDIATE");
+    // (refused by the trigger until the lock is taken, by the lock from then on; the trigger goes as the lock does)
+    db.exec("BEGIN IMMEDIATE; DROP TRIGGER not_noted");
+    const open = db.prepare("SELECT COUNT(*) AS n FROM deliveries WHERE delivered_at IS NULL").get() as { n: number };
+    assert.equal(open.n, turns, "every message is with its agent, and none is noted so");
     rmSync(holds[0]!);
     const began = performance.now();
     const stopped = c.launched[0]!.stop().catch(() => undefined);
     rmSync(holds[1]!);
     await stopped;
     const took = Math.round(performance.now() - began);
-    db.exec("ROLLBACK");
+    db.exec("COMMIT");
     db.close();
     t.diagnostic(`stopped in ${took} ms, exit ${child.exitCode}`);
     // (what the lock may hold up and what a stop takes without it, well under the 20 s it is ended at)

@@ -12,7 +12,7 @@ struct GivenInput {
   // When its agent had it (wall ms).
   at : Int64
   given : PendingInput
-  // Written to its process, not said to be read: kept as `written_steers_keep` keeps it.
+  // Written to its process, not said to be read: messages, letters and choices alone, as `written_steers_keep` keeps them.
   unread : PendingInput
 }
 
@@ -41,11 +41,11 @@ fn PendingInput::and_input(self : PendingInput, other : PendingInput) -> Pending
   out
 }
 
-// But for the messages, letters and choices of `other`, and its own notices.
+// Its messages, letters and choices alone, but for those of `other`.
 fn PendingInput::but_for(self : PendingInput, other : PendingInput) -> PendingInput {
   let had : Map[String, Bool] = Map::new()
   for r in written_refs(other) { had.set(written_ref_name(r), true) }
-  let out = PendingInput::{ ..no_input(), widgets: self.widgets, moved: self.moved }
+  let out = no_input()
   for r in written_refs(self) { if !had.contains(written_ref_name(r)) { out.hold(r) } }
   out
 }
@@ -66,7 +66,7 @@ fn given_unnoted(owner : TurnOwner, key : String, run : Running, at : Int64, lef
     if run.queue.was_read(b.seq) { given = given.and_input(b.pending) }
     else {
       if left { given = given.and_input(PendingInput::{ ..b.pending, deliveries: [], choices: [] }) }
-      if run.queue.exact && owes(OwedAckKind::SteerKeep(b.seq)) { unread = unread.and_input(b.pending) }
+      if run.queue.exact && owes(OwedAckKind::SteerKeep(b.seq)) { unread = unread.and_input(PendingInput::{ ..b.pending, widgets: [], moved: false }) }
     }
   }
   GivenInput::{ key, turn: run.turn, at, given, unread }
@@ -126,11 +126,13 @@ fn OwedEnds::unread_of(self : OwedEnds, turn : String) -> Array[(Int, base_codec
 
 // Noted now, with no wait for a lock. Whether nothing is owed any more: a store that is shut leaves it all owed, what it
 // refuses for another reason it would refuse for good, and is let go of (as `settle_ending_acks`). Asked before it is due,
-// a shut store counts as no try. (In two transactions, each the same however often it is made.)
-fn settle_owed_given(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, owed : OwedEnds, now_mono_ms : Int64) -> Bool {
+// a shut store counts as no try. (In two transactions, each the same however often it is made: never asked within another.)
+// Each one let go of has the inbox looked at again, whoever asked: its chat was passed over till then (`owes_given`). What
+// is to be logged is said by `settle_owed_ends`, the next round at the latest.
+fn settle_owed_given(db : sql_db::Db, owner : TurnOwner, owed : OwedEnds, now_mono_ms : Int64) -> Bool {
   for turn in owed.given.keys() {
     let g = owed.given[turn]
-    let log = fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, "what turn " + turn + " of " + g.key + " was given is not noted" + why); None => () } }
+    let log = fn(why : String) -> Unit { owed.given_said.push("what turn " + turn + " of " + g.key + " was given is not noted" + why) }
     let noted = station_store::try_now_db(db, fn() -> Result[Option[Int64], sql_db::SqlError] {
       // (of a turn over by now, its end written or owed, it is given again: kept then, nothing would let go of it)
       let over = match owed.by.get(g.key) { Some(o) => o.turn == turn; None => false }
@@ -149,6 +151,7 @@ fn settle_owed_given(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, 
       Err(why) => log(", given up: " + why.message)
     }
     let _ = owed.given.remove(turn)
+    owner.inbox_changed = true
   }
   owed.given_tries = 0
   owed.given_due = 0L

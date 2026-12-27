@@ -49,6 +49,8 @@ struct OwedEnds {
   given : Map[String, GivenInput]
   mut given_due : Int64
   mut given_tries : Int
+  // What `settle_owed_given` has to log.
+  mut given_said : Array[String]
 }
 
 fn OwedEnds::tells(self : OwedEnds, turn : String, state : String, words : String, at : Int64) -> Unit {
@@ -68,7 +70,7 @@ let OWED_END_MOST_MS : Int64 = 30000L
 // How long the ends owed may take to be written and told at one go; the rest is tried later, or handed on.
 let OWED_ENDS_GO_MS : Int64 = 1000L
 
-fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [], spans: None, telling: Map::new(), given: Map::new(), given_due: 0L, given_tries: 0 } }
+fn OwedEnds::new() -> OwedEnds { OwedEnds::{ by: Map::new(), landed: [], spans: None, telling: Map::new(), given: Map::new(), given_due: 0L, given_tries: 0, given_said: [] } }
 
 // The span of its turn ends with it now, not as it is written: by then the span of the next turn may have taken its place.
 fn OwedEnds::owe(self : OwedEnds, o : OwedEnd) -> Unit {
@@ -208,8 +210,13 @@ fn settle_owed_ends(
 ) -> Unit {
   // (before the ends: what a turn was given is noted by when it is over)
   if all || e.owed.given_due <= now_mono_ms {
-    // (its chat was passed over meanwhile)
-    if e.owed.given.length() > 0 && settle_owed_given(w_opt, db, owner, e.owed, now_mono_ms) { owner.inbox_changed = true }
+    let _ = settle_owed_given(db, owner, e.owed, now_mono_ms)
+  }
+  // (a look at the inbox tries it too, and has nothing to log with)
+  if e.owed.given_said.length() > 0 {
+    let said = e.owed.given_said
+    e.owed.given_said = []
+    match w_opt { Some(w) => { for why in said { io_eprintln(w, why) } }; None => () }
   }
   let landed = e.owed.landed
   e.owed.landed = []

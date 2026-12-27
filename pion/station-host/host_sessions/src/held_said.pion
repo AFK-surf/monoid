@@ -36,7 +36,8 @@ fn only_held(owner : TurnOwner, key : String, batch : InputBatch) -> Bool {
 // over, a retry, another account) asks this, never `has_pending_delivery`: that says yes to what is held, for which no
 // turn starts, and its own turn would be given up for nothing.
 fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
-  if !has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
+  // (nothing, while the store has yet to note what its agent has: `deliver_pending_with`)
+  if owner.failover.owed.owes_given(key) || !has_pending_delivery(db, key, notices=Some(owner.notices)) { return false }
   let with_process = owner.failover.held_runners.contains(key)
   // (nothing begins for it while a process holds messages of its: written_held.pion)
   if with_process && !owner.active.contains(key) { return false }

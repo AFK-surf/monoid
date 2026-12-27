@@ -816,8 +816,9 @@ fn fire_due_waiting(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
     }
     // (due while the station is out of its workspace: armed again as it is back, `waits_back`)
     if out_of_workspace(w, owner.data, optional(text_column(srow, "ws"))) { continue }
-    // (the end of the turn that waits is not written yet, owed_ends.pion: the same wait, right after it)
-    if e.owed.by.contains(key) { put_off(""); continue }
+    // (the end of the turn that waits is not written yet, owed_ends.pion, or what its agent was given not noted,
+    // owed_given.pion: the same wait, right after it)
+    if e.owed.by.contains(key) || e.owed.owes_given(key) { put_off(""); continue }
     if !held_unanswered(owner, key) && model_input(db, owner, key) && has_pending_delivery(db, key, notices=Some(owner.notices)) { clear_failed_input(owner, key) }
     if can_give(db, owner, key) && !held_for_retry_wait(db, owner, key) {
       // (the timer is gone, so what is pending goes now; `deliver_pending` leaves alone what another failure holds)

@@ -104,6 +104,12 @@ fn written_steers_forget(t : sql_db::Db, key : String) -> Result[Unit, sql_db::S
   Ok(())
 }
 
+// Whether `a` was written after `b`, as `ORDER BY at, names` has it.
+fn steer_row_after(a : Map[String, base_codec::Json], b : Map[String, base_codec::Json]) -> Bool {
+  let (x, y) = (int_column(a, "at"), int_column(b, "at"))
+  x > y || (x == y && text_column(a, "names") > text_column(b, "names"))
+}
+
 // A turn taken up with its process: what that process holds unread is in flight in it, each write by itself, by the names
 // its messages went under (written_ids.pion). One line tells the runner's thread of them all, to wait for each to be read
 // (claude_reads.pion), with nothing to write. `read`: those its runner says were read (`marks_settled`), for it may have
@@ -124,7 +130,15 @@ fn written_steers_taken_up(db : sql_db::Db, notices : InboxNotices, key : String
     db.all("SELECT w.kind, w.thread, w.n, " + named + " FROM written_steers w WHERE w.session=?1 AND w.turn=?2 ORDER BY at, names", whose)?
   }
   for u in unread {
-    if let Some(r) = db.first("SELECT w.kind, w.thread, w.n, " + named + " FROM (SELECT ?1 AS session, ?2 AS turn, ?3 AS kind, ?4 AS thread, ?5 AS n) w", [whose[0], whose[1], base_codec::json_int(u.0), u.1, u.2])? { rows.push(r) }
+    // (as `written_steers_keep`: one read since, or let go of by a person's stop, is waited for no more)
+    if !mark_waits(db, key, u)? { continue }
+    if let Some(r) = db.first("SELECT w.kind, w.thread, w.n, " + named + " FROM (SELECT ?1 AS session, ?2 AS turn, ?3 AS kind, ?4 AS thread, ?5 AS n) w", [whose[0], whose[1], base_codec::json_int(u.0), u.1, u.2])? {
+      // (among the store's in its order, or one write is taken for two)
+      let mut at = rows.length()
+      rows.push(r)
+      while at > 0 && steer_row_after(rows[at - 1], r) { rows[at] = rows[at - 1]; at = at - 1 }
+      rows[at] = r
+    }
   }
   // (one kept already may be owed still: `settle_owed_given` keeps it in a write of its own)
   let seen : Map[String, Bool] = Map::new()
