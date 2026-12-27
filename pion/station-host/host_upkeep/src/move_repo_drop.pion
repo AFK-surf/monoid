@@ -63,7 +63,10 @@ fn repo_worktrees_free(w : World, data : String, url : String, orig_dir : String
       0 => ()
       1 => {
         let dot = match fs_read(w, wd + "/.git") { Ok(s) => s.trim(); Err(_) => return false }
-        if !dot.starts_with("gitdir:") || !safe_absolute(dot.slice(7, dot.length()).trim()) { return false }
+        let dot_target = if dot.starts_with("gitdir:") { dot.slice(7, dot.length()).trim() } else { "" }
+        let expected = orig_dir + "/.git/worktrees/" + name
+        let expected_real = orig_real + "/.git/worktrees/" + name
+        if !safe_absolute(dot_target) || (dot_target != expected && dot_target != expected_real) { return false }
         if !repo_checkout_clean(w, wd, stop, git_dir=admin + "/" + name) { return false }
       }
       _ => return false
