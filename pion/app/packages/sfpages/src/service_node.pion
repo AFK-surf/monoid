@@ -1307,17 +1307,15 @@ pub fn page_of_service_node(v : view::View, src : sfbase::Source, p : sfbase::Pa
 
 ///|
 /// A web service's page or a visualization's (`p`) in the window of its own this is taken back to where it was (移回主窗口):
-/// on top of its stack there, its site view as it is, the window closed (sfbase's window_take_back).
+/// on top of its stack there, its site view as it is, the window closed (sfbase's window_take_in).
 pub fn service_window_back(p : sfbase::Page) -> Unit {
-  if sfbase::window_take_back(p) {
-    sfbase::window_page_on_top(p)
-  }
+  sfbase::window_take_in(p) |> ignore
 }
 
 ///|
 /// A web service's page or a visualization's (`p`) in a window of its own, in `v` (all of it: sfapp's lone_tree): its
 /// page and site view handed over as they were, its bar under the window's top (`top`), its back 移回主窗口 (taken back
-/// to where it was, the window closed: sfbase's window_take_back).
+/// to where it was, the window closed: sfbase's window_take_in).
 pub fn service_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page, top : () -> Double) -> Unit {
   let back = fn() { service_window_back(p) }
   let wid = ui::reactive_window_id()

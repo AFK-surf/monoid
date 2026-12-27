@@ -1,0 +1,81 @@
+// Which repositories a chat's linked worktrees hang on (`workspace_repo_entries`): those of the worktrees its hand-over
+// carries (builders_replica carry.pion), so none is missing where it goes.
+import "station_sys"
+
+fn mcw_check(ok : Bool, why : String) -> Unit { if !ok { panic(why) } }
+
+fn mcw_write(path : String, text : String) -> Unit { mcw_check(station_sys::write_file_atomic(path, text.to_bytes()), "write " + path) }
+
+// A linked worktree at `at` of the clone `repo`, whose remote is `https://example.test/<name>.git`.
+fn mcw_worktree(repo : String, name : String, at : String) -> Unit {
+  let admin = repo + "/.git/worktrees/" + name
+  mcw_check(station_sys::mkdir_p(admin) && station_sys::mkdir_p(at), "mkdir for " + at)
+  mcw_write(repo + "/.git/config", "[remote \"origin\"]\n\turl = https://example.test/" + name + ".git\n")
+  mcw_write(admin + "/commondir", "../..\n")
+  mcw_write(at + "/.git", "gitdir: " + admin + "\n")
+}
+
+fn mcw_names(entries : Array[(String, String, String)]) -> String {
+  let out : Array[String] = []
+  for e in entries {
+    mcw_check(e.0 == "repo:https://example.test/" + e.2 + ".git" && e.1.ends_with("/repos/" + e.2), "its remote, its clone, its name: " + e.0 + " " + e.1 + " " + e.2)
+    out.push(e.2)
+  }
+  out.join(" ")
+}
+
+test "a chat's linked worktrees are found where its hand-over carries them, however deep, by name" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-mcw-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let room = dir + "/sessions/chat/c1"
+  let ws = room + "/workspace"
+  let clone = fn(name : String) -> String { dir + "/repos/" + name }
+  mcw_worktree(clone("app"), "app", ws + "/app")
+  mcw_worktree(clone("proj"), "proj", ws + "/src/proj")
+  mcw_worktree(clone("far"), "far", ws + "/src/deep/er/far")
+  mcw_worktree(clone("side"), "side", ws + "/.agent/side")
+  mcw_worktree(clone("scratch"), "scratch", room + "/tmp/scratch")
+  // A repository of the chat's own and a worktree of it: they go with its files.
+  mcw_worktree(ws + "/own", "made", ws + "/src/made")
+  // Not looked for: in a repository, in a worktree, in what is made again there, past a link.
+  mcw_worktree(clone("in-own"), "in-own", ws + "/own/in-own")
+  mcw_worktree(clone("in-app"), "in-app", ws + "/app/in-app")
+  mcw_worktree(clone("in-built"), "in-built", ws + "/node_modules/in-built")
+  mcw_worktree(clone("in-link"), "in-link", dir + "/elsewhere/in-link")
+  mcw_check(station_sys::symlink(dir + "/elsewhere", ws + "/link", is_dir=true), "a link")
+  // (a `.git` that names nothing here hides nothing below it)
+  mcw_write(ws + "/src/.git", "gitdir: " + dir + "/gone/.git/worktrees/src\n")
+
+  let all = mcw_names(workspace_repo_entries(ws, to_bottom=true))
+  mcw_check(all == "scratch side app far proj", "all of them: " + all)
+  let near = mcw_names(workspace_repo_entries(ws))
+  mcw_check(near == "scratch side app proj", "as every chat's are looked at, two levels down: " + near)
+  let mut dirs = 0
+  let cut = mcw_names(workspace_repo_entries(ws, to_bottom=true, cancelled=Some(fn() -> Bool { dirs += 1; dirs > 6 })))
+  mcw_check(cut == "scratch side" && dirs == 7, "cut short as it is told to: " + cut + " after " + dirs.to_string())
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "a directory of a person's own is looked through no further than what is directly in it" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-mcw-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  // (a home with a directory named as a chat's is)
+  let ws = dir + "/home/workspace"
+  mcw_worktree(dir + "/repos/app", "app", ws + "/app")
+  mcw_worktree(dir + "/repos/proj", "proj", ws + "/src/proj")
+  mcw_worktree(dir + "/repos/beside", "beside", dir + "/home/beside")
+  let near = mcw_names(workspace_repo_entries(ws, to_bottom=true))
+  mcw_check(near == "app", "what is directly in it: " + near)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}
+
+test "a chat whose workspace is itself a worktree has the ones in it found too" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-mcw-" + station_sys::random_hex(6).unwrap_or(clock_monotonic_us().to_string())
+  let ws = dir + "/sessions/chat/c1/workspace"
+  mcw_worktree(dir + "/repos/main", "main", ws)
+  mcw_worktree(dir + "/repos/lib", "lib", ws + "/lib")
+  let both = mcw_names(workspace_repo_entries(ws))
+  mcw_check(both == "main lib", "the workspace, then what is in it: " + both)
+  let _ = remove_tree_under_root(station_sys::tmpdir(), dir)
+}

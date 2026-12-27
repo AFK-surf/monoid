@@ -1,6 +1,7 @@
 import "base_codec"
 import "builders_core"
 import "host_native"
+import "host_runtime"
 import "locate"
 import "nodepath"
 import "host_shim"
@@ -78,6 +79,44 @@ test "live step reads share a deadline and write on completion" (w : World) {
   reader.close()
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+}
+
+test "each length is said as soon as it is read, before the next record" (w : World) {
+  host_shim::set_world(w)
+  let dir = tlo_store("each")
+  let db = tlo_open(dir)
+  let box : host_runtime::Mailbox[Request] = match host_runtime::Mailbox::new(8) { Ok(b) => b; Err(e) => panic(e) }
+  let went : Array[String] = []
+  let said = fn() -> Unit {
+    while true {
+      match box.receive() {
+        Some(Request::TranscriptLengthRead(key, version, n)) => went.push(key + " said " + n.to_string() + " for " + version.to_string())
+        _ => break
+      }
+    }
+  }
+  db.set_query_observer(Some(fn(_sql : String, args : Array[base_codec::Json], _rows : Int, _steps : Int) -> Unit {
+    let named = base_codec::json_stringify(base_codec::json_arr(args))
+    for i in 0..<3 {
+      let read = ucx_key(i) + " read"
+      if named.contains(ucx_key(i)) && !went.contains(read) { said(); went.push(read) }
+    }
+  }))
+  let asked : Array[(String, Int64)] = []
+  let want : Array[String] = []
+  for i in 0..<3 {
+    asked.push((ucx_key(i), 7L + i.to_int64()))
+    want.push(ucx_key(i) + " read")
+    want.push(ucx_key(i) + " said 3 for " + (7 + i).to_string())
+  }
+  let state = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  TranscriptLengthsReader::new(sep="/").read_asked(db, state, dir, asked, host_runtime::CancelToken::new(), box)
+  said()
+  db.close()
+  box.release(w)
+  host_native::release_shell()
+  uc_rm_rf(dir)
+  mtw_assert(went == want, went.join(", "))
 }
 
 fn missing_length_session(e : readops_core::ReadError) -> Bool {

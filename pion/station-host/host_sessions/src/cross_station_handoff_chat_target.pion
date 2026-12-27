@@ -54,7 +54,9 @@ fn handoff_chat_put_opened(
   } else {
     return Ok(0)
   }
-  t.run_opened_view_link(
+  // (what it left owed here as it went, if it was here before)
+  let was = station_store::opener_owed_kept(t, child_station, child, parent)?
+  let put = t.run_opened_view_link(
     "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,state,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
     [
       base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
@@ -65,7 +67,9 @@ fn handoff_chat_put_opened(
     parent,
     child,
     true,
-  )
+  )?
+  station_store::opener_owed_take(t, child_station, child, parent, was)?
+  Ok(put)
 }
 
 /// As the chat handed here from `from` becomes this station's (`session_key`): the row this station kept of it as its
@@ -74,6 +78,10 @@ fn handoff_chat_put_opened(
 fn handoff_chat_home_opened(t : sql_db::Db, session_key : String, from : String) -> Result[Unit, sql_db::SqlError] {
   let k = base_codec::json_str(session_key)
   if from != "" {
+    for r in t.all("SELECT parent FROM opened_chats WHERE child_station='' AND child=?1 AND parent_station=''", [k])? {
+      let parent = text_column(r, "parent")
+      station_store::opener_owed_take(t, "", session_key, parent, station_store::opener_owed_kept(t, from, session_key, parent)?)?
+    }
     let _ = t.run_opened_view_child(
       "DELETE FROM opened_chats WHERE child_station=?1 AND child=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child_station='' AND o.child=?2 AND o.parent_station='' AND o.parent=opened_chats.parent)",
       [base_codec::json_str(from), k],
@@ -283,8 +291,8 @@ fn handoff_handle_chat_prepare(
   let refused = refused_of_json(prop(request, "refused"), now_ms)
   let last_ran = field(request, HANDOFF_LAST_RAN)
   let exact = field(request, "reason") == "model_change"
-  let admit = fn(listed : Array[String]) -> Result[(String, station_drivers::Profile), String] {
-    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed=field(sess, "speed"), subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
+  let admit = fn(listed : Array[String], speed : String) -> Result[(String, station_drivers::Profile), String] {
+    handoff_admit_local(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed~, subscription_only~, exact~, by_person=field(request, "reason") == "manual", refused~, listed~)
   }
   // (handed back with no turn run elsewhere: the account it had here before any other, for its runtime session is that
   // account's)
@@ -293,17 +301,19 @@ fn handoff_handle_chat_prepare(
   let bound = handoff_kept_to(prev_session)
   let keeps = was_handed && !exact && handoff_goes_on_here(prev_session, last_ran, here, rt_in, own) &&
   field(prev_session, "model") == field(sess, "model") && (bound.length() == 0 || bound.contains(own))
-  let kept = if keeps { admit([own]) } else { Err("") }
-  let admitted = match (if kept.is_ok() { kept } else { admit(bound) }) {
-    Err(e) if bound.length() > 0 => {
-      let waits = if field(request, "reason") == "manual" {
-        handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, field(sess, "speed"), own, bound)
-      } else { None }
-      match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
+  let admitted = handoff_at_speed(rt_in, sess, field(request, "reason"), data, fn(speed : String) -> Result[(String, station_drivers::Profile), String] {
+    let kept = if keeps { admit([own], speed) } else { Err("") }
+    match (if kept.is_ok() { kept } else { admit(bound, speed) }) {
+      Err(e) if bound.length() > 0 => {
+        let waits = if field(request, "reason") == "manual" {
+          handoff_kept_waits(w_opt, db, owner, cfg, home, now_ms, rt_in, model_opt, ws, speed, own, bound)
+        } else { None }
+        match waits { Some(p) => Ok((rt_in, p)); None => Err(handoff_kept_refusal(e)) }
+      }
+      r => r
     }
-    r => r
-  }
-  let (admit_rt, admit_prof) = match admitted {
+  })
+  let (admit_rt, admit_prof, speed) = match admitted {
     Ok(v) => v
     Err(e) => {
       if w_opt.is_some() {
@@ -323,7 +333,6 @@ fn handoff_handle_chat_prepare(
   let th_title = { let t = field(th, "title"); if t != "" { t } else { title } }
   let created_by = { let cb = field(sess, "created_by"); if cb != "" { cb } else { field(th, "created_by") } }
   let effort = field(sess, "effort")
-  let speed = if admit_rt == rt_in { field(sess, "speed") } else { "" }
   let context_opt : Option[Int64] = match prop(sess, "context") { Num(n, _) => Some(n.to_int64()); _ => None }
   let created_at = handoff_json_i64(th, "created_at", now_ms)
   let began_on = { let b = field(sess, "began_on"); if b != "" { b } else { peer } }
@@ -421,7 +430,10 @@ fn handoff_handle_chat_prepare(
         Err(e) => return Err(e.message)
       }
     }
-    if reason == "model_change" { handoff_prepare_flags(t,session_key,admit_rt,sess)? }
+    // (on MAR, or whenever explicit off/standard is kept across runtimes: Fast turned off there is not to come on here by the account's default)
+    if reason == "model_change" || admit_rt == "mar" || (base_codec::string_in(FAST_RUNTIMES, admit_rt) && handoff_explicit_off(sess)) {
+      handoff_prepare_flags(t, session_key, admit_rt, sess, speed, copy_tui=reason == "model_change")?
+    }
     let _ = t.run(
       "UPDATE threads SET title=COALESCE(?1,title), auto_title=?2, auto_title_n=?3, auto_title_changes=?4, project=?5, project_locked=?6, auto_project=?7, tags=?8, links=?9, default_hidden=?10, shown_at=?11, hidden_at=?12, hidden_by=?13, created_by=COALESCE(?14,created_by), created_at=?15 WHERE id=?16",
       [
@@ -435,6 +447,10 @@ fn handoff_handle_chat_prepare(
         handoff_json_opt_val(th, "created_by"), sql_db::int64_to_json(created_at), sql_db::int64_to_json(tid_out),
       ],
     )
+    match station_store::take_agent_numbers_in_tx(t, tid_out, field(th, "agent_numbers")) {
+      Ok(_) => ()
+      Err(e) => return Err(e.message)
+    }
     // (the stations it may be handed to by itself, as its origin kept them: none from a station from before)
     match session_stations_write_in_tx(t, session_key, session_stations_of_wire(prop(request, "stationScope"))) {
       Ok(_) => ()
@@ -591,9 +607,11 @@ fn handoff_chat_activate_db(
     for r in delta_deliveries { handoff_chat_insert_row_in_tx(t, "deliveries", tid, session_key, r)? }
     for r in delta_letters { handoff_chat_insert_row_in_tx(t, "letters", tid, session_key, r)? }
     for r in delta_letter_deliveries { handoff_chat_insert_row_in_tx(t, "letter_deliveries", tid, session_key, r)? }
-    let _ = t.run(
+    let _ = t.run_opened_view_session(
       "UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",
       [ws_col, base_codec::json_str(session_key), base_codec::json_str("coming:" + ws)],
+      session_key,
+      false,
     )
     match t.run("DELETE FROM handed_over WHERE session=?1", [base_codec::json_str(session_key)]) {
       Ok(n) => { if n > 0 { cleared_moved = true } }
@@ -810,18 +828,13 @@ fn handoff_chat_self_activate(
       settle_moved_cards(db, r.system_cards(r.passwords, r.vault_door()), session_key, owner.wall_ms(w))
       r.events.invalidate_session_ws(session_key)
       let evs : Array[base_codec::Json] = []
-      if cleared_moved {
-        evs.push(base_codec::json_obj([
-          ("type", base_codec::json_str("moved")), ("key", base_codec::json_str(session_key)),
-          ("station", base_codec::json_null()), ("ws", base_codec::json_str(ws)),
-          ("thread", base_codec::json_null()), ("there", base_codec::json_null()),
-        ]))
-      }
+      if cleared_moved { evs.push(moved_row(session_key, ws)) }
       evs.push(base_codec::json_obj([("type", base_codec::json_str("session")), ("key", base_codec::json_str(session_key))]))
       if tid > 0L { evs.push(shared_thread_event(tid)) }
       for pin in handoff_pin_events(db, session_key) { evs.push(pin) }
       r.events.changed(evs)
       r.notified = true
+      r.notices.look = true
     }
     None => ()
   }

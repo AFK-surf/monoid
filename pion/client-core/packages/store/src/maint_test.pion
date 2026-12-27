@@ -4,6 +4,11 @@
 // a step's size halved to its least as it runs out and doubled again after steps that held; a task after those it runs
 // after; the register made of `maintenance.json` (`maint_gen.pion`).
 
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+
 fn maint_must(ok : Bool, what : String) -> Unit {
   if !ok {
     panic("maint: " + what)
@@ -67,7 +72,7 @@ test "a large log's index is never forced however often interrupted or left, and
     }
   }
   maint_must(maint_is_small_index(THREAD_UNREAD_NAME) && maint_is_small_index(THREAD_LISTED_ID_NAME) && maint_is_small_index(SESSION_LISTED_KEY_NAME), "the small tables' indexes")
-  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user"] {
+  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user", "file_kept_used", FILE_KEPT_SIZE_INDEX_NAME] {
     maint_must(!maint_is_small_index(name), "a large log's: " + name)
   }
 }
@@ -105,6 +110,12 @@ test "a task runs once those it runs after are done" {
   small.set("log.index:entry_edit", true)
   small.set("index:thread_unread", true)
   maint_must(maint_next_of(["log.index:entry_edit", "index:thread_unread", "chat.derive"], small) == -1, "a small index holds them back")
+  let fk_skip : Map[String, Bool] = Map::new()
+  fk_skip.set("log.index:file_kept_size", true)
+  maint_must(maint_next_of(["log.index:file_kept_size", "entry.span"], fk_skip) == 1, "entry.span does not wait on file_kept_size")
+  let en_skip : Map[String, Bool] = Map::new()
+  en_skip.set("log.index:entry_n", true)
+  maint_must(maint_next_of(["log.index:entry_n", "entry.span"], en_skip) == -1, "entry.span still waits on entry_n")
 }
 
 test "the register is maintenance.json's and its kept counts read back" {
@@ -112,7 +123,7 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "index.counted", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "opened.layout", "letter.layout", "session.detailMeta", "session.jobCols", "shared.reword", "shared.marks", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "index.counted", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "entry.person", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "opened.layout", "letter.layout", "session.detailMeta", "session.jobCols", "shared.reword", "shared.marks", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
   let job_cols = spec_or_panic("session.jobCols")
   maint_must(!job_cols.whole && job_cols.never && !job_cols.recurring && job_cols.after == [] && job_cols.n == 16 && job_cols.least == 1, "bounded session.jobCols backfill")
   let counted = spec_or_panic(maint_chat_index_task("chat_at_work"))
@@ -136,4 +147,56 @@ test "the register is maintenance.json's and its kept counts read back" {
   maint_must(maint_kept_of(Some(maint_kept_json(2, 3))) == (2, 3), "kept read back")
   maint_must(maint_kept_of(Some("not json")) == (0, 0), "unreadable: none")
   maint_must(maint_kept_key("index:x") == "task index:x", "key")
+}
+
+test "maint_trim reclaims free pages without calling wal_checkpoint or clearing dirty writes" {
+  let mut free = 320L
+  let mut vacuums = 0
+  let mut saw_checkpoint = false
+  let sh = shell::Shell::stood_in(
+    effect::Runtime::new(),
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.open" {
+        return shell::AskResult::Ok(base_codec::json_obj([("id", base_codec::json_int(1))]))
+      }
+      if op == "sql.close" {
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      let stmt = match base_codec::json_get(args, "sql") {
+        Some(base_codec::Json::Str(s)) => s
+        _ => ""
+      }
+      if stmt.contains("wal_checkpoint") {
+        saw_checkpoint = true
+        panic("maint_trim must not run wal_checkpoint: " + stmt)
+      }
+      if op == "sql.all" && stmt == "PRAGMA auto_vacuum" {
+        return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int(2)])]))
+      }
+      if op == "sql.all" && stmt == "PRAGMA freelist_count" {
+        return shell::AskResult::Ok(base_codec::json_arr([base_codec::json_arr([base_codec::json_int64(free)])]))
+      }
+      if op == "sql.exec" && stmt == "PRAGMA incremental_vacuum(256)" {
+        vacuums += 1
+        free = if free > 256L { free - 256L } else { 0L }
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      if op == "sql.exec" {
+        return shell::AskResult::Ok(base_codec::json_null())
+      }
+      shell::AskResult::Err(shell::ShellError::{ message: "unexpected " + op + ": " + stmt })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let db = match sql::Sql::open(sh, "acct-maint-trim") {
+    sql::SqlResult::Ok(d) => d
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  maint_must(db.exec("UPDATE meta SET value='x'") is sql::SqlResult::Ok(_), "initial dirty write")
+  maint_must(db.wal_dirty_writes() == 1L, "one dirty write before trim")
+  maint_must(maint_trim(db, None, 256) is MaintStepped::More(true), "first step leaves free pages")
+  maint_must(vacuums == 1 && free == 64L && !saw_checkpoint && db.wal_dirty_writes() == 2L, "first step keeps dirty writes and runs no checkpoint")
+  maint_must(maint_trim(db, None, 256) is MaintStepped::More(false), "second step clears remaining free pages")
+  maint_must(vacuums == 2 && free == 0L && !saw_checkpoint && db.wal_dirty_writes() == 3L, "second step keeps dirty writes and runs no checkpoint")
 }

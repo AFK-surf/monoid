@@ -108,6 +108,9 @@ test "named acp models preserve raw model IDs and kindText uses custom ACP harne
   ])
   acp_must(cj_string(present_profile(p_json, "zh"), "kindText") == Some("自定义 ACP Harness"), "kindText zh")
   acp_must(cj_string(present_profile(p_json, "en"), "kindText") == Some("Custom ACP Harness"), "kindText en")
+  let p_rt_json = cj_with(p_json, "acp", base_codec::json_obj([("plugin", base_codec::json_str("dev.example.http-runtime")), ("command", base_codec::json_str("")), ("args", base_codec::json_arr([]))]))
+  acp_must(cj_string(present_profile(p_rt_json, "zh"), "kindText") == Some("Runtime 插件"), "runtime plugin kindText zh")
+  acp_must(cj_string(present_profile(p_rt_json, "en"), "kindText") == Some("Runtime plugin"), "runtime plugin kindText en")
 }
 
 test "empty-catalog acp profiles emit distinct acpDefault options and lock single profile" {
@@ -341,4 +344,165 @@ test "Qoder shows one title per name and uses only the selected account on a but
     let preset = preset_meta(base_codec::json_obj([("model",v)]),Map::new(),"en",title=qoder_model_title(p,model))
     acp_must(preset.summary == Some(name + " Extra high"), "preset " + name)
   }
+}
+
+test "runtime plugin flow: http_sse, stdio, dual-transport, config validation, and canManageAcp gating" {
+  let rt_sse = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.http-runtime")),
+    ("name", base_codec::json_str("Example Runtime")),
+    ("label", base_codec::json_str("Example SSE")),
+    ("transports", ch_str_arr(["http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr(["cancel", "usage", "tools"])),
+  ])
+  let rt_stdio = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.stdio-runtime")),
+    ("name", base_codec::json_str("Stdio Runtime")),
+    ("transports", ch_str_arr(["stdio"])),
+    ("framing", base_codec::json_str("ndjson")),
+    ("capabilities", ch_str_arr(["cancel"])),
+  ])
+  let rt_dual = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dual-runtime")),
+    ("name", base_codec::json_str("Dual Runtime")),
+    ("transports", ch_str_arr(["stdio", "http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr(["cancel", "steer"])),
+  ])
+  let ov_base = base_codec::json_obj([
+    ("updates", base_codec::json_arr([base_codec::json_obj([("id", base_codec::json_str("acp")), ("installed", base_codec::json_bool(true))])])),
+    ("runtimePlugins", base_codec::json_arr([rt_sse, rt_stdio, rt_dual])),
+  ])
+  let gs_no = fm_groups(fm_offers(ov_base), "en")
+  acp_must(fm_find_tile(gs_no, "runtime-plugin:dev.example.http-runtime").is_none(), "hidden without canManageAcp")
+  let mut has_plugins_no = false
+  for g in gs_no { if g.0 == "plugins" { has_plugins_no = true } }
+  acp_must(!has_plugins_no, "plugins group omitted without canManageAcp")
+
+  let ov_empty = cj_with(cj_with(ov_base, "canManageAcp", base_codec::json_bool(true)), "runtimePlugins", base_codec::json_arr([]))
+  let gs_empty = fm_groups(fm_offers(ov_empty), "en")
+  let mut has_plugins_empty = false
+  for g in gs_empty { if g.0 == "plugins" { has_plugins_empty = true } }
+  acp_must(!has_plugins_empty, "plugins group omitted when runtimePlugins empty")
+
+  let ov = cj_with(ov_base, "canManageAcp", base_codec::json_bool(true))
+  let gs = fm_groups(fm_offers(ov), "en")
+  let mut found_rt = false
+  let mut found_custom = false
+  for g in gs {
+    if g.0 == "plugins" {
+      for t in g.1 {
+        if t.shown.id == "runtime-plugin:dev.example.http-runtime" {
+          acp_must(t.shown.mark == Some("plug"), "runtime plugin tile uses plug mark")
+          acp_must(t.shown.runtime == Some("acp") && t.shown.kind == "env", "runtime plugin tile keeps acp/env")
+          found_rt = true
+        }
+      }
+    }
+    if g.0 == "local" {
+      for t in g.1 {
+        if t.shown.id == "acp-custom" { found_custom = true }
+      }
+    }
+  }
+  acp_must(found_rt && found_custom, "runtime plugin tile in plugins group and acp-custom in local group")
+
+  // http_sse-only plugin: hides command, submits empty command + typed config.
+  let d_sse = fm_profile_new()
+  let _ = fm_profile_edit(d_sse, ov, base_codec::json_obj([("provider", base_codec::json_str("runtime-plugin:dev.example.http-runtime"))]), "en")
+  let v_sse = fm_profile_view(d_sse, ov, true, "en")
+  acp_must(v_sse.show_acp && !v_sse.acp_show_command && !v_sse.acp_need_command && v_sse.acp_show_config, "http_sse hides command and shows config")
+  acp_must(v_sse.acp_plugin == Some("dev.example.http-runtime"), "acp_plugin set")
+  acp_must(v_sse.can_submit, "http_sse submits without command")
+  acp_must(match v_sse.acp_hint { Some(h) => !h.contains("·") && !h.contains("(SSE)") && !h.contains("（SSE）"); None => false }, "acp_hint has no middle dot or duplicate SSE")
+
+  // Invalid configs rejected.
+  let long_pad = StringBuilder::new()
+  long_pad.write_string("pad=")
+  for _ in 0..<1025 { long_pad.write_string("x") }
+  for bad in [
+    "missing_equals",
+    "a=1\na=2",
+    "ratio=1.5",
+    "exp=1e3",
+    "negzero=-0",
+    "lead=01",
+    "big=99999999999999999999",
+    long_pad.to_string(),
+  ] {
+    let (_, err) = fm_acp_parse_config(bad, "en")
+    acp_must(err.is_some(), "expected config error for: " + bad.slice(0, if bad.length() < 30 { bad.length() } else { 30 }))
+  }
+
+  let cfg_text = "# comment\nendpoint=https://runtime.example.com/v1\nretries=3\nstream=true\noff=false\nempty=null\nquoted=\"1.5\"\n"
+  let _ = fm_profile_edit(d_sse, ov, base_codec::json_obj([
+    ("acpName", base_codec::json_str("Example Cloud")),
+    ("acpConfig", base_codec::json_str(cfg_text)),
+  ]), "en")
+  let v_ok = fm_profile_view(d_sse, ov, true, "en")
+  acp_must(v_ok.can_submit && v_ok.error.is_none(), "valid typed config accepted")
+  match fm_profile_begin(d_sse, ov, "en") {
+    Ok(payload) => {
+      let acp = cj_at(payload, "acp")
+      acp_must(cj_string(acp, "plugin") == Some("dev.example.http-runtime"), "payload plugin")
+      acp_must(cj_string(acp, "command") == Some(""), "http_sse empty command")
+      acp_must(ch_strings(cj_arr(acp, "args")).length() == 0, "http_sse empty args")
+      let c = cj_at(acp, "config")
+      acp_must(cj_string(c, "endpoint") == Some("https://runtime.example.com/v1"), "endpoint str")
+      acp_must(match base_codec::json_get(c, "retries") { Some(base_codec::Json::Num(n, _)) => n == 3.0; _ => false }, "retries int64")
+      acp_must(match base_codec::json_get(c, "stream") { Some(base_codec::Json::Bool(true)) => true; _ => false }, "stream bool")
+      acp_must(match base_codec::json_get(c, "off") { Some(base_codec::Json::Bool(false)) => true; _ => false }, "off false")
+      acp_must(match base_codec::json_get(c, "empty") { Some(base_codec::Json::Null) => true; _ => false }, "empty null")
+      acp_must(cj_string(c, "quoted") == Some("1.5"), "quoted string")
+    }
+    Err(e) => panic("http_sse begin failed: " + e.message)
+  }
+
+  // stdio-only requires command.
+  let d_stdio = fm_profile_new()
+  let _ = fm_profile_edit(d_stdio, ov, base_codec::json_obj([("provider", base_codec::json_str("runtime-plugin:dev.example.stdio-runtime"))]), "en")
+  let v_stdio = fm_profile_view(d_stdio, ov, true, "en")
+  acp_must(v_stdio.acp_show_command && v_stdio.acp_need_command && !v_stdio.can_submit, "stdio requires command")
+
+  // dual-transport shows command optionally, rejects args without command.
+  let d_dual = fm_profile_new()
+  let _ = fm_profile_edit(d_dual, ov, base_codec::json_obj([("provider", base_codec::json_str("runtime-plugin:dev.example.dual-runtime"))]), "en")
+  let v_dual = fm_profile_view(d_dual, ov, true, "en")
+  acp_must(v_dual.acp_show_command && !v_dual.acp_need_command && v_dual.can_submit, "dual allows empty command")
+  let _ = fm_profile_edit(d_dual, ov, base_codec::json_obj([("acpConfig", base_codec::json_str("bad_line"))]), "en")
+  let v_dual_cfg = fm_profile_view(d_dual, ov, true, "en")
+  acp_must(!v_dual_cfg.can_submit && v_dual_cfg.acp_config_error.is_some() && v_dual_cfg.error.is_none(), "dual puts config error on acp_config_error only")
+  let _ = fm_profile_edit(d_dual, ov, base_codec::json_obj([("acpConfig", base_codec::json_str("")), ("acpArgs", base_codec::json_str("--flag"))]), "en")
+  let v_dual_bad = fm_profile_view(d_dual, ov, true, "en")
+  acp_must(!v_dual_bad.can_submit && v_dual_bad.error.is_some(), "dual rejects args without command")
+
+  // Duplicate runtime plugin labels are disambiguated with (<id>).
+  let rt_dup_a = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dup-a")),
+    ("name", base_codec::json_str("Shared Name")),
+    ("transports", ch_str_arr(["http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr([])),
+  ])
+  let rt_dup_b = base_codec::json_obj([
+    ("id", base_codec::json_str("dev.example.dup-b")),
+    ("name", base_codec::json_str("Shared Name")),
+    ("transports", ch_str_arr(["http_sse"])),
+    ("framing", base_codec::json_str("sse")),
+    ("capabilities", ch_str_arr([])),
+  ])
+  let ov_dup = cj_with(ov, "runtimePlugins", base_codec::json_arr([rt_dup_a, rt_dup_b]))
+  let gs_dup = fm_groups(fm_offers(ov_dup), "en")
+  acp_must(match fm_find_tile(gs_dup, "runtime-plugin:dev.example.dup-a") { Some(t) => t.shown.name == "Shared Name (dev.example.dup-a)"; None => false }, "dup-a disambiguated")
+  acp_must(match fm_find_tile(gs_dup, "runtime-plugin:dev.example.dup-b") { Some(t) => t.shown.name == "Shared Name (dev.example.dup-b)"; None => false }, "dup-b disambiguated")
+
+  // pp_acp validates plugin/config strictly and rejects dirty inputs.
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"retries\":2,\"ok\":true,\"note\":null,\"url\":\"https://runtime.example.com\"}}")).is_some(), "pp_acp accepts valid plugin+config")
+  acp_must(pp_acp(unknown_json("{\"builtin\":\"qoder\",\"plugin\":\"dev.example.http-runtime\"}")).is_none(), "pp_acp rejects builtin+plugin")
+  acp_must(pp_acp(unknown_json("{\"command\":\"agent\",\"args\":[],\"config\":{\"a\":1}}")).is_none(), "pp_acp rejects config without plugin")
+  acp_must(pp_acp(unknown_json("{\"command\":\"\",\"args\":[]}")).is_none(), "pp_acp rejects empty command without plugin")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[\"--a\"]}")).is_none(), "pp_acp rejects args with empty command")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"bad\":1.5}}")).is_none(), "pp_acp rejects float config")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"dev.example.http-runtime\",\"command\":\"\",\"args\":[],\"config\":{\"bad\":[1]}}")).is_none(), "pp_acp rejects array config")
+  acp_must(pp_acp(unknown_json("{\"plugin\":\"BAD\",\"command\":\"\",\"args\":[]}")).is_none(), "pp_acp rejects invalid plugin id")
 }

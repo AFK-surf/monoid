@@ -204,11 +204,17 @@ pub fn browser_screen_to_open(call : (String, codec::Json, (Result[codec::Json, 
 }
 
 ///|
-/// station_wait_words said, as something of station `address`'s page or card is pressed that its word is needed for, `now`
-/// what is said of it (its `screens` or its `terminals`).
-pub fn station_wait_said(core : Core, address : String, now : Read) -> Unit {
+/// station_wait_words of station `address`, `now` what is said of it (its `screens` or its `terminals`), its name as its
+/// workspace's stations have it now.
+fn station_waits(core : Core, address : String, now : Read) -> String {
   let stations = signals::untracked(fn() { (core.topic)("stations", collections::ordered_map_from_array([("scope", str(peek_scope(address)))])).get() })
-  (core.say)(station_wait_words(stations.value, address, now))
+  station_wait_words(stations.value, address, now)
+}
+
+///|
+/// station_waits said, as something of station `address`'s page or card is pressed that its word is needed for.
+pub fn station_wait_said(core : Core, address : String, now : Read) -> Unit {
+  (core.say)(station_waits(core, address, now))
 }
 
 ///|
@@ -242,11 +248,14 @@ pub fn browser_tab_to_open(address : String, listed : Array[String]) -> Option[S
 }
 
 ///|
-/// Its screens as its card's 屏幕 offers them (`screens`, the core's for it): its browser (a person's own pages there, one
-/// item opening it), agent pages, and physical/simulator screens; none, why (the core's note) or that it has none, not to be chosen.
+/// Its screens as its card's 屏幕 offers them (`screens_read`, the core's for it): its browser (a person's own pages
+/// there, one item opening it), agent pages, and physical/simulator screens, then its terminals (`terminals_read`, none
+/// where the app has none); none, that it has none, or why one of the two does not say so (station_waits), not to be
+/// chosen.
 /// One pressed opens as it is listed, as itself, whether the station answered in this run or this is what it said last:
 /// the core asks the station what is there before it shows any of it, and the page says it where it has gone since.
-fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
+fn peek_screen_items(core : Core, address : String, screens_read : Read, terminals_read : Option[Read], close : () -> Unit) -> Array[Option[sf::MenuItem]] {
+  let screens = screens_read.value
   let screen_items : Array[Option[sf::MenuItem]] = []
   let user_tabs : Array[codec::Json] = []
   let agent_tabs : Array[codec::Json] = []
@@ -315,8 +324,7 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
       })))
     }
   }
-  if (core.terminals_on)() {
-    let terms_read = (core.topic)("terminals", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) })).get()
+  if terminals_read is Some(terms_read) {
     let terms = terms_read.value
     if flag(terms, "known") && !flag(terms, "outdated") {
       let open_terms = collections::arr_filter(items(terms, "terminals"), fn(t) { !flag(Some(t), "ended") })
@@ -346,8 +354,15 @@ fn peek_screen_items(core : Core, address : String, screens : Option[codec::Json
     }
   }
   if screen_items.is_empty() {
-    let note = text(screens, "note")
-    screen_items.push(Some(sf::menu_item_of(if note == "" { tr("web-pages.screen.none") } else { note }, disabled=true, fn() { })))
+    // (it has none only where each of the two said so, in this run or last; else what that one waits for, or why it says
+    // nothing: too old by its answer in this run, never by what it said before it may have been updated)
+    let reads = [screens_read]
+    if terminals_read is Some(terms) { reads.push(terms) }
+    let words = match collections::arr_find_first(reads, fn(r) { r.error is Some(_) || !flag(r.value, "known") || flag(r.value, "outdated") }) {
+      Some(r) => station_waits(core, address, r)
+      None => tr("web-pages.screen.none")
+    }
+    screen_items.push(Some(sf::menu_item_of(words, disabled=true, fn() { })))
   }
   screen_items
 }
@@ -460,7 +475,6 @@ fn station_peek_node(
 ) -> Unit {
   let tips = match v.lent(sf::panel_tips_lent) { Some(tl) => tl, None => sf::TipLayer::new(fn() { Some(v) }) }
   let stations = (core.topic)("stations", ({ let pairs : Array[(String, codec::Json)] = [("scope", str(peek_scope(address)))]; collections::ordered_map_from_array(pairs) }))
-  let screens = (core.topic)("screens", ({ let pairs : Array[(String, codec::Json)] = [("station", str(address))]; collections::ordered_map_from_array(pairs) }))
   let row = fn() { peek_station_of(stations.get().value, address) }
   // `stations` yields `StationRow` (trimmed `HostRow` / `OverviewRow`), never full `StationView`.
   let read = signals::computed(fn(_) { peek_station_of_row(row()) }, loc="src/sfapp/settings/station_peek.pion@stillfail")
@@ -545,7 +559,7 @@ fn station_peek_node(
     // where to go on: the panel's rows, their grounds out across its sides, their words on its line (in a dialog, at
     // its foot: concentric with its foot corners)
     sf::dialog_foot_rows_node(b, peek_rows(), fn(r) {
-      peek_action_rows_node(r, core, address, s, online, fn() { screens.get().value }, close)
+      peek_action_rows_node(r, core, address, s, online, close)
     }, loc="src/sfapp/settings/station_peek.pion@stillfail")
   }, loc="src/sfapp/settings/station_peek.pion@stillfail")
 }

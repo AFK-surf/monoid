@@ -675,7 +675,7 @@ test "a line longer than a reader holds is refused through text.next, its buffer
     Err(e) => panic(e.message)
   }
   let io = Mutex::new(TextReader::{ ..new_reader(move f, 52L, -1L, false), most: 16 })
-  check(next_part(w, z(), io, AtomicInt::new(0)) is Err(_), "refused")
+  check(next_part(w, z(), io, AtomicInt::new(0), AtomicInt::new(0)) is Err(_), "refused")
   check(io.with_lock(fn(r) { r.too_long && r.done && r.buf.length() == 0 }), "done, its buffer let go")
   close_reader(w, z(), io)
   let _ = fs::remove_all(w, dir)

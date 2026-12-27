@@ -314,11 +314,13 @@ fn bad_len(b : Bytes, i : Int, to : Int) -> Int {
   n
 }
 
-/// `b[from..to]` decoded as `String::from_utf8_lossy` (each maximal ill-formed subpart one U+FFFD).
-pub fn lossy_range(b : Bytes, from : Int, to : Int) -> String {
+/// `b[from..to]` decoded as `String::from_utf8_lossy` (each maximal ill-formed subpart one U+FFFD),
+/// returning `(decoded, had_invalid_utf8)` without an extra scan.
+pub fn lossy_range_checked(b : Bytes, from : Int, to : Int) -> (String, Bool) {
   let first = utf8_bad_at(b, from, to)
   if first < 0 {
-    return if from == 0 && to == b.length() { b.to_string() } else { b.slice(from, to).to_string() }
+    let s = if from == 0 && to == b.length() { b.to_string() } else { b.slice(from, to).to_string() }
+    return (s, false)
   }
   let sb = StringBuilder::new()
   let mut i = from
@@ -337,7 +339,12 @@ pub fn lossy_range(b : Bytes, from : Int, to : Int) -> String {
     i = bad + bad_len(b, bad, to)
     bad = utf8_bad_at(b, i, to)
   }
-  sb.to_string()
+  (sb.to_string(), true)
+}
+
+/// `b[from..to]` decoded as `String::from_utf8_lossy` (each maximal ill-formed subpart one U+FFFD).
+pub fn lossy_range(b : Bytes, from : Int, to : Int) -> String {
+  lossy_range_checked(b, from, to).0
 }
 
 pub fn lossy(b : Bytes) -> String {

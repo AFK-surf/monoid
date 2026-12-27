@@ -345,7 +345,11 @@ fn cls_run_unfinished_rollout_notify(w : World, initial_n : Int, target_n : Int)
 
   // Apply disk-read length (coalesced under 30s window) and advance virtual clock to flush.
   debug_assert(lengths.apply_read(db, drained[0].0, drained[0].1, disk_len, 2000L), "apply_read disk_len")
-  debug_assert(lengths.delay(2000L) == Some(LENGTHS_GATHER_MS), "subsequent update coalesces under LENGTHS_GATHER_MS")
+  let mut told_now = false
+  for text in lc_drain_member(inbox) { told_now = told_now || text.contains("{\"type\":\"timeline\",\"start\":" + target_n.to_string() + ",\"entries\":[],\"key\":\"chat:c-live-1\"}") }
+  debug_assert(told_now, "whoever has the chat open is told as it is read, before the store is")
+  debug_assert(lengths.due_at == Some(2000L + LENGTHS_GATHER_MS), "subsequent update coalesces under LENGTHS_GATHER_MS")
+  let _ = lengths.reader.wake.try_recv()
   lengths.tick(db, 2000L + LENGTHS_GATHER_MS)
   debug_assert(ev.shared.sessions.reading, "transcript length growth triggered tell_sessions")
   let job = session_job(ev)

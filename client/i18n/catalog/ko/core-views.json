@@ -178,6 +178,7 @@
   "core-views.flow.group.hosted": "클라우드 호스팅",
   "core-views.flow.group.labs": "모델 제공사",
   "core-views.flow.group.local": "로컬",
+  "core-views.flow.group.plugins": "Runtime 플러그인",
   "core-views.flow.incomplete": "입력 미완료",
   "core-views.flow.key": "API 키",
   "core-views.flow.key_card": "API 키",
@@ -1045,6 +1046,7 @@
   "core-views.station.diag.chain.update_late": "이 기기는 릴레이에 연결됨 · {station} 업데이트 후 연결되지 않음",
   "core-views.station.never_connected": "연결된 적 없음: 해당 기기에서 {name} 실행 필요",
   "core-views.present.profile.machine": "터미널 로그인",
+  "core-views.present.profile.runtimePlugin": "Runtime 플러그인",
   "core-views.present.access.subscription": "구독 계정",
   "core-views.present.access.provider": "API 제공자",
   "core-views.present.access.env": "사용자 지정 환경 변수",
@@ -1429,5 +1431,12 @@
   "core-views.flow.acp_name": "이름(선택)",
   "core-views.flow.acp_name_placeholder": "비워 두면 에이전트가 보고한 이름을 사용합니다",
   "core-views.flow.acp_env": "환경 변수 (한 줄에 KEY=VALUE, 선택)",
-  "core-views.flow.acp_env_placeholder": "예:\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com"
+  "core-views.flow.acp_env_placeholder": "예:\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com",
+  "core-views.flow.runtime_transport_stdio": "표준 입출력",
+  "core-views.flow.runtime_plugin_hint": "플러그인 {id} ({transport}, {framing}).",
+  "core-views.flow.runtime_plugin_hint_plain": "플러그인 {id} ({transport}).",
+  "core-views.flow.runtime_plugin_config_hint": "선택 사항입니다. 플러그인 문서에 따라 줄마다 key=value로 입력하며 문자열, 정수, 불리언, null을 지원합니다(예: secretRef=my_api_key).",
+  "core-views.flow.runtime_plugin_invalid_config": "실행 설정 형식이 올바르지 않습니다. 중복 없는 key=value 줄로 문자열, 정수, 불리언, null만 입력하세요(최대 1024바이트).",
+  "core-views.flow.runtime_plugin_args_without_command": "인자를 입력하기 전에 먼저 명령을 입력하세요.",
+  "core-views.flow.acp_command_required": "실행 명령을 입력하세요."
 }

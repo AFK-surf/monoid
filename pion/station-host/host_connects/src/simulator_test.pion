@@ -395,12 +395,12 @@ test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recor
   debug_assert(station_sys::lstat_raw(f1).is_some(), "old recording file stays intact while old recording has not finished")
   debug_assert(dbg.work.receive() is None, "no second recorder job enqueued while old recording has not finished")
 
-  // 2. Once j1 signals done, start_recording_on consumes j1.done, marks j1.finished==1, cleans f1, and starts j1b.
+  // 2. Once j1 signals done, start_recording_on consumes j1.done, marks j1.finished==1, and starts j1b. The movie the
+  //    stop answered stays: its download reads it from there, and it has only begun.
   let _ = j1.done.send(())
   let j1b_box : Array[Option[SimulatorRecording]] = [None]
   let start1b = dbg.start_recording_on(home, dev1, "cover", 0, fn() -> Unit {
     debug_assert(j1.finished.load() == 1, "second start waited for old recording to finish before enqueuing")
-    debug_assert(station_sys::lstat_raw(f1).is_none(), "old recording file cleaned before new start enqueued")
     match dbg.work.receive() {
       Some(Record(j)) => {
         j1b_box[0] = Some(j)
@@ -413,12 +413,14 @@ test "parity(sim-debug): panel turn parsing, MP4 tkhd rotation matrix, and recor
   debug_assert(j1.finished.load() == 1, "old recording marked finished after wait")
   let done_left = match j1.done.recv_timeout(0L) { Ok(Some(_)) => true; _ => false }
   debug_assert(!done_left, "start_recording_on must consume old.done during wait")
-  debug_assert(station_sys::lstat_raw(f1).is_none(), "previous recording file cleaned on new start")
+  debug_assert(station_sys::lstat_raw(f1).is_some(), "the last movie stays for its download as another recording starts")
   debug_assert(station_sys::lstat_raw(f2).is_some(), "dev2 recording survives dev1 restart")
-  // drop_recordings cleans remaining active recordings (close race)
+  // drop_recordings cleans remaining active recordings (close race), never a movie its member was told of
   dbg.drop_recordings()
   debug_assert(!dbg.recording(dev1.udid) && !dbg.recording(dev2.udid), "drop_recordings clears active state")
   debug_assert(station_sys::lstat_raw(f2).is_none(), "drop_recordings cleans remaining")
+  debug_assert(station_sys::lstat_raw(f1).is_some(), "the station stopping leaves a movie for its download")
+  debug_assert(station_sys::unlink(f1) && station_sys::rmdir(j1.folder), "take the movie away")
   let _ = station_sys::rmdir(home + "/.cache/stillfail/sim-recordings")
   let _ = station_sys::rmdir(home + "/.cache/stillfail")
   let _ = station_sys::rmdir(home + "/.cache")

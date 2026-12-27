@@ -1,4 +1,4 @@
-// The native parts the TypeScript station and clients use, prebuilt: each one
+// The native parts the station and clients use, prebuilt: each one
 // is named by a key, the hash of all that goes into it (its sources, as git has them, not its tests, and every vendored
 // crate it uses; its Cargo.lock; the Rust toolchain; the target; how it is built), and found, in this order, in
 //   1. the cache on this machine, which every worktree shares: ~/Library/Caches/stillfail-native (macOS),
@@ -688,7 +688,7 @@ const PARTS: Record<string, Part> = {
     targets: STATION_BINS,
     env: "STILLFAIL_MESH_NATIVE",
   },
-  // The TypeScript station's launcher (§2) and an agent's runner (§1).
+  // The station's launcher (§2) and an agent's runner (§1).
   // On Windows with stillfail-station-w.exe beside it: the launcher as the logon task runs it, with no window.
   launcher: {
     files: (t) => (WIN(t) ? ["stillfail-station.exe", "stillfail-station-w.exe"] : ["stillfail-station"]),
@@ -1126,9 +1126,9 @@ const PARTS: Record<string, Part> = {
       rmSync(tgz);
     },
   },
-  // still.fail's own relay (libs/mesh-transport's mesh-relay), for the side runs' tests of it
-  // (station/side/mesh-relay-daemon.test.ts, cloud/side/mesh-relay.test.ts): built where it runs, published nowhere
-  // (`publish: []`, so no CI job builds or fetches it for a release).
+  // still.fail's own relay (libs/mesh-transport's mesh-relay), for the side run's test of it
+  // (cloud/side/mesh-relay.test.ts): built where it runs, published nowhere (`publish: []`, so no CI job builds or
+  // fetches it for a release).
   "mesh-relay": {
     files: () => ["mesh-relay"],
     targets: ["darwin-arm64", "linux-x64", "linux-arm64"],
@@ -1167,14 +1167,14 @@ const AGENT_DESKTOP: Record<string, { url: string; sha256: string }> = {
 };
 /// What its archives hold: the command, and on macOS the helper it starts beside itself (the clipboard's).
 const AGENT_DESKTOP_FILES = { darwin: ["agent-desktop", "agent-desktop-macos-helper"], win32: ["agent-desktop.exe"] };
-const MAR_VERSION = "0.1.16";
+const MAR_VERSION = "0.1.17";
 const MAR_URL = (archive: string) => `https://github.com/AFK-surf/agent-runtime/releases/download/v${MAR_VERSION}/mar-v${MAR_VERSION}-${archive}`;
 const MAR: Record<string, { url: string; sha256: string }> = {
-  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "072006c4de1ac0da6d17b67a150887cb897b4d80e0f27fa7103ffb8ee305e18b" },
-  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "16046b1a4ec64b28f0f7ba1e1ce42434bf870e35e03b766fffd67e54dc9687c7" },
-  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "00365e1564b67b6a472e26e1cb69c2736689b1b18e34da993568196a07015ca0" },
-  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "8a8543767cf6383006dd7bd2b4b0165f0e1de62a82d8a42611c35c0adaf995e0" },
-  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "ad04ee8a27febf4ca164de7921aa4701d52c3f628beaae53fb872a471bf30409" },
+  "darwin-arm64": { url: MAR_URL("darwin-arm64.tar.gz"), sha256: "90e8e68eb74970bbc13e01ed3ea65693b5249413df0efc68c333402d5d7ff531" },
+  "linux-x64": { url: MAR_URL("linux-x64.tar.gz"), sha256: "ebe4a995ae2bd47dfb3e4443e27256a8ac62584bd2f418bcf96659125d35b3a5" },
+  "linux-arm64": { url: MAR_URL("linux-arm64.tar.gz"), sha256: "7b0869b868df4a12303b00ee7c5e25364446ff2af72a09e68d5fa1c646759544" },
+  "win32-x64": { url: MAR_URL("windows-x64.zip"), sha256: "36455eed9db2cb82e9cfc08306d5c7e1d6f83ff92b23118a855bcdb019ce9cdd" },
+  "win32-arm64": { url: MAR_URL("windows-arm64.zip"), sha256: "21b34b1b4040bc61563751927d013171fcdea2594fa08955870c807c81491697" },
 };
 const SWIFT_BUILD = ["build", "-c", "release", "--arch", "arm64"];
 /// Where `swift build` put a release product: SwiftPM's own build system's place, or (Swift 6.4's swift-build) its
@@ -1707,7 +1707,7 @@ function trimCache(limit: number) {
     let total = entries.reduce((n, e) => n + e.bytes, 0);
     // Keep the most recently used copy of each (part, target) slot until all evictable superseded versions are gone:
     // otherwise a burst of station-pion/reader versions evicts a slot's sole cached copy (e.g. local-only `mesh-relay`,
-    // used every 4 h by `side-mac`, which takes 4-6 min to rebuild from scratch).
+    // used by the side run alone, which takes 4-6 min to rebuild from scratch).
     const newestBySlot = new Map<string, { dir: string; used: number }>();
     for (const e of entries) {
       const prev = newestBySlot.get(e.slot);

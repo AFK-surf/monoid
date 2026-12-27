@@ -38,13 +38,13 @@ fn repos_made(w : World, data : String) -> Array[(String, base_codec::Json)] {
   match read_json(w, repos_made_path(data)) { Ok(Obj(fs)) => fs; _ => [] }
 }
 
-fn repos_made_change(w : World, data : String, change : (Array[(String, base_codec::Json)]) -> Unit) -> Result[Unit, String] {
-  MOVE_REPOS_LOCK.with_lock(fn(_) { repos_made_write(w, data, change) })
-}
-
 // (under MOVE_REPOS_LOCK)
 fn repos_made_write(w : World, data : String, change : (Array[(String, base_codec::Json)]) -> Unit) -> Result[Unit, String] {
-  let made = repos_made(w, data)
+  let made = match read_json_object_strict(w, repos_made_path(data)) {
+    Missing => []
+    Valid(Obj(fs)) => fs
+    _ => return Err("cannot read the clones a move made")
+  }
   change(made)
   let _ = station_sys::mkdir_p(data + "/move")
   if station_sys::write_file_atomic(repos_made_path(data), base_codec::json_stringify(base_codec::json_obj(made)).to_bytes(), mode=420) { Ok(()) } else { Err("cannot keep the clones a move made") }
@@ -160,24 +160,31 @@ fn set_repo_aside(w : World, data : String, dir : String) -> Option[String] {
   set_aside(root, at, clock_now_ms(w))
 }
 
-// `move.repo.drop`: the clone of `url` out of the cache where a move made it here, no longer kept as made, then deleted.
-// It leaves its place in one step first, so a stop never leaves half a repository there; what is not deleted by then
-// the next process deletes (`clean_retiring_dir`).
-pub fn move_repo_drop(w : World, data : String, url : String, stop : host_runtime::CancelToken = host_runtime::CancelToken::new()) -> Result[base_codec::Json, String] {
+// Only a clone still ours to give up, with nothing left in it that depends on this station, may
+// leave the cache. A peer from before has no `has`. In doubt the clone becomes an ordinary local
+// clone, with the same answer to the peer. Upkeep owns what becomes of it from then on.
+pub fn move_repo_drop(
+  w : World, data : String, url : String,
+  stop : host_runtime::CancelToken = host_runtime::CancelToken::new(),
+  has~ : base_codec::Json = base_codec::json_null(),
+) -> Result[base_codec::Json, String] {
   if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
-  let dir = match base_codec::json_obj_get(repos_made(w, data), url) {
-    Some(m) if base_codec::json_get(m, "made") is Some(Bool(true)) => jstr(m, "dir")
-    _ => ""
-  }
-  let mut aside : Option[String] = None
-  if dir != "" && station_sys::lstat_raw(dir).unwrap_or("").starts_with("dir|") {
-    aside = set_repo_aside(w, data, dir)
-    if aside.is_none() { return Err("the clone of " + url + " could not be moved out of the repository cache") }
-  } else if dir != "" { repo_remove_tree(dir) }
-  repos_made_change(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit { let _ = obj_without(made, url) })?
-  match aside {
-    Some(a) => { let _ = remove_tree_under_root_until(stop, station_sys::realpath(data).unwrap_or(data), a) }
-    None => ()
-  }
-  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
+  let ok = base_codec::json_obj([("ok", base_codec::json_bool(true))])
+  let entry = match base_codec::json_obj_get(repos_made(w, data), url) { Some(m) => m; None => return Ok(ok) }
+  let dir = jstr(entry, "dir")
+  let drop = jtrue(entry, "made") && dir != "" && repo_can_drop(w, data, url, dir, has, stop)
+  // Re-read under the writers' lock. No git or database access while a clone waits to be put in place.
+  let aside = MOVE_REPOS_LOCK.with_lock(fn(_) -> Result[Option[String], String] {
+    if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
+    let mut aside : Option[String] = None
+    repos_made_write(w, data, fn(made : Array[(String, base_codec::Json)]) -> Unit {
+      let latest = match base_codec::json_obj_get(made, url) { Some(m) => m; None => return }
+      if base_codec::json_stringify(latest) != base_codec::json_stringify(entry) { return }
+      if drop { aside = set_repo_aside(w, data, dir) }
+      let _ = obj_without(made, url)
+    })?
+    Ok(aside)
+  })?
+  if let Some(a) = aside { let _ = remove_tree_under_root_until(stop, station_sys::realpath(data).unwrap_or(data), a) }
+  Ok(ok)
 }

@@ -502,7 +502,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_scope, "host", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-host-v3-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-host-v3-187b218e2519c7260fd1cf9930919dea294ff5296a4cc0bdf3fbf7e84b217648`);
+    assert.equal(out.git_key, `pion-station-git-host-v3-c66fd25840bf9505cfc7a0da1e69773a67f5c54f32ab32e4629739b90c3a9404`);
     assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${hostSources}`);
     assert.equal(out.seed_key, `pion-cas-v2-other-${tc}-${hostSources}`);
     // Matches chk cache-prune's `k.starts_with("pion-station-git-") && n >= 4 && is_version_tag(parts[n - 1])`
@@ -520,7 +520,7 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
     assert.equal(out.git_scope, "station", `${slot} (${parts}) scope`);
     assert.equal(out.git_prefix, "pion-station-git-v2-");
     assert.equal(out.git_seed_prefix, "");
-    assert.equal(out.git_key, `pion-station-git-v2-787761148813b0b91f02e598f468c03f8a29d24a966bf4c92242038a98732b90`);
+    assert.equal(out.git_key, `pion-station-git-v2-7364df0ae74c42a60ed4c2d5137fdaa2bfe5c5504a1ae39e18e9bdfbdaf78afd`);
     assert.equal(out.key, `pion-cas-v2-${slot}-${tc}-${stationSources}`);
   }
 
@@ -528,8 +528,19 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
   assert.equal(coreOut.git_scope, "core", "station-host-token scope");
   assert.equal(coreOut.git_prefix, "pion-client-core-git-v2-");
   assert.equal(coreOut.git_seed_prefix, "");
-  assert.equal(coreOut.git_key, `pion-client-core-git-v2-38411fa5edb462e479a8d704c847c2737a5b325e107b78b1579a0958440cb646`);
+  assert.equal(coreOut.git_key, `pion-client-core-git-v2-732acc6a75acc39f47dd4689486c0c061d30c688da09ccd5998f6a32ae6d717e`);
   assert.equal(coreOut.key, `pion-cas-v2-station-host-token-0cd2a62a0e7c7dd19cd1a83f75bc1b030996b2a71f82354c32a923f3fd02145b-47c1215b5f3e3a99e36b09d5a3cac95f0afe32f16f505b4b10179c5c23ebe242`);
+
+  // A new pionc can make again what an older one checked out, so its pin alone moves the checkouts' key: kept by the
+  // lockfiles alone, the old ones are an exact hit that main never saves over.
+  for (const [slot, pin] of [["station-host", "station"], ["main-unit-linux-x64", "station"], ["station-host-token", "app"]] as const) {
+    const before = runKey(slot);
+    put(`pion/${pin}/TOOLCHAIN`, "another pin");
+    const bumped = runKey(slot);
+    put(`pion/${pin}/TOOLCHAIN`);
+    assert.notEqual(bumped.git_key, before.git_key, `${slot}: the pin moves git_key`);
+    assert.equal(bumped.git_prefix, before.git_prefix, `${slot}: a miss still finds the last checkouts`);
+  }
 
   // Standalone updater scope (isolated cache budget 128 MB, shared pion-updater-git-v1- key, seeded from station).
   const updaterDir = mkdtempSync(join(tmpdir(), "pion-cas-updater-"));
@@ -554,9 +565,12 @@ test("pion-cas scopes station-host git checkouts & sources separately, verifies 
       assert.match(out.git_key!, /^pion-updater-git-v1-[0-9a-f]{64}$/);
       assert.match(out.key!, new RegExp(`^pion-cas-v2-${slot}-[0-9a-f]{64}-[0-9a-f]{64}$`));
     }
+    const kept = runKey("natives-updater-win32-x64", "", updaterDir).git_key;
+    writeFileSync(join(updaterDir, "pion/station/TOOLCHAIN"), "another pin\n");
+    assert.notEqual(runKey("natives-updater-win32-x64", "", updaterDir).git_key, kept, "the pin moves git_key");
     assert.equal(runKey("natives-win32-x64", "updater:win32-x64 station-pion:win32-x64", updaterDir).git_scope, "host");
     assert.equal(runKey("natives-win32-x64", "updater:win32-x64 pion-reader:win32-x64", updaterDir).git_scope, "station");
-    // Real repo lock digest matches pion-updater-git-v1-<locks> (never pin the live lockfile hash).
+    // Real repo digest matches pion-updater-git-v1-<hash> (never pin the live lockfile hash).
     const realUpdater = runKeyCli("natives-updater-win32-x64", "updater:win32-x64", root);
     const expectedLocksHash = hashScope("updater", root, undefined, cleanGitEnv()).split(":")[2];
     assert.match(expectedLocksHash!, /^[0-9a-f]{64}$/);
@@ -1478,8 +1492,8 @@ echo ${shellKey}
 
   const planner = warmer.match(/slots=\$\(node -e '([\s\S]*?)'\)/)?.[1];
   assert.ok(planner);
-  const slotsFor = (event: string, missed: string[] = []) => {
-    const env: Record<string, string> = { GITHUB_EVENT_NAME: event };
+  const slotsFor = (event: string, missed: string[] = [], branch = "") => {
+    const env: Record<string, string> = { GITHUB_EVENT_NAME: event, BRANCH_SHA: branch };
     for (const key of ["GIT", "TC", "MACOS", "SESSIONS", "BUILD", "REACH_MACOS"]) {
       env[`HIT_${key}`] = missed.includes(key) ? "" : "true";
     }
@@ -1502,6 +1516,49 @@ echo ${shellKey}
   for (const event of ["schedule", "workflow_dispatch"]) {
     assert.deepEqual(slotsFor(event, sources), [macosSlot, sessionsSlot, buildSlot], `${event} must schedule every missed slot`);
     assert.deepEqual(slotsFor(event, ["SESSIONS"]), [sessionsSlot], `${event} must schedule macos-sessions with no reach to refresh`);
+  }
+  // A branch's compiler: every slot it misses, and none for the git checkouts, the compiler's archive and the snapshot it
+  // does not save.
+  const branchSha = "b".repeat(40);
+  assert.deepEqual(slotsFor("workflow_dispatch", ["GIT", "TC", "REACH_MACOS", ...sources], branchSha), [macosSlot, sessionsSlot, buildSlot]);
+  assert.deepEqual(slotsFor("workflow_dispatch", ["GIT", "TC", "REACH_MACOS"], branchSha), []);
+
+  // `ref` runs with main's secrets and saves main's caches: a branch of this repository alone, by its commit.
+  const stepOf = (id: string) => warmer.split("\n      - ").find((step) => step.includes(`\n        id: ${id}\n`) || step.startsWith(`id: ${id}\n`)) ?? "";
+  const scriptOf = (step: string) => step.slice(step.indexOf("run: |\n") + 7).split("\n").map((l) => l.slice(10)).join("\n");
+  assert.match(warmer, /\(github\.ref == 'refs\/heads\/main' \|\|\n.*startsWith\(github\.ref, 'refs\/heads\/release\/'\) && inputs\.ref == ''\)\)/);
+  assert.match(warmer, /^  group: macos-pion-cache-\$\{\{ inputs\.ref \|\| github\.ref \}\}$/m);
+  assert.match(stepOf("branch"), /if: inputs\.ref != ''/);
+  assert.match(stepOf("branch"), /REF: \$\{\{ inputs\.ref \}\}/);
+  const refs = warmer.split("\n").filter((l) => l.includes("inputs.ref"));
+  assert.equal(refs.length, 4, "the input itself is read by the group, two conditions and one variable: never put into a script or a checkout");
+  const checkouts = warmer.split("\n      - ").filter((step) => step.startsWith("uses: actions/checkout@"));
+  assert.deepEqual(checkouts.map((step) => /^          ref: (.+)$/m.exec(step)?.[1]), ["${{ steps.branch.outputs.sha }}", "${{ needs.check.outputs.sha }}"]);
+  const refTmp = mkdtempSync(join(tmpdir(), "mac-cache-ref-"));
+  try {
+    // (GitHub's answer, by the path asked for)
+    writeFileSync(join(refTmp, "gh"), `#!/bin/sh\n[ "$1" = api ] || exit 1\necho "$2" >> "$ASKED"\nprintf '%s\\n' "$ANSWER"\n`, { mode: 0o755 });
+    const resolve_ = (ref: string, answer: string) => {
+      const [asked, out] = [join(refTmp, "asked"), join(refTmp, "out")];
+      writeFileSync(asked, "");
+      writeFileSync(out, "");
+      const ran = spawnSync("bash", ["-c", scriptOf(stepOf("branch"))], {
+        encoding: "utf8",
+        env: { ...process.env, PATH: `${refTmp}:${process.env.PATH ?? ""}`, REF: ref, ANSWER: answer, ASKED: asked, GITHUB_OUTPUT: out, GITHUB_REPOSITORY: "o/r" },
+      });
+      return { ok: ran.status === 0, asked: readFileSync(asked, "utf8"), out: readFileSync(out, "utf8") };
+    };
+    for (const ref of ["build/station-pion-e8a9a060", "Fix_1.2"]) {
+      assert.deepEqual(resolve_(ref, `refs/heads/${ref} commit ${branchSha}`), { ok: true, asked: `repos/o/r/git/ref/heads/${ref}\n`, out: `sha=${branchSha}\n` });
+    }
+    for (const ref of ["fork-pr-17779", "FORK-PR-1", "a/../../pulls/1", "a b", "a?x=1", "a\nb", "$(id)", "-x", "/a", "refs/heads/a#"]) {
+      assert.deepEqual(resolve_(ref, `refs/heads/${ref} commit ${branchSha}`), { ok: false, asked: "", out: "" }, `refused before GitHub is asked: ${JSON.stringify(ref)}`);
+    }
+    for (const answer of ["", `refs/heads/ab commit ${branchSha}`, `refs/tags/a commit ${branchSha}`, `refs/heads/a tag ${branchSha}`, "refs/heads/a commit main", `refs/heads/a commit ${branchSha}0`, `refs/heads/a commit ${branchSha}\nrefs/heads/a2 commit ${branchSha}`]) {
+      assert.deepEqual(resolve_("a", answer), { ok: false, asked: "repos/o/r/git/ref/heads/a\n", out: "" }, `no commit of the branch: ${JSON.stringify(answer)}`);
+    }
+  } finally {
+    rmSync(refTmp, { recursive: true, force: true });
   }
   assert.match(warmer, /matrix\.refresh_reach == true/, "install step must run when refresh_reach is set");
   assert.match(warmer, /^    if: needs\.check\.result == 'success' && needs\.check\.outputs\.slots != '\[\]'$/m);
@@ -1593,11 +1650,19 @@ echo ${shellKey}
   const macSessionsJob = pipeline.slice(macSessionsJobStart, macSessionsJobEnd < 0 ? undefined : macSessionsJobStart + 1 + macSessionsJobEnd);
   // A run's snapshot, main's by hand among them, says what it was made with by one script.
   assert.match(macSessionsJob, /made_with=\$\(bash scripts\/host-sessions-made-with\.sh\)\n/);
-  // The warmer only compiles host_sessions: the queue has tested it. It leaves the reach each queue job would make again.
-  assert.match(warmerSessionsBlock, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run --package host_sessions pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/host-sessions-built\.json" /m);
-  assert.equal([...warmerSessionsBlock.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
-  assert.doesNotMatch(warmerSessionsBlock, /^ +warm_package |GITHUB_REF|reach_prefix|--affected-from/m, "main and release branches warm alike, and save no snapshot");
-  assert.doesNotMatch(warmer, /pion-station-reach-host-sessions|pion-reach\/host-sessions/, "macos-pion-cache.yml must not probe, restore or save a host_sessions reach snapshot");
+  // The warmer only compiles host_sessions, and for a branch's compiler the other packages too: the queue tests them. It
+  // leaves the reach each queue job would make again.
+  const compileTests = /^ {10}compile_tests\(\) \{\n([\s\S]*?)^ {10}\}$/m.exec(warmer)?.[1];
+  assert.ok(compileTests, "compile_tests present in warm script");
+  assert.match(compileTests, /^ +PION_NO_PROVENANCE=1 pionc test --json --no-run "\$@" pion\/station-host --jobs 8 \\\n +--write-reach "\$RUNNER_TEMP\/tests-built\.json" /m);
+  assert.equal([...compileTests.matchAll(/pionc test /g)].length, 1, "one compile, no test run");
+  assert.equal(warmerSessionsBlock, "            macos-sessions)\n              compile_tests --package host_sessions\n              ;;\n", "every ref warms it alike");
+  assert.match(warmerMacosBlock, /^ {14}if \[ -n "\$BRANCH_SHA" \]; then\n {16}compile_tests --exclude host_sessions\n {14}elif /m);
+  assert.match(warmer, /^ {6}BRANCH_SHA: \$\{\{ needs\.check\.outputs\.sha \}\}$/m);
+  // A branch's sources make none of main's snapshots, and no run here makes one of host_sessions.
+  for (const id of ["reach-key", "reach-budget"]) assert.match(stepOf(id), /^ {8}if: .+ && needs\.check\.outputs\.sha == ''$/m, id);
+  assert.equal([...warmer.matchAll(/refresh_reach: true/g)].length, 1, "station-host-macos' slot alone");
+  assert.doesNotMatch(warmer, /pion-station-reach-host-sessions|pion-reach\/host-sessions/);
   assert.match(macSessionsJob, /--affected-from "\$reach_in"/, "station-host-macos-sessions must consume darwin-arm64 reach snapshot");
   // The pipeline's jobs check out what their snapshots are taken and checked with. Each workflow keeps its checkout mode.
   const pipelinePathsMatch = /sparse-checkout-cone-mode: false\n {10}sparse-checkout: &station-host-paths \|\n((?: {12}.*\n)+)/.exec(pipeline);
@@ -2048,7 +2113,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     }
   }
   for (const p of [
-    "station/test/runner.test.ts",
+    "station/test/temp-dir.test.ts",
     "station/test/setup-env.mjs",
     "station/test/run-files.mjs",
     "station/test/pion-station-hygiene.test.ts",
@@ -2199,8 +2264,8 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.win_installer_test, "false", `PR win_installer_test false for ${p}`));
   }
   for (const p of [
-    "station/src/cli.ts",
-    "station/src/sessions/hub.ts",
+    "station/assets/agents/repo-rules-hook.mjs",
+    "station/native/rescue/src/main.rs",
     "bin/stillfail",
     "client/i18n/catalog/en/station.json",
     "client/i18n/catalog/en/web-pages.json",
@@ -2284,14 +2349,14 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     });
   }
   {
-    checkPlan(["station/src/cli.ts"], {}, (mqSrc) => {
-      assert.equal(mqSrc.station_tests, "true", "merge_group station_tests true for station/src/cli.ts");
-      assert.equal(mqSrc.station_tests_pr, "false", "merge_group station_tests_pr false for station/src/cli.ts");
+    checkPlan(["station/assets/agents/repo-rules-hook.mjs"], {}, (mqAssets) => {
+      assert.equal(mqAssets.station_tests, "true", "merge_group station_tests true for station/assets/agents/repo-rules-hook.mjs");
+      assert.equal(mqAssets.station_tests_pr, "false", "merge_group station_tests_pr false for station/assets/agents/repo-rules-hook.mjs");
     });
-    checkPlan(["station/src/cli.ts"], { GITHUB_EVENT_NAME: "pull_request" }, (prSrc) => {
-      assert.equal(prSrc.station_tests, "false", "PR station_tests deferred to merge_group for station/src/cli.ts");
-      assert.equal(prSrc.station_tests_pr, "false", "PR station_tests_pr false when no station/test/*.test.ts changed");
-      assert.equal(prSrc.check_base, "true", "PR check_base stays true for station/src/cli.ts");
+    checkPlan(["station/assets/agents/repo-rules-hook.mjs"], { GITHUB_EVENT_NAME: "pull_request" }, (prAssets) => {
+      assert.equal(prAssets.station_tests, "false", "PR station_tests deferred to merge_group for station/assets/agents/repo-rules-hook.mjs");
+      assert.equal(prAssets.station_tests_pr, "false", "PR station_tests_pr false when no station/test/*.test.ts changed");
+      assert.equal(prAssets.check_base, "true", "PR check_base stays true for station/assets/agents/repo-rules-hook.mjs");
     });
 
     checkPlan(["station/test/foo.test.ts"], {}, (mqTest) => {
@@ -2357,7 +2422,6 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.station_host_sessions, "true", `PR station_host_sessions kept for direct path ${p}`));
   }
   for (const p of [
-    "station/src/main.ts",
     "pion/station-host/host_upkeep/src/copies.pion",
     "pion/station/packages/sql_db/src/sql_db.pion",
     "scripts/native.ts",
@@ -2433,7 +2497,7 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
     "pion/station-main/packages/station_ops/src/foo.pion",
     "pion/station-main/packages/station_jobs/src/walk.pion",
     "cloud/src/install-windows.ts",
-    "station/src/terminals/terminals.ts",
+    "station/assets/screens/linux-x11.py",
   ]) {
     checkPlan(p, {}, (out) => {
       assert.equal(out.station, "true", `merge_group station true for ${p}`);
@@ -2477,22 +2541,19 @@ test("station_win_arm64_tests decouples station-win-arm64-tests from pion/statio
   verify();
 });
 
-test("station/src and station/native Rust keep check-linux (timers/listeners need root deps), check-base (with plan-covers), and check-rust", async () => {
+test("station/test/support and station/native Rust keep check-linux (test-sleeps/listeners need root deps), check-base, and check-rust", async () => {
   const batch = planBatch("pull_request");
   const { checkPlan, verify } = batch.group();
 
 
   for (const p of [
-    "station/src/cli.ts",
-    "station/src/store/usage-cache.ts",
-    "station/src/api/routes/chats.ts",
-    "station/src/mesh/cred.ts",
+    "station/test/support/mesh/endpoint.ts",
     "station/test/support/vault/crypto.ts",
   ]) {
     for (const ev of ["pull_request", "merge_group"]) {
       checkPlan(p, { GITHUB_EVENT_NAME: ev }, (out) => {
         assert.equal(out.check_base, "true", `${ev} check_base must stay true for ${p}`);
-        assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (timers/listeners need root deps) for ${p}`);
+        assert.equal(out.check_linux, "true", `${ev} check_linux must stay true (test-sleeps needs root deps) for ${p}`);
       });
     }
   }
@@ -2517,11 +2578,6 @@ test("station/src and station/native Rust keep check-linux (timers/listeners nee
       });
     }
   }
-
-  assert.match(
-    check,
-    /if part station && \[ "\$\{plan_covers_ran:-0\}" = 0 \] && touches '\^station\/src\/' && ! \{ \[ "\$\{STILLFAIL_CHECK_LINUX_RUNS:-0\}" = 1 \] && touches "\$ts_plan_covers_paths"; \}; then\n\s+prep station deps station\n\s+step "what is deployed for each file" after station index node scripts\/plan-covers\.ts\n\s+plan_covers_ran=1/,
-  );
   await batch.run();
   verify();
 });
@@ -2644,7 +2700,7 @@ test("a planned base job can take the shared parser gates without changing G3", 
   const range = "a".repeat(40) + ".." + "b".repeat(40);
   const host = "pion/station-host/host_sessions/src/codex.pion";
   const nested = "pion/station-host/tests/e2e/rows-parity.test.ts";
-  const inputs = ["station/src/cli.ts", "pion/launcher/tests/blackbox/tests/windows.rs", "station/test/foo.test.ts",
+  const inputs = ["station/native/rescue/src/main.rs", "pion/launcher/tests/blackbox/tests/windows.rs", "station/test/foo.test.ts",
     host + "\n" + nested, nested, "pion/station-main/packages/station_sys/native/station_sys_test.c"];
   const events = ["pull_request", "merge_group"];
   const plans = await planMatrix(events.flatMap(GITHUB_EVENT_NAME =>

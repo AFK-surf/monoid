@@ -75,7 +75,7 @@ test "bare feishu cross-workspace A -> B (feishu@w1) receives tenant_x inbound a
       here: dst_st,
       home: "w1",
       lang: hhp_words(),
-      shown: fn(_ : Array[String]) -> Unit { () },
+      shown: fn(_ : Array[String], _ : Array[String]) -> Unit { () },
       hold: fn(_ : String) -> Bool { true },
       release: fn(_ : String) -> Unit { () },
       machines: fn() -> Map[String, Bool] { Map::new() },

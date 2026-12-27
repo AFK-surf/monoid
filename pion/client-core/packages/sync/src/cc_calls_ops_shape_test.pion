@@ -28,6 +28,8 @@ test "machine sessions in a line, as machineMeta (zh)" {
   shape_same(machine_meta(shape_parse("{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000}"), SHAPE_NOW, SHAPE_OFFSET, "zh"), "{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000,\"meta\":\"Claude Code · /srv/x/.stillfail/y · 刚刚\",\"where\":\"/srv/x/.stillfail/y\",\"folder\":\"y\",\"day\":\"今天\",\"when\":\"刚刚\",\"own\":true}", "m3")
   shape_same(machine_meta(shape_parse("{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\"}"), SHAPE_NOW, SHAPE_OFFSET, "zh"), "{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"meta\":\"Claude Code · C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"where\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"folder\":\"w\",\"day\":\"\",\"when\":\"\",\"own\":true}", "m4")
   shape_same(machine_meta(shape_parse("\"x\""), SHAPE_NOW, SHAPE_OFFSET, "zh"), "\"x\"", "m5")
+  // (one that says no folder, as Antigravity CLI's: when is said all the same)
+  shape_same(machine_meta(shape_parse("{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000}"), SHAPE_NOW, SHAPE_OFFSET, "zh"), "{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000,\"meta\":\"Antigravity CLI · 2 分钟前\",\"where\":\"\",\"folder\":\"\",\"day\":\"今天\",\"when\":\"2 分钟前\",\"own\":false}", "m6")
 }
 
 test "the agents' memory as looks.answer shows it (zh)" {
@@ -60,6 +62,8 @@ test "machine sessions in a line, as machineMeta (en)" {
   shape_same(machine_meta(shape_parse("{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000}"), SHAPE_NOW, SHAPE_OFFSET, "en"), "{\"key\":\"c\",\"cwd\":\"/srv/x/.stillfail/y\",\"updatedAt\":1767279598000,\"meta\":\"Claude Code · /srv/x/.stillfail/y · just now\",\"where\":\"/srv/x/.stillfail/y\",\"folder\":\"y\",\"day\":\"Today\",\"when\":\"just now\",\"own\":true}", "m3")
   shape_same(machine_meta(shape_parse("{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\"}"), SHAPE_NOW, SHAPE_OFFSET, "en"), "{\"key\":\"d\",\"runtime\":\"claude\",\"cwd\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"meta\":\"Claude Code · C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"where\":\"C:\\\\Users\\\\lin\\\\.stillfail\\\\w\",\"folder\":\"w\",\"day\":\"\",\"when\":\"\",\"own\":true}", "m4")
   shape_same(machine_meta(shape_parse("\"x\""), SHAPE_NOW, SHAPE_OFFSET, "en"), "\"x\"", "m5")
+  // (one that says no folder, as Antigravity CLI's: when is said all the same)
+  shape_same(machine_meta(shape_parse("{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000}"), SHAPE_NOW, SHAPE_OFFSET, "en"), "{\"key\":\"e\",\"runtime\":\"agy\",\"cwd\":\"\",\"title\":null,\"updatedAt\":1767279475000,\"meta\":\"Antigravity CLI · 2 min ago\",\"where\":\"\",\"folder\":\"\",\"day\":\"Today\",\"when\":\"2 min ago\",\"own\":false}", "m6")
 }
 
 test "the agents' memory as looks.answer shows it (en)" {

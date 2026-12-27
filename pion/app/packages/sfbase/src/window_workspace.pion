@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "hostapi"
 import "settings"
+import "sf"
 import "signals"
 import "ui"
 
@@ -45,11 +46,23 @@ pub fn workspace_shown_elsewhere(ws : String) -> Option[Int] {
 }
 
 ///|
+/// The app's window that shows workspace `ws` now: its own, still opening or not (workspace_window_waits), else the
+/// first where it is the one in view there. None where none does.
+fn workspace_home(ws : String) -> Option[Int] {
+  guard ws != "" else { return None }
+  match signals::untracked(fn() { workspace_window_of(ws) }) {
+    Some(wid) => Some(wid)
+    None => if main_workspace.untracked() == ws { Some(0) } else { None }
+  }
+}
+
+///|
 /// The workspace the first window shows now, as its tree says it (sfapp's window_shell_tree): what a workspace's own
 /// window never switches to, the first window brought to the front instead.
 pub fn main_workspace_note(ws : String) -> Unit {
   if main_workspace.untracked() != ws {
     main_workspace.set(ws)
+    window_shells_follow()
   }
 }
 
@@ -63,8 +76,9 @@ pub fn workspace_window_opens(ws : String) -> Bool {
 ///|
 /// Workspace `ws` to a window of its own (在新窗口打开): one showing it already brought to the front. The window this
 /// was asked in, showing it, hands it what it shows of it (its stack over Home: the chat read there read on in the new
-/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on). `restore_screen` asks the host
-/// to reopen it on its saved display (startup restore only). Whether a window shows it.
+/// window) and goes on with another (sfapp's workspace_windows_said, workspace_move_on), what it asks answered before
+/// (window_asks_first). `restore_screen` asks the host to reopen it on its saved display (startup restore only). Whether
+/// a window shows it.
 pub fn workspace_window_open(ws : String, restore_screen? : Bool) -> Bool {
   guard workspace_window_opens(ws) else { return false }
   match signals::untracked(fn() { workspace_window_of(ws) }) {
@@ -80,6 +94,8 @@ pub fn workspace_window_open(ws : String, restore_screen? : Bool) -> Bool {
   if shell_workspace_now() == ws {
     handed.v = app.nav.pages()
   } else if shell_in.v != 0 && main_workspace.untracked() == ws {
+    // (the first goes on with another)
+    if window_asks_first(0) { return false }
     in_shell(0, fn() { handed.v = app.nav.pages() })
   }
   let wid = open_workspace_window(ws, restore_screen?=restore_screen)
@@ -133,11 +149,13 @@ let shells_open_version : signals::Signal[Int] = signals::signal(0)
 pub fn workspace_window_ready(wid : Int) -> Unit {
   // A restored content window can now inherit this shell.
   shells_open_version.set(shells_open_version.untracked() + 1)
-  guard collections::ordered_map_get_mapkey(ws_window_waiting, wid) is Some(fs) else { return }
-  ws_window_waiting.remove(wid)
-  for f in fs {
-    in_shell(wid, f)
+  if collections::ordered_map_get_mapkey(ws_window_waiting, wid) is Some(fs) {
+    ws_window_waiting.remove(wid)
+    for f in fs {
+      in_shell(wid, f)
+    }
   }
+  window_shells_follow()
 }
 
 ///|
@@ -170,6 +188,7 @@ fn workspace_window_moved(wid : Int, ws : String) -> Unit {
   guard wid > 0 && ws != "" && workspace_window_wid_shows(wid) else { return }
   workspace_window_said(ws, wid)
   in_shell(wid, fn() { remote_space_handoff_from_other_shells(ws) })
+  window_shells_follow()
 }
 
 ///|
@@ -200,11 +219,7 @@ fn workspace_window_gone(wid : Int) -> Unit {
 pub fn workspace_window_front(ws : String) -> Bool {
   match signals::untracked(fn() { workspace_shown_elsewhere(ws) }) {
     Some(wid) => {
-      if wid == 0 {
-        first_window_back()
-      } else {
-        ui::window_front_here(wid) |> ignore
-      }
+      shell_window_front(wid)
       true
     }
     Option::None => false
@@ -214,16 +229,14 @@ pub fn workspace_window_front(ws : String) -> Bool {
 ///|
 /// `f` (opening a chat of workspace `ws`, a notice's, a link's) done in the window that shows `ws` live where that is
 /// another than this one's (as its tree is made, where it is not yet: workspace_window_waits), that window brought to
-/// the front: whether it was (else `f` is the caller's to do here).
+/// the front, what it asks answered before (window_asks_first: `f` not done). Whether it is that window's (else `f` is
+/// the caller's to do here).
 pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
   guard signals::untracked(fn() { workspace_shown_elsewhere(ws) }) is Some(wid) else { return false }
+  if window_asks_first(wid) { return true }
   // (that window to the front first: what `f` brings to the front then (a chat's window of its own, a page's) the last,
   // never taken back from it)
-  if wid == 0 {
-    first_window_back()
-  } else {
-    ui::window_front_here(wid) |> ignore
-  }
+  shell_window_opens(wid)
   // (a window opened for it whose tree is not made yet: done there as it is, never in the shell in place)
   workspace_window_waits(wid, f)
   true
@@ -232,10 +245,10 @@ pub fn in_workspace_window(ws : String, f : () -> Unit) -> Bool {
 ///|
 /// Workspace `ws` taken back from its window of its own to the first window (移回主窗口 there, 移回此处 here): that window
 /// closed once the press that asked it is done, the first window to the front showing `ws` with what that window showed
-/// of it (its stack over Home), read on there as it was (its topics the run's: nothing asked again). Whether a window
-/// of its own showed it.
+/// of it (its stack over Home), read on there as it was (its topics the run's: nothing asked again); what either asks
+/// answered before (window_asks_first). Whether it was.
 pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
-  guard signals::untracked(fn() { workspace_window_of(ws) }) is Some(wid) else { return false }
+  guard signals::untracked(fn() { workspace_window_of(ws) }) is Some(wid) && !window_asks_first(wid) && !window_asks_first(0) else { return false }
   // (what that window shows of it over its Home, handed back: the first window shows it as that one did)
   let handed : signals::Ref[Array[Page]] = signals::ref_new([])
   if shells_open.contains(wid) {
@@ -246,6 +259,7 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
   ws_windows.remove(ws)
   ws_windows_told.set(ws_windows_told.untracked() + 1)
   ui::after_frame(fn() { ui::window_close_here(wid) })
+  shell_window_opens(0)
   in_shell(0, fn() {
     history_act(fn() {
       if window_workspace_to(ws, fn(ws) { workspace_pref_set(src, ws) }) {
@@ -255,7 +269,6 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
       }
     })
   })
-  first_window_back()
   true
 }
 
@@ -264,6 +277,129 @@ pub fn workspace_window_take_back(src : Source, ws : String) -> Bool {
 fn first_window_back() -> Unit {
   window_shell_first_back()
   hostapi::window_front_id(0) |> ignore
+}
+
+///|
+/// Shell `sid`'s window (the first, or a workspace's own) to the front, the first shown again where it was hidden.
+fn shell_window_front(sid : Int) -> Unit {
+  if sid == 0 {
+    first_window_back()
+  } else {
+    ui::window_front_here(sid) |> ignore
+  }
+}
+
+///|
+/// Shell `sid`'s window to the front for what another window opens in it (what it asks answered before:
+/// window_asks_first): what is over its pages put down first (Shell's `close_overlays`: its search, a picture open over
+/// the window), as a link's is, never opened under it unseen. (A window still opening has none.)
+fn shell_window_opens(sid : Int) -> Unit {
+  shell_window_front(sid)
+  if shell_live(sid) { ui::as_window(sid, fn() { (shell.v.close_overlays)() }) }
+}
+
+///|
+/// Whether the window in place asks something now: a dialog or a sheet is open there, or a picture is being marked
+/// (marks_unkept).
+pub fn asks_here() -> Bool {
+  signals::untracked(fn() { sf::presenting_modal() || marks_unkept() })
+}
+
+///|
+/// Whether window `wid` asks something now (asks_here).
+fn window_asks(wid : Int) -> Bool {
+  guard ui::window_tree_of(wid) is Some(_) else { return false }
+  let asks = signals::ref_new(false)
+  ui::as_window(wid, fn() { asks.v = asks_here() })
+  asks.v
+}
+
+///|
+/// Whether window `wid` asks something (window_asks) as a press elsewhere is about to close it or to open anything in it:
+/// what is being written or drawn there would go with it. Only that window to the front then, nothing else done:
+/// answered, the same is asked again. (Never of a press in that window itself. `by`: the window it is pressed in, the one
+/// in place where it is not said; -1 for a notice, tapped in none of the app's.)
+pub fn window_asks_first(wid : Int, by? : Int) -> Bool {
+  guard by.unwrap_or(ui::current_window_id()) != wid && window_asks(wid) else { return false }
+  shell_window_front(wid)
+  true
+}
+
+///|
+/// The workspace of window `wid`'s page alone: its page's (page_workspace), else the one in view where it was opened; ""
+/// for the first window and a workspace's own.
+fn window_workspace(wid : Int) -> String {
+  let own = match window_here_page(wid) {
+    Some(p) => page_workspace(p)
+    None => ""
+  }
+  if own != "" { return own }
+  match collections::ordered_map_get_mapkey(window_shells, wid) {
+    Some((_, opened_in)) => opened_in
+    None => ""
+  }
+}
+
+///|
+/// The app's window that what page window `wid` gives back is seen in: the one that shows its page's workspace
+/// (workspace_home), else the one it is of.
+fn window_home(wid : Int) -> Int {
+  workspace_home(signals::untracked(fn() { window_workspace(wid) })).unwrap_or(window_shell_of(wid))
+}
+
+///|
+/// Whether that window (window_home) asks something before window `wid` gives anything back to it (window_asks_first).
+pub fn window_home_asks_first(wid : Int) -> Bool {
+  window_asks_first(window_home(wid))
+}
+
+///|
+/// That window (window_home) to the front, what is given back seen in it.
+pub fn window_home_front(wid : Int) -> Unit {
+  let home = window_home(wid)
+  if home != wid { shell_window_opens(home) }
+}
+
+///|
+/// The workspace that what is asked now is of: that of the window's page alone (window_workspace), else the one in view.
+fn asked_workspace() -> String {
+  signals::untracked(fn() {
+    match window_workspace(ui::current_window_id()) {
+      "" => shell_workspace_now()
+      ws => ws
+    }
+  })
+}
+
+///|
+/// The app's own actions (menu_own: 设置, a new chat, ⌘K, the shortcuts) in a tree with no page of them (`root`): a page
+/// alone's window, the first window's card while every workspace is in a window of its own. Done in the window they are
+/// for (own_actions_window, of workspace `ws` where it is said), brought to the front (own_action_in).
+pub fn shell_actions(root : view::View, ws? : String) -> Unit {
+  for action in menu_own() {
+    menu_action(root, action, fn() {
+      let wid = own_actions_window(ws?=ws)
+      // (never back to itself: the card about to go as its workspace comes back)
+      if wid != ui::current_window_id() { own_action_in(wid, action) }
+    })
+  }
+}
+
+///|
+/// The window the app's own actions are done in, asked in the window in place: the one that shows `ws`, else the
+/// workspace asked in (asked_workspace); where no window does, its shell's.
+fn own_actions_window(ws? : String) -> Int {
+  workspace_home(ws.unwrap_or(asked_workspace())).unwrap_or(current_shell())
+}
+
+///|
+/// The app's own action `action` done in window `wid`, the app whole, brought to the front for it: as its pages do it
+/// (Shell's `own`), whatever is over them there; one still opening as it comes.
+fn own_action_in(wid : Int, action : String) -> Unit {
+  shell_window_front(wid)
+  workspace_window_waits(wid, fn() {
+    ui::as_window(wid, fn() { ui::after_frame(fn() { (shell.v.own)(action) }) })
+  })
 }
 
 ///|

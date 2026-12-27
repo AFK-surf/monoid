@@ -649,6 +649,7 @@ let words_keys : String =
 "core-logic.jobs.notices\u{1e}" +
 "core-logic.jobs.word.lastFailed\u{1e}" +
 "core-logic.jobs.word.paused\u{1e}" +
+"core-logic.refs.untitled\u{1e}" +
 "core-misc.auth.stale\u{1e}" +
 "core-misc.connect.feishu.denied\u{1e}" +
 "core-misc.connect.feishu.expired\u{1e}" +
@@ -664,10 +665,14 @@ let words_keys : String =
 "core-views.flow.acp_args_placeholder\u{1e}" +
 "core-views.flow.acp_command\u{1e}" +
 "core-views.flow.acp_command_placeholder\u{1e}" +
+"core-views.flow.acp_command_required\u{1e}" +
 "core-views.flow.acp_env\u{1e}" +
 "core-views.flow.acp_env_placeholder\u{1e}" +
 "core-views.flow.acp_name\u{1e}" +
 "core-views.flow.acp_name_placeholder\u{1e}" +
+"core-views.flow.runtime_plugin_args_without_command\u{1e}" +
+"core-views.flow.runtime_plugin_config_hint\u{1e}" +
+"core-views.flow.runtime_plugin_invalid_config\u{1e}" +
 "core-views.list_separator\u{1e}" +
 "core-views.new_chat\u{1e}" +
 "core-views.present.done\u{1e}" +
@@ -1487,6 +1492,7 @@ let words_keys : String =
 "web-main.mode.single.label\u{1e}" +
 "web-main.model.account\u{1e}" +
 "web-main.model.allModels\u{1e}" +
+"web-main.model.auto\u{1e}" +
 "web-main.model.borrowed\u{1e}" +
 "web-main.model.change\u{1e}" +
 "web-main.model.claudeMode\u{1e}" +
@@ -3711,6 +3717,24 @@ let words_keys : String =
 "web-pages.plugins.ws.readonly.lockedAdmin\u{1e}" +
 "web-pages.plugins.ws.readonly.role\u{1e}" +
 "web-pages.plugins.ws.rowNote\u{1e}" +
+"web-pages.plugins.ws.runtime.addAccount\u{1e}" +
+"web-pages.plugins.ws.runtime.adminOnly\u{1e}" +
+"web-pages.plugins.ws.runtime.alphaDisabled\u{1e}" +
+"web-pages.plugins.ws.runtime.apiUnsupported\u{1e}" +
+"web-pages.plugins.ws.runtime.capCancel\u{1e}" +
+"web-pages.plugins.ws.runtime.capCompact\u{1e}" +
+"web-pages.plugins.ws.runtime.capMcp\u{1e}" +
+"web-pages.plugins.ws.runtime.capSteer\u{1e}" +
+"web-pages.plugins.ws.runtime.capTools\u{1e}" +
+"web-pages.plugins.ws.runtime.capUsage\u{1e}" +
+"web-pages.plugins.ws.runtime.capabilities\u{1e}" +
+"web-pages.plugins.ws.runtime.enableFirst\u{1e}" +
+"web-pages.plugins.ws.runtime.framing\u{1e}" +
+"web-pages.plugins.ws.runtime.loading\u{1e}" +
+"web-pages.plugins.ws.runtime.title\u{1e}" +
+"web-pages.plugins.ws.runtime.transportStdio\u{1e}" +
+"web-pages.plugins.ws.runtime.transports\u{1e}" +
+"web-pages.plugins.ws.runtime.unavailable\u{1e}" +
 "web-pages.plugins.ws.sep\u{1e}" +
 "web-pages.plugins.ws.speech.clear\u{1e}" +
 "web-pages.plugins.ws.speech.clearWhat\u{1e}" +
@@ -3760,12 +3784,19 @@ let words_keys : String =
 "web-pages.profiles.account\u{1e}" +
 "web-pages.profiles.acpArgs\u{1e}" +
 "web-pages.profiles.acpCommand\u{1e}" +
+"web-pages.profiles.acpCommandRequiredHint\u{1e}" +
+"web-pages.profiles.acpConfig\u{1e}" +
+"web-pages.profiles.acpConfigEdit\u{1e}" +
+"web-pages.profiles.acpConfigPlaceholder\u{1e}" +
 "web-pages.profiles.acpEdit\u{1e}" +
+"web-pages.profiles.acpPlugin\u{1e}" +
 "web-pages.profiles.addModel\u{1e}" +
 "web-pages.profiles.addModelPlaceholder\u{1e}" +
 "web-pages.profiles.addModelWhat\u{1e}" +
 "web-pages.profiles.adding\u{1e}" +
 "web-pages.profiles.availableModels\u{1e}" +
+"web-pages.profiles.availableRuntimes\u{1e}" +
+"web-pages.profiles.availableRuntimesNote\u{1e}" +
 "web-pages.profiles.availableWorkspaces\u{1e}" +
 "web-pages.profiles.availableWorkspacesNote\u{1e}" +
 "web-pages.profiles.background\u{1e}" +
@@ -4068,6 +4099,10 @@ let words_keys : String =
 "web-pages.profiles.retryOk\u{1e}" +
 "web-pages.profiles.retryRefused\u{1e}" +
 "web-pages.profiles.run\u{1e}" +
+"web-pages.profiles.runtimeMoveDown\u{1e}" +
+"web-pages.profiles.runtimeMoveUp\u{1e}" +
+"web-pages.profiles.runtimePreferred\u{1e}" +
+"web-pages.profiles.runtimesSaved\u{1e}" +
 "web-pages.profiles.saved\u{1e}" +
 "web-pages.profiles.savedChecking\u{1e}" +
 "web-pages.profiles.selectAllModels\u{1e}" +
@@ -6376,6 +6411,7 @@ let zh_packed : String =
 "{n} 条通知\u{1e}" +
 "上次失败\u{1e}" +
 "已暂停\u{1e}" +
+"对话\u{1e}" +
 "授权或锁定状态已变化，请重试\u{1e}" +
 "已在飞书中拒绝授权\u{1e}" +
 "二维码已过期\u{1e}" +
@@ -6391,10 +6427,14 @@ let zh_packed : String =
 "--acp\n--stdio\u{1e}" +
 "启动命令\u{1e}" +
 "可执行文件名或路径，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"请填写启动命令。\u{1e}" +
 "环境变量（每行 KEY=VALUE，可选）\u{1e}" +
 "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "名称（可选）\u{1e}" +
 "留空则使用 agent 返回的名称\u{1e}" +
+"填写启动参数前请先填命令。\u{1e}" +
+"可选，按插件文档填写，每行写 key=value，支持字符串、整数、布尔值或 null（例如 secretRef=my_api_key）。\u{1e}" +
+"运行配置格式不对：每行写 key=value，不要重复键名，只支持字符串、整数、布尔值或 null（总长不超过 1024 字节）。\u{1e}" +
 "、\u{1e}" +
 "新对话\u{1e}" +
 "已完成\u{1e}" +
@@ -6720,7 +6760,7 @@ let zh_packed : String =
 "{d} 天 {h} 小时后接着做\u{1e}" +
 "{h} 小时 {m} 分钟后接着做\u{1e}" +
 "{m} 分钟后接着做\u{1e}" +
-"等待重试\u{1e}" +
+"正在重试\u{1e}" +
 "{n} 分钟后重试\u{1e}" +
 "{n} 秒后重试\u{1e}" +
 "{station} 还有 {left}% 额度，可以现在过去接着做\u{1e}" +
@@ -7214,6 +7254,7 @@ let zh_packed : String =
 "所有 thread 共用一个会话\u{1e}" +
 "账号\u{1e}" +
 "全部模型\u{1e}" +
+"自动\u{1e}" +
 "已发起分享，账号同步到此 station 后可用\u{1e}" +
 "切换模型\u{1e}" +
 "运行模式\u{1e}" +
@@ -9438,6 +9479,24 @@ let zh_packed : String =
 "安全模式下，只有工作区所有者本人的受信任设备可以更改插件。作为管理员，你仍可以解除本站的隔离。\u{1e}" +
 "只有工作区的所有者和管理员可以更改插件。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
+"添加账号\u{1e}" +
+"仅本站主工作区管理员可添加 Runtime 插件账号。\u{1e}" +
+"此 station 尚未开启实验性插件开关（STILLFAIL_PLUGIN_ALPHA=1）。\u{1e}" +
+"此 station 暂不支持该插件声明的 Runtime API 版本。\u{1e}" +
+"取消\u{1e}" +
+"压缩上下文\u{1e}" +
+"MCP\u{1e}" +
+"中途引导\u{1e}" +
+"工具调用\u{1e}" +
+"用量统计\u{1e}" +
+"支持能力\u{1e}" +
+"启用并就绪后可添加账号。\u{1e}" +
+"帧格式\u{1e}" +
+"正在读取这台 station…\u{1e}" +
+"Runtime 能力\u{1e}" +
+"标准输入输出\u{1e}" +
+"传输方式\u{1e}" +
+"这台 station 暂未列出该插件，可能是没开实验开关或版本较旧，请开启开关或更新 station。\u{1e}" +
 "、\u{1e}" +
 "清除\u{1e}" +
 "清除密钥\u{1e}" +
@@ -9487,12 +9546,19 @@ let zh_packed : String =
 "账号\u{1e}" +
 "启动参数\u{1e}" +
 "ACP 命令\u{1e}" +
+"需填写启动命令后才能保存。\u{1e}" +
+"运行配置\u{1e}" +
+"编辑运行配置\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "编辑 ACP 命令\u{1e}" +
+"Runtime 插件\u{1e}" +
 "添加\u{1e}" +
 "按名称添加模型，如 qwen3.8-flash\u{1e}" +
 "添加这个模型\u{1e}" +
 "已登录，正在添加\u{1e}" +
 "可用模型\u{1e}" +
+"可用运行时\u{1e}" +
+"启用、停用此账号的运行时，并调整默认优先顺序\u{1e}" +
 "可用 workspace\u{1e}" +
 "控制哪些 workspace 可以使用此账号\u{1e}" +
 "新消息到达时，后台运行当前命令\u{1e}" +
@@ -9795,6 +9861,10 @@ let zh_packed : String =
 "额度已恢复，可以使用了\u{1e}" +
 "Google 仍说额度已用完\u{1e}" +
 "运行\u{1e}" +
+"下移\u{1e}" +
+"上移\u{1e}" +
+"优先\u{1e}" +
+"已保存运行时设置\u{1e}" +
 "已保存\u{1e}" +
 "已保存，正在检查\u{1e}" +
 "全选\u{1e}" +
@@ -12103,6 +12173,7 @@ let zh_tw_packed : String =
 "{n} 則通知\u{1e}" +
 "上次失敗\u{1e}" +
 "已暫停\u{1e}" +
+"對話\u{1e}" +
 "授權或鎖定狀態已變更，請重試\u{1e}" +
 "已在飛書中拒絕授權\u{1e}" +
 "QR Code 已過期\u{1e}" +
@@ -12118,10 +12189,14 @@ let zh_tw_packed : String =
 "--acp\n--stdio\u{1e}" +
 "啟動命令\u{1e}" +
 "可執行檔名稱或路徑，例如 acp-agent 或 /usr/local/bin/my-acp\u{1e}" +
+"請填寫啟動命令。\u{1e}" +
 "環境變數（每行 KEY=VALUE，可選）\u{1e}" +
 "例如：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "名稱（選填）\u{1e}" +
 "留空則使用 agent 回傳的名稱\u{1e}" +
+"填寫啟動參數前請先填命令。\u{1e}" +
+"選填，按外掛文件填寫，每行寫 key=value，支援字串、整數、布林值或 null（例如 secretRef=my_api_key）。\u{1e}" +
+"執行設定格式不對：每行寫 key=value，不要重複鍵名，只支援字串、整數、布林值或 null（總長不超過 1024 位元組）。\u{1e}" +
 "、\u{1e}" +
 "新對話\u{1e}" +
 "已完成\u{1e}" +
@@ -12447,7 +12522,7 @@ let zh_tw_packed : String =
 "{d} 天 {h} 小時後接著做\u{1e}" +
 "{h} 小時 {m} 分鐘後接著做\u{1e}" +
 "{m} 分鐘後接著做\u{1e}" +
-"等待重試\u{1e}" +
+"正在重試\u{1e}" +
 "{n} 分鐘後重試\u{1e}" +
 "{n} 秒後重試\u{1e}" +
 "{station} 還有 {left}% 額度，可以現在過去接著做\u{1e}" +
@@ -12941,6 +13016,7 @@ let zh_tw_packed : String =
 "所有 thread 共用一個會話\u{1e}" +
 "帳號\u{1e}" +
 "全部模型\u{1e}" +
+"自動\u{1e}" +
 "已發起分享，帳號同步到此 station 後可用\u{1e}" +
 "切換模型\u{1e}" +
 "執行模式\u{1e}" +
@@ -15165,6 +15241,24 @@ let zh_tw_packed : String =
 "安全模式下，只有工作區擁有者本人的受信任裝置可以變更外掛。身為管理員，你仍可以解除本站的隔離。\u{1e}" +
 "只有工作區的擁有者和管理員可以變更外掛。\u{1e}" +
 "版本 {version}，{tier}\u{1e}" +
+"新增帳號\u{1e}" +
+"僅本站主工作區管理員可新增 Runtime 外掛帳號。\u{1e}" +
+"此 station 尚未開啟實驗性外掛開關（STILLFAIL_PLUGIN_ALPHA=1）。\u{1e}" +
+"此 station 暫不支援該外掛宣告的 Runtime API 版本。\u{1e}" +
+"取消\u{1e}" +
+"壓縮內容\u{1e}" +
+"MCP\u{1e}" +
+"中途引導\u{1e}" +
+"工具呼叫\u{1e}" +
+"用量統計\u{1e}" +
+"支援能力\u{1e}" +
+"啟用並就緒後可新增帳號。\u{1e}" +
+"訊框格式\u{1e}" +
+"正在讀取這台 station…\u{1e}" +
+"Runtime 能力\u{1e}" +
+"標準輸入輸出\u{1e}" +
+"傳輸方式\u{1e}" +
+"這台 station 暫未列出此外掛，可能是未開啟實驗開關或版本較舊，請開啟開關或更新 station。\u{1e}" +
 "、\u{1e}" +
 "清除\u{1e}" +
 "清除金鑰\u{1e}" +
@@ -15214,12 +15308,19 @@ let zh_tw_packed : String =
 "帳號\u{1e}" +
 "啟動參數\u{1e}" +
 "ACP 命令\u{1e}" +
+"需填寫啟動命令後才能儲存。\u{1e}" +
+"執行設定\u{1e}" +
+"編輯執行設定\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "編輯 ACP 命令\u{1e}" +
+"Runtime 外掛\u{1e}" +
 "新增\u{1e}" +
 "依名稱新增模型，如 qwen3.8-flash\u{1e}" +
 "新增這個模型\u{1e}" +
 "已登入，正在新增\u{1e}" +
 "可用模型\u{1e}" +
+"可用執行時期\u{1e}" +
+"啟用、停用此帳號的執行時期，並調整預設優先順序\u{1e}" +
 "可用 workspace\u{1e}" +
 "控制哪些 workspace 可以使用此帳號\u{1e}" +
 "新訊息到達時，在背景執行目前指令\u{1e}" +
@@ -15522,6 +15623,10 @@ let zh_tw_packed : String =
 "額度已恢復，可以使用了\u{1e}" +
 "Google 仍表示額度已用完\u{1e}" +
 "執行\u{1e}" +
+"下移\u{1e}" +
+"上移\u{1e}" +
+"優先\u{1e}" +
+"已儲存執行時期設定\u{1e}" +
 "已儲存\u{1e}" +
 "已儲存，正在檢查\u{1e}" +
 "全選\u{1e}" +
@@ -17830,6 +17935,7 @@ let en_packed : String =
 "{n} notices\u{1f}1 notice\u{1e}" +
 "Last run failed\u{1e}" +
 "Paused\u{1e}" +
+"Chat\u{1e}" +
 "Authorization or lock state changed; please retry\u{1e}" +
 "Authorization was declined in Feishu\u{1e}" +
 "QR code expired\u{1e}" +
@@ -17845,10 +17951,14 @@ let en_packed : String =
 "--acp\n--stdio\u{1e}" +
 "Command\u{1e}" +
 "Executable name or path, e.g. acp-agent or /usr/local/bin/my-acp\u{1e}" +
+"Enter a command.\u{1e}" +
 "Environment variables (one KEY=VALUE per line, optional)\u{1e}" +
 "e.g.\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "Name (optional)\u{1e}" +
 "Leave blank to use the agent's reported name\u{1e}" +
+"Enter a command before adding arguments.\u{1e}" +
+"Optional key=value lines per plugin docs (string, integer, boolean, or null; for example secretRef=my_api_key).\u{1e}" +
+"Invalid runtime config. Use unique key=value lines with string, integer, boolean, or null values (max 1024 bytes).\u{1e}" +
 ", \u{1e}" +
 "New chat\u{1e}" +
 "Done\u{1e}" +
@@ -18174,7 +18284,7 @@ let en_packed : String =
 "Continues in {d}d {h}h\u{1e}" +
 "Continues in {h}h {m}m\u{1e}" +
 "Continues in {m}m\u{1e}" +
-"Waiting to retry\u{1e}" +
+"Retrying now\u{1e}" +
 "Retrying in {n}m\u{1e}" +
 "Retrying in {n}s\u{1e}" +
 "{station} has {left}% left and can take over now\u{1e}" +
@@ -18668,6 +18778,7 @@ let en_packed : String =
 "One shared session\u{1e}" +
 "Account\u{1e}" +
 "All models\u{1e}" +
+"Auto\u{1e}" +
 "Sharing started; the account can be used once it reaches this station\u{1e}" +
 "switch models\u{1e}" +
 "Run mode\u{1e}" +
@@ -20892,6 +21003,24 @@ let en_packed : String =
 "In safe mode, only a workspace owner's own trusted device can change plugins. As an admin, you can still lift a quarantine on this station.\u{1e}" +
 "Only the workspace's owners and admins can change plugins.\u{1e}" +
 "Version {version}, {tier}\u{1e}" +
+"Add account\u{1e}" +
+"Only home workspace admins on this station can add Runtime plugin accounts.\u{1e}" +
+"Experimental plugins are disabled on this station (STILLFAIL_PLUGIN_ALPHA=1).\u{1e}" +
+"This station does not support the Runtime API version declared by this plugin.\u{1e}" +
+"Cancel\u{1e}" +
+"Compact\u{1e}" +
+"MCP\u{1e}" +
+"Steer\u{1e}" +
+"Tools\u{1e}" +
+"Usage\u{1e}" +
+"Capabilities\u{1e}" +
+"Enable and wait until ready to add an account.\u{1e}" +
+"Framing\u{1e}" +
+"Loading this station…\u{1e}" +
+"Runtime\u{1e}" +
+"Standard I/O\u{1e}" +
+"Transports\u{1e}" +
+"This station doesn't list this plugin yet. It may need the experimental flag enabled or a station update.\u{1e}" +
 ", \u{1e}" +
 "Clear\u{1e}" +
 "clear the key\u{1e}" +
@@ -20941,12 +21070,19 @@ let en_packed : String =
 "Account\u{1e}" +
 "Arguments\u{1e}" +
 "ACP command\u{1e}" +
+"Enter a launch command to save.\u{1e}" +
+"Runtime config\u{1e}" +
+"Edit runtime config\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "Edit ACP command\u{1e}" +
+"Runtime plugin\u{1e}" +
 "Add\u{1e}" +
 "Add a model by name, e.g. qwen3.8-flash\u{1e}" +
 "add this model\u{1e}" +
 "Signed in, adding\u{1e}" +
 "Available models\u{1e}" +
+"Available runtimes\u{1e}" +
+"Enable or disable runtimes for this account and set their default priority order\u{1e}" +
 "Available workspaces\u{1e}" +
 "Choose which workspaces can use this account\u{1e}" +
 "Background running commands on new messages\u{1e}" +
@@ -21249,6 +21385,10 @@ let en_packed : String =
 "The quota is back. The account can be used again.\u{1e}" +
 "Google still says the quota is used up\u{1e}" +
 "Run\u{1e}" +
+"Move down\u{1e}" +
+"Move up\u{1e}" +
+"Preferred\u{1e}" +
+"Runtime settings saved\u{1e}" +
 "Saved\u{1e}" +
 "Saved, checking\u{1e}" +
 "Select all\u{1e}" +
@@ -23557,6 +23697,7 @@ let ja_packed : String =
 "{n} 件の通知\u{1e}" +
 "前回失敗\u{1e}" +
 "一時停止中\u{1e}" +
+"チャット\u{1e}" +
 "認可またはロックの状態が変わりました。もう一度お試しください\u{1e}" +
 "Feishu で認可が拒否されました\u{1e}" +
 "QR コードの有効期限が切れました\u{1e}" +
@@ -23572,10 +23713,14 @@ let ja_packed : String =
 "--acp\n--stdio\u{1e}" +
 "起動コマンド\u{1e}" +
 "実行ファイル名またはパス（例: acp-agent、/usr/local/bin/my-acp）\u{1e}" +
+"起動コマンドを入力してください。\u{1e}" +
 "環境変数（1 行につき KEY=VALUE、任意）\u{1e}" +
 "例：\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "名前（任意）\u{1e}" +
 "空欄の場合はエージェントの名前を使用\u{1e}" +
+"引数を入力する前にコマンドを入力してください。\u{1e}" +
+"任意。プラグインの案内に沿って 1 行に key=value を入力します（文字列、整数、真偽値、null。例: secretRef=my_api_key）。\u{1e}" +
+"実行設定の形式が正しくありません。重複のない key=value で、文字列・整数・真偽値・null のみを指定してください（最大 1024 バイト）。\u{1e}" +
 "、\u{1e}" +
 "新規チャット\u{1e}" +
 "完了\u{1e}" +
@@ -23901,7 +24046,7 @@ let ja_packed : String =
 "{d} 日 {h} 時間後に続行\u{1e}" +
 "{h} 時間 {m} 分後に続行\u{1e}" +
 "{m} 分後に続行\u{1e}" +
-"再試行を待っています\u{1e}" +
+"再試行中\u{1e}" +
 "{n} 分後に再試行\u{1e}" +
 "{n} 秒後に再試行\u{1e}" +
 "{station} は残り {left}%。今すぐそちらで続けられます\u{1e}" +
@@ -24395,6 +24540,7 @@ let ja_packed : String =
 "全スレッドで 1 つのセッション\u{1e}" +
 "アカウント\u{1e}" +
 "すべてのモデル\u{1e}" +
+"自動\u{1e}" +
 "共有を開始しました。アカウントがこの station に同期されると利用できます\u{1e}" +
 "モデルを変更\u{1e}" +
 "実行モード\u{1e}" +
@@ -26619,6 +26765,24 @@ let ja_packed : String =
 "セーフモードでは、ワークスペースのオーナー本人の信頼済みデバイスだけがプラグインを変更できます。管理者は、この station の隔離を引き続き解除できます。\u{1e}" +
 "プラグインを変更できるのはワークスペースのオーナーと管理者だけです。\u{1e}" +
 "バージョン {version}、{tier}\u{1e}" +
+"アカウントを追加\u{1e}" +
+"この station のホームワークスペース管理者のみ Runtime プラグインアカウントを追加できます。\u{1e}" +
+"この station では実験的プラグインが無効です（STILLFAIL_PLUGIN_ALPHA=1）。\u{1e}" +
+"この station は、このプラグインが宣言した Runtime API バージョンに対応していません。\u{1e}" +
+"キャンセル\u{1e}" +
+"圧縮\u{1e}" +
+"MCP\u{1e}" +
+"途中指示\u{1e}" +
+"ツール\u{1e}" +
+"使用量\u{1e}" +
+"対応機能\u{1e}" +
+"有効化して準備ができたらアカウントを追加できます。\u{1e}" +
+"フレーム形式\u{1e}" +
+"この station を読み込み中…\u{1e}" +
+"Runtime\u{1e}" +
+"標準入出力\u{1e}" +
+"通信方式\u{1e}" +
+"この station にはまだこのプラグインが出ていません。実験フラグが無効か、station が古い可能性があります。有効化または更新してください。\u{1e}" +
 "、\u{1e}" +
 "削除\u{1e}" +
 "鍵を削除\u{1e}" +
@@ -26668,12 +26832,19 @@ let ja_packed : String =
 "アカウント\u{1e}" +
 "起動引数\u{1e}" +
 "ACP コマンド\u{1e}" +
+"保存するには起動コマンドを入力してください。\u{1e}" +
+"実行設定\u{1e}" +
+"実行設定を編集\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "ACP コマンドを編集\u{1e}" +
+"Runtime プラグイン\u{1e}" +
 "追加\u{1e}" +
 "モデル名で追加（例：qwen3.8-flash）\u{1e}" +
 "このモデルを追加\u{1e}" +
 "サインイン済み、追加中\u{1e}" +
 "利用可能なモデル\u{1e}" +
+"利用可能なランタイム\u{1e}" +
+"このアカウントのランタイムを有効・無効にし、デフォルトの優先順位を設定\u{1e}" +
 "利用可能なワークスペース\u{1e}" +
 "このアカウントを使えるワークスペースを選択\u{1e}" +
 "新着メッセージ受信時に実行中のコマンドをバックグラウンドへ移行\u{1e}" +
@@ -26976,6 +27147,10 @@ let ja_packed : String =
 "利用枠が回復し、使えるようになりました\u{1e}" +
 "Google の利用枠はまだ使い切った状態です\u{1e}" +
 "実行\u{1e}" +
+"下へ\u{1e}" +
+"上へ\u{1e}" +
+"優先\u{1e}" +
+"ランタイム設定を保存しました\u{1e}" +
 "保存済み\u{1e}" +
 "保存しました。確認中\u{1e}" +
 "すべて選択\u{1e}" +
@@ -29284,6 +29459,7 @@ let ko_packed : String =
 "알림 {n}개\u{1e}" +
 "지난 실행 실패\u{1e}" +
 "일시 중지됨\u{1e}" +
+"대화\u{1e}" +
 "권한 또는 잠금 상태가 변경되었습니다. 다시 시도하세요\u{1e}" +
 "Feishu에서 권한 부여가 거부되었습니다\u{1e}" +
 "QR 코드가 만료되었습니다\u{1e}" +
@@ -29299,10 +29475,14 @@ let ko_packed : String =
 "--acp\n--stdio\u{1e}" +
 "실행 명령\u{1e}" +
 "실행 파일 이름 또는 경로(예: acp-agent 또는 /usr/local/bin/my-acp)\u{1e}" +
+"실행 명령을 입력하세요.\u{1e}" +
 "환경 변수 (한 줄에 KEY=VALUE, 선택)\u{1e}" +
 "예:\nAPI_KEY=sk-...\nBASE_URL=https://api.example.com\u{1e}" +
 "이름(선택)\u{1e}" +
 "비워 두면 에이전트가 보고한 이름을 사용합니다\u{1e}" +
+"인자를 입력하기 전에 먼저 명령을 입력하세요.\u{1e}" +
+"선택 사항입니다. 플러그인 문서에 따라 줄마다 key=value로 입력하며 문자열, 정수, 불리언, null을 지원합니다(예: secretRef=my_api_key).\u{1e}" +
+"실행 설정 형식이 올바르지 않습니다. 중복 없는 key=value 줄로 문자열, 정수, 불리언, null만 입력하세요(최대 1024바이트).\u{1e}" +
 ", \u{1e}" +
 "새 대화\u{1e}" +
 "완료됨\u{1e}" +
@@ -29628,7 +29808,7 @@ let ko_packed : String =
 "{d}일 {h}시간 후 계속\u{1e}" +
 "{h}시간 {m}분 후 계속\u{1e}" +
 "{m}분 후 계속\u{1e}" +
-"재시도 대기 중\u{1e}" +
+"재시도 중\u{1e}" +
 "{n}분 후 재시도\u{1e}" +
 "{n}초 후 재시도\u{1e}" +
 "{station}에 {left}% 남아 있어 지금 거기서 계속할 수 있습니다\u{1e}" +
@@ -30122,6 +30302,7 @@ let ko_packed : String =
 "모든 스레드가 하나의 세션 공유\u{1e}" +
 "계정\u{1e}" +
 "전체 모델\u{1e}" +
+"자동\u{1e}" +
 "공유가 시작되었으며 계정이 이 station에 동기화되면 사용할 수 있습니다\u{1e}" +
 "모델 전환\u{1e}" +
 "실행 모드\u{1e}" +
@@ -32346,6 +32527,24 @@ let ko_packed : String =
 "안전 모드에서는 워크스페이스 소유자 본인의 신뢰할 수 있는 기기만 플러그인을 변경할 수 있습니다. 관리자는 이 station의 격리를 계속 해제할 수 있습니다.\u{1e}" +
 "워크스페이스 소유자와 관리자만 플러그인을 변경할 수 있습니다.\u{1e}" +
 "버전 {version}, {tier}\u{1e}" +
+"계정 추가\u{1e}" +
+"이 station의 홈 워크스페이스 관리자만 Runtime 플러그인 계정을 추가할 수 있습니다.\u{1e}" +
+"이 station에서는 실험적 플러그인이 꺼져 있습니다(STILLFAIL_PLUGIN_ALPHA=1).\u{1e}" +
+"이 station은 이 플러그인이 선언한 Runtime API 버전을 지원하지 않습니다.\u{1e}" +
+"취소\u{1e}" +
+"압축\u{1e}" +
+"MCP\u{1e}" +
+"중간 안내\u{1e}" +
+"도구\u{1e}" +
+"사용량\u{1e}" +
+"지원 기능\u{1e}" +
+"사용 설정하고 준비되면 계정을 추가할 수 있습니다.\u{1e}" +
+"프레임 형식\u{1e}" +
+"이 station을 불러오는 중…\u{1e}" +
+"Runtime\u{1e}" +
+"표준 입출력\u{1e}" +
+"전송 방식\u{1e}" +
+"이 station에 아직 이 플러그인이 보이지 않습니다. 실험 플래그가 꺼져 있거나 station이 오래되었을 수 있으니 플래그를 켜거나 업데이트하세요.\u{1e}" +
 ", \u{1e}" +
 "삭제\u{1e}" +
 "키 삭제\u{1e}" +
@@ -32395,12 +32594,19 @@ let ko_packed : String =
 "계정\u{1e}" +
 "실행 인수\u{1e}" +
 "ACP 명령\u{1e}" +
+"저장하려면 실행 명령을 입력하세요.\u{1e}" +
+"실행 설정\u{1e}" +
+"실행 설정 편집\u{1e}" +
+"endpoint=https://runtime.example.com\nsecretRef=my_api_key\u{1e}" +
 "ACP 명령 편집\u{1e}" +
+"Runtime 플러그인\u{1e}" +
 "추가\u{1e}" +
 "이름으로 모델 추가, 예: qwen3.8-flash\u{1e}" +
 "이 모델 추가\u{1e}" +
 "로그인됨, 추가하는 중\u{1e}" +
 "사용 가능한 모델\u{1e}" +
+"사용 가능한 런타임\u{1e}" +
+"이 계정의 런타임을 켜거나 끄고 기본 우선순위를 설정\u{1e}" +
 "사용 가능한 워크스페이스\u{1e}" +
 "이 계정을 사용할 수 있는 워크스페이스 선택\u{1e}" +
 "새 메시지 도착 시 실행 중인 명령을 백그라운드로 전환\u{1e}" +
@@ -32703,6 +32909,10 @@ let ko_packed : String =
 "한도가 복구되어 다시 사용할 수 있습니다\u{1e}" +
 "Google 한도가 아직 복구되지 않았습니다\u{1e}" +
 "실행\u{1e}" +
+"아래로\u{1e}" +
+"위로\u{1e}" +
+"우선\u{1e}" +
+"런타임 설정을 저장했습니다\u{1e}" +
 "저장됨\u{1e}" +
 "저장됨, 확인 중\u{1e}" +
 "모두 선택\u{1e}" +

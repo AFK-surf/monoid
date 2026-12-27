@@ -1,0 +1,424 @@
+// Byte-equivalence tests for `typed_chat_message_to_json` vs `typed_to_json`, covering all 36 fields
+// of `TypedChatMessage`, `TypedMessageBy`, `TypedChatAttachment`, `TypedQuote`, `TypedSaidAtEntry`,
+// `TypedNoticeShown` (incl. `saidMd` / `md`), `Int64` boundaries, `TypedMd` edge cases, and `md_cache`.
+
+import "base_codec"
+import "core_bus"
+
+fn tmj_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("typed_msg_json_test: " + msg)
+  }
+}
+
+fn tmj_min_msg() -> core_bus::TypedChatMessage {
+  core_bus::TypedChatMessage::{
+    outgoing: None,
+    seq: 1L,
+    thread: 7L,
+    ts: "1767605400.000100",
+    author_kind: "person",
+    author: "lin@example.com",
+    text: "hello",
+    md: None,
+    words: None,
+    attachments: core_bus::Rows::of([]),
+    quotes: core_bus::Rows::of([]),
+    ending: None,
+    created_at: 1767605400001L,
+    mine: true,
+    system: false,
+    profile: None,
+    runtime: None,
+    install: None,
+    chats: None,
+    notice: None,
+    reportable: None,
+    blocked: None,
+    by: core_bus::TypedMessageBy::{
+      name: "Lin",
+      agent: None,
+      maker: None,
+      runtime: None,
+      picture: None,
+      from: None,
+    },
+    waiting: false,
+    followed: None,
+    joined: None,
+    said: None,
+    time: None,
+    options: None,
+    card: None,
+    decision: None,
+    asked: None,
+    elsewhere: None,
+    placed: None,
+    way: None,
+    proposal: None,
+  }
+}
+
+fn tmj_check_eq(label : String, msg : core_bus::TypedChatMessage) -> Unit {
+  let want = base_codec::json_stringify(typed_to_json(msg))
+  let got_uncached = base_codec::json_stringify(typed_chat_message_to_json(msg))
+  tmj_must(got_uncached == want, label + " (no cache):\nwant=" + want + "\ngot=" + got_uncached)
+  let cache : Map[String, base_codec::Json] = Map::new()
+  let got_first = base_codec::json_stringify(typed_chat_message_to_json(msg, md_cache=Some(cache)))
+  tmj_must(got_first == want, label + " (cache miss):\nwant=" + want + "\ngot=" + got_first)
+  let got_second = base_codec::json_stringify(typed_chat_message_to_json(msg, md_cache=Some(cache)))
+  tmj_must(got_second == want, label + " (cache hit):\nwant=" + want + "\ngot=" + got_second)
+}
+
+test "typed_msg_json: minimal and all 36 fields match typed_to_json byte-for-byte" {
+  tmj_check_eq("minimal", tmj_min_msg())
+
+  let att_full = core_bus::TypedChatAttachment::{
+    name: "report.png",
+    path: "/uploads/report.png",
+    size: 9007199254740993L,
+    width: Some(1920L),
+    height: Some(1080L),
+    thumbhash: Some("1QcSHQRnh493V4dIh4eXh1h4kJUI"),
+    duration: Some(4200L),
+    frames: Some(120L),
+    owner: Some("sess-1"),
+    upload: Some("up-1"),
+    sub: Some("sub-1"),
+    unsigned: Some(false),
+    join: Some(true),
+    old_station: Some(false),
+    held: Some(true),
+    pv: Some("v2"),
+  }
+  let att_min = core_bus::TypedChatAttachment::{
+    name: "a.txt",
+    path: "/a.txt",
+    size: 0L,
+    width: None,
+    height: None,
+    thumbhash: None,
+    duration: None,
+    frames: None,
+    owner: None,
+    upload: None,
+    sub: None,
+    unsigned: None,
+    join: None,
+    old_station: None,
+    held: None,
+    pv: None,
+  }
+  let quote_full = core_bus::TypedQuote::{
+    author: "Lin",
+    text: "Line 1\n\"quoted\" \\ slash\t中文 🚀",
+    comment: "note",
+    ts: Some("1767605300.000001"),
+    role: Some("agent"),
+    file: Some("a.txt"),
+  }
+  let notice_full = core_bus::TypedNoticeShown::{
+    failed: true,
+    words: "Retrying",
+    note: Some("temp error"),
+    then: Some("wait"),
+    said: Some("said text"),
+    said_md: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"said\"]]]" }),
+    standing: Some(core_bus::TypedNoticeStanding::{
+      session: "sess-1",
+      state: "waiting",
+      at: Some(1767605400000L),
+      then: Some("resume"),
+      failure: Some("timeout"),
+      dismissed: Some(false),
+    }),
+    retry_session: Some("sess-1"),
+    reassign_session: Some("sess-2"),
+    again_session: Some("sess-3"),
+    continue_session: Some("sess-4"),
+    compact_session: Some("sess-5"),
+    link_at: Some(1767605400100L),
+    profile_action: Some("switch"),
+    software: Some(core_bus::TypedNoticeSoftware::{
+      runtime: "claude",
+      kind: "update",
+      action: "install",
+      title: Some("Claude"),
+      percent: Some(50L),
+    }),
+    detail: Some("detail"),
+    lines: Some(core_bus::Rows::of(["l1", "l2"])),
+    md: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"notice\"]]]" }),
+    sides: Some(core_bus::TypedRunSides::{
+      was: "old",
+      now: "new",
+      to: "target",
+      was_maker: "anthropic",
+      was_runtime: "claude",
+      now_maker: "google",
+      now_runtime: "agy",
+    }),
+    count: Some(3L),
+    last_seq: Some(42L),
+    opened_chat: Some(true),
+  }
+  let opt = core_bus::TypedDecisionOption::{
+    label: "Approve",
+    detail: Some("Proceed now"),
+    recommended: Some(true),
+    closes: Some(false),
+  }
+  let card = core_bus::TypedMessageCard::{
+    assignee: Some("lin@example.com"),
+    assignee_text: Some("Lin"),
+    card_type: "options",
+    options: Some(core_bus::Rows::of([opt])),
+    multiple: Some(false),
+    placeholder: Some("type here"),
+    vault: None,
+    phone_ask: None,
+    plugin_ask: None,
+    rig_ask: None,
+    enroll_ask: None,
+    folder_organize_ask: None,
+    vault_ask: Some(core_bus::TypedVaultAsk::{
+      name: "API_KEY",
+      reason: "test",
+      timeout_kind: Some("fixed"),
+      timeout_seconds: Some(300L),
+      approved_timeout_kind: None,
+      approved_timeout_seconds: None,
+      command: None,
+      mode: "use",
+      hosts: core_bus::Rows::of(["example.com"]),
+      how_text: None,
+      status: Some("pending"),
+      grant_scope: Some("session"),
+      save: None,
+      describe: None,
+      remove: None,
+      browse: None,
+      cross: None,
+      browse_workspaces: None,
+      browse_items: None,
+      station: Some("st-1"),
+      answer: None,
+      lasts: None,
+      mine: Some(true),
+      mine_ask: None,
+      save_targets: None,
+      save_plain: None,
+    }),
+    password_ask: None,
+    signin_ask: None,
+    login: None,
+    station: Some("st-1"),
+  }
+  let elsewhere = core_bus::TypedChatSentElsewhere::{
+    key: "ew-1",
+    after: 10L,
+    created_at: 1767605400500L,
+    text: "sent from web",
+    place: Some(core_bus::TypedPlace::{
+      name: "Web",
+      surface: "web",
+      session: Some("sess-1"),
+      url: Some("https://example.com/c/1"),
+      app: None,
+    }),
+    failed: false,
+    received: Some(true),
+    attachments: core_bus::Rows::of([att_min]),
+    by: core_bus::TypedMessageBy::{
+      name: "Lin",
+      agent: None,
+      maker: None,
+      runtime: None,
+      picture: Some("https://example.com/p.png"),
+      from: None,
+    },
+    time: Some(core_bus::Fields::of([
+      core_bus::TypedSaidAtEntry::{
+        key: "createdAt",
+        at: core_bus::TypedSaidAt::{ ago: "1m", full: "2026-12-27 00:00" },
+      },
+    ])),
+  }
+  let full = core_bus::TypedChatMessage::{
+    outgoing: Some("out-1"),
+    seq: 9007199254740993L,
+    thread: 99L,
+    ts: "1767605400.123456",
+    author_kind: "agent",
+    author: "sess-1",
+    text: "Line 1\n\"hello\" \\ world\t\u{0000}中文🎉",
+    md: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"hi\",{\"keep\":null}]]]" }),
+    words: Some(core_bus::TypedMd::{ raw: "[[\"p\",[\"words\"]]]" }),
+    attachments: core_bus::Rows::of([att_full, att_min]),
+    quotes: core_bus::Rows::of([quote_full]),
+    ending: Some("done"),
+    created_at: 1767605400999L,
+    mine: false,
+    system: true,
+    profile: Some("default"),
+    runtime: Some("claude"),
+    install: Some(core_bus::TypedRuntimeInstall::{
+      runtime: "claude",
+      state: "ready",
+      title: "Claude",
+      detail: Some("v1"),
+      note: None,
+      action: Some("none"),
+      percent: Some(100L),
+    }),
+    chats: Some(core_bus::Rows::of([
+      core_bus::TypedLinkedChat::{
+        href: "/c/2",
+        title: "Subchat",
+        archived: Some(false),
+        note: Some("active"),
+        thread: Some(2L),
+        agents: Some(core_bus::Rows::of([
+          core_bus::TypedLinkedAgent::{ runtime: "claude", maker: Some("anthropic") },
+        ])),
+      },
+    ])),
+    notice: Some(notice_full),
+    reportable: Some(true),
+    blocked: Some(core_bus::TypedRuntimeInstall::{
+      runtime: "codex",
+      state: "blocked",
+      title: "Codex",
+      detail: None,
+      note: Some("login needed"),
+      action: Some("login"),
+      percent: None,
+    }),
+    by: core_bus::TypedMessageBy::{
+      name: "Agent",
+      agent: Some("sess-1"),
+      maker: Some(core_bus::TypedMaker::{ id: "anthropic" }),
+      runtime: Some("claude"),
+      picture: Some("https://example.com/a.png"),
+      from: Some("parent"),
+    },
+    waiting: true,
+    followed: Some(true),
+    joined: Some(false),
+    said: Some(true),
+    time: Some(core_bus::Fields::of([
+      core_bus::TypedSaidAtEntry::{
+        key: "createdAt",
+        at: core_bus::TypedSaidAt::{ ago: "now", full: "2026-12-27 04:00" },
+      },
+      core_bus::TypedSaidAtEntry::{
+        key: "editedAt",
+        at: core_bus::TypedSaidAt::{ ago: "1s", full: "2026-12-27 04:01" },
+      },
+    ])),
+    options: Some(core_bus::Rows::of([opt])),
+    card: Some(card),
+    decision: Some(core_bus::TypedMessageDecision::{
+      resolved: true,
+      dismissed: Some(false),
+      chosen: Some("Approve"),
+      chosen_options: Some(core_bus::Rows::of(["Approve"])),
+      text: Some("ok"),
+    }),
+    asked: Some(true),
+    elsewhere: Some(core_bus::Rows::of([elsewhere])),
+    placed: Some(core_bus::Rows::of(["report.png"])),
+    way: Some("in"),
+    proposal: Some(core_bus::TypedMessageProposal::{
+      id: "prop-1",
+      name: "Proj",
+      note: Some("desc"),
+      refs: Some(core_bus::Rows::of(["r1"])),
+      proposer: Some("lin@example.com"),
+      status: "pending",
+      resolved_project: None,
+      resolved_by: None,
+      resolved_at: Some(1767605400777L),
+    }),
+  }
+  tmj_check_eq("all-36-fields", full)
+}
+
+test "typed_msg_json: md and words edge cases including null handling and invalid json" {
+  let base = tmj_min_msg()
+  let raws : Array[Option[String]] = [
+    None,
+    Some(""),
+    Some("null"),
+    Some(" null "),
+    Some("\"null\""),
+    Some("[null,1,\"x\"]"),
+    Some("[[\"p\",[\"hi\"]]]"),
+    Some("{\"a\":null,\"b\":1}"),
+    Some("{\"kind\":\"thought\",\"content\":{\"md\":null,\"x\":null}}"),
+    Some("{\"kind\":\"other\",\"content\":{\"md\":null,\"x\":null}}"),
+    Some("{invalid"),
+    Some("{bad null"),
+  ]
+  for i in 0..<raws.length() {
+    let md = match raws[i] { Some(r) => Some(core_bus::TypedMd::{ raw: r }); None => None }
+    tmj_check_eq("md[" + i.to_string() + "]", core_bus::TypedChatMessage::{ ..base, md })
+    tmj_check_eq("words[" + i.to_string() + "]", core_bus::TypedChatMessage::{ ..base, words: md })
+  }
+  let n_base = core_bus::TypedNoticeShown::{
+    failed: false,
+    words: "w",
+    note: None,
+    then: None,
+    said: None,
+    said_md: None,
+    standing: None,
+    retry_session: None,
+    reassign_session: None,
+    again_session: None,
+    continue_session: None,
+    compact_session: None,
+    link_at: None,
+    profile_action: None,
+    software: None,
+    detail: None,
+    lines: None,
+    md: None,
+    sides: None,
+    count: None,
+    last_seq: None,
+    opened_chat: None,
+  }
+  for r in ["", "null", "{\"a\":null,\"b\":2}", "{bad"] {
+    tmj_check_eq("notice.md=" + r, core_bus::TypedChatMessage::{ ..base, notice: Some(core_bus::TypedNoticeShown::{ ..n_base, md: Some(core_bus::TypedMd::{ raw: r }) }) })
+    tmj_check_eq("notice.said_md=" + r, core_bus::TypedChatMessage::{ ..base, notice: Some(core_bus::TypedNoticeShown::{ ..n_base, said_md: Some(core_bus::TypedMd::{ raw: r }) }) })
+  }
+}
+
+test "typed_msg_json: int64 boundaries and md_cache sharing" {
+  let base = tmj_min_msg()
+  let nums = [
+    0L,
+    1767605400001L,
+    9007199254740991L,
+    9007199254740993L,
+    -9007199254740993L,
+    9223372036854775807L,
+    -9223372036854775808L,
+  ]
+  for v in nums {
+    tmj_check_eq("i64=" + v.to_string(), core_bus::TypedChatMessage::{ ..base, seq: v, thread: v, created_at: v })
+  }
+  let shared_raw = "[[\"p\",[\"shared\"]]]"
+  let m1 = core_bus::TypedChatMessage::{ ..base, seq: 1L, md: Some(core_bus::TypedMd::{ raw: shared_raw }) }
+  let m2 = core_bus::TypedChatMessage::{ ..base, seq: 2L, md: Some(core_bus::TypedMd::{ raw: shared_raw }) }
+  let cache : Map[String, base_codec::Json] = Map::new()
+  let j1 = typed_chat_message_to_json(m1, md_cache=Some(cache))
+  let j2 = typed_chat_message_to_json(m2, md_cache=Some(cache))
+  tmj_must(cache.length() == 1, "expected 1 cached md entry")
+  let md1 = base_codec::json_get(j1, "md").unwrap_or(base_codec::Json::Null)
+  let md2 = base_codec::json_get(j2, "md").unwrap_or(base_codec::Json::Null)
+  tmj_must(physical_equal(md1, md2), "expected cached md AST to be shared by reference")
+  tmj_must(base_codec::json_stringify(j1) == base_codec::json_stringify(typed_to_json(m1)), "j1 matches oracle")
+  tmj_must(base_codec::json_stringify(j2) == base_codec::json_stringify(typed_to_json(m2)), "j2 matches oracle")
+}

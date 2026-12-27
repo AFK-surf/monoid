@@ -524,6 +524,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.group.hosted云上托管雲端託管Hostedクラウドホスト클라우드 호스팅
   #|core-views.flow.group.labs模型厂商模型廠商Model makersモデルプロバイダー모델 제공사
   #|core-views.flow.group.local本地本機Localローカル로컬
+  #|core-views.flow.group.pluginsRuntime 插件Runtime 外掛Runtime pluginsRuntime プラグインRuntime 플러그인
   #|core-views.flow.incomplete尚未填写完整尚未填寫完整Incomplete未入力の項目があります입력 미완료
   #|core-views.flow.keyAPI keyAPI keyAPI keyAPI キーAPI 키
   #|core-views.flow.key_cardAPI keyAPI keyAPI keyAPI キーAPI 키
@@ -555,6 +556,12 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.flow.qoder_login使用本站已有的 {name} 登录。首次登录请使用 {command}。使用本站已有的 {name} 登入。首次登入請使用 {command}。Uses the {name} login on this station. To sign in, use {command}.このステーションの {name} のログインを使用します。ログインするには {command} を使用してください。이 스테이션의 {name} 로그인을 사용합니다. 로그인하려면 {command}를 사용하세요.
   #|core-views.flow.region.china中国中國China中国중국
   #|core-views.flow.region.global国际國際Internationalグローバル글로벌
+  #|core-views.flow.runtime_plugin_args_without_command填写启动参数前请先填命令。填寫啟動參數前請先填命令。Enter a command before adding arguments.引数を入力する前にコマンドを入力してください。인자를 입력하기 전에 먼저 명령을 입력하세요.
+  #|core-views.flow.runtime_plugin_config_hint可选，按插件文档填写，每行写 key=value，支持字符串、整数、布尔值或 null（例如 secretRef=my_api_key）。選填，按外掛文件填寫，每行寫 key=value，支援字串、整數、布林值或 null（例如 secretRef=my_api_key）。Optional key=value lines per plugin docs (string, integer, boolean, or null; for example secretRef=my_api_key).任意。プラグインの案内に沿って 1 行に key=value を入力します（文字列、整数、真偽値、null。例: secretRef=my_api_key）。선택 사항입니다. 플러그인 문서에 따라 줄마다 key=value로 입력하며 문자열, 정수, 불리언, null을 지원합니다(예: secretRef=my_api_key).
+  #|core-views.flow.runtime_plugin_hint插件 {id}，使用 {transport}（{framing}）。外掛 {id}，使用 {transport}（{framing}）。Plugin {id} over {transport} with {framing}.プラグイン {id}（{transport}、{framing}）。플러그인 {id} ({transport}, {framing}).
+  #|core-views.flow.runtime_plugin_hint_plain插件 {id}，使用 {transport}。外掛 {id}，使用 {transport}。Plugin {id} over {transport}.プラグイン {id}（{transport}）。플러그인 {id} ({transport}).
+  #|core-views.flow.runtime_plugin_invalid_config运行配置格式不对：每行写 key=value，不要重复键名，只支持字符串、整数、布尔值或 null（总长不超过 1024 字节）。執行設定格式不對：每行寫 key=value，不要重複鍵名，只支援字串、整數、布林值或 null（總長不超過 1024 位元組）。Invalid runtime config. Use unique key=value lines with string, integer, boolean, or null values (max 1024 bytes).実行設定の形式が正しくありません。重複のない key=value で、文字列・整数・真偽値・null のみを指定してください（最大 1024 バイト）。실행 설정 형식이 올바르지 않습니다. 중복 없는 key=value 줄로 문자열, 정수, 불리언, null만 입력하세요(최대 1024바이트).
+  #|core-views.flow.runtime_transport_stdio标准输入输出標準輸入輸出standard I/O標準入出力표준 입출력
   #|core-views.flow.ultraGoogle AI Ultra · 合作工具Google AI Ultra · 合作工具Google AI Ultra · partner toolsGoogle AI Ultra · 提携ツールGoogle AI Ultra · 파트너 도구
   #|core-views.flow.ultra_terms使用 Google AI Ultra 额度时，请求按 Google 的 Unpaid Services 条款处理，Google 可能记录和审阅提示词与回复。使用 Google AI Ultra 額度時，請求按 Google 的 Unpaid Services 條款處理，Google 可能記錄和審閱提示詞與回覆。Requests on the Google AI Ultra plan follow Google's Unpaid Services terms: Google may log and review prompts and responses.Google AI Ultra プランでのリクエストには Google の Unpaid Services 規約が適用され、Google がプロンプトと応答を記録・確認する場合があります。Google AI Ultra 요금제로 보내는 요청에는 Google의 Unpaid Services 약관이 적용되며, Google이 프롬프트와 응답을 기록하고 검토할 수 있습니다.
   #|core-views.flow.unknown_provider未知服务商未知服務商Unknown provider不明なプロバイダー알 수 없는 제공자
@@ -908,6 +915,7 @@ pub fn catalog_entries_2(key : String) -> Option[LangEntries] {
   #|core-views.present.profile.models_enabled{enabled} / {total} 个模型{enabled} / {total} 個模型{enabled} of {total} models{enabled} / {total} モデル모델 {enabled} / {total}개
   #|core-views.present.profile.never_checked尚未检查尚未檢查Not checked yet未確認아직 확인 안 됨
   #|core-views.present.profile.no_models尚未列出模型尚未列出模型No models listed yetモデルはまだ表示されていません아직 표시된 모델 없음
+  #|core-views.present.profile.runtimePluginRuntime 插件Runtime 外掛Runtime pluginRuntime プラグインRuntime 플러그인
   #|core-views.present.profile.serving.failed启动失败啟動失敗Failed to start起動に失敗시작 실패
   #|core-views.present.profile.serving.failed_why启动失败：{error}啟動失敗：{error}Failed to start: {error}起動に失敗：{error}시작 실패: {error}
   #|core-views.present.profile.serving.starting启动中啟動中Starting起動中시작 중

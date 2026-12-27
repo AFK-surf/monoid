@@ -663,17 +663,23 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   let automatic = of_name == "new" && carry.is_none()
   let agg = if automatic && preview { self.choose_auto_options(scope_ws, station, allow_any=true, allow_bound=true) } else { None }
-  let (options, r) = match agg {
-    Some(a) => (a.options, a.resolve_choice(lang))
+  let (options, r, raw_choice) = match agg {
+    Some(a) => (a.options, a.resolve_choice(lang), Some(a.choice))
     None => match self.choose_on_station_for(station, of_name) {
       Ok((local, resolved)) => {
         let pool = if automatic && !preview { self.choose_auto_pool_active(scope_ws, station) } else { None }
         match pool {
           Some(rows) => {
             let choice = self.choose_auto_effective_choice(scope_ws, rows)
-            (local, present::resolve_choice(local, choice, lang))
+            (local, present::resolve_choice(local, choice, lang), Some(choice))
           }
-          None => (local, resolved)
+          None => {
+            let raw = match self.choose_bound(scope_ws) {
+              Some((_, Some(pm), _)) if of_name == "new" => Some(pm)
+              _ => match self.choose_choice_of(station, of_name) { Ok(c) => Some(c); Err(_) => None }
+            }
+            (local, resolved, raw)
+          }
         }
       }
       Err(e) => return Err(invalid_params(e))
@@ -687,6 +693,22 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   let mut effort = r.effort
   let mut profile = r.profile
   let mut profiles = r.profiles
+  if carry.is_none() && !preview && profile.is_none() && profiles.is_none() && r.entry.is_some() {
+    let is_bound = of_name == "new" && (match self.choose_bound(scope_ws) { Some((_, Some(_), _)) => true; _ => false })
+    if is_bound || runtime == Some("mar") {
+      match raw_choice {
+        Some(src) => {
+          let (asked_ids, _) = present::choice_accounts(src)
+          if asked_ids.length() > 0 {
+            let (bp, bps) = kept_accounts_in(asked_ids, r.accounts)
+            profile = bp
+            profiles = bps
+          }
+        }
+        None => ()
+      }
+    }
+  }
   let mut fast = r.fast
   let mut tui = r.tui
   let mut speed = r.speed
@@ -701,9 +723,9 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
   }
   if (missing && overview.is_none()) || use_bound_raw {
     let saved = match preview_bound {
-      Some(pm) if use_bound_raw => pm
+      Some(pm) if use_bound_raw => present::bound_choice(pm, self.choose_bound_base_choice(scope_ws, sid, pm))
       _ => match self.choose_bound(scope_ws) {
-        Some((_, Some(pm), _)) => pm
+        Some((_, Some(pm), _)) => present::bound_choice(pm, self.choose_bound_base_choice(scope_ws, sid, pm))
         _ => match self.choose_choice_of(station, of_name) {
           Ok(c) => c
           Err(_) => base_codec::Json::Null
@@ -712,7 +734,7 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
     runtime = match present::cj_text(saved, "runtime") {
       Some(x) => Some(x)
-      None => if overview.is_none() { Some("claude") } else { None }
+      None => if runtime.is_some() { runtime } else if overview.is_none() { Some("claude") } else { None }
     }
     chosen_model = present::cj_text(saved, "model")
     effort = present::cj_text(saved, "effort")
@@ -745,6 +767,34 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
       profile = present::cj_text(c, "profile")
       // (several only where a preset's own are carried: `choose_place_bound`)
       profiles = match present::cj_get(c, "profiles") { Some(base_codec::Json::Arr(xs)) => Some(present::ch_strings(xs)); _ => None }
+      // (MAR's Fast, picked where an account runs it, is refused where none here does; any carried MAR context cap
+      // is likewise verified on the final target station so a scheduler override never sends 1M to a 500K station.
+      // Explicit MAR Standard keeps `speed: "standard", fast: false` so an older station refuses instead of silently
+      // dropping it to NULL; an unset speed stays omitted)
+      let carry_opt = present::option_of(options, chosen_model, lang)
+      let has_mar_fast = match carry_opt {
+        Some(o) => present::option_mar_fast(o, profile, profiles)
+        None => false
+      }
+      if runtime == Some("mar") && context is Some(cv) {
+        let context_ok = match carry_opt {
+          Some(o) => present::option_takes_context(o, "mar", cv)
+          None => false
+        }
+        if !context_ok {
+          let st_name = self.choose_place_name(scope_ws, station).unwrap_or(station)
+          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_context_unavailable", args=[("name", st_name), ("context", present::compact_number(cv))])))
+        }
+      }
+      if runtime == Some("mar") && !has_mar_fast {
+        if present::chosen_speed(c) == Some("fast") {
+          let name = self.choose_place_name(scope_ws, station).unwrap_or(station)
+          return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_fast_unavailable", args=[("name", name)])))
+        }
+        let explicit_std = speed == Some("standard") || fast == Some(false)
+        fast = if explicit_std { Some(false) } else { None }
+        speed = if explicit_std { Some("standard") } else { None }
+      }
     }
     None => ()
   }
@@ -776,6 +826,38 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
         return Err(choose_bound_model_error(name, pm, lang))
       }
       return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.ultrafast_unavailable")))
+    }
+  }
+  // (MAR's explicit Fast or Standard said by its speed, however it was picked: the policy reads no `fast`, and an
+  // older station that does not understand MAR speed refuses `speed` before creating a session instead of silently
+  // dropping `fast: false` to NULL; an unspecified MAR speed stays omitted so account defaults still apply)
+  if runtime == Some("mar") {
+    if speed.is_none() && fast == Some(true) {
+      speed = Some("fast")
+    } else if speed == Some("standard") || (speed.is_none() && fast == Some(false)) {
+      speed = Some("standard")
+      fast = Some(false)
+    }
+  }
+  // Converge single-element `profiles` into `profile` before serialization so cold-start/no-overview presets never drop it.
+  if profile.is_none() {
+    match profiles {
+      Some(ps) => {
+        let clean : Array[String] = []
+        for x in ps {
+          let t = x.trim()
+          if t.length() > 0 && !present::ch_has(clean, t) { clean.push(t) }
+        }
+        if clean.length() == 1 {
+          profile = Some(clean[0])
+          profiles = None
+        } else if clean.length() > 1 {
+          profiles = Some(clean)
+        } else {
+          profiles = None
+        }
+      }
+      None => ()
     }
   }
   let ask : Array[(String, base_codec::Json)] = [("runtime", present::cj_opt_str(runtime)), ("model", present::cj_opt_str(chosen_model))]
@@ -821,9 +903,82 @@ fn ClientCore::choose_ask_on(self : ClientCore, station : String, of_name : Stri
     }
     _ => ()
   }
-  match (overview, bound) {
-    (Some(_), Some((name, Some(pm), _))) => if !preview && !self.choose_runs_bound(station, pm) {
-      return Err(choose_bound_model_error(name, pm, lang))
+  match bound {
+    Some((name, Some(pm), _)) if !preview => {
+      let bound_on_mar = runtime == Some("mar")
+      let bound_wants_mar_fast = bound_on_mar && present::chosen_speed(pm) == Some("fast")
+      if overview.is_some() {
+        let pm_check = if bound_on_mar && present::cj_text(pm, "runtime").is_none() {
+          present::cj_with(pm, "runtime", base_codec::json_str("mar"))
+        } else {
+          pm
+        }
+        if !self.choose_runs_bound(station, pm_check) {
+          let st_name = self.choose_place_name(scope_ws, station).unwrap_or(station)
+          if (present::cj_text(pm, "runtime") == Some("mar") || bound_on_mar) && present::context_of(present::cj_get(pm, "context")) is Some(want_ctx) &&
+          self.choose_runs_bound(station, present::cj_without(pm_check, "context")) {
+            return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_context_unavailable", args=[("name", st_name), ("context", present::compact_number(want_ctx))])))
+          }
+          if (present::cj_text(pm, "runtime") == Some("mar") || bound_on_mar) && present::chosen_speed(pm) == Some("fast") &&
+          self.choose_runs_bound(station, present::cj_without(present::cj_without(pm, "speed"), "fast")) {
+            return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_fast_unavailable", args=[("name", st_name)])))
+          }
+          return Err(choose_bound_model_error(name, pm, lang))
+        }
+      }
+      // Final payload invariant (with or without overview): validate the actual serialized fields against raw `pm`
+      // so neither explicit Fast, preset context window, nor preset account restrictions can ever be dropped from
+      // POST /sessions when MAR is selected or when an omitted-runtime preset names bound accounts.
+      let (asked_accounts, _) = present::choice_accounts(pm)
+      let enforce_bound_accounts = bound_on_mar || (present::cj_text(pm, "runtime").is_none() && asked_accounts.length() > 0)
+      let accounts_ok = if asked_accounts.length() == 0 {
+        true
+      } else {
+        match profile {
+          Some(p) => present::ch_has(asked_accounts, p)
+          None => match profiles {
+            Some(ps) if ps.length() > 1 => {
+              let mut all_in = true
+              for p in ps { if !present::ch_has(asked_accounts, p) { all_in = false } }
+              all_in
+            }
+            _ => false
+          }
+        }
+      }
+      if bound_on_mar {
+        if present::context_of(present::cj_get(pm, "context")) is Some(want_ctx) {
+          let ctx_match = context == Some(want_ctx) && match overview {
+            Some(_) => match present::option_of(options, chosen_model, lang) {
+              Some(o) => present::option_takes_context(o, "mar", want_ctx)
+              None => false
+            }
+            None => true
+          }
+          if !ctx_match {
+            let st_name = self.choose_place_name(scope_ws, station).unwrap_or(station)
+            return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_context_unavailable", args=[("name", st_name), ("context", present::compact_number(want_ctx))])))
+          }
+        }
+        if bound_wants_mar_fast {
+          let has_mar_fast = match overview {
+            Some(_) => match present::option_of(options, chosen_model, lang) {
+              Some(o) => present::option_mar_fast(o, profile, profiles)
+              None => false
+            }
+            None => true
+          }
+          let kept_fast = speed == Some("fast") || fast == Some(true)
+          if !kept_fast || !accounts_ok || !has_mar_fast {
+            let st_name = self.choose_place_name(scope_ws, station).unwrap_or(station)
+            return Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.mar_fast_unavailable", args=[("name", st_name)])))
+          }
+        } else if !accounts_ok {
+          return Err(choose_bound_model_error(name, pm, lang))
+        }
+      } else if enforce_bound_accounts && !accounts_ok {
+        return Err(choose_bound_model_error(name, pm, lang))
+      }
     }
     _ => ()
   }

@@ -96,13 +96,28 @@ fn SuggestJob::chat(self : SuggestJob, w : World, reads : Option[IndexStop]) -> 
   }
 }
 
+// Whether the chat may go to its Garden now: that Garden says its owner has suggestions on, asked with nothing of the
+// chat before each one and never kept, so none is sent from the moment they are off. A Garden that does not say has them
+// off. The workspace's Garden and token are looked at after its word: one connected in its place meanwhile is sent
+// nothing on it, and neither is the one let go of.
+fn SuggestJob::taken_now(self : SuggestJob, w : World, stop : host_runtime::CancelToken) -> Bool {
+  if host_upkeep::garden_suggests_on(w, self.garden.origin, self.garden.token, stop) != Some(true) { return false }
+  match suggest_garden(self.data, self.ask.viewer.workspace) {
+    Some(g) => garden_mark(g) == garden_mark(self.garden) && g.token == self.garden.token
+    None => false
+  }
+}
+
 fn SuggestJob::run(self : SuggestJob, w : World, stop : host_runtime::CancelToken, reads : Option[IndexStop]) -> Unit {
+  let none = fn() -> Unit { self.ask.answer(200, "application/json", suggest_reply([])) }
+  if !self.taken_now(w, stop) { none(); return }
+  // (read after that wait: a member who turned them off meanwhile is heard)
   let body = match self.chat(w, reads) {
     Ok(b) => b
     Err(_) if index_stop_said(reads) => { self.ask.answer(503, "application/json", READ_STOPPED_BODY); return }
     Err(e) => { self.ask.answer(500, "application/json", said_body(e)); return }
   }
-  if body == "" { self.ask.answer(200, "application/json", suggest_reply([])); return }
+  if body == "" { none(); return }
   match host_upkeep::garden_suggest(w, self.garden.origin, self.garden.token, body, stop) {
     Ok(items) => self.ask.answer(200, "application/json", suggest_reply(items))
     // (a suggestion is only ever offered: why there is none is Garden's to log, never a person's to read)

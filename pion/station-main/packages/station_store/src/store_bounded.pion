@@ -133,6 +133,16 @@ pub fn ensure_job_runs(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   job_runs::install_job_runs(db)
 }
 
+/// `opened_chats.owed` and its partial index (job_runs `opener_owed.pion`) where `reconcile_core_schema` found the
+/// store locked and left them for later: written only where missing, and the index alone is best-effort so callers are
+/// not blocked when only creating the acceleration index fails.
+pub fn ensure_opener_owed(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "opened_chats")? { return Ok(()) }
+  let _ = add_column_if_missing(db, "opened_chats", "owed", "TEXT")?
+  if !db.has_schema("index", "opened_chats_owed")? { let _ = db.exec(OPENED_CHATS_OWED_DDL) }
+  Ok(())
+}
+
 /// O(1) column migration for `threads.project_rev` (schema.ts `addProjectColumns`) on existing v13 databases opened
 /// via the v13 fast path.
 pub fn ensure_thread_project_rev_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

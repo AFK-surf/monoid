@@ -3,6 +3,7 @@ import "collections"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfdesk"
 import "sfnoel"
 import "sfpages"
 import "signals"
@@ -410,9 +411,11 @@ fn open_login(station : String, id : String) -> Unit {
 
 ///|
 /// What is over the pages put down, as a page opens from a link or a notification (AppState: sheet, menu null): the
-/// sheets and the menus, a file open over the window (viewer.mbt) and a chat being shared as a picture (publish.mbt),
-/// which would otherwise stay over the page that opened under them.
+/// sheets and the menus, the search over them (⌘K's panel, laid out Small its page over another), a file open over the
+/// window (viewer.mbt) and a chat being shared as a picture (publish.mbt), which would otherwise stay over the page that
+/// opened under them.
 fn close_overlays() -> Unit {
+  sfdesk::switcher_put_by()
   lower_sheet()
   sfbase::app.menu = false
   clear_notice_drawer_state()

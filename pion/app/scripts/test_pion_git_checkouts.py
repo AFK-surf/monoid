@@ -264,14 +264,22 @@ exec "$REAL_GIT" "$@"
     def test_keys_and_publication(self) -> None:
         with patch.object(cache, "INVAR", self.invar):
             locks = (self.app, self.ui)
+            pin = self.root / "TOOLCHAIN"
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
 
             def keys():
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    cache.keys(locks)
+                    cache.keys(locks, pin)
                 return dict(line.split("=") for line in buf.getvalue().splitlines())
 
             original = keys()
+            # A new pionc makes the partial checkouts again. It takes Invar's whole commits.
+            pin.write_text("2" * 40 + "\n", encoding="utf-8")
+            self.assertNotEqual(keys()["deps"], original["deps"])
+            self.assertEqual(keys()["invar"], original["invar"])
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
+            self.assertEqual(keys(), original)
             lock(self.ui, [(self.invar, self.irevs[1], "packages/ui")])
             self.assertNotEqual(keys()["invar"], original["invar"])
             self.assertEqual(keys()["deps"], original["deps"])
@@ -430,9 +438,48 @@ class WorkflowTest(unittest.TestCase):
     wf = (ROOT / ".github/workflows/pion-ui.yml").read_text(encoding="utf-8")
     action = (ROOT / ".github/actions/pion-ui/action.yml").read_text(encoding="utf-8")
 
+    @staticmethod
+    def _expand_with_anchors(text: str) -> str:
+        anchors: dict[str, tuple[str, str]] = {}
+        for m in re.finditer(r"^(?P<indent> +)with: &(?P<name>[\w-]+)\s*\n(?P<body>(?:(?P=indent)  .*\n|\n)+)", text, re.M):
+            name = m.group("name")
+            if name in anchors:
+                raise AssertionError(f"duplicate YAML anchor &{name}")
+            anchors[name] = (m.group("indent"), m.group("body"))
+
+        def repl(m: re.Match[str]) -> str:
+            name = m.group("name")
+            if name not in anchors:
+                raise AssertionError(f"unknown YAML anchor *{name}")
+            indent, body = anchors[name]
+            if indent != m.group("indent"):
+                raise AssertionError(f"YAML anchor *{name} indent mismatch")
+            return f"{m.group('indent')}with:\n{body}"
+
+        return re.sub(r"^(?P<indent> +)with: \*(?P<name>[\w-]+)\s*$", repl, text, flags=re.M)
+
+    @staticmethod
+    def _expand_win_scripts(text: str) -> str:
+        scripts = (
+            "pion/app/scripts/ci-win-prepare-invar.sh",
+            "pion/app/scripts/ci-win-build-toolchain.sh",
+        )
+        for rel in scripts:
+            body = (ROOT / rel).read_text(encoding="utf-8").splitlines()
+            pat = re.compile(rf"^(?P<indent> +)run: bash {re.escape(rel)}\s*$", re.M)
+            text = pat.sub(
+                lambda m, lines=body: (
+                    f"{m.group('indent')}run: |\n"
+                    + "\n".join(f"{m.group('indent')}  {ln}" if ln else "" for ln in lines)
+                ),
+                text,
+            )
+        return text
+
     def test_two_jobs_one_way(self) -> None:
+        expanded = self._expand_win_scripts(self.wf)
         for arch in ("", "-arm64"):
-            job = self.wf.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
+            job = expanded.split(f"  pion-app-host-windows{arch}:\n", 1)[1]
             job = re.split(r"^  [a-z]", job, maxsplit=1, flags=re.M)[0]
             phases = ["id: invar", "win_git_cache.py unpack-start invar", "win_git_cache.py start",
                       "id: git-cache", "win_git_cache.py unpack-start deps",
@@ -452,14 +499,15 @@ class WorkflowTest(unittest.TestCase):
             self.assertNotIn(gone, self.wf)
 
     def test_split_keys_and_release_consumer(self) -> None:
+        expanded = self._expand_with_anchors(self.wf)
         for key, path in (("invar", "win-invar.tar"), ("deps", "win-deps.tar")):
             pair = "path: ~/.cache/pion/" + path + r"\s+key: pion-ui-git-win-" + key + r"-v2-\$\{\{ steps.pin.outputs\." + key + r" \}\}"
-            self.assertEqual(len(re.findall(pair, self.wf)), 3)
+            self.assertEqual(len(re.findall(pair, expanded)), 5)
             self.assertEqual(len(re.findall(pair, self.action)), 1)
             self.assertNotRegex(self.action, pair + r"\s+restore-keys:")
             if key == "invar":
-                self.assertNotRegex(self.wf, pair + r"\s+restore-keys:")
-        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 2)
+                self.assertNotRegex(expanded, pair + r"\s+restore-keys:")
+        self.assertEqual(expanded.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 4)
         self.assertIn("win_git_cache.py unpack", self.action)
         self.assertIn("win_git_cache.py publish", self.action)
         for step in ("invar", "git-win", "git"):

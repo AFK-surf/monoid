@@ -129,15 +129,15 @@ pub fn call_args(tool : String, text : String) -> (String, Option[base_codec::Js
   (tool_name(t), a)
 }
 
-fn activity_call(tool : String, input : String, selecting : Bool = false) -> (String, Bool) {
+/// A call's name, and whether it changes things (`activity.ts` `importantCall`: an edit, a sub-agent, a chat opened, a
+/// job started). Its input is read only where that decides.
+fn activity_call(tool : String, input : String) -> (String, Bool) {
   if tool.starts_with("MCP Tool ") {
     let (name, args) = call_args(tool, input)
     return (name, important_call_with(name, args))
   }
   let name = tool_name(tool)
-  if selecting && (name == "chat_post" || name == "chat_state") {
-    return (name, false)
-  }
+  if name == "chat_post" || name == "chat_state" { return (name, false) }
   if always_important(name) { return (name, true) }
   let kind = activity_kind(name, None, true)
   if kind != "" { return (name, kind == "edit" || kind == "agent") }
@@ -158,14 +158,6 @@ pub fn kind_of(tool : String, a : Option[base_codec::Json]) -> String {
   let (unwrapped_tool, unwrapped_a) = unwrap_mcp_call(tool, a)
   let name = tool_name(unwrapped_tool)
   activity_kind(name, unwrapped_a, false)
-}
-
-pub fn call_tool_name(tool : String, text : String) -> String {
-  if tool.starts_with("MCP Tool ") { call_args(tool, text).0 } else { tool_name(tool) }
-}
-
-pub fn is_chat_post_call(tool : String, text : String) -> Bool {
-  call_tool_name(tool, text) == "chat_post"
 }
 
 // An empty kind in probe mode means that only the arguments can decide.

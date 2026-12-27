@@ -58,9 +58,9 @@ test "profile_item_listed_only migrates v6 slots and preserves topics, bindings 
   }
   core.clear_profile_rows_memos()
   let fresh = pil_parts(db, pil_compact)
-  pir_must(pir_count(db, "SELECT count(*) FROM profile_row WHERE key='pion/1/en/accounts-v8'") == 1, "new key")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_row WHERE key='pion/1/en/accounts-v9'") == 1, "new key")
   pir_must(pir_count(db, "SELECT count(*) FROM profile_item") == profiles.length(), "no orphan slots")
-  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE key='pion/1/en/accounts-v8' AND json_remove(row,'$.listed')='{}'") == profiles.length(), "only listed")
+  pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE key='pion/1/en/accounts-v9' AND json_remove(row,'$.listed')='{}'") == profiles.length(), "only listed")
   pir_must(pir_count(db, "SELECT count(*) FROM profile_item WHERE json_extract(row,'$.listed.labels.team')='alpha'") == 1, "labels survive the compact rebuild")
   let bindings = present::cj_arr(old[0].1, "machineProfileBindings")
   pir_must(bindings.length() == profiles.length(), "legacy bindings")

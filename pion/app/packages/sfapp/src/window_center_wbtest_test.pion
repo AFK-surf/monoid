@@ -87,6 +87,31 @@ test "notification center: a notice pressed opens its chat alone in one small wi
 }
 
 ///|
+test "notification center: with a dialog open in its window, or a picture being marked there, the next notice opens one more, the ones after in that; what is being written or drawn in the first stays" {
+  for marks in [false, true] {
+    let (t, src, wid) = wn_open()
+    if marks {
+      mark_in(t, wid)
+    } else {
+      t.in_window(wid, fn() { open_rename(src, sfbase::chat_ref("ws1/st1", "s-c1"), None, "", from=.Unanchored) })
+      t.run_for(ui::move_most_ms)
+      t.in_window(wid, fn() { t.type_text("还没写完") })
+      t.run_for(ui::move_most_ms)
+    }
+    let more = wn_notice(t, src, "s-c4")
+    if more == wid || wn_chat(wid) != "s-c1" { panic("marking \{marks}: its window went on to \{wn_chat(wid)}") }
+    if wn_notice(t, src, "s-c5") != more || t.windows_beside().length() != 2 { panic("marking \{marks}: \{t.windows_beside().length()} windows") }
+    t.set_window_state(wid, true, true)
+    t.run_for(ui::move_most_ms)
+    if marks {
+      if !marked_in(t, wid) { panic("what was drawn gone") }
+    } else {
+      t.in_window(wid, fn() { if !sf::presenting_modal() || collections::opt_map(t.focused(), fn(s) { s.value }) != Some("还没写完") { panic("the name asked for \{sf::presenting_modal()}, what was written of it gone") } })
+    }
+  }
+}
+
+///|
 test "notification center: its last chat put off, back from the end is the one before it, on from there the end again" {
   let (t, _, wid) = wn_open()
   for _ in 0..<3 { wn_press(t, wid, wn_next()) }

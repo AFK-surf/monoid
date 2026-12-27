@@ -235,7 +235,7 @@ test "w185 overview fields fast paths match overview_fields_sql across overlays 
   ocs_must(core.keep_missing_overview_fits("ws"), "keep_missing_overview_fits ok")
   w185_check_sql(sh, at_fit, "keep_missing_overview_fits", false, false)
   let _ = pcb_ok(db.flush_soon())
-  let fit_rows = mt_rows(db, "SELECT address,readable FROM station_fit ORDER BY address")
+  let fit_rows = mt_rows(db, "SELECT address,readable FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' ORDER BY address")
   ocs_must(fit_rows.length() == expected_fits.length(), "fit row count")
   for r in fit_rows {
     let addr = sql::col_text(r, 0)
@@ -323,7 +323,7 @@ test "w185 overview fields fast paths match overview_fields_sql across overlays 
   mt_run(db, "INSERT INTO station_overview_field VALUES ('ws/bad-legacy-ov','updates',1,'{')")
   ocs_must(core.keep_missing_overview_fits("ws"), "legacy keep_missing_overview_fits ok")
   let _ = pcb_ok(db.flush_soon())
-  let leg_fits = mt_rows(db, "SELECT address FROM station_fit ORDER BY address")
+  let leg_fits = mt_rows(db, "SELECT address FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' ORDER BY address")
   ocs_must(leg_fits.length() == 1 && sql::col_text(leg_fits[0], 0) == "ws/good-legacy", "bad legacy profiles_json skipped fit write")
   sh.dispose()
 }
@@ -427,7 +427,7 @@ fn w185_old_fits_fair(core : ClientCore) -> Array[(String, Int, String)] {
   }))
   let _ = pcb_ok(db.flush_soon())
   let out : Array[(String, Int, String)] = []
-  for r in mt_rows(db, "SELECT address,readable,shapes FROM station_fit ORDER BY address") {
+  for r in mt_rows(db, "SELECT address,readable,shapes FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' ORDER BY address") {
     out.push((sql::col_text(r, 0), sql::col_int(r, 1), sql::col_text(r, 2)))
   }
   out
@@ -439,7 +439,7 @@ fn w185_verify_bench_equiv(core : ClientCore, pairs : Array[(String, String)]) -
   mt_run(db, "DELETE FROM station_fit")
   ocs_must(core.keep_missing_overview_fits("ws"), "bench fit equiv new")
   let _ = pcb_ok(db.flush_soon())
-  let new_fit_rows = mt_rows(db, "SELECT address,readable,shapes FROM station_fit ORDER BY address")
+  let new_fit_rows = mt_rows(db, "SELECT address,readable,shapes FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "' ORDER BY address")
   ocs_must(old_fits.length() == 24 && new_fit_rows.length() == 24, "bench fit equiv count")
   for i in 0..<old_fits.length() {
     ocs_must(old_fits[i].0 == sql::col_text(new_fit_rows[i], 0) && old_fits[i].1 == sql::col_int(new_fit_rows[i], 1) && old_fits[i].2 == sql::col_text(new_fit_rows[i], 2), "bench fit row " + old_fits[i].0)
@@ -502,7 +502,7 @@ fn w185_run_one_bench(core : ClientCore, sh : sqlite_shell::SqliteShell, pairs :
   }
   let us1 = clock_monotonic_us() - t1
   let steps1 = w185_steps_since(sh, at1)
-  let ok1 = sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit")[0], 0)
+  let ok1 = sql::col_int(mt_rows(db, "SELECT count(*) FROM station_fit WHERE shapes = '" + store::OVERVIEW_FIT_KEY + "'")[0], 0)
   ocs_must(ok1 == 24, "bench fit count")
   let sz_keys = w185_addrs_json(pairs)
   let sz_q = if is_new {

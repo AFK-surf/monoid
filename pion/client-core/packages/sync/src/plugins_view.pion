@@ -30,6 +30,8 @@ pub struct PluginsRead {
   states : Map[String, (String, String)]
   /// Each plugin quarantined here (reason, traps, when), by id.
   quarantines : Map[String, (String, Int64, Int64)]
+  /// First `provider` API issue code reported by the station, by id.
+  api_issues : Map[String, String]
 }
 
 /// What this device may do with them (`PluginsViewer`).
@@ -95,6 +97,7 @@ pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[Plugins
     installed.set(e.id, true)
   }
   let states : Map[String, (String, String)] = Map::new()
+  let api_issues : Map[String, String] = Map::new()
   let listed = pv_arr(base_codec::json_get(answer, "plugins"))
   for i in 0..<(if listed.length() < reg::MAX_PLUGINS { listed.length() } else { reg::MAX_PLUGINS }) {
     let p = listed[i]
@@ -106,6 +109,21 @@ pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[Plugins
       if installed.get(id).is_some() {
         let s = pv_str(base_codec::json_get(p, "state"))
         states.set(id, (if pv_state_known(s) { s } else { "invalid" }, plugins_cut(pv_str(base_codec::json_get(p, "why")), PLUGIN_WHY_BYTES)))
+        let issues = pv_arr(base_codec::json_get(p, "apiIssues"))
+        let cap = if issues.length() < 32 { issues.length() } else { 32 }
+        for k in 0..<cap {
+          let issue = issues[k]
+          if !pv_is_obj(issue) {
+            continue
+          }
+          if pv_str(base_codec::json_get(issue, "path")).contains("provider") {
+            let code = plugins_cut(pv_str(base_codec::json_get(issue, "code")), PLUGIN_KEY_BYTES)
+            if code != "" {
+              api_issues.set(id, code)
+              break
+            }
+          }
+        }
       }
       _ => ()
     }
@@ -133,7 +151,7 @@ pub fn plugins_read_of(answer : base_codec::Json, ws : String) -> Option[Plugins
     Some(base_codec::Json::Bool(true)) => true
     _ => false
   }
-  Some(PluginsRead::{ registry, head_ok, states, quarantines })
+  Some(PluginsRead::{ registry, head_ok, states, quarantines, api_issues })
 }
 
 // ---- lengths ----
@@ -524,6 +542,41 @@ pub fn plugin_stt_of(manifest : String, granted : String) -> Option[base_codec::
   Some(base_codec::json_obj([("mode", base_codec::json_str(mode)), ("formats", base_codec::Json::Arr(formats)), ("maxDurationSec", base_codec::json_int64(most.to_int64()))]))
 }
 
+/// What a `provider.runtime` plugin the manifest names and `granted` gives says of its runtime contract, parsed by
+/// `plugin_proto::parse_manifest` so client and station share one authority; None where ungranted or invalid.
+pub fn plugin_runtime_of(manifest : String, granted : String) -> Option[base_codec::Json] {
+  if !pv_provider_granted(granted, "runtime") {
+    return None
+  }
+  let m = match proto::parse_manifest(manifest) {
+    Ok(m) => m
+    Err(_) => return None
+  }
+  if m.contributes.provider != Some("runtime") {
+    return None
+  }
+  let rt = match m.contributes.runtime {
+    Some(rt) => rt
+    None => return None
+  }
+  let transports : Array[base_codec::Json] = []
+  for t in rt.transports {
+    transports.push(base_codec::json_str(t))
+  }
+  let caps : Array[base_codec::Json] = []
+  for cap in rt.capabilities {
+    caps.push(base_codec::json_str(cap))
+  }
+  let fields : Array[(String, base_codec::Json)] = []
+  if rt.label != "" {
+    fields.push(("label", base_codec::json_str(rt.label)))
+  }
+  fields.push(("transports", base_codec::Json::Arr(transports)))
+  fields.push(("framing", base_codec::json_str(rt.framing)))
+  fields.push(("capabilities", base_codec::Json::Arr(caps)))
+  Some(base_codec::json_obj(fields))
+}
+
 // ---- the topics ----
 
 fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String, base_codec::Json)] {
@@ -546,6 +599,17 @@ fn pv_row_fields(read : PluginsRead, e : reg::InstalledPlugin) -> Array[(String,
   }
   match plugin_stt_of(e.manifest_json, e.granted_caps) {
     Some(st) => out.push(("stt", st))
+    None => ()
+  }
+  match plugin_runtime_of(e.manifest_json, e.granted_caps) {
+    Some(base_codec::Json::Obj(fs)) => {
+      match read.api_issues.get(e.id) {
+        Some(code) => fs.push(("apiIssue", base_codec::json_str(code)))
+        None => ()
+      }
+      out.push(("runtime", base_codec::Json::Obj(fs)))
+    }
+    Some(rt) => out.push(("runtime", rt))
     None => ()
   }
   out

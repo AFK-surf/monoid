@@ -1,0 +1,134 @@
+import "codec"
+import "collections"
+import "core_bus"
+import "settings"
+import "sf"
+import "sfbase"
+import "signals"
+import "view"
+
+// A workspace `provider.runtime` plugin's capabilities section (`设置 › 插件 › <name>` › Runtime 能力,
+// plugin_workspace.pion): shows transports, framing, and declared capabilities, and gates direct navigation to that
+// station's add-account flow (preselecting the plugin) on readiness, API compatibility, admin rights, and availability.
+
+fn runtime_transport_words(t : String) -> String {
+  match t {
+    "http_sse" => "HTTP + SSE"
+    "stdio" => sf::t("web-pages.plugins.ws.runtime.transportStdio")
+    other => other
+  }
+}
+
+fn runtime_framing_words(f : String) -> String {
+  match f {
+    "sse" => "SSE"
+    "ndjson" => "NDJSON"
+    other => other
+  }
+}
+
+fn runtime_cap_words(cap : String) -> String {
+  match cap {
+    "cancel" => sf::t("web-pages.plugins.ws.runtime.capCancel")
+    "steer" => sf::t("web-pages.plugins.ws.runtime.capSteer")
+    "compact" => sf::t("web-pages.plugins.ws.runtime.capCompact")
+    "usage" => sf::t("web-pages.plugins.ws.runtime.capUsage")
+    "tools" => sf::t("web-pages.plugins.ws.runtime.capTools")
+    "mcp" => sf::t("web-pages.plugins.ws.runtime.capMcp")
+    other => other
+  }
+}
+
+fn runtime_station_address(core : settings::Core, here : settings::Here, station : String) -> String {
+  match settings::stations_of(core, here).value {
+    Some(codec::Json::Array(rows)) => {
+      for r in rows {
+        if settings::text(Some(r), "id") == station {
+          let addr = settings::text(Some(r), "station")
+          if addr != "" {
+            return addr
+          }
+        }
+      }
+    }
+    _ => ()
+  }
+  if here.workspace != "" { here.workspace + "/" + station } else { station }
+}
+
+fn runtime_overview_has(ov : core_bus::TypedStationOverview, id : String) -> Bool {
+  match ov.runtime_plugins {
+    Some(rps) => {
+      for rp in rps.items {
+        if rp.id == id {
+          return true
+        }
+      }
+      false
+    }
+    Option::None => false
+  }
+}
+
+///|
+/// Runtime section of plugin `id` on station `station` whose `plugin` topic is `pv`.
+fn plugin_workspace_runtime_node(b : view::View, core : settings::Core, here : () -> settings::Here, station : String, id : String, pv : () -> Option[codec::Json]) -> Unit {
+  let rt = fn() { settings::field(pv(), "runtime") }
+  let ready = fn() { settings::flag(pv(), "enabled") && settings::text(pv(), "state") == "ready" }
+  let sep = fn() { sf::t("web-pages.plugins.ws.sep") }
+  let transports_text = fn() {
+    collections::arr_map(settings::strings(rt(), "transports"), runtime_transport_words).join(sep())
+  }
+  let framing_text = fn() { runtime_framing_words(settings::text(rt(), "framing")) }
+  let caps_text = fn() {
+    collections::arr_map(settings::strings(rt(), "capabilities"), runtime_cap_words).join(sep())
+  }
+  let add_gate = fn() -> (Bool, String) {
+    if !ready() {
+      return (false, sf::t("web-pages.plugins.ws.runtime.enableFirst"))
+    }
+    let issue = settings::text(rt(), "apiIssue")
+    if issue == "api_alpha_disabled" {
+      return (false, sf::t("web-pages.plugins.ws.runtime.alphaDisabled"))
+    }
+    if issue != "" {
+      return (false, sf::t("web-pages.plugins.ws.runtime.apiUnsupported"))
+    }
+    let h = here()
+    let addr = runtime_station_address(core, h, station)
+    match sfbase::station_view_of(settings::station_of(core, h, addr)) {
+      Some(sv) =>
+      match sv.overview {
+        Some(ov) =>
+        if ov.can_manage_acp != Some(true) {
+          (false, sf::t("web-pages.plugins.ws.runtime.adminOnly"))
+        } else if !runtime_overview_has(ov, id) {
+          (false, sf::t("web-pages.plugins.ws.runtime.unavailable"))
+        } else {
+          (true, "")
+        }
+        Option::None => (false, sf::t("web-pages.plugins.ws.runtime.loading"))
+      }
+      Option::None => (false, sf::t("web-pages.plugins.ws.runtime.loading"))
+    }
+  }
+  sf::section_node(b, fn() { sf::t("web-pages.plugins.ws.runtime.title") }, fn(sec) {
+    sf::group_node(sec, fn(g) {
+      sf::link_row_node(g, fn() { sf::t("web-pages.plugins.ws.runtime.transports") }, fn() { () }, value=transports_text, goes=false, chevron=false, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      sf::link_row_node(g, fn() { sf::t("web-pages.plugins.ws.runtime.framing") }, fn() { () }, value=framing_text, goes=false, chevron=false, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      g.show(contents=true, fn() { caps_text() != "" }, fn(c) {
+        sf::link_row_node(c, fn() { sf::t("web-pages.plugins.ws.runtime.capabilities") }, fn() { () }, value=caps_text, goes=false, chevron=false, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      g.show(contents=true, fn() { add_gate().0 }, fn(r) {
+        sf::link_row_node(r, fn() { sf::t("web-pages.plugins.ws.runtime.addAccount") }, fn() {
+          let addr = runtime_station_address(core, signals::untracked(here), station)
+          add_profile_start.set(addr, [("provider", settings::str("runtime-plugin:" + id))])
+          (core.push)(.NewProfile(addr))
+        }, chevron=true, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      g.show(contents=true, fn() { !add_gate().0 }, fn(r) {
+        sf::link_row_node(r, fn() { sf::t("web-pages.plugins.ws.runtime.addAccount") }, fn() { () }, note=fn() { add_gate().1 }, goes=false, chevron=false, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+      }, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+    }, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+  }, loc="src/sfpages/plugin_workspace_runtime.pion@stillfail")
+}

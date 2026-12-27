@@ -868,14 +868,23 @@ pub fn get_station_doc(db : sql::Sql, address : String, kind : String = "overvie
   row_typed(db, sql_station_doc_one(), [sql::SqlParam::Text(address), sql::SqlParam::Text(kind)], station_doc_row_of)
 }
 
-/// `get_station_model_overview`'s statement: the row named `station.json` (inside `json_each` a bare `json` is its own
-/// hidden column), its `CASE`s nested (SQLite's `AND` may ask `json_type` of a row that is not JSON, an error). A row
-/// naming one of the fields twice reads `''`: `->` takes the first of them, a parse the last.
+/// `get_station_model_overview`'s statement: materialize `station.json` once as JSONB, cut the model fields into a tiny
+/// JSON object, and apply any `updates` overlay to that cut alone. A row naming one of the fields twice reads `''`:
+/// `->` takes the first of them, a parse the last (so the caller falls back to a whole read).
 fn model_overview_sql(split : Bool, legacy : Bool = false, fields : Bool = false) -> String {
-  let source = if fields { field_row("station", ["updates"], "?1 AND s.kind=?2") } else { "station" }
-  let value = if split { "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("station", legacy) + ",station.json -> o.fullkey)) ELSE station.json -> o.fullkey END" } else { "station.json -> o.fullkey" }
-  "SELECT CASE WHEN json_valid(station.json) THEN CASE json_type(station.json) WHEN 'object' THEN (SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 THEN json_group_object(o.key, " + value +
-  ") ELSE '' END FROM json_each(station.json) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END END FROM " + source + " WHERE station.address = ?1 AND station.kind = ?2"
+  let value = if split {
+    "CASE WHEN o.key='profiles' THEN json(coalesce(" + profile_array_sql("raw", legacy, col="jb", binary=true) + ",raw.jb -> o.fullkey)) ELSE raw.jb -> o.fullkey END"
+  } else { "raw.jb -> o.fullkey" }
+  let raw_cols = if split { "address, kind, made, " } else { "address, " }
+  let raw_jb = if fields {
+    "CASE WHEN ?2='overview' THEN coalesce((SELECT CASE WHEN f.present=0 THEN jsonb_remove(station.json,'$.updates') WHEN f.present=1 AND json_valid(f.json) THEN jsonb_set(station.json,'$.updates',jsonb(f.json)) END FROM station_overview_field AS f WHERE f.address=?1 AND f.field='updates'),jsonb(station.json)) ELSE jsonb(station.json) END"
+  } else { "jsonb(json)" }
+  let cut = "WITH raw AS MATERIALIZED (SELECT " + raw_cols + "CASE WHEN json_valid(json) THEN " + raw_jb + " END AS jb FROM station WHERE address = ?1 AND kind = ?2), " +
+  "base AS MATERIALIZED (SELECT raw.address, CASE WHEN raw.jb IS NOT NULL AND json_type(raw.jb) = 'object' THEN " +
+  "(SELECT CASE WHEN coalesce(sum(o.key = 'profiles'), 0) <= 1 AND coalesce(sum(o.key = 'sharing'), 0) <= 1 AND coalesce(sum(o.key = 'modelMakers'), 0) <= 1 AND coalesce(sum(o.key = 'contextCaps'), 0) <= 1 AND coalesce(sum(o.key = 'updates'), 0) <= 1 AND coalesce(sum(o.key = 'schedulingEnforced'), 0) <= 1 " +
+  "THEN json_group_object(o.key, " + value +
+  ") ELSE '' END FROM json_each(raw.jb) AS o WHERE o.key IN ('profiles', 'sharing', 'modelMakers', 'contextCaps', 'updates', 'schedulingEnforced')) END AS cut FROM raw) "
+  cut + "SELECT base.cut FROM base"
 }
 
 pub let STATION_MODEL_OVERVIEW_SQL : String = model_overview_sql(true, fields=true)

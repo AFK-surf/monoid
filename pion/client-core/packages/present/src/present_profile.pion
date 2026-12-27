@@ -307,12 +307,9 @@ fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[Strin
   let ready = cj_string(cj_at(cj_at(p, "check"), "decision"), "state") == Some("ready")
   let decision = (match at { Some(e) => e.chat.is_some(); None => false } && !signed_in) || ready
   let list : Array[String] = []
-  for i in 0..<PP_RUNTIMES.length() {
-    for j in 0..<runtimes.length() {
-      if cj_eq(runtimes[j], base_codec::json_str(PP_RUNTIMES[i])) {
-        list.push(PP_RUNTIMES[i])
-        break
-      }
+  for r in pp_strs(cj_at(p, "runtimes")) {
+    if PP_RUNTIMES.contains(r) && !list.contains(r) {
+      list.push(r)
     }
   }
   if decision {
@@ -575,9 +572,97 @@ fn pp_access(v : base_codec::Json) -> Option[core_bus::TypedAccess] {
   Some(core_bus::TypedAccess::{ kind: cj_string(v, "kind").unwrap_or(""), key: cj_string(v, "key").unwrap_or(""), provider: cj_string(v, "provider"), service: cj_string(v, "service"), endpoint: cj_string(v, "endpoint"), protocol: cj_string(v, "protocol"), login: cj_true(v, "login") })
 }
 
+fn pp_acp_plugin_alnum(c : Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+}
+
+/// Validates a workspace `provider.runtime` plugin ID matching `station_drivers::valid_acp_plugin_id`.
+pub fn pp_acp_plugin_id_valid(raw : String) -> Bool {
+  let b = raw.to_bytes()
+  let n = b.length()
+  if n < 2 || n > 63 || !pp_acp_plugin_alnum(b[0].to_int()) { return false }
+  let mut dots = 0
+  let mut label_start = 0
+  for i in 0..<n {
+    let c = b[i].to_int()
+    if c == 46 {
+      if i == label_start || b[i - 1].to_int() == 45 { return false }
+      dots += 1
+      label_start = i + 1
+    } else if c == 45 {
+      if i == label_start { return false }
+    } else if !(pp_acp_plugin_alnum(c) || c == 95) {
+      return false
+    }
+  }
+  if label_start >= n || b[n - 1].to_int() == 45 { return false }
+  dots >= 1
+}
+
+/// Parses a strict JSON integer fitting `Int64` (no fraction, exponent, leading zero, or `-0`).
+pub fn pp_acp_int64(n : Double, repr : String) -> Option[Int64] {
+  if repr == "" {
+    if n != n || (n - n) != 0.0 || n < -9007199254740991.0 || n > 9007199254740991.0 { return None }
+    let i = n.to_int64()
+    if i.to_double() != n { return None }
+    return Some(i)
+  }
+  core_bus::acp_config_strict_int64(repr)
+}
+
+fn pp_acp_config(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedAcpConfigEntry]] {
+  guard v is base_codec::Json::Obj(fields) else { return None }
+  if base_codec::json_stringify(v).to_bytes().length() > 1024 { return None }
+  let seen : Array[String] = []
+  let out : Array[core_bus::TypedAcpConfigEntry] = Array::with_capacity(fields.length())
+  for kv in fields {
+    if kv.0 == "" || kv.0.contains("\u{0000}") || seen.contains(kv.0) { return None }
+    seen.push(kv.0)
+    let entry_v : core_bus::TypedAcpConfigVal = match kv.1 {
+      base_codec::Json::Str(s) if !s.contains("\u{0000}") => core_bus::TypedAcpConfigVal::Str(s)
+      base_codec::Json::Bool(b) => core_bus::TypedAcpConfigVal::Bool(b)
+      base_codec::Json::Null => core_bus::TypedAcpConfigVal::Null
+      base_codec::Json::Num(n, repr) =>
+      match pp_acp_int64(n, repr) {
+        Some(i) => core_bus::TypedAcpConfigVal::Int(i)
+        None => return None
+      }
+      _ => return None
+    }
+    out.push(core_bus::TypedAcpConfigEntry::{ key: kv.0, value: entry_v })
+  }
+  Some(core_bus::Fields::of(out))
+}
+
 fn pp_acp(v : base_codec::Json) -> Option[core_bus::TypedAcpSpec] {
   if !cj_is_obj(v) { return None }
-  Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: cj_string(v, "builtin") })
+  if base_codec::json_stringify(v).to_bytes().length() > 2048 { return None }
+  match cj_get(v, "builtin") {
+    Some(base_codec::Json::Str(id)) => {
+      match cj_get(v, "plugin") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
+      match cj_get(v, "config") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
+      return Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: Some(id), plugin: None, config: None })
+    }
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return None
+  }
+  let plugin : Option[String] = match cj_get(v, "plugin") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(raw_pid)) => if pp_acp_plugin_id_valid(raw_pid) { Some(raw_pid) } else { return None }
+    Some(_) => return None
+  }
+  let config : Option[core_bus::Fields[core_bus::TypedAcpConfigEntry]] = match cj_get(v, "config") {
+    None | Some(base_codec::Json::Null) => None
+    Some(cfg_v) => {
+      if plugin.is_none() { return None }
+      match pp_acp_config(cfg_v) { Some(c) => Some(c); None => return None }
+    }
+  }
+  let command = cj_string(v, "command").unwrap_or("")
+  let args = pp_rows_str(cj_at(v, "args"))
+  if command == "" && plugin.is_none() { return None }
+  if command == "" && args.items.length() > 0 { return None }
+  Some(core_bus::TypedAcpSpec::{ command, args, builtin: None, plugin, config })
 }
 
 fn pp_login_job(v : base_codec::Json, known : Array[String]) -> Option[core_bus::TypedLoginJob] {
@@ -784,13 +869,43 @@ fn pp_build_typed(
     Some(core_bus::TypedTeamLimit::{ next_try_at: pp_i64(team_limit_timed, "nextTryAt"), time: pp_opt_stamps(cj_at(team_limit_timed, "time")) })
   } else { None }
   let known = runtime_words()
-  let runtimes_kept : Array[String] = []
-  for r in pp_strs(cj_at(o, "runtimes")) {
-    if known.contains(r) { runtimes_kept.push(r) }
+  let empty_rts : core_bus::Rows[String] = core_bus::Rows::of([])
+  let filter_rts = fn(key : String) -> core_bus::Rows[String] {
+    match cj_at(o, key) {
+      base_codec::Json::Arr(items) if !items.is_empty() => {
+        let kept : Array[String] = []
+        for it in items {
+          match it {
+            base_codec::Json::Str(r) if known.contains(r) && !kept.contains(r) => kept.push(r)
+            _ => ()
+          }
+        }
+        if kept.is_empty() { empty_rts } else { core_bus::Rows::of(kept) }
+      }
+      _ => empty_rts
+    }
+  }
+  let filter_opt_rts = fn(key : String) -> Option[core_bus::Rows[String]] {
+    match cj_at(o, key) {
+      base_codec::Json::Arr(items) if !items.is_empty() => {
+        let kept : Array[String] = []
+        for it in items {
+          match it {
+            base_codec::Json::Str(r) if known.contains(r) && !kept.contains(r) => kept.push(r)
+            _ => ()
+          }
+        }
+        if kept.is_empty() { None } else { Some(core_bus::Rows::of(kept)) }
+      }
+      _ => None
+    }
   }
   core_bus::TypedProfile::{
     labels: pp_opt_str_entries(cj_at(o, "labels")), id, name, email: cj_string(o, "email"), account: cj_string(o, "account"),
-    runtime: known_runtime(known, runtime), service: cj_string(o, "service"), runtimes: core_bus::Rows::of(runtimes_kept), access: pp_access(access),
+    runtime: known_runtime(known, runtime), service: cj_string(o, "service"),
+    runtimes: filter_rts("runtimes"), supported_runtimes: filter_opt_rts("supportedRuntimes"),
+    disabled_runtimes: filter_opt_rts("disabledRuntimes"), runtime_order: filter_opt_rts("runtimeOrder"),
+    access: pp_access(access),
     acp: pp_acp(cj_at(o, "acp")), home: cj_string(o, "home").unwrap_or(""), home_exists: cj_true(o, "homeExists"),
     model: cj_string(o, "model"), models: pp_rows_str(cj_at(o, "models")), named: pp_rows_str(cj_at(o, "named")),
     disabled_models, models_saving: pp_opt_rows_str(o, "modelsSaving"), env: pp_env_vars(cj_at(o, "env")),
@@ -973,6 +1088,9 @@ fn pp_kind_text_str(o : base_codec::Json, runtime : Option[String], kind : Optio
   if cj_true(o, "machine") { return i18n::tr(lang, "core-views.present.profile.machine") }
   if runtime == Some("acp") {
     if qoder_profile_edition(o) is Some(edition) { return runtime_label(edition) }
+    if cj_string(cj_at(o, "acp"), "plugin") is Some(pid) && pid != "" {
+      return i18n::tr(lang, "core-views.present.profile.runtimePlugin")
+    }
     return i18n::tr(lang, "core-views.flow.acp")
   }
   match provider_name {

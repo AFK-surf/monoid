@@ -1,0 +1,154 @@
+// A move back (`move/scheduler.ts` `#back`, `select`, `order`): what depends on an item comes back before
+// it, one that does not come keeps there only what it depends on, and the others go on.
+
+/// Why something is not brought back, for the host to say in its people's words.
+pub enum BackWhy {
+  /// Nothing of what was asked back is there.
+  NothingThere
+  /// The one item asked back is not there.
+  NotThere(MoveItem)
+  /// This one is there still, depends on it and was not asked back with it.
+  Needed(MoveItem)
+  /// This one depends on it and did not come back, for this reason.
+  NeedFailed(MoveItem, String)
+}
+
+fn MoveSelection::names(self : MoveSelection, item : MoveItem) -> Bool {
+  match self.module_id {
+    Some(module_id) if module_id != item.module_id => return false
+    Some(_) => ()
+    None => return self.all
+  }
+  match self.item { Some(id) if !self.all => id == item.id; _ => true }
+}
+
+fn named(item : MoveItem) -> MoveNeed {
+  MoveNeed::{ module_id: item.module_id, id: item.id }
+}
+
+fn push_under(map : Map[String, Array[MoveItem]], key : String, item : MoveItem) -> Unit {
+  match map.get(key) { Some(items) => items.push(item); None => map.set(key, [item]) }
+}
+
+// `item` and what it needs of `among`, each after what it needs.
+fn needs_first(item : MoveItem, among : Map[String, MoveItem], seen : Map[String, Bool], out : Array[MoveItem]) -> Unit {
+  let name = need_name(named(item))
+  if seen.contains(name) { return }
+  seen.set(name, true)
+  for need in item.needs {
+    match among.get(need_name(need)) { Some(x) => needs_first(x, among, seen, out); None => () }
+  }
+  out.push(item)
+}
+
+/// Brings back what `sel` names of `ws`'s items at station `from`: what depends on them too with `all` or `with_needs`,
+/// or only that of the modules in `follow`. An item that failed is in `failures`, one kept there for what depends on
+/// it in `refused`. The modules say where each stands once it came: here to wait for something still there
+/// (`stopped`), or going on now that what it waited for came (`resumed`). Err: nothing was asked of any module.
+pub fn MoveScheduler::move_back(
+  self : MoveScheduler,
+  ws : String,
+  from : String,
+  sel : MoveSelection,
+  say : (BackWhy) -> String,
+  should_stop : () -> Bool = fn() -> Bool { false },
+) -> Result[MoveOutcome, String] {
+  self.stopping = false
+  // (what is there, by name and by what it needs, and what waits here, by what it waits for)
+  let there : Map[String, MoveItem] = Map::new()
+  let needing : Map[String, Array[MoveItem]] = Map::new()
+  let waiting : Map[String, Array[MoveItem]] = Map::new()
+  let chosen : Array[MoveItem] = []
+  let mut asked : Option[MoveItem] = None
+  let items = self.plan(ws, from)?.items
+  for p in items {
+    let picked = sel.names(p.item)
+    if picked { asked = Some(p.item) }
+    match p.state {
+      There => {
+        there.set(need_name(named(p.item)), p.item)
+        for need in p.item.needs { push_under(needing, need_name(need), p.item) }
+        if picked { chosen.push(p.item) }
+      }
+      Stopped(w) => push_under(waiting, w.module_id + " " + w.id, p.item)
+      _ => ()
+    }
+  }
+  if chosen.length() == 0 {
+    return Err(say(match (sel.item, asked) {
+      (None, _) => BackWhy::NothingThere
+      (Some(_), Some(item)) => BackWhy::NotThere(item)
+      (Some(id), None) => BackWhy::NotThere(MoveItem::{ module_id: sel.module_id.unwrap_or(""), id: id, label: id, needs: [], cannot: None, again: false, size: None, leaves: None })
+    }))
+  }
+  let coming : Map[String, MoveItem] = Map::new()
+  for item in chosen { coming.set(need_name(named(item)), item) }
+  let queue = chosen.copy()
+  let mut at = 0
+  while at < queue.length() {
+    for x in needing.get(need_name(named(queue[at]))).unwrap_or([]) {
+      let follows = sel.all || sel.with_needs || (at < chosen.length() && sel.follow.contains(x.module_id))
+      let name = need_name(named(x))
+      if follows && !coming.contains(name) {
+        coming.set(name, x)
+        queue.push(x)
+      }
+    }
+    at += 1
+  }
+  let order : Array[MoveItem] = []
+  let seen : Map[String, Bool] = Map::new()
+  for p in items { if coming.contains(need_name(named(p.item))) { needs_first(p.item, coming, seen, order) } }
+
+  let out = MoveOutcome::{ done: [], refused: [], stopped: [], resumed: [], failures: [], returned: [], lent: [] }
+  let failed : Map[String, String] = Map::new()
+  // (what an item that is here waits for, if it waits: kept under that)
+  let waits_still = fn(item : MoveItem) -> Option[MoveNeed] {
+    match self.state_of(item) {
+      Stopped(w) => {
+        push_under(waiting, w.module_id + " " + w.id, item)
+        Some(MoveNeed::{ module_id: w.module_id, id: w.id })
+      }
+      _ => None
+    }
+  }
+  let mut left = order.length()
+  while left > 0 && !self.stopping && !should_stop() {
+    left -= 1
+    let item = order[left]
+    let name = need_name(named(item))
+    let mut dependent : Option[MoveItem] = None
+    for x in needing.get(name).unwrap_or([]) { if there.contains(need_name(named(x))) { dependent = Some(x); break } }
+    match dependent {
+      Some(x) => {
+        let why = match failed.get(need_name(named(x))) { Some(e) => BackWhy::NeedFailed(x, e); None => BackWhy::Needed(x) }
+        out.refused.push(MoveRefused::{ item: named(item), why: say(why) })
+        continue
+      }
+      None => ()
+    }
+    let came = match self.modules.get(item.module_id) { Some(m) => (m.back_item)(item, from, None); None => Err("no module " + item.module_id) }
+    match came {
+      Err(e) => {
+        failed.set(name, e)
+        out.failures.push(MoveFailure::{ item: named(item), error: e })
+        continue
+      }
+      Ok(()) => ()
+    }
+    there.remove(name)
+    out.done.push(named(item))
+    match waits_still(item) { Some(w) => out.stopped.push(MoveStoppedEntry::{ item: named(item), waits_for: w }); None => () }
+    let waited = waiting.get(name).unwrap_or([])
+    waiting.remove(name)
+    for x in waited {
+      // (one this scheduler stopped itself is let go by it, any other its module let go as what it waited for came)
+      if self.stopped.contains(need_name(named(x))) {
+        self.stopped.remove(need_name(named(x)))
+        match self.modules.get(x.module_id) { Some(m) => { let _ = (m.resume_item)(x) }; None => () }
+      }
+      if waits_still(x) is None { out.resumed.push(named(x)) }
+    }
+  }
+  Ok(out)
+}

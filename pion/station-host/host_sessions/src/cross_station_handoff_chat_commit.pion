@@ -204,9 +204,11 @@ fn handoff_chat_commit_source_db_deltas(
 /// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries.
 fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Unit, String] {
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    match t.run(
+    match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), base_codec::json_str(key)],
+      key,
+      false,
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
@@ -236,16 +238,9 @@ fn handoff_chat_emit_moved_event(
   ws : String,
   home_ws : String,
 ) -> Unit {
-  let ws_json = if ws != "" && ws != home_ws { base_codec::json_str(ws) } else { base_codec::json_null() }
+  remoting.notices.look = true
   remoting.events.changed([
-    base_codec::json_obj([
-      ("type", base_codec::json_str("moved")),
-      ("key", base_codec::json_str(key)),
-      ("station", base_codec::json_str(to)),
-      ("thread", sql_db::int64_to_json(thread_a)),
-      ("there", sql_db::int64_to_json(thread_b)),
-      ("ws", ws_json),
-    ]),
+    moved_row(key, if ws == home_ws { "" } else { ws }, station=base_codec::json_str(to), thread=sql_db::int64_to_json(thread_a), there=sql_db::int64_to_json(thread_b)),
   ])
 }
 

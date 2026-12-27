@@ -86,8 +86,10 @@ fn workspace_held_now(src : sfbase::Source, wid : Int) -> Option[sfbase::Workspa
 ///|
 /// The first window while every workspace is in a window of its own (workspace_held_now's `w`), in node `v`: the
 /// window's top dragging it, and in its middle, as a page's place does while a window of its own shows it
-/// (sfbase's window_held_node), the workspace's name, 已在独立窗口中打开, 跳转到窗口 and 移回此处.
+/// (sfbase's window_held_node), the workspace's name, 已在独立窗口中打开, 跳转到窗口 and 移回此处; the app's own actions
+/// (设置, a new chat) done in that window.
 fn workspace_held_tree(v : view::View, src : sfbase::Source, w : sfbase::Workspace) -> Unit {
   let ws = w.id
+  sfbase::shell_actions(v, ws=ws)
   sfbase::workspace_held_node(v, fn() { w.name }, fn() { sfbase::workspace_window_take_back(src, ws) |> ignore }, fn() { sfbase::workspace_window_front(ws) |> ignore }, fn() { window_band_now() })
 }

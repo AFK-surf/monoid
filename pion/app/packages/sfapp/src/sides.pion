@@ -41,12 +41,19 @@ fn sides_room() -> (Double, Double) {
 fn full_layers_node(root : view::View, src : sfbase::Source) -> Unit {
   sfpages::publish_layer_node(root, src, sides=fn() { sides_room() })
   sfbase::viz_full_layer_node(root, src, sides=fn() { sides_room() })
+  viewer_layer_node(root, src)
+  sfnoel::noel_overlay_node(root, sides=fn() { sides_room() })
+  sfnoel::recap_overlay_node(root, src, sides=fn() { sides_room() })
+  sfnoel::winter_snow_overlay_node(root, sides=fn() { sides_room() }, src=src)
+}
+
+///|
+/// The picture's layer of these (full_layers_node), the only one in the window of its own of a chat's file: a chart of
+/// it opened.
+fn viewer_layer_node(root : view::View, src : sfbase::Source) -> Unit {
   sfbase::viewer_node(root, src, fn() {
     let (w, h) = root.window()
     let (left, right) = sides_room()
     (sf::dmax(0.0, w - left - sf::dmax(right, sf::native_clear())), h)
   }, sides=fn() { sides_room() })
-  sfnoel::noel_overlay_node(root, sides=fn() { sides_room() })
-  sfnoel::recap_overlay_node(root, src, sides=fn() { sides_room() })
-  sfnoel::winter_snow_overlay_node(root, sides=fn() { sides_room() }, src=src)
 }

@@ -31,6 +31,19 @@ login tool) and `jq`.
   captured (`ids=$(gh api …) || …`), or the error's words become run ids.
 - Each look is one GraphQL query (REST only where GraphQL fails or cannot say it whole): the REST quota a token's
   sessions share is what the other `gh` commands need. Do not poll with `gh pr checks` or `gh run view` yourself.
+- When a PR is still pending (or still queued), `ci-wait.sh` and `mq-wait.sh` use `gh event listen --follow` on
+  `github.com` when `gh` is 2.105 or newer and the account has Event Streams access. They read once after the stream
+  attaches (events before that are not replayed), read again on each event or reconnect (including subscription
+  rollover), and run a fallback GraphQL check every `CI_WAIT_FALLBACK_EVERY` (300 s) or `MQ_WAIT_FALLBACK_EVERY`
+  (120 s). `ci-wait.sh` listens to `check_suite.status.changed` and `head.changed`, so a failed job inside a
+  still-running multi-job workflow exits when that suite completes or at the fallback check. `mq-wait.sh` listens to
+  `state.changed`, `merge_conflict`, and `head.changed`; the fallback check catches failed merge group evictions.
+  `run-wait.sh` stays on GraphQL polling because `gh event` only supports PRs.
+- If `gh event` is absent, disabled (`CI_WAIT_EVENTS=0` or `MQ_WAIT_EVENTS=0`), on a non-`github.com` host, fails to
+  attach, or gets HTTP 403/422, the script falls back to GraphQL polling. On HTTP 422 (the 100-subscription limit), it
+  lists subscriptions (`--limit 200`), checks PR states with GraphQL, deletes only `CLOSED` or `MERGED` PR
+  subscriptions, and retries once. It never deletes an `OPEN` PR's subscription on exit because other sessions can
+  share it.
 - Every session of the workspace shares the token's GraphQL quota (5000 points an hour) and REST quota (5000 calls an
   hour). The quota left is what GraphQL's own `rateLimit { remaining resetAt }` field (or a response's own
   `X-RateLimit-Remaining` / `X-RateLimit-Reset` headers) says. Do not trust `gh api rate_limit`: its `graphql` figure

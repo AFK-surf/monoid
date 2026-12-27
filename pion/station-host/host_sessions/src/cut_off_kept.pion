@@ -35,8 +35,9 @@ fn seed_cut_off_kept(db : sql_db::Db, owner : TurnOwner, now : Int64) -> Unit {
 
 // Whether a crash's cut off of `key` is taken up again by itself unless the station is set not to (store.ts
 // `crashResumable`, adopt_turn.pion): its latest turn under way, saying no state it ends in but a wait (about a post or
-// not) and asking nothing, and not the resume of one a restart cut off (a crash it brings on itself, left for a person).
-fn crash_resumable(db : sql_db::Db, key : String) -> Bool {
+// not) and asking nothing, and not the resume of one a restart cut off (a crash it brings on itself, left for a person;
+// a stop of the station, `by_stop`, is none of its doing, and leaves it only after some in a row: stop_resumes.pion).
+fn crash_resumable(db : sql_db::Db, key : String, by_stop~ : Bool = false) -> Bool {
   let rows = match db.all(CRASH_RESUMABLE_SQL, [base_codec::json_str(key)]) { Ok(rs) => rs; Err(_) => return false }
   if rows.length() == 0 { return false }
   let last = rows[0]
@@ -45,7 +46,7 @@ fn crash_resumable(db : sql_db::Db, key : String) -> Bool {
   match (sql_db::row_val(last, "declared"), sql_db::row_val(last, "about_n")) { (Str("waiting"), _) | (Null, Null) => (); _ => return false }
   let loop = rows.length() > 1 && sql_db::row_val(last, "kind") is Str("resume") &&
   sql_db::row_val(rows[1], "detail") is Str("other: cut off by restart")
-  !loop
+  !loop || (by_stop && match stop_resumes_of(db, key) { Ok(n) => n < STOP_RESUMES_MOST; Err(_) => false })
 }
 
 // Whether an agent leads session `key` (chat_create for me): taken up after its leader.

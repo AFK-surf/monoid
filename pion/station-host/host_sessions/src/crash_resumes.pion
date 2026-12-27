@@ -20,9 +20,12 @@ struct CrashResumes {
   opening : Map[String, Int64]
   // The turn cut off, until its chat is told that it goes on (`crash_resumed_said`).
   untold : Map[String, String]
+  // Those that had failed as a stop of the station ended them (stop_lookback.pion), and whether what said so says already
+  // that they go on.
+  back : Map[String, (String, Bool)]
 }
 
-fn CrashResumes::new() -> CrashResumes { CrashResumes::{ order: [], opening: Map::new(), untold: Map::new() } }
+fn CrashResumes::new() -> CrashResumes { CrashResumes::{ order: [], opening: Map::new(), untold: Map::new(), back: Map::new() } }
 
 // On where nothing is set: an update's restart goes on with them all the same.
 fn resumes_after_crash(cfg : base_codec::Json) -> Bool { !(prop(cfg, "resumeAfterCrash") is Bool(false)) }
@@ -33,7 +36,9 @@ fn resumes_after_crash(cfg : base_codec::Json) -> Bool { !(prop(cfg, "resumeAfte
 let CRASH_WAITS_DDL : String = "CREATE TABLE IF NOT EXISTS crash_waits (session TEXT PRIMARY KEY NOT NULL, turn TEXT NOT NULL, unread INTEGER NOT NULL) WITHOUT ROWID"
 
 fn crash_wait_kept(t : sql_db::Db, key : String, turn : String, unread : Bool) -> Result[Unit, sql_db::SqlError] {
-  t.exec(CRASH_WAITS_DDL)?
+  if !t.has_schema("table", "crash_waits")? {
+    t.exec(CRASH_WAITS_DDL)?
+  }
   let _ = t.run("INSERT OR REPLACE INTO crash_waits(session,turn,unread) VALUES(?1,?2,?3)", [base_codec::json_str(key), base_codec::json_str(turn), base_codec::json_int(if unread { 1 } else { 0 })])?
   Ok(())
 }
@@ -50,7 +55,7 @@ fn crash_waits_left(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   if !db.has_schema("table", "crash_waits")? { return Ok(()) }
   let rows = db.all("SELECT c.session,c.turn,c.unread FROM crash_waits c JOIN sessions s ON s.key=c.session WHERE s.archived_at IS NULL AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=c.session) AND c.turn=(SELECT u.id FROM turns u WHERE u.session_key=c.session AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1)", [])?
   for r in rows { leave_to_next(db, text_column(r, "session"), text_column(r, "turn"), int_column(r, "unread") != 0L)? }
-  let _ = db.run("DELETE FROM crash_waits", [])?
+  if db.first("SELECT 1 FROM crash_waits LIMIT 1", [])?.is_some() { let _ = db.run("DELETE FROM crash_waits", [])? }
   Ok(())
 }
 
@@ -115,13 +120,25 @@ fn crash_resumes_tick(s : Scope, owner : TurnOwner, go : (Scope, String, String,
   next
 }
 
+let CRASH_RESUMED : String = "station.notice.resumedRestart"
+
 // The chat told that the turn a crash cut off goes on, as it does: an agent that works on with nothing said looks like
-// one nobody asked. No push for it: nothing is asked of anyone.
+// one nobody asked. No push for it: nothing is asked of anyone. Who opened a chat was told that it failed, where it had.
 fn crash_resumed_said(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   let untold = owner.failover.crash_resumes.untold
   if untold.get(key) != Some(turn) { return }
   let _ = untold.remove(key)
-  let code = "station.notice.resumedRestart"
+  let back = owner.failover.crash_resumes.back.get(key)
+  let _ = owner.failover.crash_resumes.back.remove(key)
+  match back {
+    Some((t, restated)) if t == turn => {
+      match owner.opener { Some(tell) => tell(turn, key, OPENER_GOES_ON, ""); None => () }
+      let _ = db.run("DELETE FROM stopped_back WHERE session=?1", [base_codec::json_str(key)])
+      if restated { return }
+    }
+    _ => ()
+  }
+  let code = CRASH_RESUMED
   let said = failover_words_for(w_opt, owner.data).tr(code, [])
   let _ = turn_notice_at(db, key, turn, said, at, bind_retry=false, notice=Some(station_store::EntryNotice::coded(station_ops::notice_code(code))))
 }

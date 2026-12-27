@@ -395,6 +395,7 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["lastEntry", opt("i64"), { client: opt("I54"), doc: "The last entry loaded: the cursor for loading newer pages." }],
     ["letters", opt("i64"), { client: opt("I54"), doc: "How many letters its agents and other chats' wrote each other (not in `messages`; the `chatLetters` view shows\nthem). Absent when none." }],
     ["newer", "bool", { default: true, doc: "Entries after those loaded: the chat shows a window short of its end (`chat.newer` loads the next page,\n`chat.latest` goes to the end). What is said meanwhile waits there, counted in its thread's `unread`." }],
+    ["room", opt("i64"), { client: opt("I54"), doc: "How many more messages it loads before it lets go of as many at its other end (`chat.older`, `chat.newer`):\nunder 0 by those said at the chat's end past a full window, let go of with them. Absent while it takes a whole\npage more, and from a core before it." }],
     ["at", opt("i64"), { client: opt("I54"), doc: "The entry the chat opened at when not at its end (its first unread after a recorded read position `read > 0`,\nor where it was left): the list shows it at its top. Absent when it opened at its end (including a chat never\nread in still.fail, `read <= 0`)." }],
     ["atOffset", opt("f64"), { doc: "Opened where it was left (`at`): how far below the top of the list that entry's top was then, as the client\nthat left it said (`chat.place`). Absent otherwise, and from a core before it." }],
     ["unreadLine", opt("i64"), { client: opt("I54"), doc: "The message the unread line goes over: the first the viewer had not read when the chat was opened (not\ntheirs); none while older pages are loaded to find it, with nothing unread, or when the chat was never read in\nstill.fail (`read <= 0`). Absent from a core before it." }],
@@ -666,6 +667,8 @@ export const CHAT_SHAPES: Record<string, Shape> = {
     ["state", "String", { doc: "retry | host | refill | slot | calls: it goes on by itself (tries again; its lender is reached; its quota is given\nagain; its account has a slot; its account's calls of the hour drop). stopped: it goes on once a person has it." }],
     ["at", opt("i64"), { client: opt("I54"), doc: "When that is, as last known (ms since epoch): its next try, or its quota given again (stopped at its quota, too).\nAbsent when not known." }],
     ["then", opt("String"), { said: true, doc: "What it does then, in words, for where `at` is not known (goes on once it is reached). Absent when stopped." }],
+    ["failure", opt("String"), { doc: "The bell's failure key for this viewer and this stopped turn, without the inbox prefix." }],
+    ["dismissed", opt("bool"), { doc: "True only when this viewer has dismissed that failure." }],
   ], { doc: "How the agent a notice is about stands where its last turn left it (views `notice_shown.pion` `standing_state`)." }),
   NoticeSoftware: struct([
     ["runtime", "String", { doc: "The runtime the notice is about (`codex`, etc.: `software.update`'s `id`)." }],

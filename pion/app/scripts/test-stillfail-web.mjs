@@ -206,7 +206,12 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   attachHostBridge(rt);
   attachMbcoreBridge(rt);
   attachGpuBridge(rt);
-  const imports = WebAssembly.Module.imports(new WebAssembly.Module(wasmBytes));
+  const app = new WebAssembly.Module(wasmBytes);
+  // The page fetches one language. Linking the core's catalog here would ship all five a second time.
+  const provenance = WebAssembly.Module.customSections(app, "pion.provenance");
+  const packages = provenance.length === 1 ? JSON.parse(new TextDecoder().decode(provenance[0])).packages.map((p) => p.name) : [];
+  check(packages.includes("stillfail_web") && !packages.includes("i18n"), "the web app links no client-core i18n catalog");
+  const imports = WebAssembly.Module.imports(app);
   const unresolved = imports.filter((i) => i.kind === "function" && typeof rt.imports[i.module]?.[i.name] !== "function");
   const native = imports.filter((i) => i.name.startsWith("pion_mbc_"));
   const coreImports = imports.filter((i) => i.name.startsWith("mb_core_web_") || i.name.startsWith("mb_stillfail_web_"));
@@ -636,6 +641,8 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
     if (at < 0) throw new Error(`words-${lang}.txt: no ${key}`);
     return said[at];
   };
+  const { LANGS } = await import(pathToFileURL(join(bundle, "words.mjs")).href);
+  check(LANGS.every((lang) => wordOf(lang, "core-logic.refs.untitled")), "words: each language supplies the title for an empty chat reference");
   const button = (lang) => wordOf(lang, "android-misc.signIn.google");
   const newChat = wordOf("ja", "core-views.new_chat");
   const failed = wordOf("en", "web-pages.appearance.language.failed").replace("{language}", "日本語");

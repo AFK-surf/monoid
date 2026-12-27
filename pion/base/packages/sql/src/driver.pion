@@ -38,6 +38,12 @@ pub struct SqlDriver {
   /// The bytes of connection `id`'s WAL file as it opened (0: none, in memory or attached), sampled once then and
   /// never after.
   pub open_wal_bytes : (Int) -> Int64
+  /// Tells the host's WAL worker whether connection `id` serves a foreground UI (`false` allows a longer wait cap).
+  pub set_wal_fg : (Int, Bool) -> Unit
+  /// Frames owed to the host's WAL worker for connection `id` (0 when none, unsupported, paused, or fallen back).
+  pub wal_owed_frames : (Int) -> Int
+  /// Wakes the host's WAL worker for connection `id` without blocking the caller.
+  pub wal_kick : (Int) -> Unit
 }
 
 // (the one driver of the process, set before any shell opens a database: an app's `main`; and the one last set, which

@@ -48,7 +48,7 @@ struct AnswersFile {
   gen : Int
   /// The last commit told as it was read (`sql_db::answers_touched_since` asks of those after).
   ring_seq : Int
-  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  /// The connection `dv` was read on (`sql_db::Db::conn_token`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
   ext_token : Option[(String, Int)]
@@ -199,7 +199,7 @@ fn answers_standing(db : sql_db::Db, gen0 : Int, ring0 : Int, now_ms : Int64) ->
           Err(_) => return None
         }
         dv_read = Some(dv0)
-        if f.conn == db.handle_id() && f.dv == dv0 {
+        if f.conn == db.conn_token() && f.dv == dv0 {
           return Some((AnswersFile::{ ..f, checked_at_ms: now_ms }, Some(f.seq)))
         }
       }
@@ -207,7 +207,7 @@ fn answers_standing(db : sql_db::Db, gen0 : Int, ring0 : Int, now_ms : Int64) ->
     None => ()
   }
   match db.external_write_token() {
-    Some(tok) => Some((empty_answers(gen0, ring0, db.handle_id(), 0L, own_ext_token(Some(tok)), now_ms), None))
+    Some(tok) => Some((empty_answers(gen0, ring0, db.conn_token(), 0L, own_ext_token(Some(tok)), now_ms), None))
     None => {
       let dv0 = match dv_read {
         Some(v) => v
@@ -217,7 +217,7 @@ fn answers_standing(db : sql_db::Db, gen0 : Int, ring0 : Int, now_ms : Int64) ->
           Err(_) => return None
         }
       }
-      Some((empty_answers(gen0, ring0, db.handle_id(), dv0, None, now_ms), None))
+      Some((empty_answers(gen0, ring0, db.conn_token(), dv0, None, now_ms), None))
     }
   }
 }

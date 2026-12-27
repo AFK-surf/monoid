@@ -1,0 +1,198 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "signals"
+import "ui"
+
+// What the Profiles timing tells, held to InteractionTiming's own words (`warm`: whether the page was ready as it was
+// activated). Written for the third review of #17726: the first five fail on ad5b3f9970; the sixth guards the fourth
+// round's `top_stay` cancellation boundary in `pane_opens_timed`.
+
+///|
+fn r3_diag(told : Array[sfbase::InteractionTiming]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("n=\{told.length()}")
+  for x in told {
+    let warm = match x.warm { Some(b) => "\{b}", Option::None => "-" }
+    let ff = match x.first_frame_ms { Some(d) => "\{d}", Option::None => "-" }
+    sb.write_string(" [\{x.page}|\{x.via}|ready=\{x.ready_ms}|warm=\{warm}|ff=\{ff}|cut=\{x.cut}|cancelled=\{x.cancelled}]")
+  }
+  sb.to_string()
+}
+
+///|
+/// The fixture answered through the app's own client, topic `topic` that many ms after it is asked.
+fn r3_src(topic : String, late : Double) -> sfbase::Source {
+  sfbase::Source::{ ..sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, late=fn(name, _) { if name == topic { late } else { 0.0 } }), reads_ahead: fn() { true }, gates_opens: fn() { true } }
+}
+
+///|
+fn r3_window(src : sfbase::Source, wide : Bool) -> ui::Tester {
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=if wide { 1440.0 } else { 390.0 }, h=if wide { 900.0 } else { 844.0 }, platform=if wide { 0 } else { 2 }, loc="src/sfapp/profiles_told_round3_wbtest_test.pion:34@stillfail")
+  t.draw()
+  t
+}
+
+///|
+/// A press on the words `s` left of `max_x`.
+fn r3_tap_words(t : ui::Tester, s : String, max_x : Double) -> Unit {
+  for r in t.text_runs() {
+    if r.text == s && r.x0 < max_x {
+      t.tap((r.x0 + r.x1) / 2.0, (r.top + r.bottom) / 2.0)
+      return
+    }
+  }
+  panic("no such words to press: \{s}")
+}
+
+///|
+fn r3_places(t : ui::Tester, src : sfbase::Source) -> Unit {
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, "profiles") })
+  t.run_for(page_local_ms * 2.0)
+}
+
+///|
+test "Profiles 第三轮 P1：手机上列表还没答复就按账号标签，不能报成热打开" {
+  new_run()
+  let t = r3_window(r3_src("profiles", 300.0), false)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  let (xs, y) = bar_places_at()
+  t.tap(xs[1], y)
+  t.run_for(1000.0)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].warm != Some(false) || told[0].ready_ms < 290.0 {
+    panic("the list answered 300 ms after it was asked: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第三轮 P1：桌面侧栏首次按某个账号，它的页面 120 ms 后才答复，不能报成热打开" {
+  new_run()
+  let src = r3_src("profileDetail", 120.0)
+  let t = r3_window(src, true)
+  t.run_for(1000.0)
+  r3_places(t, src)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r3_tap_words(t, "ChatGPT 团队", 330.0)
+  t.run_for(800.0)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].warm != Some(false) || told[0].ready_ms < 110.0 {
+    panic("the account's page answered 120 ms after the press: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第三轮 P1：桌面从添加 Profile 返回账号页，不是一次打开" {
+  new_run()
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::fixture("settings"), reads_ahead: fn() { true }, gates_opens: fn() { true } }
+  let t = r3_window(src, true)
+  t.run_for(2000.0)
+  r3_places(t, src)
+  r3_tap_words(t, sf::t("web-pages.settings.profiles.add"), 330.0)
+  t.run_for(600.0)
+  if sf::presenting() {
+    r3_tap_words(t, "Willow", 1440.0)
+    t.run_for(600.0)
+  }
+  t.run_for(page_local_ms * 2.0)
+  let on = signals::untracked(fn() { sfbase::page_kind(sfbase::app.nav.top()) })
+  if on == "Place profiles" {
+    panic("nothing was opened over the accounts")
+  }
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  t.back()
+  t.run_for(page_local_ms * 2.0)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 0 {
+    panic("back from \{on}: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第三轮 P2：手机从比账号页更晚打开的标签切回账号，也要有一条热记录" {
+  new_run()
+  let src : sfbase::Source = sfbase::Source::{ ..sffixture::fixture("settings"), reads_ahead: fn() { true }, gates_opens: fn() { true } }
+  let bar = ["chats", "profiles", "stations", "files"]
+  sfbase::bars_picked.set(Some(([bar], 0)))
+  let t = r3_window(src, false)
+  t.run_for(2000.0)
+  let go = fn(place : String) {
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { go_place(t.time(), place, [bar], 0) })
+    t.run_for(page_local_ms * 2.0)
+  }
+  go("profiles")
+  go("stations")
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  go("profiles")
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].warm != Some(true) {
+    panic("stations opened after the accounts, then the accounts again: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第三轮 P2：桌面概览的模型缓存未答复时另开一页离开，3 秒后不能报成超时" {
+  new_run()
+  let base0 = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "modelCache" {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base0.topic_read)(name, params)
+      }
+    },
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let t = r3_window(src, true)
+  t.run_for(ui::move_most_ms * 2.0)
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  let told : Array[sfbase::ProfilesCacheReport] = []
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{ now_ms: fn() { t.time() }, tell: fn(r) { told.push(r) }, enabled: fn() { true } })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), src, w, "profiles") })
+  t.run_for(500.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { (sfbase::settings_core(src, w).push)(settings::Route::Station("ws1/st1")) })
+  t.run_for(3500.0)
+  sfbase::profiles_cache_timing.v = Option::None
+  if told.length() != 1 || !told[0].cancelled || told[0].cut {
+    let what = if told.length() > 0 { "via=\{told[0].via} cut=\{told[0].cut} cancelled=\{told[0].cancelled} duration=\{told[0].duration_ms}" } else { "nothing" }
+    panic("left 500 ms after it was shown: n=\{told.length()} \{what}")
+  }
+}
+
+///|
+test "Profiles 第四轮：桌面侧栏冷等待期间压上设置页再返回，旧等待已取消不误报" {
+  new_run()
+  let src = r3_src("profileDetail", 120.0)
+  let t = r3_window(src, true)
+  t.run_for(1000.0)
+  r3_places(t, src)
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r3_tap_words(t, "ChatGPT 团队", 330.0)
+  t.run_for(30.0)
+  let stay_before = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { (sfbase::settings_core(src, w).push)(settings::Route::General) })
+  t.run_for(20.0)
+  let stay_settings = signals::untracked(fn() { sfbase::app.nav.top_stay() })
+  let profile_early = collections::arr_filter(told, fn(i) { i.page == "Setting Profile" })
+  let cancelled_early = profile_early.length() == 1 && profile_early[0].cancelled && !profile_early[0].cut && profile_early[0].first_frame_ms is Option::None && profile_early[0].warm == Some(false) && profile_early[0].via == "sidebar"
+  t.back()
+  t.run_for(800.0)
+  sfbase::interaction_timing.v = Option::None
+  let profile_after = collections::arr_filter(told, fn(i) { i.page == "Setting Profile" })
+  if stay_settings == stay_before || !cancelled_early || profile_after.length() != 1 {
+    panic("pushing settings during cold sidebar wait must cancel and never resurrect: before=(\{stay_before.0},\{stay_before.1}) settings=(\{stay_settings.0},\{stay_settings.1}) early=\{cancelled_early} \{r3_diag(told)}")
+  }
+}

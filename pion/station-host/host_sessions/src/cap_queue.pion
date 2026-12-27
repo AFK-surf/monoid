@@ -498,7 +498,7 @@ fn cap_decide(
           let returning_chat = cap_has_context(db, row, key, prof_id)
           if !pinned && !returning_chat {
             let listed = parse_session_profiles(row)
-            match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, serving_first=cap_workspace_model(db, row, key), exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
+            match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, serving_first=cap_workspace_model(db, row, key), exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=kept_speed(row)) {
               Ok(next_p) if next_p.id != prof_id => {
                 match cap_account_state(w_opt, snap_h, owner, cfg, next_p.id, key) {
                   Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {
@@ -602,7 +602,7 @@ fn cap_decide(
   }
   if !pinned && !returning {
     let listed = parse_session_profiles(row)
-    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, serving_first=cap_workspace_model(db, row, key), exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=text_column(row, "speed")) {
+    match select_profile_with_config(w_opt, db, owner, cfg, home, now_ms, rt, optional(text_column(row, "model")), optional(text_column(row, "ws")), listed, [prof_id], false, serving_first=cap_workspace_model(db, row, key), exclude_key=key, only_paid=true, new_chat=cap_first_turn(db, key), speed=kept_speed(row)) {
       Ok(next_p) if next_p.id != prof_id => {
         match cap_account_state(w_opt, snap, owner, cfg, next_p.id, key) {
           Some((np, _, nc, nact, _, _, _)) if !station_drivers::is_session_capped(np, nc, nact) => {
@@ -704,7 +704,7 @@ fn admit_auto(w : World, db : sql_db::Db, owner : TurnOwner, cfg : base_codec::J
     let blocked : Array[String] = []
     let at = session_refills_at_with_config(db, cfg, collect_active_profile_counts(owner, exclude_key=key), profile, rt, model, now, now,
       fn(id : String, runtime : String) -> Bool { owner.failover.tools.is_tools_out(id, runtime, now) },
-      on_capped=Some(fn(id : String) -> Unit { blocked.push(id) }), owner=Some(owner), listed=parse_session_profiles(row), ws=optional(text_column(row, "ws")), home~, w_opt=Some(w), speed=text_column(row, "speed"))
+      on_capped=Some(fn(id : String) -> Unit { blocked.push(id) }), owner=Some(owner), listed=parse_session_profiles(row), ws=optional(text_column(row, "ws")), home~, w_opt=Some(w), speed=kept_speed(row))
     if at > now && blocked.length() > 0 {
       pause_for_alternative(Some(w), db, owner, cfg, row, key, blocked[0], now, intent)
       return false
@@ -785,7 +785,7 @@ fn cap_order_batches(db : sql_db::Db, owner : TurnOwner, batches : Array[InputBa
 // Each live session's last turn is asked for, never every cap notice there was: those are kept for good, and reading
 // them all from a cold disk held a start for seconds. In notice order even when clocks tie.
 let RESTORE_CAP_WAITS_SQL : String =
-"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
+"SELECT s.key,s.profile,s.runtime,s.ws,s.model,s.profile_pinned,s.profiles,s.speed,s.fast,COALESCE(NULLIF(t.profile,''),s.profile) AS paused_on,t.thread,t.id,t.about_thread,t.about_n,e.notice FROM sessions s INDEXED BY sessions_live CROSS JOIN turns t ON t.rowid=(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key=s.key AND u.kind!='title' ORDER BY u.started_at DESC,u.rowid DESC LIMIT 1) LEFT JOIN entries e ON e.thread=t.about_thread AND e.n=t.about_n AND e.ts=t.about_ts AND e.author_kind='station' " +
 "WHERE (?1 IS NULL OR s.key=?1) AND t.id GLOB 'cap:*' AND t.detail='other: session_cap' AND t.outcome='failed' AND t.ended_at IS NOT NULL AND s.archived_at IS NULL AND COALESCE(s.running,0)=0 " +
 "AND (s.ws IS NULL OR (s.ws NOT LIKE 'handed:%' AND s.ws NOT LIKE 'coming:%' AND s.ws NOT LIKE 'retired:%')) AND NOT EXISTS (SELECT 1 FROM handed_over WHERE session=s.key) " +
 "ORDER BY t.started_at,t.rowid"
@@ -828,6 +828,7 @@ fn remember_cap_group(owner : TurnOwner, row : Map[String, base_codec::Json], ke
   if queue.get(key) is Some(info) && info.turn != "" {
     let fields : Array[base_codec::Json] = []
     for col in ["profile", "runtime", "ws", "model", "profile_pinned", "profiles"] { fields.push(sql_db::row_val(row, col)) }
+    fields.push(base_codec::json_str(kept_speed(row)))
     let group = base_codec::json_stringify(base_codec::json_arr(fields))
     queue.blocked.set(key, group)
   }

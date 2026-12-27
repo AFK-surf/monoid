@@ -184,11 +184,9 @@ pub fn web_tab_node(v : view::View, id : String, url : String, owner : () -> Str
 
 ///|
 /// A page of the open web (`p`) in the window of its own this is taken back to where it was (移回主窗口): on top of its
-/// stack there, its view as it is, the window closed (sfbase's window_take_back).
+/// stack there, its view as it is, the window closed (sfbase's window_take_in).
 pub fn web_window_back(p : sfbase::Page) -> Unit {
-  if sfbase::window_take_back(p) {
-    sfbase::window_page_on_top(p)
-  }
+  sfbase::window_take_in(p) |> ignore
 }
 
 ///|

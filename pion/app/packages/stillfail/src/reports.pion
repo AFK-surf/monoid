@@ -1368,11 +1368,14 @@ fn reports_start() -> Unit {
       core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("chat_open")), ("duration_ms", ms(o.duration_ms)), ("attrs", codec::Json::Object(attrs))])))
     }
   })
-  // (an interaction that waited for the core, from its press or push till every wait it began was over: ui.interaction,
-  // each one told by the cores)
+  // (an interaction tracked by sfbase: waits for the core, plus Profiles warm opens and wide sidebar entries)
   sfbase::interaction_timing.v = Some(fn(t) {
     if reporting_allowed() {
       let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+      let ms_ok = fn(d : Double) -> Option[Double] {
+        if d >= 0.0 && d <= 86400000.0 { Some(dmath::round_half_up(d)) } else { Option::None }
+      }
+      let is_prof = sfbase::is_profiles_page_kind(t.page)
       let attrs = collections::ordered_map_from_array([
         ("page", codec::Json::String(t.page)),
         ("via", codec::Json::String(t.via)),
@@ -1382,12 +1385,68 @@ fn reports_start() -> Unit {
       if t.untold != "" {
         attrs.set("untold", codec::Json::String(t.untold))
       }
+      if is_prof {
+        match t.warm {
+          Some(w) => attrs.set("warm", flag(w))
+          Option::None => ()
+        }
+        if !t.cancelled && !t.cut {
+          match t.first_frame_ms {
+            Some(ff) =>
+            match ms_ok(ff) {
+              Some(v) => attrs.set("first_frame_ms", codec::Json::Number(v, Option::None))
+              Option::None => ()
+            }
+            Option::None => ()
+          }
+        }
+      }
       let kind = active_core_kind()
       if kind != "" {
         attrs.set("core_kind", codec::Json::String(kind))
       }
-      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("interaction")), ("duration_ms", codec::Json::Number(dmath::round_half_up(t.ready_ms), Option::None)), ("attrs", codec::Json::Object(attrs))])))
+      let dur = ms_ok(t.ready_ms).unwrap_or(0.0)
+      core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("interaction")), ("duration_ms", codec::Json::Number(dur, Option::None)), ("attrs", codec::Json::Object(attrs))])))
     }
+  })
+  // (ProfilesOverview modelCache readiness to first drawn frame, kept separate from ui.interaction)
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: core::monotonic_ms,
+    enabled: reporting_allowed,
+    tell: fn(r) {
+      if reporting_allowed() {
+        let flag = fn(b : Bool) { if b { codec::Json::True } else { codec::Json::False } }
+        let ms_ok = fn(d : Double) -> Option[Double] {
+          if d >= 0.0 && d <= 86400000.0 { Some(dmath::round_half_up(d)) } else { Option::None }
+        }
+        let ok_page = r.page == "Setting ProfilesOverview"
+        let attrs = collections::ordered_map_from_array([
+          ("page", codec::Json::String(r.page)),
+          ("via", codec::Json::String(r.via)),
+          ("cut", flag(r.cut)),
+          ("cancelled", flag(r.cancelled)),
+        ])
+        if ok_page {
+          attrs.set("warm", flag(r.warm))
+          match ms_ok(r.cache_ready_ms) {
+            Some(v) => attrs.set("cache_ready_ms", codec::Json::Number(v, Option::None))
+            Option::None => ()
+          }
+          if !r.cancelled && !r.cut {
+            match ms_ok(r.first_frame_ms) {
+              Some(v) => attrs.set("first_frame_ms", codec::Json::Number(v, Option::None))
+              Option::None => ()
+            }
+          }
+        }
+        let kind = active_core_kind()
+        if kind != "" {
+          attrs.set("core_kind", codec::Json::String(kind))
+        }
+        let dur = ms_ok(r.duration_ms).unwrap_or(0.0)
+        core::call("client.metric", params=codec::Json::Object(collections::ordered_map_from_array([("kind", codec::Json::String("profiles_cache")), ("duration_ms", codec::Json::Number(dur, Option::None)), ("attrs", codec::Json::Object(attrs))])))
+      }
+    },
   })
   core::on_failed.v = Some(fn(reason) {
     hostapi::log("core failed: " + reason)

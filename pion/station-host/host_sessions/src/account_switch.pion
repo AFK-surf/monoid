@@ -18,8 +18,8 @@ fn switch_session_profile(db : sql_db::Db, key : String, row : Map[String, base_
 
 // Session `key` (its row `row`) on account `profile` of runtime `runtime` (accounts.ts:1129-1138): the runtime session
 // it ran in recorded with the account it ran on first, its model kept, its effort where the runtime offers it for that
-// model, its Fast and context cap where the runtime has them, kept to no set of accounts, its context noted before let
-// go of. Only while still on `from` where one is given. Rows changed.
+// model, its Fast where the account runs it and context cap where the runtime has one, kept to no set of accounts, its
+// context noted before let go of. Only while still on `from` where one is given. Rows changed.
 fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String, row : Map[String, base_codec::Json], runtime : String, profile : String, at : Int64, from~ : Option[String] = None, allow_pinned~ : Bool = false) -> Result[Int, sql_db::SqlError] {
   let model = optional(text_column(row, "model"))
   let effort = match optional(text_column(row, "effort")) {
@@ -38,7 +38,7 @@ fn switch_session_runtime(db : sql_db::Db, cfg : base_codec::Json, key : String,
       false,
       model,
       effort,
-      if runtime == "codex" || runtime == "claude" { row_flag(row, "fast") } else { None },
+      kept_row_fast_on(cfg, runtime, profile, row),
       if runtime == "claude" || runtime == "codex" || runtime == "agy" || runtime == "mar" { row_whole(row, "context") } else { None },
       profiles=Some(None),
       from=from,

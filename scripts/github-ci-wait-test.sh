@@ -61,8 +61,63 @@ serve() {
   exec cat "$_f"
 }
 case "$1 $2" in
+  "event listen")
+    case " $* " in *" --help "*) [ -f "$S/ev.enabled" ] && exit 0 || exit 1 ;; esac
+    printf '%s\n' "$*" >> "$S/ev.calls"
+    _en=0
+    [ ! -f "$S/ev.n" ] || IFS= read -r _en < "$S/ev.n" || true
+    _en=$((${_en:-0} + 1))
+    printf '%s\n' "$_en" > "$S/ev.n"
+    printf '%s\n' "$$" > "$S/ev.pid"
+    if [ -f "$S/ev.$_en.err" ]; then
+      cat "$S/ev.$_en.err" >&2
+      _ec=1; [ ! -f "$S/ev.$_en.code" ] || IFS= read -r _ec < "$S/ev.$_en.code" || true
+      exit "${_ec:-1}"
+    fi
+    if [ -f "$S/ev.$_en.hang" ]; then
+      exec "${0%/*}/../real_sleep" 60
+    fi
+    printf 'Listening for events.\nChanges made before this point are not reported; read the current state now.\n' >&2
+    _plan="$S/ev.$_en.plan"
+    [ -f "$_plan" ] || _plan="$S/ev.plan"
+    if [ -f "$_plan" ]; then
+      while read -r _op _arg || [ -n "$_op" ]; do
+        case "$_op" in
+          wait_n)
+            _wi=0
+            while [ "$_wi" -lt 1000 ]; do
+              _cur=0; [ ! -f "$S/n" ] || IFS= read -r _cur < "$S/n" || true
+              [ "${_cur:-0}" -ge "$_arg" ] && break
+              "${0%/*}/../real_sleep" 0.01
+              _wi=$((_wi + 1))
+            done ;;
+          emit) printf '%s\n' "$_arg" ;;
+          err) printf '%s\n' "$_arg" >&2 ;;
+          sleep) "${0%/*}/../real_sleep" "$_arg" ;;
+          exit) exit "${_arg:-0}" ;;
+          kill_self) kill -9 "$$" ;;
+          hold) exec "${0%/*}/../real_sleep" 60 ;;
+        esac
+      done < "$_plan"
+    fi
+    exec "${0%/*}/../real_sleep" 60 ;;
+  "event subscription")
+    printf '%s\n' "$*" >> "$S/sub.calls"
+    case "${3:-}" in
+      list) serve subs ;;
+      delete) printf '%s\n' "${4:-}" >> "$S/sub.deleted"; exit 0 ;;
+    esac
+    exit 1 ;;
   "api graphql")
     case " $* " in *" --input - "*) cat > /dev/null; serve notes ;; esac
+    case " $* " in *"query {  p0:"*|*"query { p0:"*)
+      printf '%s\n' "$*" >> "$S/subs.q"
+      _sn=0; [ ! -f "$S/subs.n" ] || IFS= read -r _sn < "$S/subs.n" || true
+      _sn=$(( ${_sn:-0} + 1 ))
+      printf '%s\n' "$_sn" > "$S/subs.n"
+      if [ -f "$S/$_sn.subs_graphql" ]; then exec cat "$S/$_sn.subs_graphql"; fi
+      serve subs_graphql ;;
+    esac
     n=$((n + 1)); printf '%s\n' "$n" > "$S/n"
     case " $* " in *" -i "*)
       if [ -f "$S/$n.graphql.head" ]; then cat "$S/$n.graphql.head"; else printf 'HTTP/2.0 200 OK\r\n'; fi
@@ -120,9 +175,11 @@ chmod +x "$T/bin/gh"
 # sleep adds to it (each sleep written in $S/slept); past two days of it the case is cut, as waiting on.
 real_sleep=$(command -v sleep)
 real_date=$(command -v date)
+ln -s "$real_sleep" "$T/real_sleep"
 cat > "$T/bin/sleep" <<EOF
 #!/bin/sh
 [ -f "\$S/clock" ] || exec '$real_sleep' "\$@"
+case "\$1" in 0.*) exec '$real_sleep' "\$@" ;; esac
 printf '%s\n' "\$1" >> "\$S/slept"
 _now=0; IFS= read -r _now < "\$S/clock" || true
 _c0=0; IFS= read -r _c0 < "\$S/clock0" || true
@@ -200,7 +257,7 @@ wd_start() {
         chop $v;
         push @fields, $v;
       }
-      my ($s, $every, $max_set, $max_v, $git_set, $git_v, $cwd, $log, @argv) = @fields;
+      my ($s, $every, $max_set, $max_v, $git_set, $git_v, $ev_cfg, $cwd, $log, @argv) = @fields;
       my $pid = fork // die $!;
       if (!$pid) {
         close $in;
@@ -210,6 +267,12 @@ wd_start() {
         $ENV{CI_WAIT_UNREAD} = $ENV{RUN_WAIT_UNREAD} = $ENV{MQ_WAIT_UNREAD} = 3;
         if ($max_set eq "1") { $ENV{MQ_WAIT_MAX_SECS} = $max_v } else { delete $ENV{MQ_WAIT_MAX_SECS} }
         if ($git_set eq "1") { $ENV{GIT_DIR} = $git_v } else { delete $ENV{GIT_DIR} }
+        for my $k (qw(CI_WAIT_EVENTS MQ_WAIT_EVENTS CI_WAIT_FALLBACK_EVERY MQ_WAIT_FALLBACK_EVERY CI_WAIT_EVENT_START_TIMEOUT MQ_WAIT_EVENT_START_TIMEOUT GH_HOST)) { delete $ENV{$k} }
+        for my $pair (split /\n/, $ev_cfg) {
+          next if $pair eq "";
+          my ($k, $v) = split /=/, $pair, 2;
+          $ENV{$k} = $v;
+        }
         chdir $cwd or die $!;
         open STDOUT, ">", $log or die $!;
         open STDERR, ">&STDOUT" or die $!;
@@ -238,11 +301,14 @@ wd_stop() {
 WD_PID=""
 _out=""
 run() {
-  local _every=${EVERY:-0} _max_set=0 _max_v="" _git_set=0 _git_v="" _rc
+  local _every=${EVERY:-0} _max_set=0 _max_v="" _git_set=0 _git_v="" _ev_cfg="" _k _rc
   if [ "${MQ_WAIT_MAX_SECS+x}" = x ]; then _max_set=1; _max_v=$MQ_WAIT_MAX_SECS; fi
   if [ "${GIT_DIR+x}" = x ]; then _git_set=1; _git_v=$GIT_DIR; fi
-  printf '%s\n' $((9 + $#)) >&7
-  printf '%s\0' "$S" "$_every" "$_max_set" "$_max_v" "$_git_set" "$_git_v" "$PWD" "$W/out" bash "$@" >&7
+  for _k in CI_WAIT_EVENTS MQ_WAIT_EVENTS CI_WAIT_FALLBACK_EVERY MQ_WAIT_FALLBACK_EVERY CI_WAIT_EVENT_START_TIMEOUT MQ_WAIT_EVENT_START_TIMEOUT GH_HOST; do
+    if [ "${!_k+x}" = x ]; then _ev_cfg+="$_k=${!_k}"$'\n'; fi
+  done
+  printf '%s\n' $((10 + $#)) >&7
+  printf '%s\0' "$S" "$_every" "$_max_set" "$_max_v" "$_git_set" "$_git_v" "$_ev_cfg" "$PWD" "$W/out" bash "$@" >&7
   IFS= read -r _rc <&8 || fail "watchdog exited unexpectedly"
   return "$_rc"
 }
@@ -744,9 +810,240 @@ refused "mq-wait: dot repo" "not owner/name: o/." "$D/mq-wait.sh" 5 o/.
 MQ_WAIT_MAX_SECS=soon refused "mq-wait: a limit not a number" "MQ_WAIT_MAX_SECS is not a number: soon" "$D/mq-wait.sh" 5 o/r
 }
 
-# Run the four independent groups in parallel, each with its own scratch directory under $T.
+ev_dead() { # <name>: verify the fake gh event listen child exited cleanly
+  local _p="" _k=0
+  [ -f "$S/ev.pid" ] || return 0
+  IFS= read -r _p < "$S/ev.pid" || true
+  [ -n "$_p" ] || return 0
+  while [ "$_k" -lt 100 ] && kill -0 "$_p" 2>/dev/null; do
+    "$real_sleep" 0.02
+    _k=$((_k + 1))
+  done
+  ! kill -0 "$_p" 2>/dev/null || fail "$1: gh event listen child $_p still alive"
+}
+
+group_ci_events() {
+  # ci-wait.sh: event mode happy path (initial + post-attach + suite event = 3 GraphQL looks, child reaped)
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$GREEN"
+  printf 'wait_n 2\nemit {"type":"com.github.pull_request.check_suite.status.changed.v1","data":{"conclusion":"success"}}\nhold\n' > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 0 "event happy path"
+  said "event happy path" "Listening for PR #5 events (fallback check every 60 s)"
+  said "event happy path" "All passed: pass 2; runs: pipeline"
+  looks "ci-wait: event happy path" 3
+  grep -q 'event listen --follow --resource https://github.com/o/r/pull/5 --event com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.head.changed.v1' "$S/ev.calls" \
+    || fail "ci-wait: event happy path: wrong flags: $(cat "$S/ev.calls" 2>/dev/null)"
+  ev_dead "ci-wait: event happy path"
+
+  # ci-wait.sh: already passed / failed / unapproved fork never opens a subscription
+  fresh; : > "$S/ev.enabled"; put all graphql "$GREEN"
+  ci 0 "event skipped when already passed"
+  [ ! -s "$S/ev.calls" ] || fail "ci-wait: already passed called gh event listen"
+  fresh; : > "$S/ev.enabled"; put all graphql "$RED"
+  ci 1 "event skipped when already failed"
+  [ ! -s "$S/ev.calls" ] || fail "ci-wait: already failed called gh event listen"
+  fresh; : > "$S/ev.enabled"; put all sha aaa; put all cross true; put all checks '[]'; put all runs '[]'
+  ci 4 "event skipped for unapproved fork"
+  [ ! -s "$S/ev.calls" ] || fail "ci-wait: unapproved fork called gh event listen"
+
+  # ci-wait.sh: head.changed event reports new commit (exit 3) and large burst (10 events) coalesces into 1 look
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$(pr bbb build:COMPLETED:SUCCESS)"
+  {
+    printf 'wait_n 2\n'
+    for _bi in 1 2 3 4 5 6 7 8 9; do printf 'emit {"type":"com.github.pull_request.check_suite.status.changed.v1"}\n'; done
+    printf 'emit {"type":"com.github.pull_request.head.changed.v1"}\nhold\n'
+  } > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 3 "event burst and head changed"
+  said "event burst and head changed" "The PR got a new commit bbb (was aaa)"
+  looks "ci-wait: event burst and head changed" 3
+  ev_dead "ci-wait: event burst and head changed"
+
+  # ci-wait.sh: reconnect and subscription rollover ("Listening for events on a new subscription.") trigger re-read
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$RED"
+  printf 'wait_n 2\nerr Listening for events.\nerr Changes made before this point are not reported; read the current state now.\nhold\n' > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 1 "event reconnect triggers re-read"
+  said "event reconnect triggers re-read" $'Failed:\nbuild\thttps://github.test/o/r/runs/build'
+  looks "ci-wait: event reconnect triggers re-read" 3
+  ev_dead "ci-wait: event reconnect triggers re-read"
+
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$GREEN"
+  printf 'wait_n 2\nerr Listening for events on a new subscription.\nerr Changes made since the previous subscription ended are not reported; read the current state now.\nhold\n' > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 0 "event rollover triggers re-read"
+  said "event rollover triggers re-read" "All passed: pass 2"
+  looks "ci-wait: event rollover triggers re-read" 3
+  ev_dead "ci-wait: event rollover triggers re-read"
+
+  # ci-wait.sh: CI_WAIT_EVENTS=0 and non-github.com GH_HOST skip gh event listen
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$PENDING"; put 2 graphql "$GREEN"
+  CI_WAIT_EVENTS=0 ci 0 "events disabled by env"
+  [ ! -s "$S/ev.calls" ] || fail "ci-wait: CI_WAIT_EVENTS=0 called gh event listen"
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$PENDING"; put 2 graphql "$GREEN"
+  GH_HOST=ghe.example.com ci 0 "events skipped on non-github.com"
+  [ ! -s "$S/ev.calls" ] || fail "ci-wait: non-github.com called gh event listen"
+
+  # ci-wait.sh: HTTP 403 falls back cleanly to polling
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$PENDING"; put 2 graphql "$GREEN"
+  printf 'HTTP 403: Event subscriptions are not enabled for this account\n' > "$S/ev.1.err"
+  ci 0 "event 403 falls back to polling"
+  said "event 403 falls back to polling" "Event stream unavailable (exit 1: HTTP 403"
+  said "event 403 falls back to polling" "All passed: pass 2"
+  looks "ci-wait: event 403 falls back to polling" 2
+
+  # ci-wait.sh: HTTP 422 requests --limit 200, chunks >50 subs, deletes only CLOSED/MERGED, and retries once
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$GREEN"
+  printf 'request rejected, or the subscription limit may have been reached: HTTP 422\nTo free a slot, run `gh event subscription list` and delete one\n' > "$S/ev.1.err"
+  jq -cn '[range(1; 53) | {id: "sub_\(.)", resourceUrl: "https://github.com/o/r/pull/\(.)"}]' > "$S/all.subs"
+  jq -cn '{data: (reduce range(0; 50) as $i ({}; .["p\($i)"] = (if $i == 1 then {pullRequest: {state: "CLOSED"}} elif $i == 49 then null else {pullRequest: {state: "OPEN"}} end)))}' > "$S/1.subs_graphql"
+  printf '{"data":{"p0":{"pullRequest":{"state":"OPEN"}},"p1":{"pullRequest":{"state":"MERGED"}}}}' > "$S/2.subs_graphql"
+  printf 'wait_n 2\nemit {"type":"com.github.pull_request.check_suite.status.changed.v1"}\nhold\n' > "$S/ev.2.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 0 "event 422 chunks >50 and cleans closed/merged"
+  grep -q 'event subscription list --limit 200 --json id,resourceUrl' "$S/sub.calls" \
+    || fail "ci-wait: 422 did not pass --limit 200: $(cat "$S/sub.calls" 2>/dev/null)"
+  [ "$(cat "$S/subs.n" 2>/dev/null)" = 2 ] || fail "ci-wait: 422 did not run 2 GraphQL chunks"
+  said "event 422 chunks >50 and cleans closed/merged" "Freed 2 closed/merged PR event subscription(s); retrying event listener"
+  said "event 422 chunks >50 and cleans closed/merged" "All passed: pass 2"
+  [ "$(cat "$S/sub.deleted")" = $'sub_2\nsub_52' ] \
+    || fail "ci-wait: 422 deleted wrong subs: $(cat "$S/sub.deleted" 2>/dev/null)"
+  ev_dead "ci-wait: event 422 chunks >50 and cleans closed/merged"
+
+  # ci-wait.sh: HTTP 422 when all subs are OPEN deletes nothing, skips the "To free a slot" hint, and falls back
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$PENDING"; put 2 graphql "$GREEN"
+  printf 'request rejected, or the subscription limit may have been reached: HTTP 422\nTo free a slot, run `gh event subscription list` and delete one\n' > "$S/ev.1.err"
+  put all subs '[{"id":"sub_open","resourceUrl":"https://github.com/o/r/pull/1"}]'
+  put all subs_graphql '{"data":{"p0":{"pullRequest":{"state":"OPEN"}}}}'
+  ci 0 "event 422 all open falls back"
+  [ ! -s "$S/sub.deleted" ] || fail "ci-wait: 422 deleted open sub: $(cat "$S/sub.deleted")"
+  said "event 422 all open falls back" "HTTP 422): falling back to polling"
+  not_said "event 422 all open falls back" "To free a slot"
+
+  # ci-wait.sh: listener exit mid-stream falls back to polling
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$PENDING"; put 4 graphql "$GREEN"
+  printf 'wait_n 2\nexit 1\n' > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 0 "event exit mid-stream falls back"
+  said "event exit mid-stream falls back" "Event stream stopped (exit 1): falling back to polling"
+  said "event exit mid-stream falls back" "All passed: pass 2"
+  looks "ci-wait: event exit mid-stream falls back" 4
+
+  # ci-wait.sh: abrupt SIGKILL of listener triggers immediate EOF fallback (not 60s timeout)
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$GREEN"
+  printf 'wait_n 2\nkill_self\n' > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=60 ci 0 "event abrupt kill triggers EOF fallback"
+  said "event abrupt kill triggers EOF fallback" "falling back to polling"
+  said "event abrupt kill triggers EOF fallback" "All passed: pass 2"
+  looks "ci-wait: event abrupt kill triggers EOF fallback" 3
+
+  # ci-wait.sh: attach timeout falls back cleanly and reaps hung listener
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$PENDING"; put 2 graphql "$GREEN"; : > "$S/ev.1.hang"
+  CI_WAIT_EVENT_START_TIMEOUT=1 ci 0 "event attach timeout falls back"
+  said "event attach timeout falls back" "Event stream did not attach in 1 s: falling back to polling"
+  ev_dead "ci-wait: event attach timeout falls back"
+
+  # ci-wait.sh: reconciliation timer catches GREEN when no event arrives
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$PENDING"; put 2 graphql "$PENDING"; put 3 graphql "$GREEN"
+  printf 'hold\n' > "$S/ev.plan"
+  CI_WAIT_FALLBACK_EVERY=1 ci 0 "event fallback reconciliation"
+  said "event fallback reconciliation" "All passed: pass 2"
+  looks "ci-wait: event fallback reconciliation" 3
+  ev_dead "ci-wait: event fallback reconciliation"
+
+  # ci-wait.sh: low quota (<300) at Look #1 skips attaching, sleeps until reset, and low quota at Look #2 pauses
+  clocked; : > "$S/ev.enabled"
+  put 1 graphql "$(rated "$PENDING" 100)"
+  put 2 graphql "$(rated "$GREEN" 4999)"
+  EVERY=30 CI_WAIT_FALLBACK_EVERY=60 ci 0 "event low quota at first look skips attach"
+  [ ! -s "$S/ev.calls" ] || fail "ci-wait: low quota at first look called gh event listen"
+  looks "ci-wait: event low quota at first look skips attach" 2
+  slept "ci-wait: event low quota at first look skips attach" "3600"
+
+  clocked; : > "$S/ev.enabled"
+  put 1 graphql "$(rated "$PENDING" 2000)"
+  put 2 graphql "$(rated "$PENDING" 100)"
+  put 3 graphql "$(rated "$GREEN" 4999)"
+  printf 'hold\n' > "$S/ev.plan"
+  EVERY=30 CI_WAIT_FALLBACK_EVERY=60 ci 0 "event low quota pauses until reset"
+  said "event low quota pauses until reset" "Listening for PR #5 events (fallback check every 120 s)"
+  said "event low quota pauses until reset" "GitHub's GraphQL quota is low (100 left until 2026-12-11T03:00:00Z): the next look after that"
+  slept "ci-wait: event low quota pauses until reset" "3600"
+  ev_dead "ci-wait: event low quota pauses until reset"
+}
+
+group_mq_events() {
+  # mq-wait.sh: state.changed/merge_conflict/head.changed wake immediately on MERGED and CLOSED
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$QUEUED"; put 2 graphql "$QUEUED"; put 3 graphql "$MERGED"
+  printf 'wait_n 2\nemit {"type":"com.github.pull_request.state.changed.v1"}\nhold\n' > "$S/ev.plan"
+  MQ_WAIT_FALLBACK_EVERY=60 mq 0 "event merged"
+  said "event merged" "Listening for PR #5 state events (reconcile every 60 s)"
+  said "event merged" "PR #5 merged (mmm)"
+  looks "mq-wait: event merged" 3
+  grep -q 'event listen --follow --resource https://github.com/o/r/pull/5 --event com.github.pull_request.state.changed.v1,com.github.pull_request.merge_conflict.v1,com.github.pull_request.head.changed.v1' "$S/ev.calls" \
+    || fail "mq-wait: event merged: wrong flags: $(cat "$S/ev.calls" 2>/dev/null)"
+  ev_dead "mq-wait: event merged"
+
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$QUEUED"; put 2 graphql "$QUEUED"; put 3 graphql "$(mqpr CLOSED false -)"
+  printf 'wait_n 2\nemit {"type":"com.github.pull_request.state.changed.v1"}\nhold\n' > "$S/ev.plan"
+  MQ_WAIT_FALLBACK_EVERY=60 mq 1 "event closed"
+  said "event closed" "PR #5 closed without merge"
+  ev_dead "mq-wait: event closed"
+
+  # mq-wait.sh: already merged or unqueued PR never calls gh event listen
+  fresh; : > "$S/ev.enabled"; put all graphql "$MERGED"
+  mq 0 "event skipped when already merged"
+  [ ! -s "$S/ev.calls" ] || fail "mq-wait: already merged called gh event listen"
+  fresh; : > "$S/ev.enabled"; put all graphql "$OUT"
+  mq 3 "event skipped when not queued"
+  [ ! -s "$S/ev.calls" ] || fail "mq-wait: not queued called gh event listen"
+
+  # mq-wait.sh: reconciliation timer catches queue removal with no event
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$QUEUED"; put 2 graphql "$QUEUED"; put 3 graphql "$OUT"
+  printf 'hold\n' > "$S/ev.plan"
+  MQ_WAIT_FALLBACK_EVERY=1 mq 3 "event reconcile catches removal"
+  said "event reconcile catches removal" "not in the merge queue"
+  looks "mq-wait: event reconcile catches removal" 3
+  ev_dead "mq-wait: event reconcile catches removal"
+
+  # mq-wait.sh: subscription rollover triggers immediate re-read
+  fresh; : > "$S/ev.enabled"
+  put 1 graphql "$QUEUED"; put 2 graphql "$QUEUED"; put 3 graphql "$MERGED"
+  printf 'wait_n 2\nerr Listening for events on a new subscription.\nhold\n' > "$S/ev.plan"
+  MQ_WAIT_FALLBACK_EVERY=60 mq 0 "event rollover triggers re-read"
+  said "event rollover triggers re-read" "PR #5 merged (mmm)"
+  looks "mq-wait: event rollover triggers re-read" 3
+  ev_dead "mq-wait: event rollover triggers re-read"
+
+  # mq-wait.sh: low quota (<300) at Look #1 skips attaching
+  clocked; : > "$S/ev.enabled"
+  put 1 graphql "$(rated "$QUEUED" 100)"
+  put 2 graphql "$(rated "$MERGED" 4999)"
+  EVERY=30 MQ_WAIT_FALLBACK_EVERY=60 mq 0 "event low quota at first look skips attach"
+  [ ! -s "$S/ev.calls" ] || fail "mq-wait: low quota at first look called gh event listen"
+  looks "mq-wait: event low quota at first look skips attach" 2
+  slept "mq-wait: event low quota at first look skips attach" "3600"
+
+  # mq-wait.sh: 403 fallback and MQ_WAIT_MAX_SECS cap in event mode
+  fresh; : > "$S/ev.enabled"; put 1 graphql "$QUEUED"; put 2 graphql "$MERGED"
+  printf 'HTTP 403: forbidden\n' > "$S/ev.1.err"
+  mq 0 "event 403 falls back"
+  said "event 403 falls back" "falling back to polling"
+
+  fresh; : > "$S/ev.enabled"; put all graphql "$CHECKING"
+  printf 'hold\n' > "$S/ev.plan"
+  MQ_WAIT_MAX_SECS=2 MQ_WAIT_FALLBACK_EVERY=60 mq 4 "event honors MQ_WAIT_MAX_SECS"
+  said "event honors MQ_WAIT_MAX_SECS" "after 2 s (MQ_WAIT_MAX_SECS)"
+  ev_dead "mq-wait: event honors MQ_WAIT_MAX_SECS"
+}
+
+# Run the six independent groups in parallel, each with its own scratch directory under $T.
 pids=()
-groups=(group_ci_basic group_run_basic group_quota group_mq_and_refused)
+groups=(group_ci_basic group_run_basic group_quota group_mq_and_refused group_ci_events group_mq_events)
 for idx in "${!groups[@]}"; do
   g=${groups[$idx]}
   (

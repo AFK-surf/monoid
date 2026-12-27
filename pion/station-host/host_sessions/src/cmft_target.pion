@@ -14,6 +14,11 @@ let CMFT_EFFORTS : ImmArray[String] = ["none", "minimal", "low", "medium", "high
 let CMFT_APPLIED_TARGET_SIG_KEY : String = "_applied_target_sig"
 // The tier a session of a connect's automatic run started on (model_tiers.pion), kept as Node keeps it.
 let CMFT_AUTO_TIER_KEY : String = "_auto_tier"
+// Highest abstract tier floor seen for an auto-tiered CMFT session (spoof-proof internal key in `meta_json`).
+let CMFT_AUTO_MIN_TIER_KEY : String = "_auto_min_tier"
+// Last runtime/model actually landed by auto-tiering (spoof-proof internal keys for manual-override detection).
+let CMFT_AUTO_LANDED_RUNTIME_KEY : String = "_auto_landed_runtime"
+let CMFT_AUTO_LANDED_MODEL_KEY : String = "_auto_landed_model"
 // The inbound frame whose `session_mcp` last populated `session_mcp_json` (spoof-proof internal keys in `meta_json`).
 let CMFT_SESSION_MCP_FRAME_ID_KEY : String = "_session_mcp_frame_id"
 let CMFT_SESSION_MCP_SHA256_KEY : String = "_session_mcp_sha256"
@@ -149,12 +154,16 @@ fn cmft_read_session_mcp_sha256(meta_json : String) -> String {
 /// `mergeSessionMetaJson`: what Cue said of the session now over what it said before (empty values left out), and the
 /// target applied where one is given. `clear_auto_tier` strips any stale `_auto_tier` (used when a persistent Router
 /// converges off legacy `bind.auto`).
-fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, clear_auto_tier : Bool = false, mcp_frame_id : Option[String] = None, mcp_sha256 : Option[String] = None) -> String {
+fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Option[String], auto_tier : Option[String] = None, auto_min_tier : Option[String] = None, auto_landed : Option[(String, String)] = None, clear_auto_tier : Bool = false, mcp_frame_id : Option[String] = None, mcp_sha256 : Option[String] = None) -> String {
   let merged : Array[(String, base_codec::Json)] = match base_codec::json_parse(prev_json) {
     Ok(Obj(fs)) => {
       if clear_auto_tier {
         let kept : Array[(String, base_codec::Json)] = []
-        for it__ in fs { if it__.0 != CMFT_AUTO_TIER_KEY { kept.push(it__) } }
+        for it__ in fs {
+          if it__.0 != CMFT_AUTO_TIER_KEY && it__.0 != CMFT_AUTO_MIN_TIER_KEY && it__.0 != CMFT_AUTO_LANDED_RUNTIME_KEY && it__.0 != CMFT_AUTO_LANDED_MODEL_KEY {
+            kept.push(it__)
+          }
+        }
         kept
       } else { fs }
     }
@@ -162,13 +171,21 @@ fn cmft_merge_meta(prev_json : String, incoming : base_codec::Json, applied : Op
   }
   match incoming {
     Obj(fs) => { for it__ in fs { let (k, v) = it__;
-      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_AUTO_TIER_KEY || k == CMFT_SESSION_MCP_FRAME_ID_KEY || k == CMFT_SESSION_MCP_SHA256_KEY || v is Null || v is Str("") { continue }
+      if k == CMFT_APPLIED_TARGET_SIG_KEY || k == CMFT_AUTO_TIER_KEY || k == CMFT_AUTO_MIN_TIER_KEY || k == CMFT_AUTO_LANDED_RUNTIME_KEY || k == CMFT_AUTO_LANDED_MODEL_KEY || k == CMFT_SESSION_MCP_FRAME_ID_KEY || k == CMFT_SESSION_MCP_SHA256_KEY || v is Null || v is Str("") { continue }
       base_codec::json_obj_set(merged, k, v)
     } }
     _ => ()
   }
   match applied { Some(sig) => base_codec::json_obj_set(merged, CMFT_APPLIED_TARGET_SIG_KEY, base_codec::json_str(sig)); None => () }
   match auto_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_TIER_KEY, base_codec::json_str(t)); None => () }
+  match auto_min_tier { Some(t) => base_codec::json_obj_set(merged, CMFT_AUTO_MIN_TIER_KEY, base_codec::json_str(t)); None => () }
+  match auto_landed {
+    Some((rt, m)) => {
+      base_codec::json_obj_set(merged, CMFT_AUTO_LANDED_RUNTIME_KEY, base_codec::json_str(rt))
+      base_codec::json_obj_set(merged, CMFT_AUTO_LANDED_MODEL_KEY, base_codec::json_str(m))
+    }
+    None => ()
+  }
   match mcp_frame_id { Some(fid) => base_codec::json_obj_set(merged, CMFT_SESSION_MCP_FRAME_ID_KEY, base_codec::json_str(fid)); None => () }
   match mcp_sha256 { Some(h) => base_codec::json_obj_set(merged, CMFT_SESSION_MCP_SHA256_KEY, base_codec::json_str(h)); None => () }
   base_codec::json_stringify(base_codec::json_obj(merged))
@@ -405,4 +422,247 @@ fn cmft_allowed_effort(db : sql_db::Db, runtime : String, model : Option[String]
   }
   let allowed = reported.unwrap_or(cmft_fallback_efforts(runtime))
   if allowed.length() > 0 && !allowed.contains(level) { None } else { Some(level) }
+}
+
+fn cmft_tier_rank(tier : String) -> Int {
+  match tier {
+    "low" => 0
+    "medium" => 1
+    "high" => 2
+    _ => -1
+  }
+}
+
+fn cmft_max_tier(a : String, b : String) -> String {
+  if cmft_tier_rank(b) > cmft_tier_rank(a) { b } else { a }
+}
+
+/// Explicit abstract tier floor from CMFT inbound metadata (`min_tier`: `low` | `medium` | `high`).
+fn cmft_read_min_tier(metadata : base_codec::Json) -> Option[String] {
+  let raw = station_common::ascii_lower(field(metadata, "min_tier").trim())
+  if base_codec::string_in(TIERS, raw) { Some(raw) } else { None }
+}
+
+fn cmft_read_stored_min_tier(meta_json : String) -> Option[String] {
+  match base_codec::json_parse(meta_json) {
+    Ok(j) => match prop(j, CMFT_AUTO_MIN_TIER_KEY) { Str(s) if base_codec::string_in(TIERS, s) => Some(s); _ => None }
+    Err(_) => None
+  }
+}
+
+fn cmft_read_auto_landed(meta_json : String) -> Option[(String, String)] {
+  match base_codec::json_parse(meta_json) {
+    Ok(j) => {
+      let rt = field(j, CMFT_AUTO_LANDED_RUNTIME_KEY).trim()
+      if rt == "" { None } else { Some((rt, field(j, CMFT_AUTO_LANDED_MODEL_KEY).trim())) }
+    }
+    Err(_) => None
+  }
+}
+
+/// Extract `(runtime, model, profiles)` from a `cmft_target_signature` JSON array `["rt","model","effort",[...]]`.
+fn cmft_target_sig_rt_model(sig : String) -> Option[(String, String, Option[Array[String]])] {
+  match base_codec::json_parse(sig) {
+    Ok(Arr(xs)) if xs.length() >= 2 => match (xs[0], xs[1]) {
+      (Str(rt), Str(m)) if rt != "" => {
+        let ps = if xs.length() >= 4 {
+          let listed = string_items(xs[3])
+          if listed.length() > 0 { Some(listed) } else { None }
+        } else { None }
+        Some((rt, m, ps))
+      }
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Reconstruct the `(runtime, model, profiles)` that the station last landed from `prev_sig`:
+/// - `["auto_fb", <auto_sig>, <eff_sig>]` -> parses `<eff_sig>`
+/// - `["auto", <low_sig>, <med_sig>, <high_sig>]` -> parses the entry at `1 + cmft_tier_rank(kept_tier)`
+/// - `["<runtime>", "<model>", ...]` (explicit/bind signature) -> parses directly.
+fn cmft_sig_landed_rt_model(prev_sig : Option[String], kept_tier : String) -> Option[(String, String, Option[Array[String]])] {
+  let raw = match prev_sig { Some(s) if s != "" => s; _ => return None }
+  match base_codec::json_parse(raw) {
+    Ok(Arr(xs)) if xs.length() >= 3 => match xs[0] {
+      Str("auto_fb") => match xs[2] {
+        Str(eff_sig) => cmft_target_sig_rt_model(eff_sig)
+        _ => None
+      }
+      Str("auto") if xs.length() >= 4 => {
+        let idx = 1 + cmft_tier_rank(kept_tier)
+        if idx >= 1 && idx < xs.length() {
+          match xs[idx] { Str(tsig) => cmft_target_sig_rt_model(tsig); _ => None }
+        } else { None }
+      }
+      Str(rt) if rt != "" && rt != "auto" && rt != "auto_fb" => cmft_target_sig_rt_model(raw)
+      _ => None
+    }
+    Ok(Arr(xs)) if xs.length() >= 2 => match xs[0] {
+      Str(rt) if rt != "" && rt != "auto" && rt != "auto_fb" => cmft_target_sig_rt_model(raw)
+      _ => None
+    }
+    _ => None
+  }
+}
+
+/// Whether an existing CMFT Worker session was manually moved off the runtime/model that the station last
+/// landed on it. Compares against persisted `_auto_landed_*` first, then reconstructs from `prev_sig` for
+/// legacy rows (allowing legacy unserved `model=NULL` rows to self-heal), and finally falls back to `kept_eff`
+/// (conservatively protecting a user who cleared a served model to runtime default when `prev_sig` is missing).
+fn cmft_auto_manually_overridden(
+  snap : ProfileStatusSnapshot,
+  cfg : base_codec::Json,
+  data : String,
+  accounts : Array[CmftAccount],
+  row : Map[String, base_codec::Json],
+  meta_json : String,
+  prev_sig : Option[String],
+  kept_tier : String,
+  kept_eff : CmftTarget,
+) -> Bool {
+  let cur_rt = text_column(row, "runtime")
+  let cur_model = text_column(row, "model")
+  match cmft_read_auto_landed(meta_json) {
+    Some((landed_rt, landed_model)) => return cur_rt != landed_rt || cur_model != landed_model
+    None => ()
+  }
+  match cmft_sig_landed_rt_model(prev_sig, kept_tier) {
+    Some((landed_rt, landed_model, landed_profiles)) => {
+      if cur_rt != landed_rt { return true }
+      if cur_model == landed_model { return false }
+      // Legacy pre-fallback row stuck on model=NULL while its recorded tier model became unserved: allow self-heal.
+      if cur_model == "" && landed_model != "" && !cmft_target_served(snap, cfg, data, accounts, CmftTarget::{ runtime: landed_rt, model: Some(landed_model), effort: "", profiles: landed_profiles, from_bind: true }) {
+        return false
+      }
+      true
+    }
+    None => {
+      if cur_rt != kept_eff.runtime { return true }
+      cur_model != kept_eff.model.unwrap_or("")
+    }
+  }
+}
+
+/// Handle `Request::TierDecided` for `d.kind == "cmft"`: re-reads live `connect_auto(cfg, cid, true)` and DB
+/// floor/manual-override state so revoked auto configs, changed tier mappings, raised floors, or in-flight
+/// manual model switches are never clobbered by stale first-frame judge results.
+fn cmft_tier_decided(w : World, db : sql_db::Db, owner : TurnOwner, d : TierDecided) -> Unit {
+  let parsed_targets = match base_codec::json_parse(d.targets) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let cc = cmft_session_row(db, d.key)
+  let meta_json = match cc { Some(r) => text_column(r, "meta_json"); None => "{}" }
+  let db_min_tier = cmft_read_stored_min_tier(meta_json)
+  let db_auto_tier = cmft_read_auto_tier(meta_json)
+  let db_prev_sig = cmft_read_target_sig(meta_json)
+  let targets_min = field(parsed_targets, "_min_tier")
+  let mut eff_tier = if base_codec::string_in(TIERS, targets_min) { cmft_max_tier(d.tier, targets_min) } else { d.tier }
+  match db_min_tier { Some(f) => eff_tier = cmft_max_tier(eff_tier, f); None => () }
+  if db_auto_tier == Some("high") { eff_tier = cmft_max_tier(eff_tier, "high") }
+  if eff_tier == "medium" { return }
+  let k = base_codec::json_str(d.key)
+  match db.first("SELECT 1 FROM turns WHERE session_key=?1 LIMIT 1", [k]) { Ok(None) => (); _ => return }
+  let row = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [k]) { Ok(Some(r)) => r; _ => return }
+  let cfg = disk_json(w, owner.data + "/config.json").unwrap_or(base_codec::json_null())
+  let ws = optional(text_column(row, "ws"))
+  let cid = match cc { Some(r) => text_column(r, "connect_id"); None => "" }
+  let live_auto = match connect_auto(cfg, cid, true) { Some(a) => a; None => return }
+  let msg_effort = field(parsed_targets, "_effort")
+  let accounts = cmft_accounts(w, owner.data, cfg, ws, home_workspace(w, owner.data))
+  let infer = fn(m : String, pref : String) -> String { cmft_infer_runtime(db, cfg, owner.data, accounts, m, pref) }
+  let live_map : Map[String, CmftTarget] = Map::new()
+  for t in TIERS {
+    live_map.set(t, cmft_resolve_target("", "", msg_effort, Some(cmft_bind_of(live_auto.tiers.get(t).unwrap_or(base_codec::json_null()))), infer))
+  }
+  let requested = match live_map.get(eff_tier) { Some(t) => t; None => return }
+  let snap = ProfileStatusSnapshot::load(db)
+  let kept_tier = db_auto_tier.unwrap_or("medium")
+  match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg_effort, live_map, kept_tier, infer) {
+    Some((kept_eff, _, _)) if cmft_auto_manually_overridden(snap, cfg, owner.data, accounts, row, meta_json, db_prev_sig, kept_tier, kept_eff) => return
+    _ => ()
+  }
+  let (effective, next_sig, fb) = match cmft_resolve_auto_decision(snap, cfg, owner.data, accounts, cid, msg_effort, live_map, eff_tier, infer) {
+    Some(r) => r
+    None => return
+  }
+  match fb {
+    Some((kind, unserved)) => {
+      host_upkeep::station_log_warn(w, "cmft", "auto tier model unserved, falling back", [
+        ("connect_id", base_codec::json_str(cid)),
+        ("tier", base_codec::json_str(eff_tier)),
+        ("runtime", base_codec::json_str(requested.runtime)),
+        ("model", base_codec::json_str(unserved)),
+        ("fallback", base_codec::json_str(kind)),
+        ("fallback_runtime", base_codec::json_str(effective.runtime)),
+        ("fallback_model", opt_json(effective.model)),
+      ])
+    }
+    None => ()
+  }
+  let _ = cmft_converge(w, db, owner, cfg, ws, accounts, d.key, row, effective, owner.wall_ms(w))
+  let landed_row = match db.first("SELECT runtime,model,effort,profile FROM sessions WHERE key=?1", [k]) { Ok(Some(r)) => Some(r); _ => None }
+  let landed = match landed_row { Some(r) => cmft_row_landed(db, r, effective); None => false }
+  let sig_to_store = if landed { next_sig } else { "" }
+  let (lrt, lm) = match landed_row {
+    Some(r) if landed => (text_column(r, "runtime"), text_column(r, "model"))
+    _ => ("", "")
+  }
+  let _ = if lrt != "" {
+    db.run(
+      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2,'$._auto_landed_runtime',?3,'$._auto_landed_model',?4) WHERE chat_key=?5",
+      [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), base_codec::json_str(lrt), base_codec::json_str(lm), k],
+    )
+  } else {
+    db.run(
+      "UPDATE cloud_channel_sessions SET meta_json=json_set(CASE WHEN json_valid(meta_json) THEN meta_json ELSE '{}' END,'$._auto_tier',?1,'$._applied_target_sig',?2) WHERE chat_key=?3",
+      [base_codec::json_str(eff_tier), base_codec::json_str(sig_to_store), k],
+    )
+  }
+}
+
+/// What an automatic run's CMFT sessions converge on (`cmftAutoSignature`): each tier's target's signature.
+fn cmft_auto_signature(targets : Map[String, CmftTarget]) -> String {
+  let parts : Array[base_codec::Json] = [base_codec::json_str("auto")]
+  for t in TIERS {
+    match targets.get(t) { Some(x) => parts.push(base_codec::json_str(cmft_target_signature(x))); None => () }
+  }
+  base_codec::json_stringify(base_codec::json_arr(parts))
+}
+
+/// Signature when an automatic tier fell back to `effective` (`cmftAutoFallbackSignature`):
+/// stable while in the same fallback state (so manual model switches and `takeAcross` are never overwritten),
+/// and flips back to `auto_sig` automatically once the requested model becomes served again.
+fn cmft_auto_fallback_signature(auto_sig : String, effective : CmftTarget) -> String {
+  base_codec::json_stringify(base_codec::json_arr([
+    base_codec::json_str("auto_fb"),
+    base_codec::json_str(auto_sig),
+    base_codec::json_str(cmft_target_signature(effective)),
+  ]))
+}
+
+/// The tier kept for a CMFT session (`_auto_tier`).
+fn cmft_read_auto_tier(meta_json : String) -> Option[String] {
+  match base_codec::json_parse(meta_json) {
+    Ok(j) => match prop(j, CMFT_AUTO_TIER_KEY) { Str(s) if base_codec::string_in(TIERS, s) => Some(s); _ => None }
+    Err(_) => None
+  }
+}
+
+/// Each tier's target as text, to cross to a wait pool thread and back.
+fn cmft_targets_json(targets : Map[String, CmftTarget], effort~ : String = "", min_tier~ : String = "") -> String {
+  let fs : Array[(String, base_codec::Json)] = []
+  for t in TIERS {
+    match targets.get(t) {
+      Some(x) => fs.push((t, base_codec::json_obj([
+        ("runtime", base_codec::json_str(x.runtime)),
+        ("model", match x.model { Some(m) => base_codec::json_str(m); None => base_codec::json_null() }),
+        ("effort", base_codec::json_str(x.effort)),
+        ("profiles", match x.profiles { Some(ps) => strs_json(ps); None => base_codec::json_null() }),
+        ("fromBind", base_codec::json_bool(x.from_bind)),
+      ])))
+      None => ()
+    }
+  }
+  if effort != "" { fs.push(("_effort", base_codec::json_str(effort))) }
+  if base_codec::string_in(TIERS, min_tier) { fs.push(("_min_tier", base_codec::json_str(min_tier))) }
+  base_codec::json_stringify(base_codec::json_obj(fs))
 }

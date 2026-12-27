@@ -815,7 +815,7 @@ fn ClientCore::transcript_known(self : ClientCore, st : String, key : String, en
   }
   if shorter {
     let g = goes.unwrap_or(0)
-    view.told = Some(g)
+    view.goes_to(g)
     let kept : Array[base_codec::Json] = []
     for s in view.steps {
       let drop = present::hw_is(s, "ended", true) && (match present::hw_num(s, "held") { Some(h) => h > g.to_double(); None => false })
@@ -914,8 +914,8 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
   if kind == "timeline" {
     let start = match tr_u64(base_codec::json_get(data, "start")) { Some(s) => s; None => 0 }
     let entries = present::hw_arr(data, "entries")
-    view.told = Some(start + entries.length())
     let told = start + entries.length()
+    view.goes_to(told)
     if self.transcript_let_go(st, key) {
       // (written anew from `start` while nothing showed it: what is held past it goes, and is read as it is shown)
       self.transcript_skip(st, key, start, told)
@@ -932,13 +932,10 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
       view.usage = match base_codec::json_get(data, "usage") { Some(u) => u; None => base_codec::Json::Null }
     }
   } else if kind == "steps" {
-    view.steps = present::hw_arr(data, "steps")
-    view.phase = present::live_phase(data, now)
+    present::steps_told(view, data, now, self.transcript_reach(st, key, view))
     view.loaded = true
   } else if kind == "clear" {
-    view.steps = []
-    view.phase = base_codec::Json::Null
-    view.rate = Some(0.0)
+    present::steps_cleared(view, self.transcript_reach(st, key, view))
   } else if kind == "rate" {
     view.rate = Some(match tr_u64(base_codec::json_get(data, "tokensPerSecond")) { Some(r) => r.to_double(); None => 0.0 })
   } else if kind == "work" {
@@ -948,8 +945,7 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
     match base_codec::json_get(data, "event") {
       Some(event) => {
         let held = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
-        let told = view.told.unwrap_or(0)
-        present::apply_step(view, event, now, if held > told { held } else { told })
+        present::apply_step(view, event, now, self.transcript_reach(st, key, view))
         let let_go = self.transcript_let_go(st, key)
         let kept : Array[base_codec::Json] = []
         for s in view.steps {
@@ -966,6 +962,13 @@ pub fn ClientCore::transcript_live_told(self : ClientCore, st : String, data : b
     return
   }
   self.transcript_touch(st, key)
+}
+
+/// How far a transcript is known to go: to the last of it held, or as far as its stream told.
+fn ClientCore::transcript_reach(self : ClientCore, st : String, key : String, view : present::LiveView) -> Int {
+  let held = match self.transcript_ends_cached(st, key) { Some((_, max)) => max + 1; None => 0 }
+  let told = view.told.unwrap_or(0)
+  if held > told { held } else { told }
 }
 
 /// `channels.ts` `told`: items told as they were added: the transcript goes that far, they are put (`cut_after`:
@@ -1086,6 +1089,18 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
   }
   self.transcripts.stations_touched = true
   self.session_touch(st, key)
+}
+
+/// A stream of `st` opened (`live-rates-opened`, before anything it tells). It tells first of each call in flight, so none
+/// is named till then. A session's summary never says which are over: it can come late, and be of the turn before.
+fn ClientCore::live_calls_stream_opened(self : ClientCore, st : String) -> Unit {
+  for k in self.transcripts.views.keys() {
+    if tk_station_of(k) != st { continue }
+    match self.transcripts.views.get(k) {
+      Some(view) if view.stream_opened() => self.transcript_touch(st, k.slice(tk(st, "").length(), k.length()))
+      _ => ()
+    }
+  }
 }
 
 // ── shown ──

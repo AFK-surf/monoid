@@ -162,6 +162,10 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
     }
     None => ()
   }
+  if id >= 0L && call_name != "client.syncAuth" && sess.core.auth.call_gen_active() && has_asleep_waiter(slot_dev(sess), id) {
+    emit_plain_reply(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "duplicate in-flight call id" }))
+    return false
+  }
   match sess.core.begin_call_wire_gen(id, call_name, params) {
     Some(e) => {
       emit_plain_reply(protocol::CoreEvent::Err(id, e))
@@ -361,6 +365,7 @@ fn wal_checkpoint_wake(sess : RuntimeSession) -> (Option[Int64], Bool) {
     if !s.core.maint_begun() {
       s.core.maint_begin()
     }
+    s.core.db.set_wal_fg(s.core.attend_shown())
     let due = s.core.wal_checkpoint_turn(s.sh.rt.now(), !s.core.attend_shown(), s.core.maint_web(), clock_ms=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } / 1000L }))
     if s.core.wal_checkpoint_ran() {
       // (the slots after it looked at by the next wake, at once; the last, the soonest of those before it and its own)
@@ -513,7 +518,7 @@ unsafe fn send_now(json : Ptr, len : Int64, bytes : Ptr, blen : Int64) -> Option
 
 /// One message from the app as slot `sess` answers it (`slot_routing.pion` chose it): the subscriptions and calls the
 /// runtime answers itself by name, everything else by `sess.core` (`dispatch_to_core`).
-fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest) -> Unit {
+fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol::CoreRequest, focus_was_shown : Option[Bool] = None) -> Unit {
   match req {
     // Calls are admitted once in `route_request` (`admit_call`) before any cross-slot fan-out.
     protocol::CoreRequest::Call(_, _, _, _) => ()
@@ -615,7 +620,7 @@ fn deliver_request(sess : RuntimeSession, raw : base_codec::Json, req : protocol
     }
     _ => ()
   }
-  dispatch_to_core(sess, req)
+  dispatch_to_core(sess, req, focus_was_shown=focus_was_shown)
   match req {
     protocol::CoreRequest::Subscribe(_, _, _, _, _, _) => sess.core.maint_viewed()
     protocol::CoreRequest::Call(_, "auth.begin", _, _) => {

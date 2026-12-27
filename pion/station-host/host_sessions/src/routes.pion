@@ -269,6 +269,9 @@ pub enum Request {
   // A mid-turn steer RPC (e.g. Vibe `_monoid/steer`) was rejected or unavailable: clear pending/unread
   // without marking deliveries delivered, and stop mid-turn steering for the remainder of this turn.
   SteerRejected(String,String)
+  // Just before the end of a turn that failed: the run its runner said it is, "" for one that marks no stop
+  // (stop_ended.pion).
+  FailedOn(String,String,String)
   // Unified turn-end settlement: (key, turn, error, fail_kind).
   Ended(String,String,Option[String],TurnFailKind)
   // A Codex login of this station's renewed by the Codex running on it ("": done; else why not).
@@ -281,10 +284,13 @@ pub enum Request {
   HoldStopped(String,Channel[Bool])
   // Release only the arrived-stopped hold (never clears an active Hold/maintenance lease).
   ReleaseStopped(String)
-  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told.
-  Moved(String)
+  // Chats handed away, shown here or back (\n-joined keys): their turns and devices told; those of them that were said
+  // to be somewhere else until now: their devices told where they are (`chat_is_at`).
+  Moved(String, String)
   // The chats handing over from here changed (stage, progress, held, end): the overview told (move_shown.pion).
   MoveShown
+  // Hand-overs coming in here ended, one given up maybe: what leaders are owed looked through (opener_owed.pion).
+  HandInsEnded
   // The workspaces' stations may have changed: login cards waiting on one gone closed (logins_cards.pion).
   RostersChanged
   // Chats whose share with other workspaces changed or lapsed (xshare.pion, comma-joined thread ids): their views told.

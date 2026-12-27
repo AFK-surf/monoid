@@ -760,7 +760,7 @@ fn session_here(db : sql_db::Db, key : String) -> Bool {
 // and the next message starts it again.
 fn evict_idle(owner : TurnOwner, key : String) -> Unit {
   if owner.active.contains(key) || has_suspended_turn(owner, key) { return }
-  owner.notices.clear(key)
+  owner.notices.clear_told(key)
   match owner.warm.get(key) { Some(r) if r.idle_at >= 0L => host_runtime::cancel(r.stop); _ => () }
 }
 
@@ -854,7 +854,7 @@ fn reassign_session(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, ow
   let old_rt = text_column(srow,"runtime")
   let moved = if pinned { None } else {
     let listed = parse_session_profiles(srow)
-    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true, speed=text_column(srow, "speed")) {
+    match select_profile_across(w,db,owner,old_rt,optional(text_column(srow,"model")),optional(text_column(srow,"ws")),listed,[text_column(srow,"profile")],true, speed=kept_speed(srow)) {
       Ok((rt, p)) => Some((rt, p.id))
       Err(_) => None
     }

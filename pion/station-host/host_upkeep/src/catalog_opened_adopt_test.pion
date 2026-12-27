@@ -45,7 +45,7 @@ fn coa_pack_group(writer : Catalog, prefix : String, count : Int, rig : LpuRig,
 
 fn coa_empty_plan(cat : Catalog, view : LiveView, target : station_replica::NormalizedS3Target) -> LivePlan {
   LivePlan::{
-    cat: cat, view: view, base: None, heads: Map::new(), current: None, single: true,
+    cat: cat, view: view, base: None, heads: Map::new(), legacy: [], current: None, single: true,
     inv: LiveInventory::{ present: Map::new(), broken: Map::new() }, meta: Map::new(),
     need: [], pending: [], partial: false, attachments: 0, local: [], shared: [],
     hot: false, steps: false, retire_planned: false, prior_objects: Map::new(),
@@ -178,8 +178,8 @@ test "hotfix6: alternating P/Q compressed priors across full 2048 cache open eac
   plan_cat.opened_used.clear()
   plan_cat.opened_tick = 0L
   let pw = LivePrewrite::{
-    snap: Some(empty_seed), leaves: Map::new(), all_paths: [], adopted_paths: [],
-    unpublished_paths: [], commit_uncertain: false, aborted: false,
+    snap: Some(empty_seed), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
+    all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
   }
   let plan = coa_empty_plan(plan_cat, view, rig.target)
   let h_commit = w8b_make_head(2L, Map::new(), [])
@@ -305,6 +305,7 @@ test "hotfix6: live_publish propagates unlocked adopt precheck 503 without enter
   let fx = coc_seed_full_with_pack_p("hf6-live-503")
   let rig = fx.rig
   let base_send = rig.bucket.send(rig.target.bucket)
+  let mut allow_503 = true
   let mut injected_503 = false
   let mut unlocked_p_gets = 0
   let mut locked_bundle_gets = 0
@@ -316,7 +317,7 @@ test "hotfix6: live_publish propagates unlocked adopt precheck 503 without enter
         locked_bundle_gets += 1
         if coc_is_range_get(method, h) { locked_bundle_range_gets += 1 }
       } else if key == fx.pack_p_path && coc_is_range_get(method, h) {
-        if !injected_503 {
+        if allow_503 {
           injected_503 = true
           return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "SlowDown".to_bytes() })
         }
@@ -345,6 +346,7 @@ test "hotfix6: live_publish propagates unlocked adopt precheck 503 without enter
     locked_bundle_gets.to_string() + " range_gets=" + locked_bundle_range_gets.to_string())
 
   // 2) Retry after 503 clears: live_publish succeeds with 1 unlocked GET on P and 0 locked bundle GETs.
+  allow_503 = false
   unlocked_p_gets = 0
   locked_bundle_gets = 0
   locked_bundle_range_gets = 0

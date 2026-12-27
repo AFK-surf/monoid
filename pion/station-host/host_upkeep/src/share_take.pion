@@ -61,6 +61,7 @@ struct HostMove {
   profile : String
   share : String
   made : Bool
+  returning : Bool
   allow : base_codec::Json
   auto : Bool
   credentials : Array[String]
@@ -127,12 +128,12 @@ fn own_file(home : String, name : String) -> Option[String] {
 // Profile `profile` handed to station `to` to host (index.ts `moveProfile` with `shareFirst`); told on `reply` its id
 // there and the share it went as ("": none). Refused in words.
 // `ws`: the workspace the move is of, the one it is asked in and kept by, never another both stations are in.
-fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : host_runtime::WaitChan[Result[(String,String),String]], restore_id : String, policy_checked~ : Bool = false) -> Unit {
+fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : String, ws : String, reply : host_runtime::WaitChan[Result[(String,String),String]], restore_id : String, returning~ : Bool = false, policy_checked~ : Bool = false) -> Unit {
   let fail = fn(e : String) -> Unit { let _ = reply.send(Err(e)) }
   let refuse = fn(key : String) -> Unit { fail(station_ops::tr_with_product(said_lang(w,self.data),station_ops::stillfail_product(),key,[])) }
   let check_policy = fn() {
     let request = base_codec::json_obj([("method",base_codec::json_str("describe")),("workspace",base_codec::json_str(ws)),("caps",model_policy_caps())])
-    self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,restore_id))
+    self.ask(to,Some(ws),request,TakePolicyDescribed(profile,to,ws,reply,if returning { Some(restore_id) } else { None }))
   }
   // (one under way already: asked again as it was, to that station alone)
   match hosts_moving(w,self.data) {
@@ -186,7 +187,7 @@ fn Sharing::move_host(self : Sharing, w : Option[World], profile : String, to : 
   let send_pid = if restore_id != "" { restore_id } else { profile }
   let request : Array[(String,base_codec::Json)] = [("method",base_codec::json_str(if jstr(p,"modelPolicy") == "allowlist" { if selector is Null { "share.takeModelPolicy" } else { "share.takeSelectorModelPolicy" } } else if selector is Null { "share.take" } else { TAKE_SELECTOR })),("profileId",base_codec::json_str(send_pid)),("profile",base_codec::json_obj(given)),("served",station_common::json_str_arr(served)),("lang",base_codec::json_str(if said_lang(w,self.data) is station_ops::Lang::En { "en" } else { "zh" })),("email",if email == "" { base_codec::json_null() } else { base_codec::json_str(email) }),("credentials",base_codec::json_obj(credentials))]
   let moving = fn(share : String, made : Bool, allow : base_codec::Json, auto : Bool) -> HostMove {
-    HostMove::{to:to,profile:profile,share:share,made:made,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply,said:[]}
+    HostMove::{to:to,profile:profile,share:share,made:made,returning:returning,allow:allow,auto:auto,credentials:files,name:name,email:email,ws:ws,served:served,home:home,reply:reply,said:[]}
   }
   if jstr(share,"id") == "" && !sharing {
     request.push(("own",base_codec::json_bool(true)))
@@ -278,7 +279,16 @@ fn Sharing::took(self : Sharing, w : Option[World], m : HostMove, result : Resul
   if m.share != "" { match w { Some(w) => match lent_host_moved(w,self.data,m.share) { Err(e) => { fail("the other station has the account; what was lent of it not kept: " + e); return }; Ok(_) => () }; None => () } }
   // (its id there kept before the move's record goes: a connect bound to it is bound to that one there; not kept, the
   // record stays and the move is taken up again)
-  match w { Some(w) => match mapped_set(w,self.data,m.ws,to,m.profile,there) { Err(e) => { fail("the other station has the account; its id there not kept: " + e); return }; Ok(_) => () }; None => () }
+  if let Some(world) = w {
+    let keep = fn() -> Result[Unit, String] {
+      mapped_set(world, self.data, m.ws, to, m.profile, there)?
+      // Reusing a login the peer already had, or returning one it sent us,
+      // gives this station no right to take it back.
+      if !m.returning && !jtrue(answer, "had") { given_set(world, self.data, m.ws, to, m.profile, there)? }
+      Ok(())
+    }
+    if let Err(e) = keep() { fail("the other station has the account; its id there not kept: " + e); return }
+  }
   match hosts_keep(w,self.data,m.profile,None) { Err(e) => { fail("the other station has the account; its move not noted done: " + e); return }; Ok(_) => () }
   sh_log(w,"share: an account moved to another station: " + m.profile + " to " + short_id(to))
   let _ = m.reply.send(Ok((there,m.share)))
@@ -646,9 +656,9 @@ pub fn hosts_pending(w : World, data : String, to : String, ws : String) -> Resu
 }
 
 fn HostMove::to_json(self : HostMove, request : base_codec::Json) -> base_codec::Json {
-  base_codec::json_obj([("to",base_codec::json_str(self.to)),("share",base_codec::json_str(self.share)),("made",base_codec::json_bool(self.made)),("allow",self.allow),("auto",base_codec::json_bool(self.auto)),("credentials",station_common::json_str_arr(self.credentials)),("name",base_codec::json_str(self.name)),("email",base_codec::json_str(self.email)),("ws",base_codec::json_str(self.ws)),("served",station_common::json_str_arr(self.served)),("home",base_codec::json_str(self.home)),("request",request)])
+  base_codec::json_obj([("to",base_codec::json_str(self.to)),("share",base_codec::json_str(self.share)),("made",base_codec::json_bool(self.made)),("returning",base_codec::json_bool(self.returning)),("allow",self.allow),("auto",base_codec::json_bool(self.auto)),("credentials",station_common::json_str_arr(self.credentials)),("name",base_codec::json_str(self.name)),("email",base_codec::json_str(self.email)),("ws",base_codec::json_str(self.ws)),("served",station_common::json_str_arr(self.served)),("home",base_codec::json_str(self.home)),("request",request)])
 }
 
 fn host_move_of(profile : String, r : base_codec::Json, reply : host_runtime::WaitChan[Result[(String,String),String]]) -> HostMove {
-  HostMove::{to:jstr(r,"to"),profile:profile,share:jstr(r,"share"),made:jtrue(r,"made"),allow:jget(r,"allow"),auto:jtrue(r,"auto"),credentials:json_strings(jget(r,"credentials")),name:jstr(r,"name"),email:jstr(r,"email"),ws:jstr(r,"ws"),served:json_strings(jget(r,"served")),home:jstr(r,"home"),reply:reply,said:[]}
+  HostMove::{to:jstr(r,"to"),profile:profile,share:jstr(r,"share"),made:jtrue(r,"made"),returning:jtrue(r,"returning"),allow:jget(r,"allow"),auto:jtrue(r,"auto"),credentials:json_strings(jget(r,"credentials")),name:jstr(r,"name"),email:jstr(r,"email"),ws:jstr(r,"ws"),served:json_strings(jget(r,"served")),home:jstr(r,"home"),reply:reply,said:[]}
 }

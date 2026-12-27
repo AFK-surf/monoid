@@ -1,0 +1,164 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// A real clone and the smallest station database read by the drop guard. One new clone per
+// case so each check exercises the disk record, including retries after a clone was kept.
+fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
+  let (parent, data) = cp3_tmp_dir("repo-drop")
+  let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
+  let run = fn(sql : String, path : String) -> Unit {
+    if let Err(e) = db.run(sql, [base_codec::json_str(path)]) { panic(e.message) }
+  }
+  if let Err(e) = db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,workspace TEXT,cwd TEXT,archived_at INTEGER); CREATE TABLE jobs(cwd TEXT,state TEXT,port INTEGER)") { panic(e.message) }
+  let url = data + "/upstream"
+  let _ = rst_git(w, data, ["init", "-q", "-b", "main", url])
+  mcw_write(url + "/notes", "published")
+  let _ = rst_git(w, url, ["add", "notes"])
+  let _ = rst_git(w, url, ["commit", "-q", "-m", "published"])
+  match move_repo_clone(w, data, url, "proj") { Ok(_) => (); Err(e) => panic(e) }
+  let dir = data + "/repos/proj"
+  let ws = data + (if which == "personal" { "/projects" } else { "/sessions/chat/c/workspace" })
+  let has : Array[base_codec::Json] = []
+  let add_submodule = fn(wd : String) -> Unit {
+    let _ = rst_git(w, wd, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "lib"])
+    let _ = rst_git(w, wd, ["commit", "-q", "-m", "uses lib"])
+    has.push(base_codec::json_str(rst_git(w, wd, ["rev-parse", "HEAD"])))
+    // The private commit remains in the submodule's reflog, invisible to both parent checkouts.
+    let _ = rst_git(w, wd + "/lib", ["commit", "-q", "--allow-empty", "-m", "private"])
+    let private_id = rst_git(w, wd + "/lib", ["rev-parse", "HEAD"])
+    let _ = rst_git(w, wd + "/lib", ["reset", "--hard", "HEAD^"])
+    debug_assert(rst_git(w, wd + "/lib", ["rev-list", "--reflog", "--not", "--all"]) == private_id, "unpublished submodule history")
+    debug_assert(rst_git(w, wd, ["status", "--porcelain", "--ignore-submodules=none"]) == "", "clean parent")
+  }
+  match which {
+    "main submodule" => add_submodule(dir)
+    "clean" | "old peer" | "bad has" => ()
+    "private" | "also at source" | "detached" | "reflog" => {
+      if which == "detached" { let _ = rst_git(w, dir, ["checkout", "-q", "--detach"]) }
+      let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "unpublished"])
+      if which == "also at source" { has.push(base_codec::json_str(rst_git(w, dir, ["rev-parse", "HEAD"]))) }
+      if which == "reflog" { let _ = rst_git(w, dir, ["reset", "--hard", "origin/main"]) }
+    }
+    "dirty" | "staged" | "stash" => {
+      mcw_write(dir + "/mine.txt", "mine")
+      if which != "dirty" { let _ = rst_git(w, dir, ["add", "mine.txt"]) }
+      if which == "stash" {
+        let _ = rst_git(w, dir, ["stash", "push"])
+        // Even if the asker happens to have these commits, the stash itself belongs here.
+        for id in rst_git(w, dir, ["rev-list", "--all"]).split("\n") { has.push(base_codec::json_str(id)) }
+      }
+    }
+    "preset" | "bad presets" => {
+      let _ = station_sys::mkdir_p(data + "/agent")
+      let body = "{\"presets\":[{\"dirs\":[{\"path\":" + base_codec::json_stringify(base_codec::json_str(dir + "/src")) + "}]}]}"
+      mcw_write(data + "/agent/presets.json", if which == "bad presets" { "{" } else { body })
+    }
+    "bad preset path" => {
+      let _ = station_sys::mkdir_p(data + "/agent")
+      mcw_write(data + "/agent/presets.json", "{\"presets\":[{\"dirs\":[{\"path\":6}]}]}")
+    }
+    "bad config" => mcw_write(data + "/config.json", "{")
+    "job" => run("INSERT INTO jobs VALUES(?1,'running',NULL)", dir + "/build")
+    "session" => run("INSERT INTO sessions VALUES('c','ws',NULL,?1,NULL)", dir)
+    "bad db" => { let _ = db.exec("DROP TABLE jobs") }
+    "bad git" => mcw_write(dir + "/.git/index", "not an index")
+    "ws" | "coming:ws" | "handed:ws" | "retired:ws" | "shared" | "personal" | "left dirty" | "left staged" | "left untracked" | "left submodule" | "left unreadable" => {
+      let _ = station_sys::mkdir_p(ws)
+      let wd = ws + "/proj"
+      let _ = rst_git(w, dir, ["worktree", "add", "-q", "--detach", wd])
+      let owner = match which { "ws" | "coming:ws" | "retired:ws" => which; _ => "handed:ws" }
+      match which {
+        "left dirty" | "left staged" => {
+          mcw_write(wd + "/notes", "only here")
+          if which == "left staged" { let _ = rst_git(w, wd, ["add", "notes"]) }
+        }
+        "left untracked" => mcw_write(wd + "/draft", "only here")
+        "left unreadable" => mcw_write(wd + "/.git", "not a gitdir")
+        "left submodule" => add_submodule(wd)
+        _ => ()
+      }
+      run("INSERT INTO sessions VALUES('c','" + owner + "',?1,NULL,NULL)", ws)
+      if which == "shared" { run("INSERT INTO sessions VALUES('other','elsewhere',?1,NULL,NULL)", ws) }
+    }
+    _ => panic(which)
+  }
+  db.close()
+  let ask = if which == "old peer" {
+    move_repo_drop(w, data, url)
+  } else {
+    move_repo_drop(w, data, url, has=if which == "bad has" { base_codec::json_str("unknown") } else { base_codec::json_arr(has) })
+  }
+  match ask {
+    Ok(ans) => debug_assert(jtrue(ans, "ok"), "ok for " + which)
+    Err(e) => panic(which + ": " + e)
+  }
+  debug_assert(!repo_made_here(w, data, url), "released " + which)
+  debug_assert(move_repo_drop(w, data, url, has=base_codec::json_arr([])).is_ok(), "duplicate " + which)
+  debug_assert(rst_there(dir) == !remove, "clone after " + which + " (remove=" + remove.to_string() + ")")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "move repo drop: a peer from before, an invalid has and unreadable state leave the clone here" (w : World) {
+  station_sys::set_world(w)
+  for which in ["old peer", "bad has", "bad db", "bad git", "bad presets", "bad preset path", "bad config"] { mrd_try(w, which, false) }
+}
+
+test "move repo drop: only a pristine clone with no private history or stash may go" (w : World) {
+  station_sys::set_world(w)
+  for which in ["clean", "also at source"] { mrd_try(w, which, true) }
+  for which in ["private", "detached", "reflog", "stash", "dirty", "staged"] { mrd_try(w, which, false) }
+}
+
+test "move repo drop: a live or incoming chat, job or preset keeps its clone but a room left behind does not" (w : World) {
+  station_sys::set_world(w)
+  for which in ["ws", "coming:ws", "shared", "session", "preset", "job"] { mrd_try(w, which, false) }
+  for which in ["handed:ws", "retired:ws"] { mrd_try(w, which, true) }
+}
+
+test "move repo drop: a clean main checkout with a private commit in a submodule reflog keeps its clone" (w : World) {
+  station_sys::set_world(w)
+  mrd_try(w, "main submodule", false)
+}
+
+test "move repo drop: protect changes and submodules in a handed room and any worktree in a personal directory" (w : World) {
+  station_sys::set_world(w)
+  for which in ["left dirty", "left staged", "left untracked", "left submodule", "left unreadable", "personal"] { mrd_try(w, which, false) }
+}
+
+test "move repo bundle: a Git advisory does not turn a successful revision walk into an error" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("bundle-warning")
+  let dir = data + "/proj"
+  let _ = rst_git(w, data, ["init", "-q", "-b", "main", dir])
+  let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "base"])
+  let _ = rst_git(w, dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  let _ = station_sys::mkdir_p(dir + "/.git/info")
+  mcw_write(dir + "/.git/info/grafts", "")
+  let stop = host_runtime::CancelToken::new()
+  let file = data + "/move.bundle"
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Ok(false) && !rst_there(file), "empty range with advice")
+  let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "local"])
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Ok(true) && rst_there(file), "nonempty range with advice")
+  let _ = remove_tree_under_root(parent, data)
+}
+
+test "move repo bundle: only an empty range skips the bundle, a git or write error fails the move" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("repo-bundle")
+  let dir = data + "/proj"
+  let _ = rst_git(w, data, ["init", "-q", "-b", "main", dir])
+  let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "base"])
+  let _ = rst_git(w, dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  let stop = host_runtime::CancelToken::new()
+  let file = data + "/move.bundle"
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Ok(false) && !rst_there(file), "empty range")
+  let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "local"])
+  debug_assert(move_repo_bundle(w, dir, data + "/missing/out", stop) is Err(_), "write failed")
+  debug_assert(move_repo_bundle(w, data + "/missing", file, stop) is Err(_), "walk failed")
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Ok(true) && rst_there(file), "made")
+  host_runtime::cancel(stop)
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Err(REPO_GIT_STOPPED), "cancelled")
+  let _ = remove_tree_under_root(parent, data)
+}

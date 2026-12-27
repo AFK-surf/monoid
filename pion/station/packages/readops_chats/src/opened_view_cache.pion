@@ -101,7 +101,7 @@ fn atom_str(a : CachedAtom) -> Option[String] {
 struct OpenedViewFile {
   gen : Int
   ring_seq : Int
-  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  /// The connection `dv` was read on (`sql_db::Db::conn_token`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
   ext_token : Option[(String, Int)]
@@ -293,7 +293,7 @@ fn apply_opened_view_touches(
   let inserted_seen : Map[String, Bool] = Map::new()
   for t in touches {
     match t {
-      sql_db::OpenedViewTouch::All => return None
+      sql_db::OpenedViewTouch::All | sql_db::OpenedViewTouch::AllOpened => return None
       sql_db::OpenedViewTouch::Child(c, aw) => {
         drop_child(pruned.by_child, pruned.opener_parent_to_children, c)
         match pruned.child_to_parents.get(c) {
@@ -449,7 +449,7 @@ fn opened_view_standing(
           Err(_) => return Err(None)
         }
         dv_read = Some(dv0)
-        f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
+        f.conn == db.conn_token() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
       }
     }
     if unchanged {
@@ -476,7 +476,7 @@ fn opened_view_standing(
           Err(_) => return Err(None)
         }
         dv_read = Some(dv0)
-        f.conn == db.handle_id() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
+        f.conn == db.conn_token() && f.dv == dv0 && db.opened_view_cache_gens() == Some((gen0, ring0))
       }
     }
     if !unchanged {
@@ -731,7 +731,7 @@ pub fn openers_of_ordered_at(db : sql_db::Db, ids : Option[Array[String]], now_m
   let keys = sorted_keys(arr)
   let (base, draft, from) = match opened_view_for(db, now_ms) {
     Ok((f, m, fr)) => (f, m, Some(fr))
-    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), None, None)
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.conn_token(), dv, tok, now_ms), None, None)
     Err(None) => return openers_of_ordered_uncached(db, ids)
   }
   let missing : Array[String] = []
@@ -789,7 +789,7 @@ pub fn openers_opened_ordered_at(
   let keys = first_seen_keys(arr)
   let (base, draft, from) = match opened_view_for(db, now_ms) {
     Ok((f, m, fr)) => (f, m, Some(fr))
-    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), None, None)
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.conn_token(), dv, tok, now_ms), None, None)
     Err(None) => return Ok((openers, opened_uncached(db, ids)))
   }
   let missing : Array[String] = []
@@ -872,7 +872,7 @@ fn waiting_led_all_read(db : sql_db::Db) -> Result[ImmArray[String], readops_cor
 pub fn waiting_led_all_at(db : sql_db::Db, now_ms : Int64) -> Result[ImmArray[String], readops_core::ReadError] {
   let (base, draft, from) = match opened_view_for(db, now_ms) {
     Ok((f, m, fr)) => (f, m, Some(fr))
-    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.handle_id(), dv, tok, now_ms), None, None)
+    Err(Some((gen0, ring0, dv, tok))) => (empty_view(gen0, ring0, db.conn_token(), dv, tok, now_ms), None, None)
     Err(None) => return waiting_led_all_read(db)
   }
   match base.waiting_led_all {

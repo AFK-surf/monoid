@@ -92,7 +92,8 @@ fn SimulatorLogFeed::page(self : SimulatorLogFeed, after : Int64) -> String {
   base_codec::json_stringify(base_codec::json_obj([("next",base_codec::json_int64(next)),("lines",base_codec::json_arr(lines))]))
 }
 
-fn SimulatorDebug::run(self : SimulatorDebug, w : World, stop : host_runtime::CancelToken) -> Unit {
+fn SimulatorDebug::run(self : SimulatorDebug, w : World, stop : host_runtime::CancelToken, home : String) -> Unit {
+  self.recordings_sweep(home,unsafe { hc_wall_ms() })
   let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(_) => { self.work.stop(); return } }
   if !reactor.add(w,self.work.fd,0,net::EV_READ) { self.work.stop(); reactor.close(w); return }

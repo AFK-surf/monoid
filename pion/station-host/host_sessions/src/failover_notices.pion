@@ -417,10 +417,7 @@ fn after_session_configured_with(
   let announce = agent_changed || was.chosen_speed() != now.chosen_speed()
   let switching = now_switch && (announce || acp_switch) && can_switch_now_run(db, owner, key)
   if !switching {
-    // A change of speed alone takes effect next turn. This turn can still read and answer new messages.
-    if agent_changed || context_changed || profile_changed || was.pinned != now.pinned || was.account != now.account {
-      note_run_changed(owner, key, Some(was.identity()))
-    }
+    note_run_changed(owner, key, Some(was.identity()))
     if context_changed || runtime_changed || acp_switch || mode_changed {
       evict_idle(owner, key)
     }

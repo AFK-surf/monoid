@@ -209,6 +209,18 @@ fn pf_model_row() -> ui::Style {
   css_kept("row w=Cut px=S2_5 gap=S2 align=ACenter")
 }
 
+fn pf_rt_head() -> ui::Style {
+  css_kept("row w=Full gap=S2 align=ACenter justify=JBetween")
+}
+
+fn pf_rt_mid() -> ui::Style {
+  css_kept("row gap=S1_5 align=ACenter")
+}
+
+fn pf_rt_btns() -> ui::Style {
+  css_kept("row gap=S0_5 align=ACenter")
+}
+
 // origin: accounts.mbt:3988:1:38:38
 let pf_model_words : ui::TextStyle = ui::text_style(size=.Ui, color=.Fg, wrap=false, w=.Cut)
 
@@ -615,6 +627,10 @@ let bar_remove_mark : Double = 12.0
 
 ///|
 let board_edit_seq : signals::Ref[Int] = signals::ref_new(0)
+
+///|
+/// The board made in the window in place (board_takes_new), None while none is.
+let board_here : signals::Ref[Option[BoardOwn]] = signals::ref_new(Option::None)
 
 // origin: board_node.mbt:148:1:32:32
 let board_col_least : Double = 252.0
@@ -5249,18 +5265,19 @@ fn notice_toggle() -> ui::Style {
 }
 
 /// A row that says how something stands (standing_row_node): its mark out in the margin as an agent's picture at work, in
-/// the words' column where the list is narrow; its words; its title's line with what may be done after it; the buttons
-/// under them, closer where they are words alone.
+/// the words' column where the list is narrow, by the first line of its words whatever size they are
+/// (standing_face_node); its words; its title's line with what may be done after it; the buttons under them, closer where
+/// they are words alone.
 fn standing_row() -> ui::Style {
-  style_kept("standing_row", fn() { ui::style(row=true, w=ui::Len::Full, gap=.S2, align=.AStart, ml=sf::message_avatar_out) })
+  style_kept("standing_row", fn() { ui::style(row=true, w=ui::Len::Full, gap=.S2, align=.ABaseline, ml=sf::message_avatar_out) })
 }
 
 fn standing_row_narrow() -> ui::Style {
-  css_kept("row w=Full gap=S2 align=AStart")
+  css_kept("row w=Full gap=S2 align=ABaseline")
 }
 
 fn standing_words() -> ui::Style {
-  style_kept("standing_words", fn() { ui::style(w=sf::grow, pt=.S0_5) })
+  style_kept("standing_words", fn() { ui::style(w=sf::grow) })
 }
 
 /// Whose row it is, over what happened: its name's line, its press no wider than the name.
@@ -5313,6 +5330,9 @@ let standing_act_quiet : ui::TextStyle = ui::text_style(size=.Meta, leading=.L5,
 
 /// How long before a retry its countdown's clock counts from: each second within its last hour (agent_card_seconds).
 let standing_retry_clock_from : Double = 3600000.0
+
+/// How long a row says of a retry whose time has come that it is tried now: what that takes to show, no longer.
+let standing_due_for : Double = 10000.0
 
 /// How long before a quota's refill its countdown's clock counts from: whole minutes to it, longer than any wait.
 let refill_clock_from : Double = 31536000000.0
@@ -5439,45 +5459,33 @@ let phone_ask_none : core_bus::TypedPhoneAsk = core_bus::TypedPhoneAsk::{
 }
 
 // origin: message_cards_node.mbt:342:1:33:41
-let vault_ask_none : sfbase::VaultAsk = sfbase::VaultAsk::{
+let vault_ask_none : core_bus::TypedVaultAsk = core_bus::TypedVaultAsk::{
   name: "",
   reason: "",
-  timeout_kind: "",
-  timeout_seconds: 0,
-  approved_timeout_kind: "",
-  approved_timeout_seconds: 0,
+  timeout_kind: Option::None,
+  timeout_seconds: Option::None,
+  approved_timeout_kind: Option::None,
+  approved_timeout_seconds: Option::None,
+  command: Option::None,
   mode: "",
-  command: "",
-  how_text: "",
-  save_kind: "",
-  save_vault_name: "",
-  save_shared: false,
-  save_targets: [],
-  username: "",
-  filename: "",
-  typed: false,
-  oauth: "",
-  describe: false,
-  new_name: "",
-  new_about: "",
-  was_about: "",
-  remove: false,
-  browse: false,
-  browse_hint: "",
-  browse_workspaces: 0,
-  browse_items: 0,
-  cross_workspace: "",
-  cross_workspace_name: "",
-  cross_vault_name: "",
-  status: "",
-  scope_: "",
-  station: "",
-  answer: "",
-  lasts: "",
-  hosts: [],
-  save_plain: false,
-  mine: false,
-  mine_ask: false,
+  hosts: core_bus::Rows::of([]),
+  how_text: Option::None,
+  status: Option::None,
+  grant_scope: Option::None,
+  save: Option::None,
+  describe: Option::None,
+  remove: Option::None,
+  browse: Option::None,
+  cross: Option::None,
+  browse_workspaces: Option::None,
+  browse_items: Option::None,
+  station: Option::None,
+  answer: Option::None,
+  lasts: Option::None,
+  mine: Option::None,
+  mine_ask: Option::None,
+  save_targets: Option::None,
+  save_plain: Option::None,
 }
 
 // origin: message_decision_node.mbt:431:1:45:64
@@ -5660,7 +5668,7 @@ fn coming_pill_row() -> ui::Style {
   css_kept("row gap=S1 align=ACenter")
 }
 
-let no_sides : sfbase::RunSides = sfbase::RunSides::{ was: "", now: "", to: "", was_maker: "", was_runtime: "", now_maker: "", now_runtime: "" }
+let no_sides : core_bus::TypedRunSides = core_bus::TypedRunSides::{ was: "", now: "", to: "", was_maker: "", was_runtime: "", now_maker: "", now_runtime: "" }
 
 // origin: message_others_node.mbt:207:1:34:34
 fn msg_share_room() -> ui::Style {
@@ -5701,19 +5709,19 @@ fn quote_card_row_start() -> ui::Style {
 let msg_part_leave_ms : Double = sf::leave_ms
 
 // origin: message_signin_node.mbt:23:1:35:43
-let signin_ask_none : sfbase::SignInAsk = sfbase::SignInAsk::{
+let signin_ask_none : core_bus::TypedSignInAsk = core_bus::TypedSignInAsk::{
   id: "",
   site: "",
-  origin: "",
-  farview: true,
+  origin: Option::None,
+  farview: Some(true),
   reason: "",
   screen: "",
-  status: "",
-  why: "",
-  said: "",
-  keep: false,
-  save: "",
-  kept: "",
+  status: Option::None,
+  why: Option::None,
+  said: Option::None,
+  keep: Some(false),
+  save: Option::None,
+  kept: Option::None,
 }
 
 // origin: message_signin_node.mbt:612:1:31:31
@@ -5793,14 +5801,14 @@ fn bubble_embedded_words() -> ui::Style {
 }
 
 // origin: message_words_node.mbt:911:1:32:40
-let mine_installed : sfbase::Install = sfbase::Install::{
+let mine_installed : core_bus::TypedRuntimeInstall = core_bus::TypedRuntimeInstall::{
   runtime: "",
   state: "installed",
   title: "",
-  note: "",
-  action: "",
+  note: Option::None,
+  action: Option::None,
   percent: Option::None,
-  detail: "",
+  detail: Option::None,
 }
 
 // origin: message_words_node.mbt:1029:1:29:29
@@ -8499,7 +8507,7 @@ let round_side : Double = 40.0
 
 // origin: screen_styles.mbt:88:1:30:30
 fn screen_bar() -> ui::Style {
-  css_kept("row w=Full h=S14 pl=S1_5 pr=S2_5 gap=S2 align=ACenter")
+  css_kept("row w=Full min_h=S14 py=S1 pl=S1_5 pr=S2_5 gap=S2 align=ACenter")
 }
 
 // origin: screen_styles.mbt:94:1:38:38
@@ -9477,9 +9485,6 @@ let deck_tight_words : ui::TextStyle = ui::text_style(size=.Xs3, color=.Fg, weig
 // origin: screen_input_deck_node.pion
 let deck_named_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=ui::Weight::Medium, wrap=false)
 
-// origin: screen_styles.mbt
-let key_tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, weight=.Semibold, wrap=false)
-
 // origin: screen_styles.mbt:795:1:34:34
 let tile_words : ui::TextStyle = ui::text_style(size=.Caption, color=.Fg, wrap=false)
 
@@ -9549,18 +9554,7 @@ let screens_perf_was : collections::OrderedMap[String, (Int, Int)] = collections
 pub let search_field_taken : signals::Ref[(view::View) -> Bool] = signals::ref_new(fn(_) { false })
 
 // origin: search.mbt:32:1:23:23
-let search : Search = Search::{
-  before_open: fn() { },
-  open: false,
-  leaving: false,
-  from: 0.0,
-  summoned: false,
-  over: false,
-  offered: fn() { [] },
-  fly: 0,
-  said: signals::signal(0),
-  node: Option::None,
-}
+let search : signals::Ref[Search] = signals::ref_new(search_new())
 
 // origin: search.mbt:60:1:48:67
 let search_at_start : signals::Ref[Option[(String, String)]] = signals::ref_new(Option::None)
@@ -18532,53 +18526,7 @@ pub let finder_late_leave_ms : Double = 80.0
 pub let finder_late_fall : Double = 6.0
 
 // origin: switcher.mbt:105:1:23:23
-let finder : Finder = Finder::{
-  tab_counts: finder_tab_counts(),
-  tab_rooms: finder_tab_counts(),
-  tab_shown: signals::signal("", same=fn(a, b) { a == b }),
-  tab_counts_scope: finder_default_count_scope(),
-  recent_local: signals::signal(collections::ordered_map_new(), same=fn(_, _) { false }),
-  focus_field: fn() { },
-  focus_generation: 0,
-  page_limit: signals::signal(50, same=fn(a,b) { a == b }),
-  auto_count: 0,
-  kind: signals::signal("", same=fn(a, b) { a == b }),
-  chosen: signals::signal(0, same=fn(a, b) { a == b }),
-  chosen_by_key: false,
-  chosen_shown: false,
-  field: ui::Field::new(),
-  query: "",
-  kept: signals::signal(Option::None, same=fn(_, _) { false }),
-  kept_of: (-1, finder_default_key(), 50),
-  failed_of: finder_default_key(),
-  failed: signals::signal(false, same=fn(a, b) { a == b }),
-  asked: signals::signal("", same=fn(a, b) { a == b }),
-  listed: sf::LiveArray::new(),
-  listed_for: signals::signal("", same=fn(a, b) { a == b }),
-  // (by the one array: a command's line holds the function it runs)
-  lines: signals::signal_ref([]),
-  picks: signals::signal([]),
-  keyed: signals::signal(0, same=fn(a, b) { a == b }),
-  archived: signals::signal(true),
-  only_here: signals::signal(false),
-  station: signals::signal(""),
-  released: signals::signal(false),
-  late_count: signals::signal(0, same=fn(a, b) { a == b }),
-  apply_late: fn() { false },
-  late_generation: 0,
-  flush_batch: fn() { },
-  enter_ready: fn() { true },
-  asked_at: Option::None,
-  open_gen: signals::signal(0),
-  pending_reset: Option::None,
-  pointer_lock: false,
-  pointer: (0.0, 0.0),
-  several: false,
-  commands_on: false,
-  labels: [],
-  held: Option::None,
-  idle_order: [],
-}
+let finder : signals::Ref[Finder] = signals::ref_new(finder_new())
 
 // origin: switcher.mbt:127:1:41:58
 let finder_leave : signals::Ref[Option[() -> Unit]] = signals::ref_new(Option::None)
@@ -19420,6 +19368,16 @@ let init_display_sharing : Unit = {
 
 let init_sched_shells : Unit = {
   sfbase::shell_kept_ref(sched, sched_state_new)
+}
+
+// (a search is its window's own that is the app whole: what is typed in one, what it finds and where it is open; and
+// so is the board in view there, which takes a new task: board_takes_new)
+let init_search_shells : Unit = {
+  sfbase::shell_kept_ref(finder, finder_new)
+  sfbase::shell_kept_ref(finder_leave, fn() { Option::None })
+  sfbase::shell_kept_ref(finder_src, fn() { Option::None })
+  sfbase::shell_kept_ref(search, search_new)
+  sfbase::shell_kept_ref(board_here, fn() { Option::None })
 }
 
 // origin: scheduling_page.pion

@@ -1,4 +1,5 @@
 import "base_codec"
+import "builders_replica"
 import "sql_db"
 import "station_store"
 import "station_sys"
@@ -179,39 +180,55 @@ fn worktree_remote(dir : String) -> Option[(String, String)] {
   }
 }
 
-// Linked worktree `(item_id, canonical_repo_dir, label)` entries under workspace `wd` (root + immediate subdirs).
-pub fn workspace_repo_entries(wd : String) -> Array[(String, String, String)] {
+// Whether workspace `wd` is in a chat's own room (`<data>/sessions/<connect>/<chat>`), which its hand-over carries whole.
+// Any other is a directory of a person's own, maybe their whole home, which none carries.
+fn in_own_room(wd : String) -> Bool {
+  path_base(wd) == "workspace" && path_base(path_parent(path_parent(path_parent(wd)))) == "sessions"
+}
+
+// Linked worktree `(item_id, canonical_repo_dir, label)` entries of the chat whose workspace is `wd`, by name: those its
+// hand-over carries (builders_replica carry.pion). It goes into no link, no `.git`, nothing made again where the chat goes,
+// and below the workspace into no worktree and no repository. It goes two levels below the workspace, as every chat's is
+// looked through (a plan, a whole station's move: thousands of rooms take many seconds to their bottom), or `to_bottom`;
+// in a directory of a person's own, one. Cut short once `cancelled` says so.
+pub fn workspace_repo_entries(wd : String, to_bottom~ : Bool = false, cancelled~ : Option[() -> Bool] = None) -> Array[(String, String, String)] {
   let out : Array[(String, String, String)] = []
   let seen : Array[String] = []
-  if wd == "" { return out }
-  match station_sys::lstat_raw(wd) {
-    Some(st) if st.starts_with("dir|") => ()
-    _ => return out
-  }
+  if wd == "" || !is_real_dir(wd) { return out }
   let room = room_of_workspace(wd)
   let room_real = station_sys::realpath(room).unwrap_or(room)
-  let add = fn(dir : String) -> Unit {
+  // (whether `dir` is a linked worktree; one of a repository in the room goes with it and needs none there)
+  let add = fn(dir : String) -> Bool {
     match worktree_info(dir) {
       Some((repo, url, real_gitdir, real_common)) => {
-        if strict_within_room(real_gitdir, room_real) && strict_within_room(real_common, room_real) {
-          return
-        }
         let id = "repo:" + url
-        if !seen.contains(id) {
+        let goes_along = strict_within_room(real_gitdir, room_real) && strict_within_room(real_common, room_real)
+        if !goes_along && !seen.contains(id) {
           seen.push(id)
           out.push((id, repo, path_base(repo)))
         }
+        true
       }
-      None => ()
+      None => false
     }
   }
-  add(wd)
-  for e in station_sys::read_dir(wd).unwrap_or([]) {
-    if e == "" || e.starts_with(".") { continue }
-    let sub = path_join_child(wd, e)
-    match station_sys::lstat_raw(sub) {
-      Some(st) if st.starts_with("dir|") => add(sub)
-      _ => ()
+  let own = in_own_room(wd)
+  let most = if !own { 1 } else if to_bottom { 1000000 } else { 2 }
+  // Directories left to look at, the next one last, each with how far below the workspace it is.
+  let left : Array[(String, Int)] = [if own { (room, -1) } else { (wd, 0) }]
+  while true {
+    let (dir, level) = match left.pop() { Some(d) => d; None => break }
+    if let Some(told) = cancelled { if told() { break } }
+    if (add(dir) && level > 0) || level >= most { continue }
+    let entries = station_sys::read_dir_kinds(dir).unwrap_or([])
+    let beside : Map[String, Bool] = Map::new()
+    for e in entries { beside.set(e.0, true) }
+    if level > 0 && beside.contains(".git") && is_real_dir(path_join_child(dir, ".git")) { continue }
+    for i in 0..<entries.length() {
+      let (name, kind) = entries[entries.length() - 1 - i]
+      if name == ".git" || kind > 1 || builders_replica::rebuilt_by_name(name, beside) != 0 { continue }
+      let sub = path_join_child(dir, name)
+      if kind == 1 || is_real_dir(sub) { left.push((sub, level + 1)) }
     }
   }
   out
@@ -406,6 +423,37 @@ fn connect_chat_needs(db : sql_db::Db, home : String, ws : String, connect_id : 
   Ok(out)
 }
 
+// The connects this station began that station `to` holds now (connects.ts `movedAway`), as the workspace's directory
+// (`claims`) says, in the shape of `connects_in_cfg`'s; not one of `held`, here still.
+fn connects_away(claims : Array[base_codec::Json], here : String, to : String, held : Array[base_codec::Json], plugins : Map[String,String], previous : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let here_still : Array[String] = []
+  for c in held { here_still.push(jstr(c, "id")) }
+  for c in claims {
+    let origin = jstr(jget(c, "known"), "origin")
+    let cid = jstr(jget(c, "known"), "id")
+    let id = if origin == "plugin" { cid + "@plugin" } else { cid }
+    if cid == "" || jstr(c, "holder") != to || jtrue(c, "removed") || here_still.contains(id) { continue }
+    if origin == "plugin" {
+      // Older moves kept only the last result. It must never override a newer claim.
+      match plugins.get(id) {
+        Some(hash) => if hash != jstr(c, "claimHash") { continue }
+        None => if !previous.contains("connects " + id) { continue }
+      }
+    } else if origin != here { continue }
+    let kind = jstr(c, "kind")
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(jstr(c, "name"))),
+      ("kind", base_codec::json_str(kind)),
+      ("routed", base_codec::json_bool((kind == "slack" || kind == "feishu") && jstr(c, "mode") != "single-session")),
+      ("bound", base_codec::json_bool(false)),
+      ("there", base_codec::json_bool(true)),
+    ]))
+  }
+  out
+}
+
 fn connect_items_of(
   db : sql_db::Db,
   here : String,
@@ -433,11 +481,12 @@ fn connect_items_of(
     // and would stop their live chats here if moved alone (Node `connects.ts` + `scheduler.ts:363-367`).
     let routed = match jget(c, "routed") { Bool(b) => b; _ => false }
     let bound = match jget(c, "bound") { Bool(b) => b; _ => false }
+    let there = jtrue(c, "there")
     let needs = if routed { connect_chat_needs(db, home, ws, id)? } else { [] }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(item)),
       ("label", base_codec::json_str(jstr(c, "name"))),
-      ("state", base_codec::json_str("here")),
+      ("state", base_codec::json_str(if there { "there" } else { "here" })),
       ("needs", base_codec::json_arr(needs)),
     ]
     if to != "" && bound {
@@ -453,7 +502,7 @@ fn connect_items_of(
         None => ()
       }
     }
-    if !routed {
+    if !routed && !there {
       let dep = chats_by_connect.get(item).unwrap_or([])
       if dep.length() > 0 {
         let ws_arr : Array[base_codec::Json] = []
@@ -463,13 +512,14 @@ fn connect_items_of(
     }
     out.push(base_codec::json_obj(fields))
   }
-  if jstr(last, "station") == to && jstr(last, "ws") == ws {
+  if jstr(last, "how") != "back" && jstr(last, "station") == to && jstr(last, "ws") == ws {
     match jget(last, "done") {
       Arr(xs) => {
         for x in xs {
           match x {
             Str(d) if d.starts_with("connects ") && !seen.contains(d.slice(9, d.length())) => {
               let item = d.slice(9, d.length())
+              if item.ends_with("@plugin") { continue }
               seen.push(item)
               out.push(base_codec::json_obj([
                 ("id", base_codec::json_str(item)),

@@ -1,5 +1,6 @@
 import "codec"
 import "collections"
+import "core_bus"
 import "dmath"
 import "settings"
 import "sf"
@@ -297,7 +298,7 @@ fn chat_said_slices_raw(j : codec::Json) -> Int {
 /// it), each by the key it was sent as where a row of the core's took it over (`kept`'s sent_as), then where it stands
 /// and its agents at work (but those whose rows its messages end with, `stood`: sfbase's standing_last), then the agents
 /// what is on its way set at work (`answered`: answered_at's).
-fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (sfbase::ChatSwitchStation) -> Bool, stood : Array[String]) -> (ChatBodyParts, ChatBodyParts) {
+fn chat_body_ends(kept : ChatBodyKept, v : sfbase::ChatView, empty : Bool, still : Array[sfbase::LocalSent], answered : Array[sfbase::Agent], turns : ChatTurnsOut, switch_carried : (core_bus::TypedChatSwitchStation) -> Bool, stood : Array[String]) -> (ChatBodyParts, ChatBodyParts) {
   let over : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   let under : ChatBodyParts = ChatBodyParts::{ keys: [], rows: collections::ordered_map_new() }
   // (the list's first row has no room over it: the first over the messages, or under them where nothing is over them)
@@ -1187,6 +1188,22 @@ fn chat_said_seq_by_ts(src : sfbase::Source, r : sfbase::ChatRef, view : () -> s
 }
 
 ///|
+/// The seq of the `n`th message from the start of what chat view `v` holds (from its end where `back`), or of `ms` by
+/// key where it holds none: read that far alone, followed by nothing. One the core made of several (the same failure
+/// over and over) counts as all of them, its seq their first's, or their last's where the `n`th from the start is that
+/// one. None where there are not so many.
+fn chat_said_nth(ms : Option[sfbase::ChatMessages], v : sfbase::ChatView, n : Int, back~ : Bool) -> Option[Double] {
+  let left = signals::ref_new(n)
+  let seq : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  sfbase::said_back(v, ms, fn(m) {
+    left.v -= collections::int_max(m.notice_count, 1)
+    if left.v <= 0 { seq.v = Some(if left.v == 0 && !back { m.notice_last_seq } else { m.seq }) }
+    left.v > 0
+  }, from_first=!back)
+  seq.v
+}
+
+///|
 /// Chat `r`'s messages, its view `view`'s where it holds them, else those `src` keeps by key: read at once, followed by
 /// nothing (a press's).
 fn chat_said_all(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Array[sfbase::Message] {
@@ -1320,7 +1337,7 @@ fn chat_body_answered(v : sfbase::ChatView, msgs : sfbase::ChatMessages, still :
       _ => msgs.get(k)
     }
     match m {
-      Some(m) if m.decision is Some(d) && d.resolved && !d.dismissed => m.by.agent
+      Some(m) => if m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false) { m.by.agent.unwrap_or("") } else { "" }
       _ => ""
     }
   })

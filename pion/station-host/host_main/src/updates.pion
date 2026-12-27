@@ -236,8 +236,8 @@ struct Updates {
   kinds : Array[String]
   mut checked_at : Option[Int64]
   mut last_check : Option[Int64]
-  // A runtime's latest version not read in the reading under way, and how long after the last reading the next is due
-  // for that (0: all were read, the next EVERY_MS after).
+  // The station's feed or a runtime's latest version not read in the reading under way, and how long after the last
+  // reading the next is due for that (0: all were read, the next EVERY_MS after).
   mut unread : Bool
   mut read_retry : Int64
   mut checking : Bool

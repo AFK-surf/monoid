@@ -111,7 +111,7 @@ test "tier_decided: unserved cross-runtime low tier falls back to medium and rec
   station_sys::set_world(w)
   let data = station_sys::tmpdir() + "/host-sessions-cmft-tier-dec-" + host_shim::pid().to_string()
   ctf_check(station_sys::mkdir_p(data), "mkdir")
-  let cfg_text = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}]}"
+  let cfg_text = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-hydrogen\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
   ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_text.to_bytes(), 420, false), "config")
   let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
   ctf_check(db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { t.exec(station_store::core_schema_ddl()) }).is_ok(), "schema")
@@ -200,6 +200,8 @@ test "cmft_target_served respects bound profiles and existing Worker with unchan
     let row2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(wkey)]) { Ok(Some(r)) => r; _ => panic("row2") }
     ctf_check(text_column(row2, "model") == "gemini-4-manual", "fallback sig stability preserves manual model change")
 
+    // Restore auto-landed fallback model before verifying auto_fb -> auto recovery (a manually switched session stays protected).
+    ctf_check(db.run("UPDATE sessions SET model='gemini-4-hydrogen' WHERE key=?1", [base_codec::json_str(wkey)]).is_ok(), "restore fallback model")
     // Once p-restricted serves gemini-3.8-flash again, next_sig flips back to auto and self-heals to requested low.
     let cfg_restored = "{\"profiles\":[{\"id\":\"p-restricted\",\"runtime\":\"agy\",\"home\":\"h-r\",\"models\":[\"gemini-3.8-flash\",\"gemini-4-hydrogen\"]},{\"id\":\"p-other\",\"runtime\":\"agy\",\"home\":\"h-o\",\"models\":[\"gemini-3.8-flash\",\"gemini-4-hydrogen\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"],\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\",\"profiles\":[\"p-restricted\"]},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]},\"high\":{\"runtime\":\"agy\",\"model\":\"gemini-4-hydrogen\",\"profiles\":[\"p-restricted\"]}}}}}]}"
     ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_restored.to_bytes(), 420, false), "restore config")
@@ -288,6 +290,8 @@ test "first-turn auto-tier end-to-end: Path A (unserved low recovers when served
     let row_b2 = match db.first("SELECT model FROM sessions WHERE key=?1", [base_codec::json_str(key_b)]) { Ok(Some(r)) => r; _ => panic("row_b2") }
     ctf_check(text_column(row_b2, "model") == "gemini-4-manual", "Path B preserves manual model switch")
 
+    // Restore auto-landed low model before verifying offline-low convergence (a manually switched session stays protected).
+    ctf_check(db.run("UPDATE sessions SET model='gemini-3.8-flash' WHERE key=?1", [base_codec::json_str(key_b)]).is_ok(), "restore low model")
     // Now low goes offline -> next dispatch converges back to bind!
     let cfg_b2 = "{\"profiles\":[{\"id\":\"p-agy\",\"runtime\":\"agy\",\"home\":\"h-agy\",\"models\":[\"gemini-4-other\"]},{\"id\":\"p-cc\",\"runtime\":\"claude\",\"home\":\"h-cc\",\"models\":[\"claude-sonnet-5-5\"]}],\"connects\":[{\"id\":\"comma-2\",\"kind\":\"comma\",\"enabled\":true,\"bind\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"},\"workerBind\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\",\"auto\":{\"decisionModel\":\"jev-latest\",\"tiers\":{\"low\":{\"runtime\":\"agy\",\"model\":\"gemini-3.8-flash\"},\"medium\":{\"runtime\":\"agy\",\"model\":\"gemini-4-missing\"},\"high\":{\"runtime\":\"claude\",\"model\":\"claude-sonnet-5-5\"}}}}}]}"
     ctf_check(station_sys::write_file_mode(data + "/config.json", cfg_b2.to_bytes(), 420, false), "config b2")

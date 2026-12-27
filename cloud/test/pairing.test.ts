@@ -701,3 +701,114 @@ test("alarm backs off exponentially and drops pending pairing expiry after max a
   await h.heard(sock.ws);
   assert.equal(sock.frames.filter((f) => f.id === made.id && f.event === "expired").length, 0);
 });
+
+test("open reusing an expired slot before alarm preserves the old pairing's expiry notification and close reason", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const { pairing, tokens, ws, made, sock } = await installing(h);
+  const later = async (seconds: number) =>
+    ((await (await post(h, "/__test/later", { seconds })).json()) as { now: number }).now;
+
+  // Connect a machine socket to pairing 1 and record both close code and reason.
+  const connRes = await h.fetch(`/v1/pair/connect?slot=${made.slot}`, { headers: { upgrade: "websocket" } });
+  assert.equal(connRes.status, 101);
+  const m1Ws = connRes.webSocket!;
+  const m1Closed = new Promise<{ code: number; reason: string }>((resolve) =>
+    m1Ws.addEventListener("close", (e: any) => resolve({ code: e.code, reason: e.reason })),
+  );
+  m1Ws.accept();
+
+  // Advance past pairing 1's TTL without firing alarm() yet, then reuse the slot via open().
+  const nowAtReuse = await later(15 * 60);
+  const p2Id = "c".repeat(32);
+  const p2 = (await pairing.open(p2Id, tokens.subject, ws, false)) as { expires_at: number } | null;
+  assert.ok(p2 !== null);
+
+  assert.deepEqual(await m1Closed, { code: 4410, reason: "expired" });
+  assert.equal(await pairing.getAlarm(), nowAtReuse * 1000);
+
+  // When the immediate alarm runs, pairing 1's owner receives expired once while pairing 2 stays intact.
+  await pairing.rings();
+  await h.heard(sock.ws);
+  assert.equal(sock.frames.filter((f) => f.id === made.id && f.event === "expired").length, 1);
+  assert.equal(sock.frames.filter((f) => f.id === p2Id && f.event === "expired").length, 0);
+  assert.equal((await pairing.read(tokens.subject, p2Id)).expires_at, p2.expires_at);
+  assert.equal(await pairing.getAlarm(), p2.expires_at * 1000);
+});
+
+test("arrived and installSaid preserve expired un-notified installs until alarm emits station_install over", async (t) => {
+  const h = await harness();
+  t.after(() => h.close());
+  const { alice, arrive, heard, pairing, path, tokens, ws, made, sock } = await installing(h);
+  const later = async (seconds: number) =>
+    ((await (await post(h, "/__test/later", { seconds })).json()) as { now: number }).now;
+
+  // Sub-case A: #begin() via arrived() on pairing 2 runs after pairing 1's install expires but before alarm().
+  await arrive();
+  await heard();
+  assert.equal((await alice("DELETE", path)).status, 200);
+
+  await later(40 * 60);
+  const p2Id = "d".repeat(32);
+  assert.ok((await pairing.open(p2Id, tokens.subject, ws, false)) !== null);
+  await later(5 * 60);
+
+  const p2Arrived = (await (await post(h, "/v1/pair/arrived", { slot: made.slot, host: "studio-2", os: "Linux", says: true })).json()) as { ok?: boolean; install?: string };
+  assert.equal(p2Arrived.ok, true);
+  assert.ok(p2Arrived.install);
+  await h.heard(sock.ws);
+  sock.installs.length = 0;
+
+  await pairing.rings();
+  await h.heard(sock.ws);
+  assert.deepEqual(
+    sock.installs.splice(0).map(({ id, run, step }) => ({ id, run, step })),
+    [{ id: made.id, run: 1, step: "over" }],
+  );
+
+  // Sub-case B: installSaid() for pairing 3's live install runs after pairing 2's install expires but before alarm().
+  await pairing.end(tokens.subject, p2Id);
+  await later(40 * 60);
+  const p3Id = "e".repeat(32);
+  assert.ok((await pairing.open(p3Id, tokens.subject, ws, false)) !== null);
+  const p3Arrived = (await (await post(h, "/v1/pair/arrived", { slot: made.slot, host: "studio-3", os: "Linux", says: true })).json()) as { ok?: boolean; install?: string };
+  assert.equal(p3Arrived.ok, true);
+  assert.ok(p3Arrived.install);
+  await h.heard(sock.ws);
+  sock.installs.length = 0;
+
+  // Pairing 2's install expires now (+45m from p2 arrived) while pairing 3's install is still live.
+  await later(5 * 60);
+  assert.equal((await post(h, "/v1/pair/install", { slot: made.slot, install: p3Arrived.install, k: 1, step: "waiting" })).status, 200);
+  await h.heard(sock.ws);
+  assert.deepEqual(
+    sock.installs.splice(0).map(({ id, run, step }) => ({ id, run, step })),
+    [{ id: p3Id, run: 1, step: "waiting" }],
+  );
+
+  await pairing.rings();
+  await h.heard(sock.ws);
+  assert.deepEqual(
+    sock.installs.splice(0).map(({ id, run, step }) => ({ id, run, step })),
+    [{ id: p2Id, run: 1, step: "over" }],
+  );
+  // Pairing 3's install remains live and readable.
+  const p3Inst = await pairing.install(tokens.subject, p3Id);
+  assert.deepEqual({ run: await p3Inst.run, k: await p3Inst.k, step: await p3Inst.step }, { run: 1, k: 1, step: "waiting" });
+
+  // Sub-case C: an already-finished ("done") expired install is still pruned without emitting a duplicate "over".
+  assert.equal((await post(h, "/v1/pair/install", { slot: made.slot, install: p3Arrived.install, k: 2, step: "done" })).status, 200);
+  await h.heard(sock.ws);
+  sock.installs.length = 0;
+  await pairing.end(tokens.subject, p3Id);
+  await later(45 * 60);
+  const p4Id = "f".repeat(32);
+  assert.ok((await pairing.open(p4Id, tokens.subject, ws, false)) !== null);
+  const p4Arrived = (await (await post(h, "/v1/pair/arrived", { slot: made.slot, host: "studio-4", os: "Linux", says: true })).json()) as { ok?: boolean; install?: string };
+  assert.equal(p4Arrived.ok, true);
+  await h.heard(sock.ws);
+  sock.installs.length = 0;
+  await pairing.rings();
+  await h.heard(sock.ws);
+  assert.deepEqual(sock.installs, []);
+});

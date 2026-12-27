@@ -370,10 +370,12 @@ fn agent_homes_list(w : World, data : String) -> Option[Array[String]] {
   }
   homes.push(base)
   let ws_dir = base + "/workspaces"
+  if stat(ws_dir).kind < 0 { return None }
   if stat(ws_dir).kind == 1 {
-    for name in fs_list_dir(w, ws_dir) {
+    for name in station_sys::read_dir(ws_dir)? {
       if name.starts_with(".") { continue }
       let p = ws_dir + "/" + name
+      if stat(p).kind < 0 { return None }
       if stat(p).kind == 1 { homes.push(p) }
     }
   }

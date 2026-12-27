@@ -390,12 +390,8 @@ fn side_panel_node(v : view::View, src : sfbase::Source, serial : Int, tips : sf
     .width(.By(fn() { Some(if over() { 0.0 } else { at() }) }), loc="src/sfdesk/panel_node.pion@stillfail")
     .clips(.By(fn() { !over() && at() < whole() }), loc="src/sfdesk/panel_node.pion@stillfail")
     .offset_snapped(.By(fn() { (pane_aside_at(src, col), 0.0) }), loc="src/sfdesk/panel_node.pion@stillfail")
-    .key_context("Chat")
-    .on_action("panel.tab.close", fn(_) { side_close_front(src, r) })
-    .on_action("panel.tab.reopen", fn(_) { side_reopen_key(src, r) })
-    .on_action("panel.tab.prev", fn(_) { side_step(src, r, -1) })
-    .on_action("panel.tab.next", fn(_) { side_step(src, r, 1) })
     |> ignore
+    side_tab_keys(col, src, r)
     let panel_front : signals::Ref[String] = signals::ref_new("")
     let panel_on_take : signals::Ref[() -> Unit] = signals::ref_new(fn() { })
     col.pick_kept(at_once=true, fn() { side_shown(src, r).0.length() > 0 }, fn(p, showing) {

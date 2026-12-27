@@ -3,7 +3,7 @@
 // fields so keystroke-by-keystroke sidebar search and filtered scans do zero full-table scans and
 // zero per-query `jscase::lower` calls. Invalidated incrementally via `OutflowTouchRing` (single-thread
 // refresh on `OutflowTouch::Thread`, 0 SQL on `OutflowTouch::Session`), `OpenedViewTouchRing`
-// (single-session refresh on `OpenedViewTouch::Session`/`SessionInserted`, 0 SQL on `Child`/`Link`),
+// (single-session refresh on `OpenedViewTouch::Session`/`SessionInserted`, 0 SQL on `Child`/`Link`/`AllOpened`),
 // and the project ring (single-thread refresh on a named project write), with a 15 s `PRAGMA data_version`
 // external-writer recheck window.
 import "base_codec"

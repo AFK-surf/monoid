@@ -1,0 +1,469 @@
+// `entry_person_row` on real SQLite: bytecode hard proof (zero `NotFound`, zero `DeferredSeek`, no `entry` OpenRead),
+// differential matrix covering `at`/`author`/`fromBot` storage classes and all write shapes (`INSERT OR REPLACE`,
+// `UPDATE`, `DELETE`, `cache.clearAll`), legacy DB cold open with zero blocking rebuild, `entry.person` backfill both
+// with and without `entry_person` index, mid-step preemption/rollback under concurrent writes, WAL backpressure,
+// read-only handles before and after completion, and trigger-drift rebuild.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn ep_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("entry person: " + msg)
+  }
+}
+
+fn ep_run(db : sql::Sql, q : String) -> Unit {
+  match db.exec(q) {
+    sql::SqlResult::Ok(_) => ()
+    sql::SqlResult::Err(e) => panic("entry person: " + q + ": " + e.message)
+  }
+}
+
+fn ep_rows(db : sql::Sql, q : String) -> Array[Array[base_codec::Json]] {
+  match db.all(q) {
+    sql::SqlResult::Ok(rows) => rows
+    sql::SqlResult::Err(e) => panic("entry person: " + q + ": " + e.message)
+  }
+}
+
+fn ep_count(db : sql::Sql, q : String) -> Int {
+  sql::col_int(ep_rows(db, q)[0], 0)
+}
+
+fn ep_open(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match store::open_account_db(s.sh, name) {
+    sql::SqlResult::Ok(h) => h.db
+    sql::SqlResult::Err(e) => panic("entry person: open: " + e.message)
+  }
+}
+
+fn ep_cursor(db : sql::Sql) -> String {
+  let rows = ep_rows(db, "SELECT value FROM meta WHERE key = 'entry_person_fill'")
+  if rows.length() == 0 { "" } else { sql::col_text(rows[0], 0) }
+}
+
+fn ep_rootpage(db : sql::Sql, tbl : String) -> Int {
+  let rows = ep_rows(db, "SELECT rootpage FROM sqlite_master WHERE type = 'table' AND name = '" + tbl + "'")
+  ep_must(rows.length() == 1, "missing table " + tbl)
+  sql::col_int(rows[0], 0)
+}
+
+fn ep_opcodes(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> (Array[String], Array[Int], Array[Int]) {
+  let rows = match db.all("EXPLAIN " + q, params=params) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic("entry person: EXPLAIN " + q + ": " + e.message)
+  }
+  let ops : Array[String] = []
+  let open_pages : Array[Int] = []
+  let open_cursors : Array[Int] = []
+  let ds_targets : Array[Int] = []
+  for r in rows {
+    let op = sql::col_text(r, 1)
+    ops.push(op)
+    if op == "OpenRead" {
+      open_cursors.push(sql::col_int(r, 2))
+      open_pages.push(sql::col_int(r, 3))
+    } else if op == "DeferredSeek" {
+      let target = sql::col_int(r, 4)
+      let mut page = -1
+      for i in 0..<open_cursors.length() {
+        if open_cursors[i] == target { page = open_pages[i] }
+      }
+      ds_targets.push(page)
+    }
+  }
+  (ops, open_pages, ds_targets)
+}
+
+fn ep_count_op(ops : Array[String], name : String) -> Int {
+  let mut n = 0
+  for op in ops {
+    if op == name { n += 1 }
+  }
+  n
+}
+
+fn ep_has_int(xs : Array[Int], want : Int) -> Bool {
+  for x in xs {
+    if x == want { return true }
+  }
+  false
+}
+
+fn ep_outline_key(rows : Array[(Int, Option[Double], String)]) -> String {
+  let parts : Array[String] = []
+  for r in rows {
+    let at = match r.1 {
+      Some(v) => v.to_string()
+      None => "null"
+    }
+    parts.push(r.0.to_string() + ":" + at + ":" + r.2)
+  }
+  parts.join("|")
+}
+
+fn ep_map_key(m : Map[Int, Bool], n : Int) -> String {
+  let parts : Array[String] = []
+  for i in 0..<n {
+    if m.contains(i) { parts.push(i.to_string()) }
+  }
+  parts.join(",")
+}
+
+fn ep_oracle(db : sql::Sql, step : String) -> Unit {
+  let want = ep_rows(
+    db,
+    "SELECT station, thread, n, typeof(json_extract(json, '$.at')), json_extract(json, '$.at'), typeof(json_extract(json, '$.author')), json_extract(json, '$.author'), typeof(json_extract(json, '$.fromBot')), json_extract(json, '$.fromBot') FROM entry WHERE json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY station, thread, n",
+  )
+  let kept = ep_rows(
+    db,
+    "SELECT station, thread, n, typeof(at), at, typeof(author), author, typeof(from_bot), from_bot FROM entry_person_row ORDER BY station, thread, n",
+  )
+  let a : Array[String] = []
+  for r in want { a.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  let b : Array[String] = []
+  for r in kept { b.push(base_codec::json_stringify(base_codec::json_arr(r))) }
+  ep_must(a.join(";") == b.join(";"), step + ": row/type mismatch\nkept=" + b.join(";") + "\nwant=" + a.join(";"))
+}
+
+fn ep_check_reads(db : sql::Sql, step : String) -> Unit {
+  let st = "ws/st1"
+  let prev = db.verified_tables.contains(store::ENTRY_PERSON_READY)
+  let asked : Array[(String, Int, Int)] = [
+    (st, 7, 0),
+    (st, 7, 2),
+    (st, 7, 10),
+    (st, 7, 200),
+    (st, 8, 0),
+    (st, 7, 2),
+    ("a", 3, 1),
+    ("zz", 1, 1),
+  ]
+  db.verified_tables.remove(store::ENTRY_PERSON_READY)
+  for range in [(1, 200), (3, 15), (15, 3)] {
+    let want_rows = match store::people_outline(db, st, 7, range.1, low=range.0) {
+      sql::SqlResult::Ok(rs) => rs
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    if prev {
+      db.verified_tables.set(store::ENTRY_PERSON_READY, true)
+      let got_rows = match store::people_outline(db, st, 7, range.1, low=range.0) {
+        sql::SqlResult::Ok(rs) => rs
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      db.verified_tables.remove(store::ENTRY_PERSON_READY)
+      ep_must(ep_outline_key(got_rows) == ep_outline_key(want_rows), step + ": people_outline " + ep_outline_key(got_rows) + " vs " + ep_outline_key(want_rows))
+    }
+  }
+  let span_was = db.verified_tables.contains(store::ENTRY_SPAN_READY)
+  for use_span in [false, true] {
+    if use_span && !span_was { continue }
+    if use_span { db.verified_tables.set(store::ENTRY_SPAN_READY, true) } else { db.verified_tables.remove(store::ENTRY_SPAN_READY) }
+    db.verified_tables.remove(store::ENTRY_PERSON_READY)
+    let want_m = match store::person_said_after_many(db, asked) {
+      sql::SqlResult::Ok(m) => m
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+    if prev {
+      db.verified_tables.set(store::ENTRY_PERSON_READY, true)
+      let got_m = match store::person_said_after_many(db, asked) {
+        sql::SqlResult::Ok(m) => m
+        sql::SqlResult::Err(e) => panic(e.message)
+      }
+      db.verified_tables.remove(store::ENTRY_PERSON_READY)
+      ep_must(ep_map_key(got_m, asked.length()) == ep_map_key(want_m, asked.length()), step + ": person_said_after_many span=" + use_span.to_string() + " " + ep_map_key(got_m, asked.length()) + " vs " + ep_map_key(want_m, asked.length()))
+    }
+  }
+  if span_was { db.verified_tables.set(store::ENTRY_SPAN_READY, true) } else { db.verified_tables.remove(store::ENTRY_SPAN_READY) }
+  if prev { db.verified_tables.set(store::ENTRY_PERSON_READY, true) } else { db.verified_tables.remove(store::ENTRY_PERSON_READY) }
+}
+
+fn ep_seed_threads(db : sql::Sql) -> Unit {
+  ep_run(db, "INSERT OR REPLACE INTO thread (station, id, surface, json) VALUES ('ws/st1', 7, 'chat', '{}'), ('ws/st1', 8, 'slack', '{}'), ('a', 3, 'chat', '{}'), ('zz', 1, 'chat', '{}')")
+}
+
+fn ep_seed_matrix(db : sql::Sql) -> Unit {
+  ep_seed_threads(db)
+  let rows : Array[(Int, String)] = [
+    (1, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":1790000000123,\"author\":\"alice\",\"fromBot\":false,\"text\":\"hi\"}"),
+    (2, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":0,\"author\":\"bob\",\"fromBot\":0,\"text\":\"zero\"}"),
+    (3, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":-5,\"author\":\"\",\"fromBot\":null,\"text\":\"neg\"}"),
+    (4, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":12.5,\"author\":42,\"text\":\"float\"}"),
+    (5, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":\"123\",\"author\":null,\"fromBot\":\"true\",\"text\":\"str\"}"),
+    (6, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":null,\"author\":\"botlike\",\"fromBot\":true,\"text\":\"bot\"}"),
+    (7, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":9007199254740993,\"author\":\"huge\",\"fromBot\":1,\"text\":\"huge\"}"),
+    (8, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":50,\"author\":\"nonbot\",\"fromBot\":\"false\",\"text\":\"keep\"}"),
+    (9, "{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":60,\"author\":\"agent-1\",\"text\":\"skip\"}"),
+    (10, "{\"kind\":\"edit\",\"target\":1,\"text\":\"edited\"}"),
+    (11, "{\"kind\":\"tool\",\"at\":70,\"text\":\"skip\"}"),
+    (12, "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":80,\"author\":\"last\",\"text\":\"ok\"}"),
+  ]
+  ep_run(db, "BEGIN")
+  for pair in rows {
+    match db.run("INSERT INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, ?, ?)", params=[base_codec::json_int(pair.0), base_codec::json_str(pair.1)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  ep_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('ws/st1', 8, 5, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":10,\"author\":\"slack\"}')")
+  ep_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('a', 3, 2, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":11,\"author\":\"other\"}')")
+  ep_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('zz', 1, 2, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":12,\"author\":\"tail\"}')")
+  ep_run(db, "COMMIT")
+}
+
+test "entry_person_row bytecode: zero NotFound, zero DeferredSeek, never opens entry (while legacy entry_person emits NotFound)" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ep_open(s, "ep-plan")
+  ep_seed_matrix(db)
+  ep_must(db.verified_tables.contains(store::ENTRY_PERSON_READY), "empty db ready immediately")
+  let entry_page = ep_rootpage(db, "entry")
+  let row_page = ep_rootpage(db, "entry_person_row")
+  let thread_page = ep_rootpage(db, "thread")
+  ep_must(entry_page != row_page, "distinct rootpages")
+
+  let outline_params = [base_codec::json_str("ws/st1"), base_codec::json_int(7), base_codec::json_int(100), base_codec::json_int(1)]
+  let eqp = match db.all("EXPLAIN QUERY PLAN " + store::ENTRY_PERSON_ROWS, params=outline_params) {
+    sql::SqlResult::Ok(rs) => rs
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  let plan_parts : Array[String] = []
+  for r in eqp { plan_parts.push(sql::col_text(r, 3)) }
+  let plan = plan_parts.join(" | ")
+  ep_must(plan.contains("SEARCH entry_person_row USING PRIMARY KEY") && !plan.contains("TEMP B-TREE"), "outline plan: " + plan)
+  let (ops, pages, _) = ep_opcodes(db, store::ENTRY_PERSON_ROWS, outline_params)
+  ep_must(ep_count_op(ops, "NotFound") == 0 && ep_count_op(ops, "DeferredSeek") == 0, "outline opcodes clean")
+  ep_must(ep_has_int(pages, row_page) && !ep_has_int(pages, entry_page), "outline opens entry_person_row only")
+
+  // Capture real production SQL for person_said_after_many under both entry_span states.
+  let asked_json = base_codec::json_str("[[\"ws/st1\",7,1]]")
+  let span_was = db.verified_tables.contains(store::ENTRY_SPAN_READY)
+  for use_span in [false, true] {
+    if use_span { db.verified_tables.set(store::ENTRY_SPAN_READY, true) } else { db.verified_tables.remove(store::ENTRY_SPAN_READY) }
+    let from = s.ran.length()
+    let _ = store::person_said_after_many(db, [("ws/st1", 7, 1)])
+    let q = s.ran[from]
+    ep_must(q.contains("FROM entry_person_row e"), "person_said_after_many uses fast path: " + q)
+    let (p_ops, p_pages, p_ds_targets) = ep_opcodes(db, q, [asked_json])
+    ep_must(ep_count_op(p_ops, "NotFound") == 0, "said_after span=" + use_span.to_string() + " has zero NotFound")
+    // `thread` is a rowid table whose PK autoindex emits DeferredSeek to read `t.surface`; never entry_person_row or entry.
+    for target in p_ds_targets {
+      ep_must(target == thread_page, "said_after span=" + use_span.to_string() + " unexpected DeferredSeek target=" + target.to_string())
+    }
+    ep_must(ep_has_int(p_pages, row_page) && !ep_has_int(p_pages, entry_page), "said_after span=" + use_span.to_string() + " avoids entry table")
+  }
+  if span_was { db.verified_tables.set(store::ENTRY_SPAN_READY, true) } else { db.verified_tables.remove(store::ENTRY_SPAN_READY) }
+
+  // Contrast: legacy entry_person covering index query DOES emit NotFound probing entry.
+  db.verified_tables.remove(store::ENTRY_PERSON_READY)
+  let old_from = s.ran.length()
+  let _ = store::people_outline(db, "ws/st1", 7, 100, low=1)
+  let old_q = s.ran[old_from]
+  ep_must(old_q.contains("INDEXED BY entry_person"), "legacy query: " + old_q)
+  let (old_ops, _, _) = ep_opcodes(db, old_q, outline_params)
+  ep_must(ep_count_op(old_ops, "NotFound") > 0, "legacy expression covering index emits NotFound")
+  db.close()
+  s.dispose()
+}
+
+test "entry_person_row differential matrix: storage classes, INSERT OR REPLACE, UPDATE, DELETE, and clearAll" {
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let db = ep_open(s, "ep-matrix")
+  ep_seed_matrix(db)
+  ep_oracle(db, "seeded")
+  ep_check_reads(db, "seeded")
+
+  // INSERT OR REPLACE: person -> bot, bot -> person, person -> updated fields.
+  ep_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, 1, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":1,\"author\":\"a\"}')")
+  ep_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, 9, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":99,\"author\":\"promoted\",\"fromBot\":false}')")
+  ep_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, 2, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":22.25,\"author\":\"bob2\",\"fromBot\":1}')")
+  ep_oracle(db, "replace")
+  ep_check_reads(db, "replace")
+
+  // UPDATE moving key and changing JSON, plus DELETE.
+  ep_run(db, "UPDATE entry SET n = 50, json = '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":500,\"author\":\"moved\"}' WHERE station = 'ws/st1' AND thread = 7 AND n = 8")
+  ep_run(db, "UPDATE entry SET json = '{\"kind\":\"edit\",\"target\":3}' WHERE station = 'ws/st1' AND thread = 7 AND n = 3")
+  ep_run(db, "DELETE FROM entry WHERE station = 'ws/st1' AND thread = 7 AND n = 12")
+  ep_oracle(db, "update/delete")
+  ep_check_reads(db, "update/delete")
+
+  // cache.clearAll empties entry_person_row and keeps it ready.
+  match store::clear_all_kept(db) {
+    Ok(plan) => ep_must(plan.whole && plan.persons, "clear_all plan marks persons ready")
+    Err(e) => panic(e)
+  }
+  ep_must(ep_count(db, "SELECT count(*) FROM entry_person_row") == 0, "cleared")
+  ep_must(db.verified_tables.contains(store::ENTRY_PERSON_READY) && !store::maint_entry_person_pending(db), "ready after clearAll")
+  ep_run(db, "INSERT INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":7,\"author\":\"fresh\"}')")
+  ep_oracle(db, "after clearAll insert")
+  db.close()
+  s.dispose()
+}
+
+fn ep_legacy_db(s : sqlite_shell::SqliteShell, name : String, drop_person_idx : Bool) -> sql::Sql {
+  let first = ep_open(s, name)
+  for t in ["entry_person_put", "entry_person_set", "entry_person_drop"] { ep_run(first, "DROP TRIGGER " + t) }
+  ep_run(first, "DROP TABLE entry_person_row")
+  if drop_person_idx {
+    ep_run(first, "DROP INDEX IF EXISTS entry_person")
+  }
+  ep_seed_threads(first)
+  ep_run(first, "BEGIN")
+  for i in 1..=80 {
+    let json = if i % 4 == 0 {
+      "{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":" + (1000 + i).to_string() + ",\"author\":\"u" + (i % 3).to_string() + "\",\"fromBot\":" + (if i % 8 == 0 { "true" } else { "false" }) + "}"
+    } else {
+      "{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":" + (1000 + i).to_string() + ",\"author\":\"bot\"}"
+    }
+    match first.run("INSERT INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, ?, ?)", params=[base_codec::json_int(i), base_codec::json_str(json)]) {
+      sql::SqlResult::Ok(_) => ()
+      sql::SqlResult::Err(e) => panic(e.message)
+    }
+  }
+  ep_run(first, "INSERT INTO entry (station, thread, n, json) VALUES ('a', 3, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":1,\"author\":\"p\"}')")
+  ep_run(first, "INSERT INTO entry (station, thread, n, json) VALUES ('zz', 1, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":2,\"author\":\"q\"}')")
+  ep_run(first, "COMMIT")
+  first.close()
+  ep_open(s, name)
+}
+
+test "entry_person_row legacy open: zero blocking rebuild, preemption, rollback, concurrent writes, reopen, index fallback, drift, clearAll mid-fill, and read-only" {
+  // Path A: legacy DB WITH entry_person index, step-by-step backfill with concurrent writes and reopen.
+  let s = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let old = ep_legacy_db(s, "ep-legacy", false)
+  ep_must(store::maint_entry_person_pending(old) && !old.verified_tables.contains(store::ENTRY_PERSON_READY), "fill deferred on open")
+  ep_must(ep_cursor(old) == "1" && ep_count(old, "SELECT count(*) FROM entry_person_row") == 0, "no blocking backfill on open")
+  // Commit failure rollback + budget preemption leave cursor and row count untouched.
+  s.fail_commits = 1
+  let _ = store::maint_entry_person(old, None, 8)
+  ep_must(ep_cursor(old) == "1" && ep_count(old, "SELECT count(*) FROM entry_person_row") == 0, "failed commit rolled back")
+  match store::maint_entry_person(old, Some(cb_budget(10L)), 512) {
+    store::MaintStepped::Out => ()
+    _ => panic("entry person: expected Out under tiny budget")
+  }
+  ep_must(ep_cursor(old) == "1" && ep_count(old, "SELECT count(*) FROM entry_person_row") == 0, "Out leaves state untouched")
+
+  let mut db = old
+  let mut steps = 0
+  let mut done = false
+  while !done && steps < 50 {
+    match store::maint_entry_person(db, None, 8) {
+      store::MaintStepped::More(true) => ()
+      store::MaintStepped::More(false) => done = true
+      _ => panic("entry person: fill step failed")
+    }
+    steps += 1
+    if !done && steps == 1 {
+      let c = ep_cursor(db)
+      ep_must(c.starts_with("["), "cursor saved: " + c)
+      // Concurrent hot-row writes before, at, and past cursor.
+      ep_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('a', 3, 1, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":1,\"author\":\"demoted\"}')")
+      ep_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, 1, '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":99,\"author\":\"promoted\"}')")
+      ep_run(db, "INSERT OR REPLACE INTO entry (station, thread, n, json) VALUES ('ws/st1', 7, 60, '{\"kind\":\"message\",\"authorKind\":\"agent\",\"at\":60,\"author\":\"bot\"}')")
+      ep_run(db, "DELETE FROM entry WHERE station = 'ws/st1' AND thread = 7 AND n = 8")
+      ep_run(db, "UPDATE entry SET json = '{\"kind\":\"message\",\"authorKind\":\"person\",\"at\":77,\"author\":\"upd\"}' WHERE station = 'ws/st1' AND thread = 7 AND n = 12")
+      db.close()
+      db = ep_open(s, "ep-legacy")
+      ep_must(store::maint_entry_person_pending(db) && ep_cursor(db) == c, "resumed cursor across reopen")
+    }
+  }
+  ep_must(done && steps >= 2, "completed in steps: " + steps.to_string())
+  ep_must(db.verified_tables.contains(store::ENTRY_PERSON_READY) && !store::maint_entry_person_pending(db) && ep_cursor(db) == "", "ready after fill")
+  ep_oracle(db, "legacy indexed")
+  ep_check_reads(db, "legacy indexed")
+
+  // Trigger drift forces clean rebuild and refill on reopen.
+  ep_run(db, "DROP TRIGGER entry_person_set")
+  ep_run(db, "UPDATE entry SET json = '{\"kind\":\"message\",\"authorKind\":\"agent\"}' WHERE station = 'ws/st1' AND thread = 7 AND n = 16")
+  db.close()
+  let drifted = ep_open(s, "ep-legacy")
+  ep_must(store::maint_entry_person_pending(drifted) && ep_cursor(drifted) == "1" && ep_count(drifted, "SELECT count(*) FROM entry_person_row") == 0, "drift rebuilds empty")
+  for _ in 0..<20 {
+    if !(store::maint_entry_person(drifted, None, 512) is store::MaintStepped::More(true)) { break }
+  }
+  ep_oracle(drifted, "after drift refill")
+  drifted.close()
+  s.dispose()
+
+  // Path B: legacy DB WITHOUT entry_person index falls back seamlessly to scanning entry.
+  let s2 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let no_idx = ep_legacy_db(s2, "ep-no-idx", true)
+  ep_must(store::maint_entry_person_pending(no_idx), "no-idx pending")
+  for _ in 0..<30 {
+    if !(store::maint_entry_person(no_idx, None, 16) is store::MaintStepped::More(true)) { break }
+  }
+  ep_must(no_idx.verified_tables.contains(store::ENTRY_PERSON_READY), "no-idx ready")
+  ep_oracle(no_idx, "no-idx filled")
+  no_idx.close()
+  s2.dispose()
+
+  // Path C: cache.clearAll mid-fill leaves entry_person_row ready and queued step a no-op.
+  let s3 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let mid = ep_legacy_db(s3, "ep-mid-clear", false)
+  let _ = store::maint_entry_person(mid, None, 4)
+  ep_must(ep_cursor(mid).starts_with("[") && store::maint_entry_person_pending(mid), "mid-fill")
+  match store::clear_all_kept(mid) {
+    Ok(plan) => ep_must(plan.whole && plan.persons, "clearAll whole")
+    Err(e) => panic(e)
+  }
+  ep_must(mid.verified_tables.contains(store::ENTRY_PERSON_READY) && ep_cursor(mid) == "", "ready after mid-fill clearAll")
+  match store::maint_entry_person(mid, None, 512) {
+    store::MaintStepped::More(false) => ()
+    _ => panic("entry person: queued step after clearAll must be no-op")
+  }
+  mid.close()
+  s3.dispose()
+
+  // Path D: read-only handle before fill completes falls back; after fill completes takes fast path.
+  let s4 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let ro_seed = ep_legacy_db(s4, "ep-ro", false)
+  ep_run(ro_seed, "PRAGMA user_version = 99")
+  ro_seed.close()
+  let ro_pending = ep_open(s4, "ep-ro")
+  ep_must(ro_pending.is_read_only() && !ro_pending.verified_tables.contains(store::ENTRY_PERSON_READY) && !store::maint_entry_person_pending(ro_pending), "ro pending falls back")
+  let f1 = s4.ran.length()
+  let _ = store::people_outline(ro_pending, "ws/st1", 7, 100, low=1)
+  ep_must(s4.ran[f1].contains("INDEXED BY entry_person"), "ro pending uses legacy index")
+  ro_pending.close()
+
+  let s5 = sqlite_shell::SqliteShell::new(effect::Runtime::new())
+  let ro_done = ep_open(s5, "ep-ro-done")
+  ep_seed_matrix(ro_done)
+  ep_run(ro_done, "PRAGMA user_version = 99")
+  ro_done.close()
+  let ro_ready = ep_open(s5, "ep-ro-done")
+  ep_must(ro_ready.is_read_only() && ro_ready.verified_tables.contains(store::ENTRY_PERSON_READY), "ro whole uses fast path")
+  let f2 = s5.ran.length()
+  let _ = store::people_outline(ro_ready, "ws/st1", 7, 100, low=1)
+  ep_must(s5.ran[f2].contains("FROM entry_person_row"), "ro ready uses entry_person_row")
+  ro_ready.close()
+  s4.dispose()
+  s5.dispose()
+}
+
+test "entry.person defers under WAL backpressure and resumes once drained" {
+  let rt = effect::Runtime::new()
+  let path = w198_tmpdir() + "/ep-wbp-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let owed : Array[Int] = [2500]
+  let kicks : Array[Int] = [0]
+  let fg_seen : Array[Bool] = []
+  let (core, drv) = wbp_core(rt, path, owed, kicks, fg_seen, fn() -> Unit {})
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("entry.person", MaintJob::EntryPerson))
+  let now = rt.now() + store::MAINT_IDLE_MS + 1000L
+  let q = maint_quiet_of(rt.now(), true, false)
+  let delay = core.maint_turn(now, Some(q), true)
+  ep_must(delay == Some(200L), "entry.person deferred 200ms while WAL owed >= 2000")
+  ep_must(kicks[0] == 1 && core.maint_last_step_name() == "", "entry.person kicked WAL and did not step")
+  owed[0] = 0
+  let _ = core.maint_turn(now + 20L, Some(q), true)
+  ep_must(core.maint_last_step_name() == "entry.person", "entry.person resumed once WAL drained")
+  core.db.close()
+  w198_drv_close(drv)
+  sql::register_native_driver(None)
+  for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
+}

@@ -391,8 +391,7 @@ pub fn connect_fingerprint(w : World, data : String, id : String) -> String {
 
 fn entry_print(e : base_codec::Json) -> String { crypto::sha256_hex(base_codec::json_stringify(e).to_bytes()) }
 
-// The logins a whole move of workspace `ws` moved to `to`, by their ids here and there (`<data>/move/accounts-mapped.json`),
-// kept till the move is done, so that a connect it moves after, asked again, is bound to the right one there.
+// Profile ids for binding connects and chats, including logins the other station already hosted.
 fn mapped_all(w : World, data : String) -> Result[Array[(String,base_codec::Json)],String] {
   match read_json(w,data + "/move/accounts-mapped.json")? { Obj(f) => Ok(f); _ => Ok([]) }
 }
@@ -435,25 +434,6 @@ pub fn hosted_there(w : World, data : String, home : String, ws : String, to : S
     }
   }
   Ok(())
-}
-
-// What a move of `ws` to `to` kept of login `pid`'s id there let go.
-pub fn mapped_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit,String] {
-  let k = ws + "\n" + to + "\n" + pid
-  let all = mapped_all(w,data)?
-  if base_codec::json_obj_get(all,k) is None { return Ok(()) }
-  let rest : Array[(String,base_codec::Json)] = []
-  for kv in all { let (key,_) = kv; if key != k { rest.push(kv) } }
-  write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(rest)))
-}
-
-// The move of `ws` to `to` done: what it kept of its logins' ids there let go.
-pub fn mapped_clear(w : World, data : String, ws : String, to : String) -> Result[Unit,String] {
-  let at = ws + "\n" + to + "\n"
-  let rest : Array[(String,base_codec::Json)] = []
-  for kv in mapped_all(w,data)? { let (k,_) = kv; if !k.starts_with(at) { rest.push(kv) } }
-  if !fs_exists(w,data + "/move/accounts-mapped.json") { return Ok(()) }
-  write_private(data + "/move/accounts-mapped.json",base_codec::json_stringify(base_codec::json_obj(rest)))
 }
 
 // `connect.holds` of connect `id` of workspace `ws` as this station has it (`entry`): by the secret it runs with too, so

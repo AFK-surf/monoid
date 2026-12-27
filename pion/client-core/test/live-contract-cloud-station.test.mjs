@@ -941,6 +941,14 @@ class Loopback {
     if (this.expired.has(token)) return this.#json(res, 401, { error: "token_expired" });
     // (the cloud down: chats go on over the stations all the same, the root AGENTS.md)
     if (this.cloudDown) return this.#json(res, 503, { error: "unavailable" });
+    if (method === "POST" && p === "/v1/push") {
+      const body = this.#readJson(req, raw);
+      if (body.kind === "language" && !body.id) return this.#json(res, 200, { id: "one", ticket: "first", lang: "en" });
+      if (body.ticket === "first") return this.#json(res, 200, { id: "one", ticket: "again", lang: "en" });
+      if (body.kind !== "fcm" && body.ticket !== "again") return this.#refuse(res, "unexpected push change", 409, "push_changed");
+      res.writeHead(204);
+      return res.end();
+    }
     if (method === "POST" && p === "/v1/telemetry/traces") {
       if (Buffer.byteLength(raw, "utf8") > 524_288) {
         return this.#refuse(res, "/v1/telemetry/traces exceeds 512 KiB", 413, "too_large");
@@ -1610,6 +1618,39 @@ test("live contract: a two-account startup reports only the mounted account's co
     await core.stop();
     await cloud.close();
     fs.rmSync(dataDir, { recursive: true, force: true });
+  }
+});
+
+test("live contract: changing the push language confirms the same device after a Directory restart", { timeout: 60_000 }, async (t) => {
+  const cloud = await new Loopback().listen();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pion-live-contract-push-"));
+  signedIn(dir, cloud);
+  const core = new Core(dir, cloud.origin);
+  const state = { step: "register in English" };
+  onAbort(t, core, cloud, state);
+  try {
+    await core.waitFor((m) => m.id === 0 && m.auth);
+    assert.ok((await core.call(1, "prefs.set", { language: "en" })).ok !== undefined);
+    assert.ok((await core.call(2, "notify.set", { on: true })).ok !== undefined);
+    const token = "phone-test";
+    assert.equal((await core.call(3, "push.register", { kind: "fcm", token })).ok, null);
+    state.step = "change to Japanese";
+    assert.ok((await core.call(4, "prefs.set", { language: "ja" })).ok !== undefined);
+    await cloud.heard((e) => e.path === "/v1/push" && JSON.parse(e.raw).ticket === "again");
+    const requests = cloud.seen.filter((e) => e.path === "/v1/push");
+    assert.ok(requests.every((e) => e.method === "POST" && bearerOf(e) === bearerOf(requests[0])));
+    const [first, ...changes] = requests.map((e) => JSON.parse(e.raw));
+    assert.equal(first.lang, "en");
+    assert.equal(first.token, token);
+    const lookup = { kind: "language", channel: "fcm", token };
+    const change = { ...lookup, id: "one", from: "en", lang: "ja" };
+    assert.deepEqual(changes, [lookup, { ...change, ticket: "first" }, { ...change, ticket: "again" }]);
+    assert.deepEqual(cloud.broken, []);
+  } finally {
+    state.ended = true;
+    await core.stop();
+    await cloud.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 
@@ -2593,6 +2634,7 @@ test("live contract: POST /changed/threads and /changed/sessions send the held d
     state.step = "read changed threads and sessions after a gap";
     station.history.sessions = [{ key: "d", title: "New", runtime: "claude" }, { ...agents[1], title: "Updated" }, agents[0]];
     station.history.threads = [{ id: 4, title: "New", last: 1 }, { ...first[1], title: "Updated" }, first[0]];
+    await station.heard((e) => e.method === "GET" && e.path === "/events");
     station.pushSse("missed", {});
     const ask = await station.heard(e => list(e) && e !== initial);
     assert.equal(`${ask.method} ${ask.path}`, "POST /changed/threads");
@@ -2673,6 +2715,9 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
       await release(first);
       if (scenario === "retell") {
         // The legacy row passes through while the shared list waits. Its frame acknowledges both ordered SSE events.
+        state.step = "waiting for /events SSE before retell";
+        await station.heard((e) => e.method === "GET" && e.path === "/events");
+        state.step = "SSE processed while marks reply is held";
         station.pushSse("hidden", { thread: 2, hidden: true }, "abc.1");
         station.pushSse("chat-shared", { id: "legacy", session: "legacy", thread: 3, title: "Marks event received", lastActiveAt: 1700000000011 }, "abc.2");
         await core.waitFor((m) => m.id === 10 && m.value?.days?.some((day) => day.items.some((item) => item.title === "Marks event received")), "SSE processed while marks reply is held");
@@ -2690,6 +2735,7 @@ for (const scenario of ["shared", "marks", "stream", "retell"]) {
 
       const named = scenario === "stream" ? { thread: { title: "新的排期" } } : station.stationChats[0].named;
       if (scenario === "stream") {
+        await station.heard((e) => e.method === "GET" && e.path === "/events");
         station.pushSse("chat-shared", { ...station.stationChats[0], ws: WS, named }, "abc.1");
         await core.waitFor((m) => listHas(m, 11, named.thread.title), "updated shared title");
         const language = await core.call(14, "prefs.set", { language: "en" });

@@ -4,6 +4,15 @@
 import "fs"
 import "host_shim"
 
+/// Minimal 1-chunk v2 writer used by storage/lifecycle tests that construct synthetic bitmaps directly.
+fn write_block_filter(index_dir : String, path : String, stamp : HistFileStamp, bits : Bytes, wall_ms : Int64) -> Option[Int] {
+  let tbl = Bytes::new(BLOCK_FILTER_CHUNK_REC_BYTES + BLOCK_FILTER_CRC_BYTES)
+  let block_len = if bits.length() < BLOCK_FILTER_BLOCK { bits.length() } else { BLOCK_FILTER_BLOCK }
+  write_block_filter_v2(index_dir, path, "", stamp, BlockFilterBuilt::{
+    bits, block_len, chunks: 1, mask_width: 1, total_entries: 0L, header_flags: 0L, chunk_table: tbl,
+  }, wall_ms)
+}
+
 /// Something in `file`'s place that `remove_file` refuses, whoever asks.
 fn bo_unremovable(w : World, file : String) -> Unit {
   let _ = fs::remove_file(w, file)
@@ -57,7 +66,7 @@ test "block filter: the room is asked for by what is really written" (w : World)
   for len in [512, 1024, 4096] {
     for path in ["/t/a", "/t/" + bo_repeat("long", 300)] {
       match write_block_filter(dir, path, pf_stamp(size=2000000L, ino=5L), Bytes::new(len), 1000L) {
-        Some(n) => bf_expect(n == block_filter_file_bytes(path, len), "as long as said")
+        Some(n) => bf_expect(n == block_filter_file_bytes(path, "", len, BLOCK_FILTER_CHUNK_REC_BYTES + BLOCK_FILTER_CRC_BYTES), "as long as said")
         None => panic("not written")
       }
     }
@@ -90,10 +99,8 @@ test "block filter: the room is asked for by what is really written" (w : World)
     bf_expect(thought + thought / 64L < real, "the case at hand")
     bf_expect(make(Some((real - 1L) * 50L)) is HistoryFilterOutcome::NoRoom, "no room")
     bf_expect(block_filter_stats().disk_bytes == 0L && !(fs::stat(w, block_filter_dir(dir)) is Ok(_)), "nothing written")
-    // (a packed one is asked for by its table too, once 1 MiB of it is read, with a little to spare)
-    let table = block_filter_first_len(text.length().to_int64()).to_int64()
-    let enough = if st.is_zst { table + table / 64L } else { real }
-    bf_expect(make(Some(enough * 50L)) is HistoryFilterOutcome::Built(_) && block_filter_stats().disk_bytes == real, "it just fits")
+    // A packed transcript's real size includes the v2 chunk table and small-chunk slice scaling; `real - 1` must fail above.
+    bf_expect(make(Some(real * 50L)) is HistoryFilterOutcome::Built(_) && block_filter_stats().disk_bytes == real, "it just fits")
     clear_block_filters()
     let _ = fs::remove_all(w, block_filter_dir(dir))
   }

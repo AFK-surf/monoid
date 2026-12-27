@@ -194,16 +194,36 @@ fn kept_set_load(path : String) -> Array[String] {
   }
 }
 
-fn kept_set_update(data : String, path : String, entry : String, present : Bool) -> Result[Unit,String] {
+fn kept_set_update(data : String, path : String, entry : String, present : Bool, replace~ : String = "") -> Result[Unit,String] {
   let _ = MOVE_SETS_LOCK.lock()
   let cur = kept_set_load(path)
   let next : Array[String] = []
-  for x in cur { if x != entry { next.push(x) } }
+  for x in cur { if x != entry && (replace == "" || !x.starts_with(replace)) { next.push(x) } }
   if present { next.push(entry) }
   let _ = station_sys::mkdir_p(data + "/move")
   let ok = station_sys::write_file_atomic(path,base_codec::json_stringify(station_common::json_str_arr(next)).to_bytes(),mode=420)
   MOVE_SETS_LOCK.unlock()
   if ok { Ok(()) } else { Err("cannot write " + path) }
+}
+
+// Unlike a configured connect a plugin has no station of origin. Remember only the
+// exact claim we gave away. A takeover, even by the same station later, invalidates it.
+pub fn move_plugin_moved_set(data : String, ws : String, item : String, present : Bool) -> Result[Unit,String] {
+  let id = item.slice(0, item.length() - "@plugin".length())
+  let hash = if present { plugin_connect_claim_hash(data, ws, id) } else { "" }
+  if present && hash == "" { return Err("no claim for " + item) }
+  let key = ws + "\n" + item + "\n"
+  kept_set_update(data, data + "/move/plugins-moved.json", key + hash, present, replace=key)
+}
+
+fn plugins_moved(data : String, ws : String) -> Map[String,String] {
+  let entries = MOVE_SETS_LOCK.with_lock(fn(_) { kept_set_load(data + "/move/plugins-moved.json") })
+  let out : Map[String,String] = Map::new()
+  for entry in entries {
+    let parts = entry.split("\n")
+    if parts.length() == 3 && parts[0] == ws { out.set(parts[1], parts[2]) }
+  }
+  out
 }
 
 pub fn move_settings_moved_load(data : String) -> Array[String] {

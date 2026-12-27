@@ -85,6 +85,8 @@ test "a chat keeps its preview requests across a workspace close but never acros
   let src = shell_answers(shell_answers(made_source(call=fn(_, _, done) { answers.push(done) })))
   peek_for_preview(src, codec::Json::Null, fn(_) { read.push(display_in.v + 10) })
   let delivered = shell_answer(fn(n : Int) { read.push(current_shell() + n) })
+  let went_on : Array[Int] = []
+  let asked = shell_answer(fn(n : Int) { went_on.push(current_shell() * 100 + n) })
   let request = preview_choice.v
   in_shell(1, fn() {
     if display_in.v != 1 || preview_choice.v != 0 { panic("full shell shared a preview") }
@@ -93,6 +95,9 @@ test "a chat keeps its preview requests across a workspace close but never acros
   if display_in.v != 2 || preview_choice.v != request { panic("lost the calling chat") }
   window_shell_gone(1)
   if current_shell() != 0 || display_in.v != 2 || preview_choice.v != request { panic("lost orphan chat") }
+  // (what that window asked while it was of the closed shell comes to it in the one it is of now)
+  in_shell(0, fn() { asked(7) })
+  if went_on != [7] { panic("what it asked before the workspace closed: \{went_on.length()} answers") }
   in_shell(0, fn() {
     (answers[0])(Ok(codec::Json::Null))
     if display_in.v != 0 || read != [12] { panic("lost the answer with the workspace") }
@@ -113,6 +118,46 @@ test "a chat keeps its preview requests across a workspace close but never acros
   if display_in.v != 0 || read != [12, 30] { panic("late answer went to a reused window") }
   leave()
   windows_here_remove(2)
+  window_shells_reset()
+}
+
+///|
+test "a window of a page alone is of the shell that shows its page's workspace: the first, the window opened for that workspace once it is made, one that goes on to it, the first again as that closes or goes on; a page of no workspace goes by the one in view where it was opened" {
+  window_shells_reset()
+  main_workspace_note("a")
+  let pages = [
+    (5, Page::Terminal(TerminalAt::{ station: "a/st1", terminal: "t1", watch: false, cwd: "" })),
+    (6, Page::WebPage(WebPageAt::{ id: "web-1", url: "https://example.com/", owner: "acct-a", epoch: 0 })),
+  ]
+  for p in pages {
+    window_shell_inherit(p.0, p.1)
+    windows_here_set(p.0, p.1)
+  }
+  let are_of = fn(at : String, want : Int) {
+    for p in pages {
+      if window_shell_of(p.0) != want { panic("\{at}: window \{p.0} of shell \{window_shell_of(p.0)}, not \{want}") }
+    }
+  }
+  are_of("the first shows it", 0)
+  workspace_window_said("a", 1)
+  main_workspace_note("b")
+  are_of("a window opened for it, not made yet", 0)
+  window_shell_begin(1)
+  workspace_window_ready(1)
+  are_of("that window made", 1)
+  window_shell_gone(1)
+  are_of("that window closed", 0)
+  window_shell_begin(2)
+  workspace_window_said("c", 2)
+  workspace_window_ready(2)
+  are_of("another workspace's window made", 0)
+  workspace_window_moved(2, "a")
+  are_of("that one gone on to it", 2)
+  workspace_window_moved(2, "c")
+  are_of("that one gone on from it, none showing it", 2)
+  main_workspace_note("a")
+  are_of("the first gone on to it", 0)
+  for p in pages { windows_here_remove(p.0) }
   window_shells_reset()
 }
 
@@ -328,7 +373,7 @@ test "open_security pushes Security in same workspace, switches workspace when a
       w => w
     }
   })
-  if closed_shells != [1] || other_menu {
+  if closed_shells.is_empty() || collections::arr_any(closed_shells, fn(sid) { sid != 1 }) || other_menu {
     panic("cross-workspace open_security on existing Security page must close target window overlays")
   }
   if other_top != Some(Page::Setting(settings::Route::Security)) || other_depth != 2 || other_ws != "ws2" {

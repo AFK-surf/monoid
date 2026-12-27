@@ -457,6 +457,24 @@ test "in-place edits patched into a chat's last message read that message alone,
 }
 
 ///|
+test "the nth message of a chat's window from its start and from its end, one the core made of several counted as all of them: its view's, and those kept by key where that holds none" {
+  // (1, a failure said four times over from 2 to 5, 6)
+  let num = fn(n : Int) { codec::Json::Number(n.to_double(), Option::None) }
+  let failed = keyed_with(scale_message(2, "连不上"), collections::ordered_map_from_array([("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("连不上")), ("md", body_md("连不上")), ("count", num(4)), ("lastSeq", num(5))])))]))
+  let chat = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([scale_message(1, "一"), failed, scale_message(6, "六")]))]))
+  let whole = sfbase::chat_view_made(chat)
+  let head = sfbase::ChatView::{ ..whole, messages: [] }
+  for way in [("its view's", Option::None, whole), ("by key", Some(sfbase::chat_messages_of(keyed_of(chat))), head), ("typed", Some(typed_messages_of(chat)), head)] {
+    for back in [false, true] {
+      let said = collections::arr_makei(7, fn(i) { chat_said_nth(way.1, way.2, i + 1, back~).unwrap_or(0.0) })
+      // (some of the four let go of from the start: their one message stands yet, from their first on)
+      let want = if back { [6.0, 2.0, 2.0, 2.0, 2.0, 1.0, 0.0] } else { [1.0, 2.0, 2.0, 2.0, 5.0, 6.0, 0.0] }
+      if said != want { panic("\{way.0}, \{if back { "from its end" } else { "from its start" }}: \{collections::arr_map(said, fn(n) { n.to_string() }).join(" ")}") }
+    }
+  }
+}
+
+///|
 /// The chat's messages by key the source keeps another list of (its chat read again: sfbase's chat_messages, by the
 /// list's object): the page's list goes on by that one, what came in it shown, not the list given first.
 test "a chat's messages by key given anew by its source: the page's list goes on by the new one, its message shown" {
@@ -1345,7 +1363,7 @@ test "row insertion commits seen keys only after the complete old order matches"
 test "chat_body metadata agrees with every entry and handles ending turns" {
   let empty = codec::Json::Object(collections::ordered_map_new())
   let agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "agent", started: true, last_turn: "turn" }
-  let m = sfbase::Message::{ ..chat_body_none, by: sfbase::By::{ ..chat_body_none.by, agent: agent.key }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
+  let m = sfbase::Message::{ ..chat_body_none, by: core_bus::TypedMessageBy::{ ..chat_body_none.by, agent: Some(agent.key) }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
   let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, items: [] }
   let turns = ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() }
   let head = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(1)), agents: [agent] }
@@ -1356,7 +1374,7 @@ test "chat_body metadata agrees with every entry and handles ending turns" {
   t.run_for(ui::frame_period_default)
   if turns.answered.get(agent.key) != Some("turn") { panic("agent line was not retired") }
   t.dispose()
-  let anonymous = sfbase::Message::{ ..m, by: sfbase::By::{ ..m.by, agent: "" } }
+  let anonymous = sfbase::Message::{ ..m, by: core_bus::TypedMessageBy::{ ..m.by, agent: Option::None } }
   let card = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("key"))])))])))])))
   if card.card is None { panic("missing card fixture") }
   for msg in [anonymous, card, sfbase::Message::{ ..m, mine: true }, sfbase::Message::{ ..m, mine: true, system: true }, sfbase::Message::{ ..m, system: true }] {
@@ -1373,7 +1391,7 @@ test "chat_body metadata agrees with every entry and handles ending turns" {
       }
     }
   }
-  let entries : Array[sfbase::Entry] = [.Top,.Foot,.Older(""),.Newer,.Empty,.Line,.Said(m),.NoticeGroup(group),.Sent(sfbase::elsewhere_of(empty)),.Out(chat_body_no_out),.Working(agent),.State("","",""),.CacheCold("","","",false),.MoveFailed("","","",0.0),.SwitchStation(sfbase::ChatSwitchStation::{ session: "s", reason: "limit", at: 0.0, targets: [] }),.Archived,.Away,.Feedback]
+  let entries : Array[sfbase::Entry] = [.Top,.Foot,.Older(""),.Newer,.Empty,.Line,.Said(m),.NoticeGroup(group),.Sent(sfbase::elsewhere_of(empty)),.Out(chat_body_no_out),.Working(agent),.State("","",""),.CacheCold("","","",false),.MoveFailed("","","",0.0),.SwitchStation(sfbase::chat_switch_none),.Archived,.Away,.Feedback]
   for e in entries {
     let rows = ChatBodyRows::{ keys: ["k"], rows: collections::ordered_map_from_array([("k", ChatBodyRow::new(e,.Apart))]) }
     let list = ChatBodyList::of_made(fn() { rows })

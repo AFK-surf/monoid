@@ -66,6 +66,7 @@ fn adopt_cut_off_turns_with_bare(
   on_end_cut_off : (String, String) -> Unit,
   log_err : (String) -> Unit,
   crash_resume~ : Bool = false,
+  by_stop~ : Bool = false,
 ) -> Unit {
   scope(w, fn(s : Scope) -> Unit {
     adopt_cut_off_turns_with(
@@ -80,6 +81,7 @@ fn adopt_cut_off_turns_with_bare(
       on_end_cut_off,
       log_err,
       crash_resume=crash_resume,
+      by_stop~,
     )
   })
 }

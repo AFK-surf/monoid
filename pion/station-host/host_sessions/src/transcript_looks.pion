@@ -1,0 +1,160 @@
+// When the record of a chat at work is looked at again for whoever has the chat open, so that what a step of its agent
+// wrote there is shown soon after the step, not `LENGTHS_GATHER_MS` after it.
+//
+// A step is told as it starts and as it ends; its line comes into the runtime's own file apart from that, a little before
+// it (Codex's calls, the Monoid Agent Runtime's steps) or after it (Claude Code's results, by about a tenth of a second on
+// a machine at rest and by more on a busy one). So every step is followed by a few looks, further and further apart: a
+// backoff after what was told, and with no step no look. The files are not watched for it: a watch says of a file its
+// writer keeps open what each system chooses to, and the steps already say when to look. A line that comes later than the
+// last look is told with the next step, or as the turn ends.
+//
+// Only a chat that is at work and that someone has open is looked at, once however many have it open, and each look reads
+// what is new alone (`TranscriptLengthsReader`). Which chats those are is asked at every round and never kept, so nothing
+// has to be told here as a turn ends, a chat moves or a stream closes: what was owed is let go of at the next round. What
+// was told of a chat is kept as long as someone has it open, at work or not.
+
+import "base_codec"
+
+// How long after a step, or after the chat was opened, its record is looked at again.
+let LOOKS_AFTER_MS : Array[Int64] = [200L, 800L, 3000L, 10000L, 30000L]
+// Steps that come fast share their looks: two of one chat are never closer than this.
+let LOOKS_APART_MS : Int64 = 250L
+
+struct ChatLooks {
+  // The last step, or as it was opened.
+  mut step_at : Int64
+  mut looked_at : Option[Int64]
+  // `None` once every look after the last step was taken.
+  mut due : Option[Int64]
+  // How long all who have it open were told its record is: 0 as one more of them opened it.
+  mut told : Int64
+  // The most of it any of them may have, told of it or read by itself, since someone has it open.
+  mut most : Int64
+}
+
+struct TranscriptLooks {
+  chats : Map[String, ChatLooks]
+  // Opened since the last round (which has the clock): looked at at once, and its length said again though others know it.
+  opened : Map[String, Bool]
+}
+
+fn TranscriptLooks::new() -> TranscriptLooks {
+  TranscriptLooks::{ chats: Map::new(), opened: Map::new() }
+}
+
+fn TranscriptLooks::open(self : TranscriptLooks, keys : Array[String]) -> Unit {
+  for key in keys { self.opened.set(key, true) }
+}
+
+fn TranscriptLooks::of(self : TranscriptLooks, session : String) -> ChatLooks {
+  match self.chats.get(session) {
+    Some(c) => c
+    None => {
+      let c = ChatLooks::{ step_at: 0L, looked_at: None, due: None, told: 0L, most: 0L }
+      self.chats.set(session, c)
+      c
+    }
+  }
+}
+
+// A look owed at `at`, or as soon after it as the last one lets it be. One owed before it stands: steps that keep coming
+// would else put it off for good.
+fn ChatLooks::owe(self : ChatLooks, at : Int64) -> Unit {
+  let next = match self.looked_at { Some(last) if at < last + LOOKS_APART_MS => last + LOOKS_APART_MS; _ => at }
+  match self.due { Some(owed) if owed <= next => (); _ => self.due = Some(next) }
+}
+
+fn TranscriptLooks::stepped(self : TranscriptLooks, session : String, now : Int64) -> Unit {
+  let c = self.of(session)
+  c.step_at = now
+  c.owe(now + LOOKS_AFTER_MS[0])
+}
+
+// The answer to a look came too late to count, the record having been read for someone meanwhile. It is not told (an app
+// that has more by now would drop it), and the look is taken again for the others.
+fn TranscriptLooks::overtaken(self : TranscriptLooks, session : String, now : Int64) -> Unit {
+  if let Some(c) = self.chats.get(session) { c.owe(now) }
+}
+
+// The chats to look at now, each taken as looked at. What was owed to one that is no longer at work, or that nobody has
+// open any more, is let go of.
+fn TranscriptLooks::take(self : TranscriptLooks, now : Int64, at_work : (String) -> Bool, is_open : (String) -> Bool) -> Array[String] {
+  let out : Array[String] = []
+  if self.opened.length() > 0 {
+    for key in self.opened.keys() {
+      let c = self.of(key)
+      c.step_at = now
+      c.told = 0L
+      c.owe(now)
+    }
+    self.opened.clear()
+  }
+  if self.chats.length() == 0 { return out }
+  for key in self.chats.keys() {
+    let c = match self.chats.get(key) { Some(c) => c; None => continue }
+    if !is_open(key) {
+      let _ = self.chats.remove(key)
+      continue
+    }
+    if !at_work(key) {
+      c.due = None
+      continue
+    }
+    match c.due {
+      Some(at) if at <= now => {
+        out.push(key)
+        c.looked_at = Some(now)
+        c.due = None
+        for wait in LOOKS_AFTER_MS {
+          if c.step_at + wait > now {
+            c.owe(c.step_at + wait)
+            break
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  out
+}
+
+// timer: a backoff after a step, the earliest look owed (`None`: none is).
+fn TranscriptLooks::due(self : TranscriptLooks) -> Option[Int64] {
+  if self.opened.length() > 0 { return Some(0L) }
+  if self.chats.length() == 0 { return None }
+  let mut first : Option[Int64] = None
+  for key in self.chats.keys() {
+    let at = match self.chats.get(key) { Some(c) => c.due; None => None }
+    match (at, first) {
+      (Some(a), Some(b)) if b <= a => ()
+      (Some(_), _) => first = at
+      (None, _) => ()
+    }
+  }
+  first
+}
+
+// Whether those who have the chat open are told its record is now `n` long: as it grew, and once after one more of them
+// opened it. Nobody is told less than any of them may have, whoever opened it since: an app drops what is past the length
+// it hears. So of a record written anew they are told nothing until it is as long as it was, which leaves it to the chat's
+// summary and to what each app reads by itself, as with no look.
+fn TranscriptLooks::grew(self : TranscriptLooks, session : String, n : Int64) -> Bool {
+  let c = self.of(session)
+  if n < c.most { return false }
+  c.most = n
+  if n <= c.told { return false }
+  c.told = n
+  true
+}
+
+// One of those who have the chat open read `n` of its record by itself. The others are told with the next look.
+fn TranscriptLooks::read_by_one(self : TranscriptLooks, session : String, n : Int64) -> Unit {
+  let c = self.of(session)
+  if n > c.most { c.most = n }
+}
+
+// What they are told: where the record ends now, nothing of what it says. An app reads what it lacks before it, as it does
+// for any `timeline` message with no entries.
+fn live_longer(key : String, n : Int64) -> String {
+  "{\"type\":\"timeline\",\"start\":" + n.to_string() + ",\"entries\":[],\"key\":" + base_codec::json_stringify(base_codec::json_str(key)) + "}"
+}

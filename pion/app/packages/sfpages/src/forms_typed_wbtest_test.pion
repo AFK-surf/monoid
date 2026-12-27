@@ -5,6 +5,7 @@ import "settings"
 import "sf"
 import "sfbase"
 import "sffixture"
+import "signals"
 import "ui"
 
 // The forms a real core says as structs (a mark in the value's place, its struct beside it): the add-profile pages, a
@@ -92,6 +93,236 @@ test "new profile: every step draws and asks what the core says as a struct" {
   })
   if form_asked(calls, "login.new") != "" { panic("a sign-in begun before its runtime is installed") }
   if !form_asked(calls, "software.update").contains("\"id\":\"claude\"") { panic("the install is not asked: " + form_asked(calls, "software.update")) }
+}
+
+///|
+test "new profile: dual-transport puts acpConfigError under config field and pure http_sse still shows submit error" {
+  let rt_dual = settings::profile_flow_tile("runtime-plugin:dev.example.dual-runtime", "Dual Runtime", "acp", "acp", kind="env")
+  let flow_dual = {
+    ..settings::profile_flow_connect(rt_dual, "key"),
+    show_acp: true,
+    acp_plugin: Some("dev.example.dual-runtime"),
+    acp_show_command: true,
+    acp_need_command: false,
+    acp_show_config: true,
+    acp_hint: Some("Dual hint."),
+    acp_config_hint: Some("Optional key=value lines."),
+    acp_config_error: Some("bad config line"),
+    error: None,
+    can_submit: false,
+    submit_label: "Verify",
+    uses_line: "Uses: ACP",
+  }
+  form_marked("profileFlow", core_bus::TypedView::ProfileFlow(flow_dual), [], fn(over) {
+    let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=over)
+    t.run_for(ui::move_most_ms)
+    form_draws(t, "dual-cfg-err", ["启动命令", "运行配置", "bad config line"])
+    let cfg_label = match t.find("运行配置") {
+      Some(r) => r
+      None => panic("missing config label")
+    }
+    let err_box = match t.find("bad config line") {
+      Some(r) => r
+      None => panic("missing bad config line")
+    }
+    if err_box.1 <= cfg_label.1 {
+      panic("config error rendered above 运行配置 (likely under 启动命令)")
+    }
+  })
+
+  let rt_sse = settings::profile_flow_tile("runtime-plugin:dev.example.http-runtime", "Example SSE", "acp", "acp", kind="env")
+  let flow_sse = {
+    ..settings::profile_flow_connect(rt_sse, "key"),
+    show_acp: true,
+    acp_plugin: Some("dev.example.http-runtime"),
+    acp_show_command: false,
+    acp_need_command: false,
+    acp_show_config: true,
+    acp_hint: Some("Plugin dev.example.http-runtime over HTTP + SSE."),
+    acp_config_hint: Some("Optional key=value lines."),
+    acp_config_error: None,
+    error: Some("submit failed"),
+    can_submit: true,
+    submit_label: "Verify",
+    uses_line: "Uses: ACP",
+  }
+  form_marked("profileFlow", core_bus::TypedView::ProfileFlow(flow_sse), [], fn(over) {
+    let t = setting_tester(.NewProfile("ws1/st1"), 1280.0, over=over)
+    t.run_for(ui::move_most_ms)
+    form_draws(t, "sse-submit-err", ["运行配置", "submit failed"])
+    let said = cw_words(t)
+    if said.contains("启动命令") || said.contains("启动参数") || said.contains("环境变量") {
+      panic("http_sse form leaked subprocess fields: " + said)
+    }
+  })
+}
+
+///|
+test "account detail: http_sse runtime plugin hides env editor, displays plugin label, preserves plugin, and clears config with null" {
+  let calls : Array[(String, codec::Json)] = []
+  let over = fn(base : sfbase::Source) -> sfbase::Source {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls.push((name, params))
+      (base.call)(name, params, done)
+    } }
+  }
+  let t = setting_tester(.Profile("ws1/st1", "rt-sse"), 1280.0, mode="settings-profile-runtime-sse", over=over)
+  t.run_for(ui::move_most_ms)
+  let said = cw_words(t)
+  for w in ["Runtime 插件", "Example SSE (dev.example.http-runtime)", "运行配置", "endpoint=https://runtime.example.com/v1/stream", "retries=2", "secretRef=my_api_key"] {
+    if !said.contains(w) { panic("missing runtime detail word " + w + ": " + said) }
+  }
+  if t.find("ACP 命令") is Some(_) || t.find("启动参数") is Some(_) || t.find("编辑变量") is Some(_) {
+    panic("pure http_sse account detail leaked command/args/env rows: " + said)
+  }
+  t.tap_text(sf::t("web-pages.profiles.acpConfigEdit"))
+  t.run_for(ui::move_most_ms)
+  let inputs = t.all(.TextField)
+  if inputs.length() != 1 { panic("expected 1 config textarea (no args textarea), got " + inputs.length().to_string()) }
+  let r = inputs[0].rect
+  t.tap(r.0 + r.2 / 2.0, r.1 + r.3 / 2.0)
+  t.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t.key(ui::key_code_backspace)
+  t.key(ui::key_of_char('a'), mods=ui::mod_ctrl)
+  t.key(ui::key_code_backspace)
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("common.save"))
+  t.run_for(ui::move_most_ms)
+  let saved = form_asked(calls, "profile.put")
+  if !saved.contains("\"plugin\":\"dev.example.http-runtime\"") || !saved.contains("\"config\":null") {
+    panic("expected plugin preserved and config cleared with null, got: " + saved)
+  }
+}
+
+///|
+test "acp_editor_node: lossless CJK/multiline/special-key save, stdio-only forbids empty command, dual-transport fills command" {
+  // 1. CJK + multiline + special keys round-trip without abort or corruption.
+  let calls_rt : Array[(String, codec::Json)] = []
+  let core_rt = form_core(fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls_rt.push((name, params))
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+    } }
+  })
+  let spec_rt = Some(settings::obj([
+    ("plugin", settings::str("dev.example.http-runtime")),
+    ("command", settings::str("")),
+    ("args", codec::Json::Array([])),
+    ("config", settings::obj([
+      ("title", settings::str("小助手")),
+      ("prompt", settings::str("first\nmode=fast")),
+      ("multi", settings::str("first\nsecond")),
+      ("a=b", codec::Json::Number(1.0, Some("1"))),
+      ("#k", settings::str("v")),
+      (" padded ", settings::str("val")),
+    ])),
+  ]))
+  let t_rt = station_part_tester(fn(p) { acp_editor_node(p, core_rt, "ws1/st1", "rt-sse", fn() { Option::None }, fn() { spec_rt }, fn() { }) }, w=480.0, h=700.0, platform=0)
+  t_rt.draw()
+  t_rt.click(.Button, label=sf::t("common.save"))
+  t_rt.run_for(ui::move_most_ms)
+  let saved_rt = form_asked(calls_rt, "profile.put")
+  for want in ["\"title\":\"小助手\"", "\"prompt\":\"first\\nmode=fast\"", "\"multi\":\"first\\nsecond\"", "\"a=b\":1", "\"#k\":\"v\"", "\" padded \":\"val\""] {
+    if !saved_rt.contains(want) { panic("lossless save lost " + want + ": " + saved_rt) }
+  }
+
+  // 2. stdio-only plugin forbids clearing command.
+  let calls_stdio : Array[(String, codec::Json)] = []
+  let core_stdio = form_core(fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls_stdio.push((name, params))
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+    } }
+  })
+  let ov_stdio = Some(settings::obj([
+    ("runtimePlugins", codec::Json::Array([
+      settings::obj([("id", settings::str("dev.example.stdio-rt")), ("name", settings::str("Stdio RT")), ("transports", codec::Json::Array([settings::str("stdio")])), ("framing", settings::str("ndjson")), ("capabilities", codec::Json::Array([]))]),
+    ])),
+  ]))
+  let spec_stdio = Some(settings::obj([("plugin", settings::str("dev.example.stdio-rt")), ("command", settings::str("/usr/local/bin/stdio-rt")), ("args", codec::Json::Array([]))]))
+  let t_stdio = station_part_tester(fn(p) { acp_editor_node(p, core_stdio, "ws1/st1", "rt-stdio", fn() { ov_stdio }, fn() { spec_stdio }, fn() { }) }, w=480.0, h=700.0, platform=0)
+  t_stdio.draw()
+  let cmd_in = t_stdio.all(.TextField)[0]
+  t_stdio.tap(cmd_in.rect.0 + cmd_in.rect.2 / 2.0, cmd_in.rect.1 + cmd_in.rect.3 / 2.0)
+  t_stdio.key(ui::key_of_char('a'), mods=ui::mod_cmd)
+  t_stdio.key(ui::key_code_backspace)
+  t_stdio.run_for(ui::move_most_ms)
+  if !t_stdio.get(.Button, label=sf::t("common.save")).disabled {
+    panic("stdio-only plugin must disable Save when command is empty")
+  }
+  if t_stdio.find(sf::t("core-views.flow.acp_command_required")) is Option::None {
+    panic("stdio-only plugin missing command-required error: " + cw_words(t_stdio))
+  }
+
+  // 3. dual-transport plugin starting with empty command lets user enter command to switch to stdio.
+  let calls_dual : Array[(String, codec::Json)] = []
+  let core_dual = form_core(fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls_dual.push((name, params))
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+    } }
+  })
+  let ov_dual = Some(settings::obj([
+    ("runtimePlugins", codec::Json::Array([
+      settings::obj([("id", settings::str("dev.example.dual-rt")), ("name", settings::str("Dual RT")), ("transports", codec::Json::Array([settings::str("stdio"), settings::str("http_sse")])), ("framing", settings::str("sse")), ("capabilities", codec::Json::Array([]))]),
+    ])),
+  ]))
+  let spec_dual = Some(settings::obj([("plugin", settings::str("dev.example.dual-rt")), ("command", settings::str("")), ("args", codec::Json::Array([]))]))
+  let t_dual = station_part_tester(fn(p) { acp_editor_node(p, core_dual, "ws1/st1", "rt-dual", fn() { ov_dual }, fn() { spec_dual }, fn() { }) }, w=480.0, h=700.0, platform=0)
+  t_dual.draw()
+  let dual_in = t_dual.all(.TextField)[0]
+  t_dual.tap(dual_in.rect.0 + dual_in.rect.2 / 2.0, dual_in.rect.1 + dual_in.rect.3 / 2.0)
+  t_dual.type_text("/bin/dual")
+  t_dual.run_for(ui::move_most_ms)
+  if t_dual.get(.Button, label=sf::t("common.save")).disabled {
+    panic("dual-transport plugin should allow saving command")
+  }
+  t_dual.click(.Button, label=sf::t("common.save"))
+  t_dual.run_for(ui::move_most_ms)
+  let saved_dual = form_asked(calls_dual, "profile.put")
+  if !saved_dual.contains("\"command\":\"/bin/dual\"") || !saved_dual.contains("\"plugin\":\"dev.example.dual-rt\"") {
+    panic("dual-transport command fill failed: " + saved_dual)
+  }
+
+  // 4. runtimePlugins arriving after editor opens reveals command field and enforces stdio requirement.
+  let calls_late : Array[(String, codec::Json)] = []
+  let core_late = form_core(fn(base) {
+    sfbase::Source::{ ..base, call: fn(name, params, done) {
+      calls_late.push((name, params))
+      done(Ok(settings::obj([("ok", codec::Json::True)])))
+    } }
+  })
+  let ov_late : signals::Signal[Option[codec::Json]] = signals::signal(Option::None)
+  let spec_late = Some(settings::obj([("plugin", settings::str("dev.example.stdio-rt")), ("command", settings::str("")), ("args", codec::Json::Array([]))]))
+  let t_late = station_part_tester(fn(p) { acp_editor_node(p, core_late, "ws1/st1", "rt-late", fn() { ov_late.get() }, fn() { spec_late }, fn() { }) }, w=480.0, h=700.0, platform=0)
+  t_late.draw()
+  if t_late.find(sf::t("core-views.flow.acp_command")) is Some(_) {
+    panic("command field should stay hidden before runtimePlugins arrives")
+  }
+  ov_late.set(ov_stdio)
+  t_late.run_for(ui::move_most_ms)
+  if t_late.find(sf::t("core-views.flow.acp_command")) is Option::None {
+    panic("command field must appear once stdio runtimePlugins arrives: " + cw_words(t_late))
+  }
+  if !t_late.get(.Button, label=sf::t("common.save")).disabled {
+    panic("Save must disable when late stdio plugin has empty command")
+  }
+  if t_late.find(sf::t("core-views.flow.acp_command_required")) is Option::None {
+    panic("missing command-required error after late stdio plugin arrives: " + cw_words(t_late))
+  }
+  let late_in = t_late.all(.TextField)[0]
+  t_late.tap(late_in.rect.0 + late_in.rect.2 / 2.0, late_in.rect.1 + late_in.rect.3 / 2.0)
+  t_late.type_text("/usr/local/bin/stdio-rt")
+  t_late.run_for(ui::move_most_ms)
+  if t_late.get(.Button, label=sf::t("common.save")).disabled {
+    panic("Save must enable once command is filled for late stdio plugin")
+  }
+  t_late.click(.Button, label=sf::t("common.save"))
+  t_late.run_for(ui::move_most_ms)
+  let saved_late = form_asked(calls_late, "profile.put")
+  if !saved_late.contains("\"command\":\"/usr/local/bin/stdio-rt\"") || !saved_late.contains("\"plugin\":\"dev.example.stdio-rt\"") {
+    panic("late stdio save failed: " + saved_late)
+  }
 }
 
 ///|

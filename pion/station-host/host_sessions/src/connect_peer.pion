@@ -455,7 +455,12 @@ fn execute_connect_call(
           }
           Err(host_connects::FeishuBeginBeforePost(e)) => Err("connect_refused: " + e)
           Err(host_connects::FeishuBeginUnknown(e)) => Err(e)
-          Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, e)) => Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
+          Err(host_connects::FeishuBeginAfterPost(ch, tts, msg_id, joined, e)) => {
+            if joined && prop(request, "routed") is Bool(true) && peer != "self" && peer != here && connect_is_routed(entry) && ch != "" && tts != "" {
+              let _ = record_connect_call_route(data, here, local, ch, tts, peer, false)
+            }
+            Err(encode_relay_route_failed_err(ch, tts, msg_id, e))
+          }
         }
         (Some(w), "group") => group_call_begin(w, data, groups, local, workspace, target, text, title, kept, card_opt)
         (None, "slack") | (None, "feishu") | (None, "group") => Err("world unavailable")

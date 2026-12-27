@@ -39,8 +39,8 @@ pub enum ShareMsg {
   // told whether it was undone.
   Unlend(String,String,Bool,Bool,Channel[Bool])
   // A profile's host moved to a station (`share_take.pion`): the profile, the station, the workspace the move is of;
-  // told its id there and its share.
-  MoveHost(String,String,String,host_runtime::WaitChan[Result[(String,String),String]],String)
+  // told its id there and its share. Some(id) returns it, including Some("") for older peers.
+  MoveHost(String,String,String,host_runtime::WaitChan[Result[(String,String),String]],Option[String])
   Changed
   // A copy's check and allowance asked of its host (`share.status`, share_status.pion): profile, recheck, restricted, reply.
   Status(String,Bool,String,host_runtime::WaitChan[Result[String,String]])
@@ -150,7 +150,7 @@ enum Asked {
   BorrowPolicy(String,String,String,base_codec::Json,Bool,Bool,Channel[Result[LentShare,String]],Option[base_codec::Json])
   // A profile handed to a station to host, its `share.take` asked (`share_take.pion`).
   TakeAsked(HostMove)
-  TakePolicyDescribed(String,String,String,host_runtime::WaitChan[Result[(String,String),String]],String)
+  TakePolicyDescribed(String,String,String,host_runtime::WaitChan[Result[(String,String),String]],Option[String])
   // A station told where a share that moved went (`share.changed` `host`): the share, the station.
   MovedTold(String,String)
   // A copy's check and allowance asked of its host (`share.status`): (host, reply).
@@ -414,7 +414,7 @@ fn Sharing::run(self : Sharing, w : Option[World], h : ShareHandle) -> Unit {
       }
       Ok(Some(LendTo(profile,to,ws,reply))) => self.lend_to(w,profile,to,ws,reply)
       Ok(Some(Unlend(share,to,made,widened,done))) => { let _ = done.send(self.unlend(w,share,to,made,widened)) }
-      Ok(Some(MoveHost(profile,to,ws,reply,restore_id))) => self.move_host(w,profile,to,ws,reply,restore_id)
+      Ok(Some(MoveHost(profile,to,ws,reply,back))) => self.move_host(w,profile,to,ws,reply,back.unwrap_or(""),returning=back.is_some())
       Ok(Some(Changed)) => { h.roster_pending.store(0); self.pass(w) }
       Ok(Some(Status(profile,recheck,restricted,reply))) => self.status_asked(w,profile,reply,recheck=recheck,restricted=restricted)
       Ok(Some(StatusUpdated(profile))) => {
@@ -941,9 +941,9 @@ fn Sharing::answered(self : Sharing, w : Option[World], asked : Asked, result : 
       for req in m.said { match take_peer_if_live(req) { Some(r) => self.serve(w,r); None => () } }
       return
     }
-    TakePolicyDescribed(profile,to,ws,reply,restore_id) => {
+    TakePolicyDescribed(profile,to,ws,reply,back) => {
       match result {
-        Ok(answer) if policy_capable(answer.json()) => self.move_host(w,profile,to,ws,reply,restore_id,policy_checked=true)
+        Ok(answer) if policy_capable(answer.json()) => self.move_host(w,profile,to,ws,reply,back.unwrap_or(""),returning=back.is_some(),policy_checked=true)
         Ok(_) => { let _ = reply.send(Err(POLICY_MOVE_UPGRADE)) }
         Err(e) => { let _ = reply.send(Err(e)) }
       }

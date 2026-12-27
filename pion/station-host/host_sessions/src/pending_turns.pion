@@ -441,7 +441,7 @@ fn acknowledge(db : sql_db::Db, owner : TurnOwner, key : String, run : Running, 
       let snap_notices = owner.notices.snapshot_through(key, pending.notices_upto)
       let bound_runs = owner.notices.runs_through(key, pending.notices_upto)
       link_took(owner, key, run.turn, pending, first)
-      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn)?
+      let left = commit_pending_input(db,owner.notices,key,pending,at,turn=run.turn,name=run.queue.id)?
       owner.failover.spans.sends.written(key, pending.deliveries)
       run.pending = None
       let cmft_frames : Array[CmftFrameToken] = []
@@ -494,7 +494,7 @@ fn handle_turn_written(db : sql_db::Db, owner : TurnOwner, key : String, turn : 
 // Handles `Request::Read(key, turn)`: commits a mid-turn steer whose `Request::Written` already arrived,
 // clears `unread` and any earlier declared turn state (parity with `sessions_actors` `undeclare_k`),
 // and returns true when queued input can now steer the active turn.
-fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms~ : Int64 = 0L) -> Result[Bool, sql_db::SqlError] {
+fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at_ms~ : Int64 = 0L, again~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
   match owner.active.get(key) {
     Some(r) if r.turn == turn => {
       if r.direct_in_flight() {
@@ -502,7 +502,8 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
         return Ok(should_deliver_after_turn_ack(db, owner, key, r))
       }
       if !r.opening && r.unread && r.has_steer_written() {
-        acknowledge(db, owner, key, r, at_ms)?
+        if !again && !r.queue.untold { r.queue.read_seq = None }
+        match acknowledge(db, owner, key, r, at_ms) { Err(e) => { read_not_taken(db, key, r); return Err(e) }; Ok(_) => () }
         r.clear_steer_written()
         borrow_forget(owner, key)
         clear_failed_input(owner, key)
@@ -512,19 +513,11 @@ fn handle_turn_read(db : sql_db::Db, owner : TurnOwner, key : String, turn : Str
       // A runner can report Read before Written. Consume it once, but wait for both before steering again.
       if r.unread {
         r.clear_unread()
-        undeclare_read(db, owner, key, turn)
+        undeclare_read(db, owner, key, r)
       }
       Ok(should_deliver_after_turn_ack(db, owner, key, r))
     }
     _ => Ok(false)
-  }
-}
-
-// What a message its running turn did not take was given to, for the log.
-fn steered_runtime(db : sql_db::Db, key : String) -> String {
-  match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) => match station_drivers::runtime_kind_from_str(text_column(r, "runtime")) { Some(k) => station_drivers::runtime_label(k); None => text_column(r, "runtime") }
-    _ => "The agent"
   }
 }
 
@@ -548,19 +541,25 @@ fn handle_turn_steer_rejected(owner : TurnOwner, key : String, turn : String) ->
 // What was handed to session `key` taken as delivered in one transaction; what it has yet to take after it, counted in
 // that transaction, where messages or letters were taken (store.ts `markDelivered`), else none.
 // The job runs whose notices were handed in are bound to the turn `turn` took them (settled as it ends: job_runs).
-// `after`: the notices through that one were not handed in with it.
-fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L) -> Result[Option[Int64],sql_db::SqlError] {
+// `after`: the notices through that one were not handed in with it. `read` false: its process has yet to read them, so
+// what is owed of them stays owed (opener_owed.pion). `name`: what it was written under, "" not known.
+fn commit_pending_input(db : sql_db::Db, notices : InboxNotices, key : String, pending : PendingInput, at : Int64, turn~ : String = "", written~ : Bool = false, after~ : Int64 = 0L, read~ : Bool = true, name~ : String = "") -> Result[Option[Int64],sql_db::SqlError] {
   let now = sql_db::int64_to_json(at)
   let k = base_codec::json_str(key)
-  let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
+  let owes = if read { owes_through(notices.snapshot_through(key,pending.notices_upto,after~)) } else { [] }
+  let left = if pending.deliveries.length()>0 || pending.choices.length()>0 || pending.widgets.length()>0 || pending.moved || owes.length()>0 { db.tx(fn(t : sql_db::Db) -> Result[Option[Int64],sql_db::SqlError] {
     for item in pending.deliveries {
-      let table = if item.letter { "letter_deliveries" } else { "deliveries" }
-      let _ = t.run("UPDATE "+table+" SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
+      if item.letter {
+        let _ = t.run("UPDATE letter_deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n])?
+      } else {
+        let _ = t.run_thread_entry_json("UPDATE deliveries SET delivered_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND delivered_at IS NULL",[now,k,item.thread,item.n],item.thread)?
+      }
     }
     for choice in pending.choices {
       let _ = t.run("UPDATE card_choices SET told_at=?1 WHERE session=?2 AND thread=?3 AND n=?4 AND told_at IS NULL",[now,k,sql_db::row_val(choice,"thread"),sql_db::row_val(choice,"n")])?
     }
     if written { written_steers_read_in_tx(t, key, pending)? }
+    for o in owes { o.taken(t, turn, name, at)? }
     station_store::mark_widget_models_told(t, key, pending.widgets, at)?
     if pending.moved {
       station_store::mark_moved_note_told(t, key, at)?
@@ -1129,8 +1128,11 @@ fn deliver_pending_with(
       Some(r) => {
         cancel_waiting(owner, key)
         let uuid = if r.queue.exact { written_id_for(db, key, r.turn, pending, now_ms) } else { "" }
-        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }) {
-          owner.failover.spans.sends.given(key, r.turn, rt, batch.deliveries, true)
+        // (noted first: were this station gone as it is written, the next one knows that the agent may have it. A store that
+        // is busy now is told as it was written)
+        let _ = owner.notices.written_into(db, key, pending.notices_upto, r.queue.notices_given(), r.turn, uuid, now_ms)
+        if r.send_batch(prompt, now_ms, mark=if r.queue.enabled { written_mark(r.turn, Some(pending), uuid~) } else { "" }, id=uuid) {
+          owner.failover.spans.sends.given(key, r.turn, running_runtime(owner, key, rt), batch.deliveries, true)
           r.clear_steer_written()
           r.pending = Some(pending)
           if batch.deliveries.length() > 0 { r.queue.said = true }
@@ -1145,8 +1147,8 @@ fn deliver_pending_with(
         let start = on_start_turn(s, batch, row, key, keyarg, thawing, prompt, pending, newest)
         if start is Err(_) || owner.active.contains(key) { owner.unclaim(key) }
         if start? {
-          // (this turn holds its messages: a start held for a model not reached is not made again besides)
-          net_redeliver_drop(owner, key)
+          // (what waited for its account's limit is given with this turn)
+          owner.retries.set_team_hold(key, None)
           mark_tags_told(owner, key, tags)
           commit_turn_notes(db, key, next_told)
         }
@@ -1169,6 +1171,7 @@ fn preturn_prepare_turn(
   mirror_external~ : Bool = true,
   trigger_thread~ : Option[Int64] = None,
   preloaded~ : Option[(base_codec::Json, Option[String])] = None,
+  asked~ : Bool = false,
 ) -> Bool {
   // (what its messages wait for where no turn is made: send_spans.pion)
   let wait_for = fn(why : String) -> Bool { owner.failover.spans.sends.held(key, why); false }
@@ -1212,9 +1215,8 @@ fn preturn_prepare_turn(
     (rt_any, prof_any)
   }
   let (rt, prof_next) = leave_team_account(w_opt, db, owner, cfg, home, now_ms, row, key, rt, prof_next, pinned)
-  // (only what a person says runs on a Gemini Team account whose limit stands: `mirror_external` is their word, but in
-  // a Comma connect's chat, whose program sends it all under one name)
-  if (!mirror_external || key.starts_with(station_connects::CLOUD_CHANNEL_CONNECT_PREFIX)) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
+  // (only what a person says, or asks for now by 重试, runs on a Gemini Team account whose limit stands)
+  if !asked && !is_persons_word(key, mirror_external) && team_holds_input(w_opt, db, owner, key, prof_next, rt, text_column(row, "model"), now_ms) { return wait_for("account") }
   let prof_id = match cap_check_and_enqueue(w_opt, db, owner, cfg, home, row, key, rt, prof_next, pinned, now_ms, mirror_external~, trigger_thread~) { Some(p) => p; None => return wait_for("account") }
   match w_opt {
     Some(w) => {
@@ -1298,8 +1300,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       // (what the station alone tells it, its background work's end: Node's `job`, whose end may keep an ask, kept_ask.pion)
       let kind = if batch.person.is_some() { "message" } else if batch.deliveries.length() == 0 { "job" } else { "input" }
       let _ = owner.nudging.remove(key); owner.failover.tools.reset_restarts(key); let _ = owner.failover.tools.cancel_retry(key)
-      if owner.failed_input.contains(key) || owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       e.start_turn_for(now.to_int64(), turn, keyarg, kind, by, quiet=true)?
+      // (what its chat waits for is let go of once this turn is written: one the store refuses leaves it as its chat was told)
+      if owner.failed_input.contains(key) || owner.retries.count_of(RetryCountKind::BorrowStarts, key) == 0 { abandon_waiting(owner, key) } else { disarm_waiting(owner, key) }
       owner.failover.spans.sends.given(key, turn, text_column(row, "runtime"), batch.deliveries, false, opening=owner.failover.spans.opens.contains(key))
       if thawing.is_some() { consume_restore_error(key) }
       let failure = [TurnFailKind::Other]
@@ -1363,7 +1366,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       owner.rooms.schedule_thread_command(key, cmd, at.0, at.1)
     }),
     on_idle_ready_trigger=Some(fn(row : Map[String, base_codec::Json], key : String, rt_in : String, prof_in : String, pinned : Bool, mirror_external : Bool, trigger_thread : Option[Int64]) -> Bool {
-      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()))
+      in_workspace(row) && preturn_prepare_turn(Some(w), db, owner, row, key, rt_in, prof_in, pinned, owner.wall_ms(w), mirror_external~, trigger_thread~, preloaded=Some(load_preturn_cfg()), asked=key == pressed)
     }),
     on_stopped=Some(fn(key : String, human_at : Int64) -> Unit { say_stopped(w, db, owner, key, human_at, owner.wall_ms(w)) }),
     on_steered=Some(fn(key : String, thread : Int64, ts : String) -> Unit {

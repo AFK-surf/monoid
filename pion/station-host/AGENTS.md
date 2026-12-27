@@ -103,9 +103,9 @@ A file's Node source is its head comment's to say.
   workspace alone, folded through `accountPolicies` first) plus `describe.runtimes` (enabled runtimes per workspace).
   An account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime,
   egress group, billing, models, models turned off, `ultrafastModels`, labels, taints and priority are one with the larger cap (none where
-  either has none); any difference, including in `ultrafastModels`, means separate buckets, each with its own
-  cap and the account's session count. Checked Codex subscription buckets report supported models in
-  `ultrafastModels`. Carry the session's `speed` through `/scheduling/place`, `SessionAdmit` and `turn_account_route`. A bucket says the models its
+  either has none); any difference means separate buckets, each with its own cap and the account's session
+  count. Checked Codex subscription buckets report supported models in `ultrafastModels`; a MAR bucket whose accounts
+  run Fast says `marFast`. Carry the session's `speed` through `/scheduling/place`, `SessionAdmit` and `turn_account_route`. A bucket says the models its
   accounts keep to (none turned off), or for those keeping to none the ones turned off (`disabledModels`), so a chat of
   one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, an account's
   standing changes or shared-account sessions change, never the sampler; same bytes tell nobody. Left out until first
@@ -129,7 +129,8 @@ A file's Node source is its head comment's to say.
   file, ACP runtimes the system prompt or rules their driver takes), a saved preset after the station's instructions.
   A host-isolated Comma (`mcp_only`) session gets only its owner's instructions, and can archive only still.fail chats it leads.
 - What the station tells an agent apart from its chat (a job's end, its workspace over its limit, another station's
-  chat's state) is a station notice (`InboxNotices`), no entry.
+  chat's state) is a station notice (`InboxNotices`), no entry. A led chat's end stays owed in `opened_chats` until
+  its leader read it (`opener_owed.pion`).
 - A vault use an agent asks posts its card in the asking chat at once, and a person's decision is told to that
   session before the answer goes: never an answer saying a card was posted when none was.
 - A turn ending without a state is closed as completed and nudged (`nudge.pion`), once if it posted; one that told
@@ -139,23 +140,23 @@ A file's Node source is its head comment's to say.
 
 - Use station_sys for Windows paths and wide environment reads. Narrow reads can lose non-ASCII characters.
   `scripts/station-windows-posix-guard.ts` checks it.
-- What it lacks against Node: `scripts/pion-station-gaps.ts`.
+- What it lacks: `scripts/pion-station-gaps.ts`.
 - The host links no system library for SQLite, HTTP, TLS or crypto: SQLite is the one `libstillfail_shell.a` bundles,
   and every outbound request, WebSocket and TLS socket goes through host_native's private shell
   (`host_native/native/net.h`, `host_native/native/sock.c`, `host_native/src/net.pion`), each call answered on the
   calling thread. Web PKI uses Mozilla's roots plus `SSL_CERT_FILE` (else `NODE_EXTRA_CA_CERTS`); randomness is
   the system's (`hn_random`). `scripts/build.sh` refuses a binary needing anything but the C library (glibc 2.28 at
   most), Apple's or Windows' own DLLs.
-- Runtimes are installed, updated and removed the way they came (PATH rules, registry), npm's beside the old, then
-  swapped (`updates_side_install.pion`); with no npm, the station's Node (`updates_own_node.pion`) unpacks to
-  `<data>/node/<dist>` once its `SHASUMS256.txt` verifies.
+- Manage runtimes as installed (PATH, registry). Stage npm updates before switching (`updates_side_install.pion`).
+  For serverless image CLIs use persistent `~/.local` to keep the originals. Without npm, verify `SHASUMS256.txt`
+  before unpacking Node at `<data>/node/<dist>` (`updates_own_node.pion`).
 - Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
   ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares
   itself (`kill`, `waitpid`, `link`, `renameat`: MinGW has none, so the link fails). They say `int64_t`, never `long`
   (32 bits there). The platform is `os_name() == "win32"`; paths may be drive-letter absolute. Read the environment and PATH with the wide API: under code page 1252
   the C runtime's `getenv` turns Chinese directory names into `?` (`host_upkeep/native/command_win_test.c`).
-- A serverless station sleeps as hub-sleep.ts says: a managed one asks only with `--launcher-sleep`; after `sleep.ok`
+- A serverless station sleeps as hub-sleep.ts says (not while updating): a managed one asks only with `--launcher-sleep`; after `sleep.ok`
   it shuts down through its launcher, or exits 42 after a standalone shutdown.
 - The station's listeners and its launcher's channel are kept from every child process
   (`host_runtime::keep_from_children`).
@@ -185,6 +186,6 @@ on x64, `station-win-arm64` on ARM64).
 The native stream contract (small socket buffers, real OS threads, a child process group) runs with assertions enabled.
 Station tests take the built host's absolute path in `STILLFAIL_MB_STATION_BIN`. `tests/e2e/` holds the multi-station
 black-box suites restored, assertions unchanged, from the deleted `station/test/mb-*` files. Handovers from Node
-start from its last release (`scripts/last-node-release.sh`), never from `station/src/`. Never weaken one to
+start from its last release (`scripts/last-node-release.sh`), the one there is. Never weaken one to
 make this host pass: skip it by name until the host does it. Keep TAP inputs and counts in
 `tests/ci-tap-suites.json` with the tests on the PR head.

@@ -1046,6 +1046,7 @@ pub fn ClientCore::station_memory_told(self : ClientCore, st : String, name : St
     self.push_station_rates(st)
     // (a stream opened, a seamless handover too: what open chats miss asked again on it)
     self.chat_gaps_stream_opened(st)
+    self.live_calls_stream_opened(st)
   } else if name == "host" {
     // (its machine's reading: kept in its link's memory, `sync.ts` `#event`)
     self.host_told(st, data)

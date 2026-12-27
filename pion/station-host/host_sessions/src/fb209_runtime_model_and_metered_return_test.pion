@@ -188,9 +188,10 @@ test "fb209: station_move arrival returns unpinned metered sessions to target su
 
   jno_must_run(
     db,
-    "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, profiles, model, runtime_session_id, workspace, token, created_at, last_active_at, archived_at) VALUES('m-empty','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-1','/w','mtok-1',1,1,NULL),('m-listed','ember','thread','claude','metered-b',0,'[\"prepaid-a\",\"metered-b\"]','opus','move-ctx-2','/w','mtok-2',1,1,NULL),('m-pinned','ember','thread','claude','metered-b',1,'[\"metered-b\"]','opus','move-ctx-3','/w','mtok-3',1,1,NULL),('m-archived','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-4','/w','mtok-4',1,1,500),('m-acp','ember','thread','acp','metered-b',0,NULL,'opus','move-ctx-5','/w','mtok-5',1,1,NULL)",
+    "INSERT INTO sessions(key, connect, scope, runtime, profile, profile_pinned, profiles, model, runtime_session_id, workspace, token, created_at, last_active_at, archived_at) VALUES('m-empty','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-1','/w','mtok-1',1,1,NULL),('m-listed','ember','thread','claude','metered-b',0,'[\"prepaid-a\",\"metered-b\"]','opus','move-ctx-2','/w','mtok-2',1,1,NULL),('m-pinned','ember','thread','claude','metered-b',1,'[\"metered-b\"]','opus','move-ctx-3','/w','mtok-3',1,1,NULL),('m-archived','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-4','/w','mtok-4',1,1,500),('m-acp','ember','thread','acp','metered-b',0,NULL,'opus','move-ctx-5','/w','mtok-5',1,1,NULL),('m-busy','ember','thread','claude','metered-b',0,NULL,'opus','move-ctx-6','/w','mtok-6',1,1,NULL)",
     [],
   )
+  owner.active.set("m-busy", mr_running("metered-b", "m-busy"))
 
   let cfg = fb209_cfg(true, false)
   let switched = return_moved_sessions_to_pool(
@@ -198,7 +199,7 @@ test "fb209: station_move arrival returns unpinned metered sessions to target su
     db,
     owner,
     now,
-    "m-empty\nm-listed\nm-pinned\nm-archived\nm-acp",
+    "m-empty\nm-listed\nm-pinned\nm-archived\nm-acp\nm-busy",
     cfg_override=Some(cfg),
   )
 
@@ -209,6 +210,7 @@ test "fb209: station_move arrival returns unpinned metered sessions to target su
   debug_assert(text_column(fb209_row(db, "m-pinned"), "profile") == "metered-b", "m-pinned kept intact")
   debug_assert(text_column(fb209_row(db, "m-archived"), "profile") == "metered-b", "m-archived kept intact")
   debug_assert(text_column(fb209_row(db, "m-acp"), "profile") == "metered-b", "m-acp kept intact")
+  debug_assert(text_column(fb209_row(db, "m-busy"), "profile") == "metered-b", "m-busy, at work since it came, kept on its account")
 
   st.close()
   jno_rm_dir(dir)

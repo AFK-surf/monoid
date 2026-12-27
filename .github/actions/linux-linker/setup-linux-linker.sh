@@ -1,15 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Install pinned mold (bin/mold + bin/ld.mold only) on Linux x86_64 with SHA-256 verification
+# Install pinned mold (bin/mold + bin/ld.mold only) on Linux x86_64 or aarch64 with SHA-256 verification
 # and fail-open fallback to lld/gold. Writes a cc-fast wrapper that only adds -fuse-ld= when linking.
 
 MOLD_VERSION="${MOLD_VERSION:-2.42.1}"
-MOLD_SHA256="${MOLD_SHA256:-6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855}"
-MOLD_CACHE_DIR="${MOLD_CACHE_DIR:-$HOME/.cache/pion-linux-linker/mold-v${MOLD_VERSION}}"
-MOLD_DOWNLOAD_URL="${MOLD_DOWNLOAD_URL:-https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-x86_64-linux.tar.gz}"
-MOLD_OS="${RUNNER_OS:-Linux}"
 MOLD_ARCH="${LINK_ARCH:-$(uname -m)}"
+# (empty: no mold is pinned for this machine)
+case "$MOLD_ARCH" in
+  x86_64) pinned_sha256=6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855 ;;
+  aarch64) pinned_sha256=16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6 ;;
+  *) pinned_sha256="" ;;
+esac
+MOLD_SHA256="${MOLD_SHA256:-$pinned_sha256}"
+MOLD_CACHE_DIR="${MOLD_CACHE_DIR:-$HOME/.cache/pion-linux-linker/mold-v${MOLD_VERSION}}"
+MOLD_DOWNLOAD_URL="${MOLD_DOWNLOAD_URL:-https://github.com/rui314/mold/releases/download/v${MOLD_VERSION}/mold-${MOLD_VERSION}-${MOLD_ARCH}-linux.tar.gz}"
+MOLD_OS="${RUNNER_OS:-Linux}"
 OUT_DIR="${RUNNER_TEMP:-/tmp}"
 
 emit_output() {
@@ -20,7 +26,7 @@ emit_output() {
 
 downloaded=false
 
-if [ "$MOLD_OS" = "Linux" ] && [ "$MOLD_ARCH" = "x86_64" ]; then
+if [ "$MOLD_OS" = "Linux" ] && [ -n "$pinned_sha256" ]; then
   if [ -x "$MOLD_CACHE_DIR/bin/mold" ] && [ -e "$MOLD_CACHE_DIR/bin/ld.mold" ] && "$MOLD_CACHE_DIR/bin/mold" --version >/dev/null 2>&1; then
     :
   else
@@ -46,7 +52,7 @@ if [ "$MOLD_OS" = "Linux" ] && [ "$MOLD_ARCH" = "x86_64" ]; then
 
     if [ "$install_ok" -eq 1 ]; then
       mkdir -p "$tmp_dir/bin"
-      if ! tar -xzf "$tmp_dir/mold.tar.gz" -C "$tmp_dir/bin" --strip-components=2 "mold-${MOLD_VERSION}-x86_64-linux/bin/mold"; then
+      if ! tar -xzf "$tmp_dir/mold.tar.gz" -C "$tmp_dir/bin" --strip-components=2 "mold-${MOLD_VERSION}-${MOLD_ARCH}-linux/bin/mold"; then
         echo "::warning::mold v${MOLD_VERSION} extract failed; falling back to lld/gold"
         install_ok=0
       else

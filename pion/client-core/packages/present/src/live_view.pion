@@ -5,10 +5,12 @@
 
 import "base_codec"
 
-/// A session's live view (`sync.ts` `LiveView`): its steps in flight, its phase, its rate, its usage as its stream told
-/// it, whether its transcript is known, why a read of it failed, how far its stream said it goes, its tasks and plan.
+/// A session's live view (`sync.ts` `LiveView`): its steps in flight (the model's and its sub-agents'), its calls, its
+/// phase, its rate, its usage as its stream told it, whether its transcript is known, why a read of it failed, how far
+/// its stream said it goes, its tasks and plan.
 pub struct LiveView {
   mut steps : Array[base_codec::Json]
+  mut calls : LiveCalls
   mut phase : base_codec::Json
   mut rate : Option[Double]
   mut usage : base_codec::Json
@@ -22,6 +24,7 @@ pub struct LiveView {
 pub fn LiveView::new() -> LiveView {
   LiveView::{
     steps: [],
+    calls: NO_LIVE_CALLS,
     phase: base_codec::Json::Null,
     rate: None,
     usage: base_codec::Json::Null,
@@ -53,14 +56,55 @@ fn lv_ended_model_step(step : base_codec::Json) -> Bool {
   hw_is(step, "ended", true) && !hw_is(step, "subagent", true) && hw_s(step, "step") != "tool"
 }
 
+/// The transcript goes to `n`, as its station says.
+pub fn LiveView::goes_to(self : LiveView, n : Int) -> Unit {
+  self.told = Some(n)
+  self.calls = self.calls.cut(n)
+}
+
+/// Another stream of its station opened. Whether calls the one before told of are no longer named (`LiveCalls`).
+pub fn LiveView::stream_opened(self : LiveView) -> Bool {
+  let calls = self.calls.unsaid()
+  if physical_equal(calls, self.calls) { return false }
+  self.calls = calls
+  true
+}
+
+/// Its calls for the line, `end` where what is held of the transcript ends: none while that is yet to be read.
+pub fn LiveView::calls_shown(self : LiveView, end : Int) -> LiveCalls {
+  if end == 0 && self.told.unwrap_or(0) > 0 { NO_LIVE_CALLS } else { self.calls }
+}
+
+/// `#onLive`'s `steps`: every step in flight, as a stream opens. `held` as in `apply_step`.
+pub fn steps_told(view : LiveView, message : base_codec::Json, now : Double, held : Int) -> Unit {
+  let said = hw_arr(message, "steps")
+  view.phase = live_phase(message, now)
+  view.calls = view.calls.told(said, hw_s(view.phase, "phase") == "responding", held)
+  let steps : Array[base_codec::Json] = []
+  for step in said {
+    if !live_own_call(step) { steps.push(step) }
+  }
+  view.steps = steps
+}
+
+/// `#onLive`'s `clear`: the turn ended.
+pub fn steps_cleared(view : LiveView, held : Int) -> Unit {
+  view.steps = []
+  view.calls = view.calls.clear(held)
+  view.phase = base_codec::Json::Null
+  view.rate = Some(0.0)
+}
+
 /// `applyStep`: one `step` event, as useLiveSession applies it; `held`, how far the transcript held goes as a step
 /// ends (its last item's number and one), kept with it. A new main step replaces thinking or writing even without an end.
 /// Tools and subagents can run in parallel. A responding phase can follow the start of the current step.
+/// Unlike there, the turn's own calls are kept apart (`LiveCalls`).
 pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held : Int) -> Unit {
   let kind = hw_s(event, "kind")
   let id = hw_at(event, "id")
   if kind == "phase" {
     let phase = hw_s(event, "phase")
+    if phase != "responding" { view.calls = view.calls.written() }
     let replace = phase == "requesting" || phase == "working"
     let mut drop_any = false
     for step in view.steps {
@@ -90,6 +134,12 @@ pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held 
         kept.push(s)
       }
     }
+    if live_own_call(event) {
+      view.steps = kept
+      view.calls = view.calls.start(event, Some(lv_round(now)), held, hw_s(view.phase, "phase") != "responding")
+      return
+    }
+    if lv_main_model_step(event) { view.calls = view.calls.pass(held) }
     let input = match hw_str(event, "input") { Some(i) => i; None => "" }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", id),
@@ -132,6 +182,8 @@ pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held 
         }
       }
       view.steps = out
+    } else {
+      view.calls = view.calls.end(live_call_id(event))
     }
   }
 }
@@ -230,11 +282,11 @@ pub fn live_topic_value(
       }
       if include_activity {
         let live_obj = base_codec::json_obj(fields)
-        let act = match activity_base {
-          Some(base) => history_activity_with(live_obj, base, lang, offset_min=offset_min)
-          None => history_activity(live_obj, stations, lang, offset_min=offset_min)
+        let base = match activity_base {
+          Some(base) => base
+          None => history_activity_timeline(timeline, stations, lang, from=from, calls=v.calls_shown(end))
         }
-        put("activity", act)
+        put("activity", history_activity_with(live_obj, base, lang, offset_min=offset_min))
       }
     }
     None => ()
@@ -268,7 +320,7 @@ pub fn live_phase(message : base_codec::Json, now : Double) -> base_codec::Json 
   }
 }
 
-/// Only the activity field crosses the Live wire. Its timeline is already in the log's activity base.
+/// Only the activity field crosses the Live wire. Its timeline and its calls are already in the log's activity base.
 pub fn live_activity_value(end : Int, view : LiveView, activity_base : ActivityTimeline, lang : String, offset_min : Int = 0) -> base_codec::Json {
   let unread = end == 0 && view.told.unwrap_or(0) > 0
   let steps : Array[base_codec::Json] = []

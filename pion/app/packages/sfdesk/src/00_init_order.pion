@@ -2013,7 +2013,7 @@ let panel_terminal_pages : collections::OrderedMap[String, sfbase::TerminalAt] =
 let page_switch : WideSwitch = WideSwitch::{ was: Option::None }
 
 // origin: switcher.mbt:12:1:41:41
-let switching : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+let switching : sfbase::ShellSignal[Bool] = sfbase::ShellSignal::new(signals::signal(false, same=fn(a, b) { a == b }))
 
 // origin: switcher.mbt:68:1:35:35
 let switcher_in : motion::Trans = motion::trans(fade=0.0, spec=motion::tween(motion::pop_ms, ease=.Out), ground_first=true)

@@ -1,0 +1,163 @@
+// Real runner sockets. A zero timeout distinguishes a ready source from the deadline without timing a thread.
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+fn cw_open(w : World, account : AccountRunner) -> (CodexPoll, Int) {
+  let (fd, peer) = match host_runtime::socketpair(true) { Ok(pair) => pair; Err(e) => panic(e) }
+  let linked = RunnerLinked::{ pid: 0, exit_handle: -1, fd, stop: account.stop }
+  let link = match linked.open(w) { Ok(l) => l; Err(e) => panic(e) }
+  (CodexPoll::{ w, link, watch: CodexLink::{ lost: false, closed: false } }, peer)
+}
+
+fn cw_close(p : CodexPoll, peer : Int, account : AccountRunner, inputs : Array[RunnerInput]) -> Unit {
+  p.link.leave(p.w)
+  tcp_close(p.w, peer)
+  account.box.release(p.w)
+  for i in inputs {
+    i.inbox.release(p.w)
+    i.sessions.release(p.w)
+    i.events.release(p.w)
+  }
+}
+
+fn cw_output(peer : Int, line : String, at : Int64) -> Unit {
+  let data = base_codec::base64_encode(line.to_bytes())
+  rl_send(peer, "{\"op\":\"out\",\"stream\":\"out\",\"at\":" + at.to_string() + ",\"data\":\"" + data + "\"}\n")
+}
+
+test "Codex wake: a queued steer waits for both ids, stays ready until drained and cannot spin after close" (w : World) {
+  let account = arh_account()
+  let (p, peer) = cw_open(w, account)
+  let input = warm_input("thread")
+  let turn = clk_turn(input, "")
+  for msg in ["one", "two", "three", "four"] { debug_assert(input.inbox.try_send(msg)) }
+  debug_assert(!input.inbox.try_send("full"))
+  debug_assert(turn.next_steer(Some(p), false, false) == None && p.read(ms=0) is Some(Ok(Idle)))
+  turn.thread_id = ""
+  turn.turn_id = "remote"
+  debug_assert(turn.next_steer(Some(p), false, false) == None && p.read(ms=0) is Some(Ok(Idle)))
+  turn.thread_id = "thread"
+  debug_assert(turn.next_steer(Some(p), false, false) == Some("one"))
+  p.link.unheard = true
+  for msg in ["two", "three", "four"] {
+    debug_assert(p.read(ms=0) is None, "a steer is not a timeout")
+    debug_assert(turn.next_steer(Some(p), false, false) == Some(msg))
+  }
+  match p.read(ms=0) {
+    Some(Err(e)) => debug_assert(e == AGENT_UNHEARD)
+    _ => panic("the real timeout still counts")
+  }
+  debug_assert(input.inbox.try_send("held"))
+  debug_assert(turn.next_steer(Some(p), false, true) == None && p.read(ms=0) is Some(Err(_)))
+  debug_assert(turn.next_steer(Some(p), false, false) == Some("held"))
+  input.inbox.stop()
+  debug_assert(p.read(ms=0) is None && turn.next_steer(Some(p), false, false) == None)
+  input.inbox.stop()
+  debug_assert(p.read(ms=0) is Some(Err(_)), "no longer listening to a closed box")
+  turn.unlisten()
+  cw_close(p, peer, account, [input])
+}
+
+test "Codex wake: stop before an id, simultaneous output, independent turns and account stop" (w : World) {
+  let account = arh_account()
+  let (p, peer) = cw_open(w, account)
+  let a = warm_input("a")
+  let b = RunnerInput::{ ..warm_input("b"), key: "chat:b", turn: "t-2" }
+  let ta = clk_turn(a, "")
+  let tb = clk_turn(b, "remote")
+  debug_assert(ta.next_steer(Some(p), false, false) == None && tb.next_steer(Some(p), false, false) == None)
+  host_runtime::cancel(a.stop)
+  debug_assert(p.read(ms=0) is None)
+  debug_assert(ta.next_steer(Some(p), true, false) == None && ta.wait.wakes.is_none())
+  debug_assert(p.read(ms=0) is Some(Ok(Idle)), "a handled stop must not spin")
+  debug_assert(b.inbox.try_send("steer"))
+  cw_output(peer, "line\n", 12L)
+  match p.read(ms=0) {
+    Some(Ok(Out(bytes))) => debug_assert(bytes.to_string() == "line\n")
+    _ => panic("the steer hid the output")
+  }
+  debug_assert(p.link.at() == 12L && p.read(ms=0) is None, "the steer did not acknowledge any output")
+  debug_assert(tb.next_steer(Some(p), false, false) == Some("steer"))
+  p.link.consumed(5L)
+  debug_assert(p.link.at() == 17L && p.read(ms=0) is Some(Ok(Idle)))
+  debug_assert(b.inbox.try_send("too late"))
+  host_runtime::cancel(b.stop)
+  host_runtime::cancel(account.stop)
+  debug_assert(p.read(ms=0) is Some(Err("agent stopped")))
+  tb.unlisten()
+  debug_assert(p.link.read_under(w, host_runtime::CancelToken::new()) && p.read(ms=0) is Some(Ok(Idle)))
+  cw_close(p, peer, account, [a, b])
+}
+
+test "Codex wake: the account loop writes the next steer or interrupt without an idle read and acknowledges once" (w : World) {
+  station_sys::set_world(w)
+  for stop in [false, true] {
+    let account = arh_account()
+    let (p, peer) = cw_open(w, account)
+    let input = warm_input("thr")
+    let state = arh_codex_state(input)
+    let run = CodexRun::on(p.link, [(handover_codex_request(input), "")], false)
+    let started = "{\"method\":\"turn/started\",\"params\":{\"threadId\":\"thr\",\"turn\":{\"id\":\"remote\"}}}\n"
+    let ended = "{\"method\":\"turn/completed\",\"params\":{\"threadId\":\"thr\",\"turn\":{\"id\":\"remote\",\"status\":\"completed\"}}}\n"
+    let steer_id = state.next_id.to_string()
+    let reply = "{\"id\":" + steer_id + ",\"result\":{}}\n" + wo_codex_echo("first") + "\n" + ended
+    debug_assert(input.inbox.try_send("seq:7\nfirst"))
+    cw_output(peer, started, 0L)
+    // A real timeout here would end the loop, even if the next iteration would find the message or stop.
+    p.link.unheard = true
+    let writes : Array[String] = []
+    let io = p.watch.over(link_io(w, p.link), p.link)
+    let seen = AgentIo::{
+      ..io,
+      write: fn(line : String) -> Result[Unit,String] {
+        (io.write)(line)?
+        writes.push(field(sched_j(line), "method"))
+        if writes.length() == 1 {
+          debug_assert(line.contains("first") && line.contains("remote"))
+          debug_assert(input.inbox.try_send("seq:8\nsecond"))
+          if stop { host_runtime::cancel(input.stop) }
+        } else {
+          debug_assert(writes.length() == 2 && wo_receipts(input) == "")
+          cw_output(peer, reply, started.length().to_int64())
+        }
+        Ok(())
+      },
+      consumed: fn(n : Int64) -> Unit {
+        (io.consumed)(n)
+        if state.turns.length() == 0 { host_runtime::cancel(account.stop) }
+      },
+    }
+    let result = p.run(seen, account, state, None, run)
+    debug_assert(result.is_ok() && state.turns.length() == 0 && !p.watch.lost)
+    debug_assert(writes == ["turn/steer", if stop { "turn/interrupt" } else { "turn/steer" }])
+    debug_assert(wo_receipts(input) == "7 wrote as " + steer_id + ", 7 echo")
+    debug_assert(p.link.taken == (started.length() + reply.length()).to_int64())
+    cw_close(p, peer, account, [input])
+  }
+}
+
+test "Codex wake: an early exit detaches even the turns that are handed over" (w : World) {
+  let account = arh_account()
+  let (p, peer) = cw_open(w, account)
+  let input = warm_input("thr")
+  let state = arh_codex_state(input)
+  let run = CodexRun::on(p.link, [(handover_codex_request(input), "remote")], false)
+  debug_assert(input.inbox.try_send("steer"))
+  let io = AgentIo::{
+    ..link_io(w, p.link),
+    write: fn(_line : String) -> Result[Unit, String] {
+      debug_assert(state.turns[input.key].wait.wakes.is_some())
+      return Err("lost")
+    },
+  }
+  debug_assert(p.run(io, account, state, None, run).is_err())
+  debug_assert(state.turns[input.key].wait.wakes.is_none())
+  debug_assert(input.inbox.try_send("late"))
+  host_runtime::cancel(input.stop)
+  debug_assert(p.read(ms=0) is Some(Ok(Idle)))
+  host_runtime::cancel(account.leave)
+  let handed = codex_hand_over(account, state, run, fn(_line) { Ok(()) })
+  debug_assert(handed.length() == 1 && state.turns.length() == 0)
+  cw_close(p, peer, account, [input])
+}

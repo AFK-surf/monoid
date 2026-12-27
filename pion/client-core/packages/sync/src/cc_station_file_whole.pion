@@ -41,10 +41,14 @@ let FILES_KEPT_TO_DEN : Int64 = 5L
 let FILE_KEPT_MOST : Int = 1048576
 let FILE_SHOWN_EVERY : Int64 = 86400000L
 
-let FILE_KEPT_DDL : String = "CREATE TABLE IF NOT EXISTS file_kept (station TEXT NOT NULL, session TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, bytes TEXT NOT NULL, PRIMARY KEY (station, session, name, kind)); CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (used)"
+let FILE_KEPT_TABLE_DDL : String = "CREATE TABLE IF NOT EXISTS file_kept (station TEXT NOT NULL, session TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, bytes TEXT NOT NULL, PRIMARY KEY (station, session, name, kind))"
+let FILE_KEPT_USED_DDL : String = "CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (used)"
+let FILE_KEPT_SIZE_DDL : String = "CREATE INDEX IF NOT EXISTS file_kept_size ON file_kept (size)"
+let FILE_KEPT_DDL : String = "CREATE TABLE IF NOT EXISTS file_kept (station TEXT NOT NULL, session TEXT NOT NULL, name TEXT NOT NULL, kind TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL, used INTEGER NOT NULL, bytes TEXT NOT NULL, PRIMARY KEY (station, session, name, kind)); CREATE INDEX IF NOT EXISTS file_kept_used ON file_kept (used); CREATE INDEX IF NOT EXISTS file_kept_size ON file_kept (size)"
 let FILE_KEPT_GET : String = "SELECT type, used, bytes FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 let FILE_KEPT_USED : String = "UPDATE file_kept SET used = ? WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 let FILE_KEPT_PUT : String = "INSERT OR REPLACE INTO file_kept (station, session, name, kind, type, size, used, bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
+let FILE_KEPT_ANY : String = "SELECT 1 FROM file_kept LIMIT 1"
 let FILE_KEPT_TOTAL : String = "SELECT coalesce(sum(size), 0) FROM file_kept"
 let FILE_KEPT_SIZE : String = "SELECT size FROM file_kept WHERE station = ? AND session = ? AND name = ? AND kind = ?"
 /// Each slice starts at the oldest remaining row. A hit can change the order between slices.
@@ -218,6 +222,59 @@ fn ClientCore::file_kept_trim_step(self : ClientCore, b : Option[sql::Budget], n
   })
 }
 
+/// Ensure `file_kept` exists without rebuilding indexes on populated tables. Create the table and both indexes in one
+/// `exec` when absent so cold table creation stays 1 write; when the table already exists, create only missing indexes
+/// synchronously when it is empty (keeping a TS-migrated empty table at 1 write and preserving hot caches).
+fn ensure_file_kept_table(db : sql::Sql) -> sql::SqlResult[Unit] {
+  let exists = match db.all("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", params=[base_codec::json_str("file_kept")]) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if !exists {
+    match db.exec(FILE_KEPT_DDL) {
+      sql::SqlResult::Ok(_) => {
+        if !db.is_read_only() { db.verified_tables.set("file_kept", true) }
+        return sql::SqlResult::Ok(())
+      }
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+  }
+  let has_row = match db.all(FILE_KEPT_ANY) {
+    sql::SqlResult::Ok(rows) => rows.length() > 0
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+  }
+  if !has_row {
+    let idx_rows = match db.all(
+      "SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = ? AND name IN (?, ?)",
+      params=[base_codec::json_str("file_kept"), base_codec::json_str("file_kept_used"), base_codec::json_str(store::FILE_KEPT_SIZE_INDEX_NAME)],
+    ) {
+      sql::SqlResult::Ok(rows) => rows
+      sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+    }
+    let mut has_used = false
+    let mut has_size = false
+    for row in idx_rows {
+      let name = sql::col_text(row, 0)
+      if name == "file_kept_used" { has_used = true }
+      if name == store::FILE_KEPT_SIZE_INDEX_NAME { has_size = true }
+    }
+    if !has_used {
+      match db.exec_index(FILE_KEPT_USED_DDL) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+    if !has_size {
+      match db.exec_index(FILE_KEPT_SIZE_DDL) {
+        sql::SqlResult::Ok(_) => ()
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+      }
+    }
+  }
+  if !db.is_read_only() { db.verified_tables.set("file_kept", true) }
+  sql::SqlResult::Ok(())
+}
+
 /// Keep the first slice in the write. During a burst, trim inline again only above 72 MiB.
 pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, name : String, kind : String, type_ : String, bytes : String) -> Unit {
   let limit = FILES_KEPT
@@ -233,8 +290,8 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
   let mut held_at : Option[(Int64, Int64)] = None
   let saved = self.cache_in_soon_tx(fn(_b : sql::Burst) -> sql::SqlResult[Unit] {
     if !self.db.verified_tables.contains("file_kept") {
-      match self.db.exec(FILE_KEPT_DDL) {
-        sql::SqlResult::Ok(_) => if !self.db.is_read_only() { self.db.verified_tables.set("file_kept", true) }
+      match ensure_file_kept_table(self.db) {
+        sql::SqlResult::Ok(_) => ()
         sql::SqlResult::Err(_) => return sql::SqlResult::Ok(())
       }
     }
@@ -250,11 +307,8 @@ pub fn ClientCore::keep_file(self : ClientCore, st : String, session : String, n
       sql::SqlResult::Ok(n) => sql::SqlResult::Ok(n)
       sql::SqlResult::Err(e) if e.message.contains("no such table") => {
         self.db.verified_tables.remove("file_kept")
-        match self.db.exec(FILE_KEPT_DDL) {
-          sql::SqlResult::Ok(_) => {
-            if !self.db.is_read_only() { self.db.verified_tables.set("file_kept", true) }
-            self.db.run(FILE_KEPT_PUT, put_params)
-          }
+        match ensure_file_kept_table(self.db) {
+          sql::SqlResult::Ok(_) => self.db.run(FILE_KEPT_PUT, put_params)
           sql::SqlResult::Err(de) => sql::SqlResult::Err(de)
         }
       }

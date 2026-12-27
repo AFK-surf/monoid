@@ -279,7 +279,7 @@ pub fn joinable_view_of(v : Option[codec::Json]) -> Option[core_bus::TypedJoinab
   match view_said("joinable", v) { Some(core_bus::TypedView::Joinable(x)) => Some(x); _ => Option::None }
 }
 
-/// The team's replies on a chat's bug reports (`chatFeedback`), from the native bus, `last_said`, or JSON fixture.
+/// The team's replies on a chat's bug reports (`chatFeedback`), non-lasting (never enters `last_said`), from the native bus or JSON wire/fixture.
 pub fn chat_feedback_of(v : Option[codec::Json]) -> Option[core_bus::TypedChatFeedbackView] {
   match view_said("chatFeedback", v) { Some(core_bus::TypedView::ChatFeedback(x)) => Some(x); _ => Option::None }
 }

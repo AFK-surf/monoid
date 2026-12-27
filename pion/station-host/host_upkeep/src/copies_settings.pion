@@ -370,7 +370,8 @@ fn s3_target_tried(w : World, target : station_replica::NormalizedS3Target, stop
     return Ok(match client.test_connection() { Ok(_) => None; Err(e) => Some((e,"")) })
   }
   let client = station_replica::S3Client::new(target,fn() -> Int64 { clock_now_ms(w) },
-    fn(method : String, url : String, headers : Map[String,String], b : Bytes) -> Result[station_replica::S3HttpResponse,String] { s3_send(w,stop,method,url,headers,b) })
+    fn(method : String, url : String, headers : Map[String,String], b : Bytes) -> Result[station_replica::S3HttpResponse,String] { s3_send(w,stop,method,url,headers,b) },
+    retry_max=0)
   Ok(match client.test_connection(ca_nonce) {
     Ok(_) => None
     Err(ListFailed(e)) => Some((e,""))

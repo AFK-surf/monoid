@@ -32,7 +32,6 @@ struct LiveSnapshot {
 
 enum LivePlanOutcome {
   Planned(LivePlan)
-  LegacyFallback
   PlanRetry(Bool)
 }
 
@@ -89,6 +88,7 @@ fn LiveSnapshot::refresh(self : LiveSnapshot) -> Result[Unit, String] {
       fn() -> Result[(Catalog, LiveView, Int), String] {
         let cat = s3_step("catalog", self.open_catalog)?
         cat.loaded_limit = LIVE_LOADED_LIMIT
+        cat.ensure_warm_loaded_capacity()
         cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
         cat.seed_unchanged_leaves(self.cat)
         cat.seed_packs(self.cat)
@@ -262,10 +262,9 @@ fn live_recheck_entry(snap : LiveSnapshot, hash : String, st : LiveInvState, fro
 fn live_inventory_verified(
   snap : LiveSnapshot, wanted : Map[String, Bool], verified_packs : Option[LiveVerifiedPacks],
   init_sweep_seq : Int, step_ms : Int64, has_newer_head : () -> Bool, now_mono_ms : () -> Int64,
+  step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
 ) -> Result[LiveInvState, String] {
   let st = LiveInvState::new()
-  let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
-  let inv_yield_at_ms = now_mono_ms() + yield_ms
   let mut packs_added = 0
   let objects : Map[String, String] = Map::new()
   let small : Map[String, String] = Map::new()
@@ -331,10 +330,12 @@ fn live_inventory_verified(
       st.inv.broken.set(hash, true)
     }
   }
+  let yield_ms = if step_ms < LIVE_INVENTORY_YIELD_MS { step_ms } else { LIVE_INVENTORY_YIELD_MS }
+  let inv_yield_at_ms = now_mono_ms() + yield_ms
   for locator in groups.keys() {
     if host_runtime::cancelled(snap.level.stop) { return Err(S3_STOPPED) }
     if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
-    if packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+    if allow_inv_yield && packs_added > 0 && now_mono_ms() >= inv_yield_at_ms && has_newer_head() { if let Some(ss) = step_stats { ss.packs_added += packs_added }; return Err(LIVE_STEP_YIELDED) }
     let hashes = groups[locator]
     match live_verify_pack_cached(snap, locator, hashes, st, verified_packs, init_sweep_seq, now_mono_ms) {
       Ok(added) => packs_added += added
@@ -353,7 +354,7 @@ fn live_inventory_verified(
     }
   }
   if catalog_sweep_seq(snap.level.client.target, snap.ws, snap.origin) != init_sweep_seq { return Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) }
-  if packs_added > 0 && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
+  if allow_inv_yield && packs_added > 0 && has_newer_head() { if let Some(ss) = step_stats { ss.packs_added += packs_added }; return Err(LIVE_STEP_YIELDED) }
   Ok(st)
 }
 
@@ -371,10 +372,12 @@ fn live_build_plan(
   proven : Map[String, Bool],
   pass : Int,
   init : LiveInit,
+  carry : LiveCarry,
   verified_packs : Option[LiveVerifiedPacks],
   step_ms : Int64,
   has_newer_head : () -> Bool,
   now_mono_ms : () -> Int64,
+  hot_chunks : Option[Map[String, Bool]] = None, step_stats : Option[S3StepStats] = None, allow_inv_yield : Bool = true,
 ) -> Result[LivePlanOutcome, String] {
   let gen = head.gen
   let ws = head.workspace
@@ -425,12 +428,12 @@ fn live_build_plan(
   }
   let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)
   let gens : Array[station_replica::Holding] = []
-  let mut has_legacy = false
+  let legacy : Array[LiveHead] = []
   for g in heads.keys() {
     seen(g)
     let h = heads[g]
     gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
-    if h.legacy { has_legacy = true }
+    if h.legacy { legacy.push(h) }
   }
   let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
   let tombstone = match snap.read_cat_get("h:" + gen) {
@@ -439,7 +442,6 @@ fn live_build_plan(
     Err(e) => return Err(e)
   }
   if behind(head, held) || tombstone { return Err("S3 already holds a newer generation") }
-  if has_legacy { return Ok(LegacyFallback) }
   let current = heads.get(gen)
   let mut previous : Map[String, station_replica::FileMeta] = Map::new()
   match current {
@@ -468,6 +470,7 @@ fn live_build_plan(
   for hash in head.files.keys() {
     match previous.get(hash) { Some(m) => wanted.set(m.stored_sha256, true); None => wanted.set(hash, true) }
   }
+  if legacy.length() > 0 { live_add_legacy_wanted(heads, legacy, head, carry, wanted) }
   for hash in tf.keys() { if !head.files.contains(hash) { wanted.set(hash, true) } }
   let existing : Map[String, Bool] = if originals && base.is_some() { snap.view.refs(heads).stored } else { Map::new() }
   if proven.length() > 0 {
@@ -476,7 +479,7 @@ fn live_build_plan(
     }
   }
   for hash in existing.keys() { let _ = wanted.remove(hash) }
-  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms) }) {
+  let inv_state = match s3_step("inventory", fn() { live_inventory_verified(snap, wanted, verified_packs, init.sweep_seq, step_ms, has_newer_head, now_mono_ms, step_stats=step_stats, allow_inv_yield=allow_inv_yield) }) {
     Ok(s) => s
     Err(e) if e == LIVE_PLAN_RETRY_SENTINEL => return Ok(PlanRetry(false))
     Err(e) if e == LIVE_PLAN_SWEEP_RETRY_SENTINEL => return Ok(PlanRetry(true))
@@ -499,8 +502,7 @@ fn live_build_plan(
       _ => need.push(hash)
     }
   }
-  let pending : Array[String] = []
-  for hash in tf.keys() { if !head.files.contains(hash) && !inv.present.contains(hash) { pending.push(hash) } }
+  let pending = live_order_pending(tf, head.files, inv.present, hot_chunks)
   let partial = pass == 0 && pending.length() > 0 && current.is_none()
   let attachments = need.length()
   let local : Array[String] = []
@@ -512,7 +514,7 @@ fn live_build_plan(
   let retire_planned = retire && !head.partial && !partial
   let (old_logs, log_prefix, log_check, log_required, prior_objects) = live_plan_logs(head, heads, base, retire_planned)?
   Ok(Planned(LivePlan::{
-    cat: snap.cat, view: snap.view, base: base, heads: heads, current: current, single: single, inv: inv,
+    cat: snap.cat, view: snap.view, base: base, heads: heads, legacy: legacy, current: current, single: single, inv: inv,
     meta: meta, need: need, pending: pending, partial: partial, attachments: attachments, local: local,
     shared: shared, hot: hot, steps: steps, retire_planned: retire_planned, prior_objects: prior_objects,
     old_logs: old_logs, log_prefix: log_prefix, log_check: log_check, log_required: log_required,
@@ -711,6 +713,7 @@ fn live_reopen_contended(
   let ws = head.workspace
   let cat = s3_step("catalog", open_catalog)?
   cat.loaded_limit = LIVE_LOADED_LIMIT
+  cat.ensure_warm_loaded_capacity()
   cat.opened_limit = CATALOG_WARM_OPENED_LIMIT
   if let Some(cs) = commit_stats { cs.cat = Some(cat) }
   if allow_contended_retry {
@@ -742,9 +745,10 @@ fn live_reopen_contended(
   for g in heads.keys() {
     seen(g)
     let h = heads[g]
-    if h.legacy { return Ok(None) }
+    if h.legacy && plan.legacy.length() == 0 { return Ok(None) }
     gens.push(station_replica::Holding::{ gen: g, head: Some(h.head), batches: [] })
   }
+  if !live_legacy_heads_match(plan.legacy, heads) { return Ok(None) }
   let held = station_replica::Held::{ gens: gens, files: [], has_unverified_head: false, unverified_gens: [] }
   if behind(head, held) || cat.get("h:" + gen)? == Some("-") { return Err("S3 already holds a newer generation") }
   let single = heads.length() == 0 || (heads.length() == 1 && heads.contains(gen) && !heads[gen].legacy)

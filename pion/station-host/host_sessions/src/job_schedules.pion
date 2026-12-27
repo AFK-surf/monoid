@@ -32,7 +32,7 @@ fn ScheduleDueCache::new() -> ScheduleDueCache {
 
 fn schedule_next_due_cached(db : sql_db::Db, cache : ScheduleDueCache, mono_ms : Int64) -> Result[Option[Int64], sql_db::SqlError] {
   if db.is_closed() || !db.autocommit() { return job_runs::schedule_next_due(db) }
-  let conn = db.handle_id()
+  let conn = db.conn_token()
   let gen = sql_db::jobs_schedule_write_gen()
   let hit = cache.valid && cache.conn == conn && cache.shared_gen == gen
   if hit && mono_ms >= cache.dv_checked_mono && mono_ms - cache.dv_checked_mono < SCHEDULE_DUE_RECHECK_MS {

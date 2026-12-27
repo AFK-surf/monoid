@@ -1661,7 +1661,16 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         None => ()
       }
       let retry = if kind == "loginCode" || kind == "capAction" { None } else { Some(fn(why : String) -> Unit { req.retry_hub_event(why) }) }
-      self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit { req.answer(reply) },unreached=retry)
+      self.ask(Some(req.workspace),target,out,None,fn(reply : Result[host_mesh::PeerAnswer,String]) -> Unit {
+        match reply {
+          // (a code is given once: the Hub's mailbox would give one answered with an error again, for as long as a day)
+          Err(e) if kind == "loginCode" => {
+            hub_login_refused_told(w,owner,self.plane,req.workspace,connect,channel,thread,self.login_code_untaken(e,None))
+            req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(false))]),None)))
+          }
+          _ => req.answer(reply)
+        }
+      },unreached=retry)
       return
     }
     // Bind `hub_relay_key` strictly AFTER verifying handover alias, ownership, AND that `req.peer`
@@ -1757,7 +1766,11 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       return
     }
     if kind == "loginCode" {
-      req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(false))]),None)))
+      handle_slack_login_code(self.db, self, home, req.workspace, local, connect_base_surface("slack", relay_described_team(desc)), channel, thread, field(item, "ts"), field(item, "code"), fn(taken : Result[Unit, String]) -> Unit {
+        match taken { Ok(_) => (); Err(e) => hub_login_refused_told(w, owner, self.plane, req.workspace, connect, channel, thread, e) }
+        // (answered either way: a code is given once, never again by the Hub's mailbox)
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok",base_codec::json_bool(taken.is_ok()))]),None)))
+      })
       return
     }
     if kind == "capAction" {
@@ -1799,10 +1812,13 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
         Ok(v) => v
         Err(e) => { req.answer(Err(e)); return }
       }
-      match handle_slack_login_code(self.db, self, home_ws, req.workspace, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), field(ev, "user"), field(ev, "code")) {
-        Ok(_) => req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("ok", base_codec::json_bool(true))]), None)))
-        Err(e) => req.answer(Err(e))
-      }
+      handle_slack_login_code(self.db, self, home_ws, req.workspace, local, surface, field(ev, "channel"), field(ev, "threadTs"), field(ev, "ts"), field(ev, "code"), fn(taken : Result[Unit, String]) -> Unit {
+        // (one not taken is an answer too: its connect's station tells the sender why, `PeerConnectForward::told`)
+        req.answer(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(match taken {
+          Ok(_) => [("ok", base_codec::json_bool(true))]
+          Err(said) => [("ok", base_codec::json_bool(false)), ("tell", base_codec::json_str(said))]
+        }), None)))
+      })
       return
     }
     if field(ev, "type") == "stop" {

@@ -468,7 +468,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          key: pion-updater-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/updater/pion.lock') }}
           restore-keys: |
             pion-updater-git-v1-
             pion-station-git-v2-
@@ -1068,7 +1068,7 @@ jobs:
       - uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
       - uses: actions/cache/restore@v6

@@ -51,7 +51,7 @@ pub enum Entry {
   Working(Agent)
   CacheCold(String, String, String, Bool)
   MoveFailed(String, String, String, Double)
-  SwitchStation(ChatSwitchStation)
+  SwitchStation(core_bus::TypedChatSwitchStation)
   Archived
   /// Its station is not reached (and is not updating): said at the foot of its list, with the way on from there.
   Away
@@ -361,8 +361,9 @@ pub fn answered_by(agents : Array[Agent], still : Array[LocalSent], asks : (Stri
       continue
     }
     for q in l.row.quotes {
-      if q.role == "agent" && q.ts != "" {
-        take(asks(q.ts))
+      let ts = q.ts.unwrap_or("")
+      if q.role.unwrap_or("") == "agent" && ts != "" {
+        take(asks(ts))
       }
     }
     take(last())
@@ -378,12 +379,12 @@ pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
   }
   answered_by(v.agents, still, fn(ts) {
     match card(fn(m) { m.ts == ts }) {
-      Some(m) if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) => m.by.agent
+      Some(m) => if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) { m.by.agent.unwrap_or("") } else { "" }
       _ => ""
     }
   }, fn() {
     match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
-      Some(m) if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed) => m.by.agent
+      Some(m) => if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false)) { m.by.agent.unwrap_or("") } else { "" }
       _ => ""
     }
   })
@@ -443,7 +444,7 @@ fn sent_here_view(r : ChatRef, v : ChatView, list : Array[Entry]) -> (ChatView, 
   let said = sf::t("core-logic.decisions.replied", args=[("name", sf::t("core-logic.decisions.you"))])
   let messages = v.messages.copy()
   // (no more asked: letting it go is not offered under it)
-  messages[at] = Message::{ ..m, asked: false, decision: Some(Decision::{ resolved: true, dismissed: false, text: Some(said), chosen: Option::None, chosen_options: [] }) }
+  messages[at] = Message::{ ..m, asked: false, decision: Some(core_bus::TypedMessageDecision::{ resolved: true, dismissed: Some(false), text: Some(said), chosen: Option::None, chosen_options: Option::None }) }
   let asks = collections::arr_filter(v.asks, fn(seq) { seq != m.seq })
   let made = ChatView::{ ..v, messages: messages, asks: asks, ask_clear: v.ask_clear && !asks.is_empty(), state: Option::None, state_ask: Option::None }
   let out = (made, chat_entries(made).0)
@@ -601,7 +602,7 @@ pub fn notice_stands_of(m : Message) -> String {
 ///|
 /// Whether notice `m` is the one that says how the agent `sw` would move stands: the switch to another station is one of
 /// the ways on it offers.
-pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
+pub fn notice_carries_switch(m : Message, sw : core_bus::TypedChatSwitchStation) -> Bool {
   m.system && sw.session != "" && notice_stands_of(m) == sw.session
 }
 
@@ -609,7 +610,7 @@ pub fn notice_carries_switch(m : Message, sw : ChatSwitchStation) -> Bool {
 /// Whether one of a chat's messages carries the switch `sw` (notice_carries_switch), however far back: no row of its own
 /// at the chat's end then, or one press would be offered twice. Of the `count` messages, `stands` gives the session whose
 /// standing the `i`th says, "" none.
-pub fn switch_carried(sw : ChatSwitchStation, count : Int, stands : (Int) -> String) -> Bool {
+pub fn switch_carried(sw : core_bus::TypedChatSwitchStation, count : Int, stands : (Int) -> String) -> Bool {
   let mut i = if sw.session == "" { 0 } else { count }
   while i > 0 {
     i -= 1
@@ -989,10 +990,13 @@ fn chat_entries_same(a : ChatView, b : ChatView) -> Bool {
   a.newer == b.newer &&
   a.unread_line == b.unread_line &&
   chat_away(a) == chat_away(b) &&
+  (!a.messages.is_empty() || a.more || chat_hides_empty(a) == chat_hides_empty(b)) &&
   a.state == b.state &&
   a.cache_cold == b.cache_cold &&
   a.moving == b.moving &&
   a.move_failed == b.move_failed &&
+  a.switch_station == b.switch_station &&
+  (a.switch_station is Option::None || a.offline == b.offline) &&
   a.archived == b.archived &&
   a.elsewhere.is_empty() && b.elsewhere.is_empty() &&
   a.outbox.is_empty() && b.outbox.is_empty() &&
@@ -1229,30 +1233,17 @@ pub fn linger_tick(c : ui::Ctx, src : Source, in_front~ : Bool) -> Unit {
 }
 
 ///|
-/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back, what the
-/// list reads of each (ChatSaid, none read whole) given to `go` till it says no more.
-fn said_back(v : ChatView, ms : Option[ChatMessages], go : (ChatSaid) -> Bool) -> Unit {
-  match ms {
-    Some(ms) if v.messages.is_empty() => {
-      let keys = ms.peek_keys()
-      let mut i = keys.length() - 1
-      while i >= 0 {
-        match ms.peek_said(keys[i]) {
-          Some(m) => if !go(m) { return }
-          Option::None => ()
-        }
-        i = i - 1
-      }
-    }
-    _ => {
-      let mut i = v.messages.length() - 1
-      while i >= 0 {
-        if !go(chat_said_of_message(v.messages[i])) {
-          return
-        }
-        i = i - 1
-      }
-    }
+/// Chat view `v`'s messages (those kept by key, `ms`, where it holds none: its head's) from the newest back (from the
+/// first on where `from_first`), what the list reads of each (ChatSaid, none read whole) given to `go` till it says no
+/// more.
+pub fn said_back(v : ChatView, ms : Option[ChatMessages], go : (ChatSaid) -> Bool, from_first~ : Bool = false) -> Unit {
+  let by_key = if v.messages.is_empty() { ms } else { Option::None }
+  let keys = match by_key { Some(ms) => ms.peek_keys(), None => [] }
+  let many = if by_key is Some(_) { keys.length() } else { v.messages.length() }
+  for i in 0..<many {
+    let at = if from_first { i } else { many - 1 - i }
+    let said = match by_key { Some(ms) => ms.peek_said(keys[at]), None => Some(chat_said_of_message(v.messages[at])) }
+    if said is Some(m) && !go(m) { return }
   }
 }
 

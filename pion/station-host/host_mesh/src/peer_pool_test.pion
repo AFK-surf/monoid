@@ -1049,7 +1049,10 @@ test "D276: a stream refused as closed on a kept connection is dialed anew once,
     let mut two = false
     for _ in 0..<4 {
       match rq.try_recv() {
-        Ok(Some(r)) => if r.token == 2L { two = true } else { debug_assert(r.result.is_err(), "request 1 ends with its connection") }
+        Ok(Some(r)) => if r.token == 2L { two = true } else {
+          let got = match r.result { Err(e) => e; Ok(_) => "<ok>" }
+          debug_assert(r.unreached && r.stopped && got == PEER_GONE_ERR, "request 1 ends with PEER_GONE_ERR rather than raw stream-closed error, got: " + got)
+        }
         _ => ()
       }
     }

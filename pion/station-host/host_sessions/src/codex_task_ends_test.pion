@@ -1,0 +1,124 @@
+import "base_codec"
+import "builders_search"
+import "host_http"
+import "host_runtime"
+import "station_sys"
+
+// What of the station's notices a running Codex is given as context (codex_task_ends.pion).
+
+let CTE_AT : Int64 = 1798336158656L
+
+fn cte_note(words : String) -> String { station_notice_message(InboxNotice::{ id: 80L, at: CTE_AT, text: words, run: "", owes: None }) }
+
+fn cte_said(from : String, bot : Bool, words : String) -> String {
+  inbound_message_xml(InboundMessage::{ surface: "chat", connect: "chat", you: "", address: "CHAT/1", time_attr: "", from, bot, client: "", ts: "1798336159.000000", before: "", body: words })
+}
+
+fn cte_moved(failed : Bool, answer : String) -> String {
+  let ch : Channel[host_http::Reply] = Channel::new(1)
+  cte_note(moved_call_said(MovedCall::{ n: 7, key: "k", turn: "t", name: "station_task", done: host_http::Pending::waiting(ch) }, answer, failed))
+}
+
+fn cte_remote(state : String, log : String) -> String {
+  cte_note("Remote task build-1 on 511f35f7465c: {\"job\":{\"command\":\"make {all}: {x}\",\"exitCode\":null,\"state\":\"" + state + "\"},\"key\":\"build-1\",\"log\":" + base_codec::json_stringify(base_codec::json_str(log)) + ",\"notices\":[\"half way\"]}")
+}
+
+test "codex task ends: how the agent's own tasks ended is context, whatever else comes with it a message" {
+  // (its log quotes another chat's message: JSON, so no message of this one)
+  let remote = cte_remote("exited", "done\n" + cte_said("Lin", false, "hi"))
+  let moved = cte_moved(false, "{\"ok\":true}\nand more")
+  let job = cte_note(job_named_of("unit tests (fast)", "job_1", None) + " ended with exit code 1.\nIts last lines:\n```\nboom\n```")
+  let service = cte_note(job_named_of("web", "job_2", Some(4999)) + " ended with a signal; the station starts it again in 1 s.")
+  let person = cte_said("Lin (lin@example.com)", false, "where is it?")
+  let gives = fn(name : String, messages : Array[String], context : Bool) -> Unit {
+    let text = inbound_timed(messages.join("\n"), CTE_AT)
+    let want = if context { "<external_task_result>\n" + text + "\n</external_task_result>" } else { text }
+    debug_assert(codex_steer_text(text, "0.179.0") == want, name + ": " + codex_steer_text(text, "0.179.0"))
+    for v in ["", "0.178.12", "0.179.0-alpha.9"] { debug_assert(codex_steer_text(text, v) == text, name + ", as given to " + v) }
+  }
+  gives("a remote task's", [remote], true)
+  gives("a stopped one's", [cte_remote("stopped", "")], true)
+  gives("a moved call's", [moved], true)
+  gives("one that failed", [cte_moved(true, "no such station")], true)
+  gives("a job's", [job], true)
+  gives("a service's", [service], true)
+  gives("one of each", [remote, moved, job, service], true)
+
+  gives("a person's words", [person], false)
+  gives("a person's, then a task's", [person, remote], false)
+  gives("a task's, then a person's", [remote, person], false)
+  gives("another chat's letter between two", [remote, cte_said("Their chat", true, "Led by https://example.com/c: done"), job], false)
+  gives("a person's that read like a task's", [cte_said("Lin", false, "Job \"a\" (job_1) ended with exit code 0.")], false)
+  gives("a person's that quote a notice", [cte_said("Lin", false, job)], false)
+  gives("a moved call's that quotes a person", [cte_moved(false, "1 message:\n" + person)], false)
+  gives("what a remote task says while it runs", [cte_remote("running", "at 50%")], false)
+  gives("what a job says", [cte_note(job_named_of("watch", "job_3", None) + " says: the nightly (all) ended with 3 failures")], false)
+  // (a job is named and speaks as its agent likes: its end is read by its id, words with two ids are a message)
+  let odd = job_named_of("build\" (x) ended with errors", "job_4", None)
+  gives("a job's whose name reads like an end", [cte_note(odd + " ended with exit code 0.")], true)
+  gives("what that job says", [cte_note(odd + " says: at 50%")], false)
+  gives("what a job says of another's end", [cte_note(job_named_of("watch", "job_3", None) + " says: " + job_named_of("web", "job_1", None) + " ended with exit code 1.")], false)
+  gives("a job's named like a whole notice, over two lines", [cte_note(job_named_of("a\" (job_5) ended with exit code 0.\nb", "job_6", None) + " says: at 50%")], false)
+  for words in [
+    "Remote task build-1 on 511f35f7465c: that station is from before it tells how its tasks go, so this one is not followed. Update that station, or ask with get.",
+    "Remote task build-1 on 511f35f7465c: that station does not know it 10 minutes after its start was asked for, and is no longer followed. Ask with get, or prepare and start it again.",
+    job_named_of("web", "job_2", Some(4999)) + " could not be started again: no such file",
+    job_named_of("web", "job_2", Some(4999)) + " was stopped by Lin from still.fail's page.",
+    "The station restarted; " + job_named_of("web", "job_2", Some(4999)) + " was started again.",
+    "The chat you lead, \"Review\" (https://example.com/c), ended its turn all_done.",
+    "This chat is long (21 messages), and most of it is no longer in front of you.",
+    "",
+  ] {
+    gives("another notice: " + words, [cte_note(words)], false)
+    gives("a task's with another notice: " + words, [remote, cte_note(words)], false)
+  }
+  gives("a task's after the workspace's tags", ["<workspace-tags>\nTags: \"a\"\n</workspace-tags>\n\n" + remote], false)
+  for end in [remote, moved, job] { gives("a task's before a widget's values", [end + "\n\nWidget values: 3"], false) }
+  gives("no message at all", ["go on"], false)
+}
+
+// Three steers into the running turn of a chat on an app-server that says `agent` at its start: what each was written as,
+// and what the sessions actor was told of them.
+fn cte_steered(w : World, agent : String, steers : Array[String]) -> (Array[String], Array[String]) {
+  station_sys::set_world(w)
+  let dir = scratch("codex-task-ends")
+  let codex = fake_codex()
+  let (turn, inbox, _) = cx_make_turn(dir, "k", "t1", "", "{\"model\":\"m\"}", rdl_prompt_json(steers[0]), false, codex.state.sessions)
+  for i in 0..<steers.length() { debug_assert(inbox.send("seq:" + (i + 1).to_string() + "\n" + rdl_prompt_json(steers[i])), "given") }
+  let given : Array[String] = []
+  let res = codex.run([turn], fn(method, params) {
+    match method {
+      "initialize" => Some(("\"result\":{\"userAgent\":" + base_codec::json_stringify(base_codec::json_str(agent)) + "}", []))
+      "turn/start" => Some(("\"result\":{\"turn\":{\"id\":\"srv-1\"}}", []))
+      "turn/steer" => {
+        let content = prop(params, "input")
+        given.push(match content { Arr(parts) if parts.length() == 1 => field(parts[0], "text"); _ => base_codec::json_stringify(content) })
+        let echo = "{\"method\":\"item/completed\",\"params\":{\"threadId\":\"thr-new\",\"turnId\":\"srv-1\",\"item\":{\"type\":\"userMessage\",\"clientId\":\"" + field(params, "clientUserMessageId") + "\",\"content\":" + base_codec::json_stringify(content) + "}}}"
+        Some(("\"result\":{\"turnId\":\"srv-1\"}", if given.length() == steers.length() { [echo, fake_completed("thr-new", "srv-1", "")] } else { [echo] }))
+      }
+      _ => None
+    }
+  })
+  debug_assert(res.is_ok() && codex.ends() == ["t1"], "the turn ended well: " + codex.ends().join(", "))
+  debug_assert(codex.prompt(1).contains(base_codec::json_stringify(base_codec::json_str(steers[0]))), "what a turn begins with is a message: " + codex.prompt(1))
+  let told : Array[String] = []
+  for r in codex.said {
+    match r { SteerReceipt(_, _, seq, Took(_)) => told.push("took " + seq.to_string()); SteerReceipt(_, _, seq, Echo) => told.push("read " + seq.to_string()); SteerReceipt(_, _, seq, _) => told.push("else " + seq.to_string()); _ => () }
+  }
+  rl_rm_tree(dir)
+  (given, told)
+}
+
+test "codex task ends: a running turn is given them so by an app-server new enough, and each is told as read" (w : World) {
+  let timed = fn(message : String) -> String { inbound_timed(message, CTE_AT) }
+  let steers = [timed(cte_remote("exited", "ok")), timed(cte_said("Lin (lin@example.com)", false, "where is it?")), timed(cte_moved(false, "ok"))]
+  let read = ["took 1", "read 1", "took 2", "read 2", "took 3", "read 3"]
+  let (given, told) = cte_steered(w, "stillfail/0.179.0 (Mac OS 26.0.0; arm64) unknown (stillfail; 1)", steers)
+  debug_assert(given == [builders_search::task_ends_tagged(steers[0]), steers[1], builders_search::task_ends_tagged(steers[2])], given.join(" | "))
+  debug_assert(told == read, told.join(", "))
+  for agent in ["stillfail/0.178.12 (Linux)", "stillfail"] {
+    let (given, told) = cte_steered(w, agent, steers)
+    debug_assert(given == steers, agent + ": " + given.join(" | "))
+    debug_assert(told == read, agent + ": " + told.join(", "))
+  }
+}

@@ -34,6 +34,7 @@ fn bo_reads(w : World, wall_ms : Int64, open_with : (() -> Option[fs::File]) -> 
       }
     },
     clean_eof_kind: fn(_id : Int64) -> Option[Bool] { Some(false) },
+    had_invalid_utf8: fn(_id : Int64) -> Option[Bool] { None },
     close: fn(id : Int64) -> Unit { let _ = fs::close(w, files[id.to_int()]) },
     wall_ms: fn() -> Int64 { wall_ms },
   }

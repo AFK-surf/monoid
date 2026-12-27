@@ -16627,6 +16627,108 @@
           }
         ]
       }
+    },
+    {
+      "id": "mar-fast-said",
+      "description": "A bucket says its accounts run Fast on MAR only by a true.",
+      "input": {
+        "stations": [
+          {
+            "id": "node-a",
+            "online": true,
+            "mode": "full",
+            "acceptAutoChats": true,
+            "scheduling": {
+              "accountSummary": [
+                {
+                  "runtime": "mar",
+                  "marFast": true,
+                  "usableCount": 1
+                },
+                {
+                  "runtime": "mar",
+                  "marFast": false,
+                  "usableCount": 1
+                },
+                {
+                  "runtime": "mar",
+                  "marFast": "true",
+                  "usableCount": 1
+                },
+                {
+                  "runtime": "mar",
+                  "usableCount": 1
+                }
+              ]
+            }
+          }
+        ],
+        "accounts": [],
+        "allowLegacyFallback": false
+      },
+      "assert": [
+        {
+          "path": "world.accounts.0.marFast",
+          "eq": true
+        },
+        {
+          "path": "world.accounts.*.marFast",
+          "count": 1
+        },
+        {
+          "path": "world.accounts.*.runtime",
+          "count": 4
+        }
+      ],
+      "expectedWorld": {
+        "targets": [
+          {
+            "id": "node-a",
+            "kind": "station",
+            "wakeState": "hot",
+            "acceptAutoChats": true
+          }
+        ],
+        "accounts": [
+          {
+            "id": "summary:node-a:0",
+            "profileId": "summary:node-a:0",
+            "runtime": "mar",
+            "billing": "prepaid",
+            "hostStationId": "node-a",
+            "shareScope": "host",
+            "summary": true,
+            "marFast": true
+          },
+          {
+            "id": "summary:node-a:1",
+            "profileId": "summary:node-a:1",
+            "runtime": "mar",
+            "billing": "prepaid",
+            "hostStationId": "node-a",
+            "shareScope": "host",
+            "summary": true
+          },
+          {
+            "id": "summary:node-a:2",
+            "profileId": "summary:node-a:2",
+            "runtime": "mar",
+            "billing": "prepaid",
+            "hostStationId": "node-a",
+            "shareScope": "host",
+            "summary": true
+          },
+          {
+            "id": "summary:node-a:3",
+            "profileId": "summary:node-a:3",
+            "runtime": "mar",
+            "billing": "prepaid",
+            "hostStationId": "node-a",
+            "shareScope": "host",
+            "summary": true
+          }
+        ]
+      }
     }
   ]
 }

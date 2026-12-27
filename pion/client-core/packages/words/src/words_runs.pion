@@ -240,10 +240,21 @@ fn wr_ref_mark_at(u : Array[Int], s : Int, hi : Int) -> Option[WMatch] {
   if k < 0 { None } else { Some(wr_match(s, s + 3 + k, s + 2, s + 2 + k, 0, 0)) }
 }
 
+/// Whether `pos` starts a CommonMark line within `[lo, hi)` (`\n`, `\r\n`, or standalone `\r`),
+/// matching `md_math_prepare`'s line-ending normalization.
+fn wr_line_start(u : Array[Int], pos : Int, lo : Int, hi : Int) -> Bool {
+  if pos == lo {
+    return true
+  }
+  let prev = u[pos - 1]
+  prev == 10 || (prev == 13 && (pos == hi || u[pos] != 10))
+}
+
 /// `FENCE`: a CommonMark fenced code block (` ``` ` or `~~~`, >=3 chars, 0..3 leading spaces;
-/// unclosed fences run to `hi`).
+/// unclosed fences run to `hi`). Supports `\n`, `\r\n`, and standalone `\r` line breaks and stores
+/// `(g1s, g1e)` = body span without the closing line break, `(g2s, g2e)` = `(opening fence end, closing fence start)`.
 fn wr_fence_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] = []) -> Option[WMatch] {
-  if s != lo && u[s - 1] != 10 {
+  if !wr_line_start(u, s, lo, hi) {
     return None
   }
   let p = wr_spaces3(u, s, hi)
@@ -260,7 +271,7 @@ fn wr_fence_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] 
     return None
   }
   let mut q = p + flen
-  while q < hi && u[q] != 10 {
+  while q < hi && u[q] != 10 && u[q] != 13 {
     if steps.length() > 0 { steps[0] = steps[0] + 1 }
     if ch == 96 && u[q] == 96 {
       return None
@@ -268,13 +279,13 @@ fn wr_fence_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] 
     q += 1
   }
   if q >= hi {
-    return Some(wr_match(s, hi, hi, hi, 0, 0))
+    return Some(wr_match(s, hi, hi, hi, hi, hi))
   }
-  let b = q + 1
+  let b = if u[q] == 13 && q + 1 < hi && u[q + 1] == 10 { q + 2 } else { q + 1 }
   let mut e = b
   while e < hi {
     if steps.length() > 0 { steps[0] = steps[0] + 1 }
-    if e == b || u[e - 1] == 10 {
+    if e == b || wr_line_start(u, e, b, hi) {
       let c = wr_spaces3(u, e, hi)
       let mut clen = 0
       while c + clen < hi && u[c + clen] == ch {
@@ -285,14 +296,23 @@ fn wr_fence_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] 
         while r < hi && (u[r] == 32 || u[r] == 9) {
           r += 1
         }
-        if r == hi || u[r] == 10 {
-          return Some(wr_match(s, r, b, if e > b { e - 1 } else { b }, 0, 0))
+        if r == hi || u[r] == 10 || u[r] == 13 {
+          let body_end = if e > b {
+            if u[e - 1] == 10 && e - 1 > b && u[e - 2] == 13 {
+              e - 2
+            } else {
+              e - 1
+            }
+          } else {
+            b
+          }
+          return Some(wr_match(s, r, b, body_end, q, e))
         }
       }
     }
     e += 1
   }
-  Some(wr_match(s, hi, b, hi, 0, 0))
+  Some(wr_match(s, hi, b, hi, q, hi))
 }
 
 /// Past ` {0,3}`.
@@ -318,7 +338,7 @@ fn wr_code_at(u : Array[Int], s : Int, lo : Int, hi : Int, steps~ : Array[Int] =
   while e + t <= hi {
     if steps.length() > 0 { steps[0] = steps[0] + 1 }
     let last = u[e - 1]
-    if last == 10 {
+    if last == 10 || last == 13 {
       return None
     }
     if last != 96 {
@@ -646,11 +666,11 @@ fn wr_read(u : Array[Int], marks : Bool, origin~ : String = "") -> (Array[WRun],
       Some(m) => {
         let body = m.g1s
         let code = m.g1e - m.g1s
-        if body > m.start {
-          r.set.push(wr_style(m.start, if body < m.end { body - 1 } else { m.end }, ["mark"]))
+        if m.g2s > m.start {
+          r.set.push(wr_style(m.start, m.g2s, ["mark"]))
         }
-        if body + code + 1 < m.end {
-          r.set.push(wr_style(body + code + 1, m.end, ["mark"]))
+        if m.g2e < m.end {
+          r.set.push(wr_style(m.g2e, m.end, ["mark"]))
         }
         if code > 0 {
           r.set.push(wr_style(body, body + code, ["code", "pre"]))

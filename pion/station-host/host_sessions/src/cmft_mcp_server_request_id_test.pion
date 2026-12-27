@@ -1,0 +1,30 @@
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+test "CmftMcpConn: SSE server requests sharing the client id are skipped while notifications still fire" (w : World) {
+  station_sys::set_world(w)
+  let spec = CmftMcpSpec::{ name: "cft", kind: "http", url: "https://comma.example/mcp", headers: [] }
+  let conn = CmftMcpConn::new(spec, host_runtime::CancelToken::new())
+
+  // 1. Server request before real response with id 1 must not take replies[0].
+  let sse_before = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"tag\":\"real-cmft\"}}\n\n"
+  let send_before = fn(_body : String, _timeout_ms : Int, _want_id : Option[Int64], _given : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] {
+    Ok((200, sse_before, "content-type: text/event-stream", "", 0L))
+  }
+  match conn.request_with("tools/call", base_codec::json_obj([]), CMFT_MCP_CALL_MS, send_before, false) {
+    Ok(v) => sched_must(base_codec::json_stringify(v).contains("real-cmft"), "CMFT SSE reply delivered: " + base_codec::json_stringify(v))
+    Err(e) => panic("unexpected CMFT error: " + e)
+  }
+
+  // 2. Stream with only a server request matching id 2 plus list_changed must fail as missing response and mark changed.
+  let sse_only_req = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/tools/list_changed\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"roots/list\"}\n\n"
+  let send_only_req = fn(_body : String, _timeout_ms : Int, _want_id : Option[Int64], _given : Option[(String, Int64)]) -> Result[(Int, String, String, String, Int64), String] {
+    Ok((200, sse_only_req, "content-type: text/event-stream", "", 0L))
+  }
+  match conn.request_with("tools/call", base_codec::json_obj([]), CMFT_MCP_CALL_MS, send_only_req, false) {
+    Err(e) => sched_must(e.contains("no JSON-RPC response"), "CMFT missing response error: " + e)
+    Ok(v) => panic("CMFT server request alone must not satisfy response: " + base_codec::json_stringify(v))
+  }
+  sched_must(conn.changed.load() == 1, "CMFT notifications/tools/list_changed still recorded")
+}

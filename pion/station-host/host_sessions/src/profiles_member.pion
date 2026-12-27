@@ -136,9 +136,9 @@ fn TokenQuotas::check_followers(self : TokenQuotas, token : Int64) -> Array[host
 
 // A check of profile `id` begun: its ticket, the latest, and the one it went in place of (to put back when the pool
 // does not take it, so the check taken before still counts).
-fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host_shim::wall_ms()) -> (Int64,Option[(Int64,Int64)]) {
+fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host_shim::wall_ms()) -> (Int64,Option[(Int64,Int64,Option[String])]) {
   let before = match self.checks.get(id) {
-    Some(t) => Some((t,self.check_dispatched_at.get(id).unwrap_or(now)))
+    Some(t) => Some((t,self.check_dispatched_at.get(id).unwrap_or(now),self.plan_at_start.get(id)))
     None => None
   }
   let t = self.ticket()
@@ -149,10 +149,17 @@ fn TokenQuotas::begin_check(self : TokenQuotas, id : String, now~ : Int64 = host
   (t,before)
 }
 
-fn TokenQuotas::undo_check(self : TokenQuotas, id : String, before : Option[(Int64,Int64)]) -> Unit {
+fn TokenQuotas::undo_check(self : TokenQuotas, id : String, before : Option[(Int64,Int64,Option[String])]) -> Unit {
   match before {
-    Some((t,at)) => { self.checks.set(id,t); self.check_dispatched_at.set(id,at) }
-    None => { let _ = self.checks.remove(id); let _ = self.check_dispatched_at.remove(id) }
+    Some((t,at,plan)) => {
+      self.checks.set(id,t)
+      self.check_dispatched_at.set(id,at)
+      match plan {
+        Some(p) => self.plan_at_start.set(id,p)
+        None => { let _ = self.plan_at_start.remove(id) }
+      }
+    }
+    None => { let _ = self.checks.remove(id); let _ = self.check_dispatched_at.remove(id); let _ = self.plan_at_start.remove(id) }
   }
 }
 
@@ -312,7 +319,8 @@ fn ProfileDoor::submit(self : ProfileDoor, work : ProfileWork, ask : Option[host
   if self.tokens.suppress_bg_io && ask.is_none() { return true }
   if self.agy_work(work) { return self.submit_agy(work,ask) }
   let token = match ask { Some(a) => { self.next = self.next + 1L; self.asks.set(self.next,a); self.next }; None => 0L }
-  if self.pool.submit(Profile(ProfileJob::{work:work,data:self.data,stop:self.stop,box:self.box,share:self.share,ask:token})) { return true }
+  let ws = match ask { Some(a) => a.viewer.workspace; None => "" }
+  if self.pool.submit(Profile(ProfileJob::{work:work,data:self.data,stop:self.stop,box:self.box,share:self.share,ask:token,ws:ws})) { return true }
   let _ = self.asks.remove(token)
   false
 }
@@ -1282,7 +1290,7 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       match owner.failover.cloud_notifier.complete_wire_batch(ws_key) {
         Some(next) => {
           let one : Array[(Option[String], String)] = [next]
-          if !self.pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: self.data, stop: self.stop, box: self.box, share: self.share, ask: 0L })) {
+          if !self.pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: self.data, stop: self.stop, box: self.box, share: self.share, ask: 0L, ws: "" })) {
             owner.failover.cloud_notifier.requeue_front_wire_batch(ws_key, next, owner.wall_ms(w))
           }
         }

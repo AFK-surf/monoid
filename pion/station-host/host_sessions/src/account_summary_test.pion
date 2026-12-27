@@ -5,7 +5,7 @@ import "base_codec"
 
 fn summary_account(runtime : String, egress : String, billing : String, cap : Option[Int], active : Int, labels : String = "", taints : String = "", models : Array[String] = [], disabled : Array[String] = []) -> SummaryAccount {
   SummaryAccount::{
-    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,ultrafast:[],circuit:CIRCUIT_CLOSED,
+    runtime:runtime,egress:egress,billing:billing,cap:cap,active:active,priority:base_codec::json_null(),models:models,disabled:disabled,ultrafast:[],mar_fast:false,circuit:CIRCUIT_CLOSED,
     labels:if labels == "" { base_codec::json_null() } else { sched_j(labels) },
     taints:if taints == "" { base_codec::json_null() } else { sched_j(taints) },
   }
@@ -143,9 +143,9 @@ test "the station counts its usable accounts for each workspace from config.json
   let w1 = summary_in(db, owner, cfg, "w1", "w1", active)
   // The two subscriptions of the east together, 15 of 16 (one past its cap); the key apart (for claude and mar), with
   // no cap; the disabled one, the one to sign in, the one of a runtime turned off and the other workspace's left out.
-  sched_must(base_codec::json_stringify(w1) == "[{\"runtime\":\"claude\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":15},{\"runtime\":\"mar\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1}]", "w1's summary: " + base_codec::json_stringify(w1))
+  sched_must(base_codec::json_stringify(w1) == "[{\"runtime\":\"claude\",\"billing\":\"metered\",\"priority\":2,\"usableCount\":1},{\"runtime\":\"claude\",\"billing\":\"prepaid\",\"egressGroup\":\"egress-east\",\"usableCount\":2,\"maxConcurrent\":16,\"activeSessions\":15},{\"runtime\":\"mar\",\"billing\":\"metered\",\"marFast\":false,\"priority\":2,\"usableCount\":1}]", "w1's summary: " + base_codec::json_stringify(w1))
   let w2 = summary_in(db, owner, cfg, "w1", "w2", active)
-  sched_must(base_codec::json_stringify(w2) == "[{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0},{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0}]", "w2's own account alone: " + base_codec::json_stringify(w2))
+  sched_must(base_codec::json_stringify(w2) == "[{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0},{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"marFast\":false,\"usableCount\":1,\"maxConcurrent\":2,\"activeSessions\":0}]", "w2's own account alone: " + base_codec::json_stringify(w2))
   // The world this station decides over takes its own accounts in full, the usable ones alone, each with the sessions
   // on it and its cap: it judges itself by what it tells the others, and an account that is full is full here too.
   let own = values(prop(sched_world_input([sched_j("{\"id\":\"station-a\",\"here\":true}")], cfg, "station-a", "w1", Some("w1"), usable=Some(usable_accounts(db, owner, cfg, Some("w1"), "w1", active, 1800000000000L))), "accounts"))

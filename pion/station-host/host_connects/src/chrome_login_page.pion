@@ -226,6 +226,17 @@ fn LoginPageLife::settle_gone_of(self : LoginPageLife, epoch : Int, end : Result
   self.tell()
 }
 
+/// Checks whether `epoch` is already settled and settles it via `compute` under a single lock acquisition.
+fn LoginPageLife::settle_gone_of_if_unset(self : LoginPageLife, epoch : Int, compute : () -> Result[Unit,String]) -> Unit {
+  let cur = self.gone.lock()
+  let already = match cur { Some((e,_)) if e == epoch => true; _ => false }
+  if !already {
+    self.gone.set(Some((epoch,compute())))
+  }
+  self.gone.unlock()
+  if !already { self.tell() }
+}
+
 fn LoginPageLife::unsettle_gone_of(self : LoginPageLife, epoch : Int) -> Unit {
   let end = self.gone.lock()
   if end is Some((e,_)) && e == epoch { self.gone.set(None) }

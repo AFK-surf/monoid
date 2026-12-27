@@ -12,7 +12,7 @@ fn ends_stream(core : ClientCore) -> Unit {
     for j in 0..<10 {
       let event = base_codec::json_obj([
         ("kind", base_codec::json_str("start")),
-        ("step", base_codec::json_str("tool")),
+        ("step", base_codec::json_str("text")),
         ("id", base_codec::json_str("s")),
         ("input", base_codec::json_str((i * 10 + j).to_string())),
       ])

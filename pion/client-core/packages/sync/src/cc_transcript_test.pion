@@ -9,7 +9,9 @@ import "effect"
 import "i18n"
 import "protocol"
 import "sql"
+import "sqlite_shell"
 import "store"
+import "wire"
 
 /// Resolve all windows synchronously for the cache assertions below.
 fn ClientCore::transcript_unbroken_low(self : ClientCore, st : String, key : String) -> Int {
@@ -344,10 +346,16 @@ struct TrStation {
   answered : Array[Bool]
   streams : Array[String]
   mut chunk : Option[(Bytes) -> Unit]
+  mut over : Option[(effect::Exit[Unit]) -> Unit]
+  // What a stream asked for by its path says as it opens, each call a chunk.
+  mut greets : (String, (Bytes) -> Unit) -> Unit
 }
 
 fn TrStation::new() -> TrStation {
-  TrStation::{ asked: [], answered: [], streams: [], chunk: None }
+  TrStation::{
+    asked: [], answered: [], streams: [], chunk: None, over: None,
+    greets: fn(_path : String, say : (Bytes) -> Unit) -> Unit { say(": connected\n\n".to_bytes()) },
+  }
 }
 
 fn TrStation::transport(self : TrStation) -> StationTransport {
@@ -359,9 +367,9 @@ fn TrStation::transport(self : TrStation) -> StationTransport {
     stream_k: fn(p : String, _h : Array[(String, String)], c : (Bytes) -> Unit, k : (effect::Exit[Unit]) -> Unit) -> Unit {
       self.streams.push(p)
       self.chunk = Some(c)
-      c(": connected\n\n".to_bytes())
-      let d : effect::Deferred[Unit] = effect::Deferred::new()
-      d.wait_k(fn(ex : effect::Exit[Unit]) -> Unit { k(ex) })
+      self.over = Some(k)
+      let greets = self.greets
+      greets(p, c)
     },
   }
 }
@@ -703,7 +711,7 @@ test "transcript: a stream's live events: steps, phase, rate and work said; a ti
   tr_must(text.contains("\"activity\":{\"now\":{\"key\":\"think\"") && text.contains("≈ 42 token/s"), "what it does now: " + text)
   tr_must(tr_rows_of(sim, tr_st(), "k1").length() == 3, "the timeline told went in")
   // a step that ends recorded after where the transcript went: shown till what is held goes past it
-  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s2\",\"step\":\"tool\",\"tool\":\"Bash\"}}")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"s2\",\"step\":\"tool\",\"tool\":\"Bash\",\"subagent\":true}}")
   station.push("live", "{\"key\":\"k1\",\"type\":\"step\",\"event\":{\"kind\":\"end\",\"id\":\"s2\"}}")
   let _ = rt.run_ready()
   tr_must(base_codec::json_stringify(tr_value(core, "live", "k1")).contains("\"held\":3"), "an ended step kept while what is held is short of it")
@@ -1021,6 +1029,171 @@ test "live topic prefers an important activity and keeps previously returned ste
   core.stop()
 }
 
+/// A chat shown, for what its live line names.
+struct TrLine {
+  rt : effect::Runtime
+  station : TrStation
+  core : ClientCore
+  sim : SimAccountDb
+}
+
+fn tr_line() -> TrLine {
+  let rt = effect::Runtime::new()
+  let station = TrStation::new()
+  let (core, sim) = tr_core(rt, station)
+  core.events.start(rt)
+  let _ = rt.run_ready()
+  let _ = tr_sub(core, 64, "live", "k1")
+  let _ = rt.run_ready()
+  station.answer(TR_LATEST, 200, tr_page(0, 1, 1))
+  let _ = rt.run_ready()
+  TrLine::{ rt, station, core, sim }
+}
+
+fn TrLine::now(self : TrLine) -> base_codec::Json {
+  present::hw_at(present::hw_at(tr_value(self.core, "live", "k1"), "activity"), "now")
+}
+
+/// The call the line names, or what it says where it names none.
+fn TrLine::names(self : TrLine) -> String {
+  let _ = self.rt.run_ready()
+  present::hw_s(self.now(), "key")
+}
+
+/// Its stream tells one message, its `type` first.
+fn TrLine::told(self : TrLine, message : String) -> String {
+  self.station.push("live", "{\"key\":\"k1\",\"type\":" + message + "}")
+  self.names()
+}
+
+fn TrLine::begins(self : TrLine, id : String) -> String {
+  self.told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"" + id + "\",\"step\":\"tool\",\"tool\":\"Bash\"}")
+}
+
+fn TrLine::ends(self : TrLine, id : String) -> String {
+  self.told("\"step\",\"event\":{\"kind\":\"end\",\"id\":\"" + id + "\"}")
+}
+
+/// Its session's summary comes, or is said again, `rest` beside how long its transcript is.
+fn TrLine::says(self : TrLine, rest : String) -> String {
+  self.sim.sessions.set(tr_st() + ":k1", "{\"key\":\"k1\",\"transcriptLength\":1,\"turns\":1," + rest + "}")
+  self.core.transcript_session_changed(tr_st(), "k1")
+  self.names()
+}
+
+/// Another stream takes the place of the one that stands: asked for with one more chat, or once that one was cut.
+fn TrLine::opens_again(self : TrLine, cut : Bool) -> String {
+  let was = self.station.streams.length()
+  if cut {
+    let over = match self.station.over { Some(k) => k; None => panic("no stream open") }
+    over(effect::Exit::Succeeded(()))
+    // (each time it is cut it waits longer before it opens again)
+    for _ in 0..<60 {
+      let _ = self.rt.run_ready()
+      if self.station.streams.length() > was { break }
+      self.rt.advance(1000)
+    }
+  } else {
+    let _ = tr_sub(self.core, 100 + was, "live", "more" + was.to_string())
+  }
+  let _ = self.rt.run_ready()
+  tr_must(self.station.streams.length() == was + 1, "another stream: " + self.station.streams.join(", "))
+  self.names()
+}
+
+let TR_TURN_OVER : String = "\"lastTurn\":{\"startedAt\":1,\"endedAt\":2}"
+
+test "live topic lets go of a command as its end is told, before its transcript says so" {
+  let l = tr_line()
+  let _ = l.told("\"step\",\"event\":{\"kind\":\"phase\",\"phase\":\"working\"}")
+  tr_must(l.begins("a") == "a", "named before it is written")
+  tr_must(l.told("\"timeline\",\"start\":1,\"entries\":[{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"a\",\"text\":\"{}\"}]") == "a", "and as it is")
+  tr_must(l.ends("a") == "busy", "over, its result yet to be written")
+  tr_must(l.told("\"step\",\"event\":{\"kind\":\"start\",\"id\":\"m\",\"step\":\"thinking\"}") == "think", "the model thinks")
+  tr_must(l.begins("b") == "b", "the next command")
+  tr_must(l.says("\"lastTurn\":{\"startedAt\":1}") == "b", "its turn goes on")
+  for n in 1..=3 {
+    let _ = l.says("\"pending\":" + n.to_string() + ",\"lastTurn\":{\"startedAt\":1}")
+    tr_must(l.told("\"timeline\",\"start\":" + (n + 1).to_string() + ",\"entries\":[{\"kind\":\"user\",\"text\":\"?\"}]") == "b", "a message comes while it runs")
+  }
+  tr_must(l.told("\"clear\"") == "busy", "the turn ended")
+  l.core.stop()
+}
+
+test "live topic names a new turn's command as a message waits, its session saying the turn before still" {
+  let l = tr_line()
+  tr_must(l.begins("a") == "a" && l.told("\"clear\"") == "busy" && l.says(TR_TURN_OVER) == "busy", "the turn before is over")
+  tr_must(l.begins("b") == "b", "the new turn's command, before any summary of that turn")
+  // (what `session-pending` leaves of the summary held: how many wait, and its process at work once one was taken)
+  tr_must(l.says("\"process\":\"idle\",\"pending\":1," + TR_TURN_OVER) == "b", "a message waits")
+  tr_must(l.says("\"process\":\"running\",\"pending\":0," + TR_TURN_OVER) == "b", "and is taken")
+  tr_must(l.says("\"process\":\"running\",\"lastTurn\":{\"startedAt\":3}") == "b", "the new turn's own summary")
+  tr_must(l.ends("b") == "busy", "its end")
+  l.core.stop()
+}
+
+test "live topic names a new turn's command through the events of a message sent to its chat" {
+  let rt = effect::Runtime::new()
+  let sh = sqlite_shell::SqliteShell::new(rt)
+  let core = csh_core(rt, sh, "live-pending", [])
+  let names = fn(event : wire::Event) -> String {
+    let _ = ems_ok(core.events.apply_sse_batch([event]))
+    vs_tally(core)
+    present::hw_s(present::hw_at(present::hw_at(core.live_value(TS_ST, "k"), "activity"), "now"), "key")
+  }
+  let _ = names(ssh_session("k", 1, "idle", more="," + TR_TURN_OVER))
+  core.transcript_live_told(TS_ST, cue_json("{\"key\":\"k\",\"type\":\"step\",\"event\":{\"kind\":\"start\",\"id\":\"b\",\"step\":\"tool\",\"tool\":\"Bash\"}}"))
+  tr_must(names(ssh_pending("k", 1)) == "b", "a message waits")
+  tr_must(names(ssh_pending("k", 0)) == "b", "and is taken")
+  let held = store::session_summary(core.db, TS_ST, "k").unwrap_or(base_codec::Json::Null)
+  tr_must(present::hw_s(held, "process") == "running" && present::hw_num(present::hw_at(held, "lastTurn"), "endedAt") == Some(2.0), "its session says that it works, and the turn before still")
+  tr_must(names(ssh_session("k", 2, "running", more=",\"lastTurn\":{\"startedAt\":3}")) == "b", "the new turn's own summary")
+  sh.dispose()
+}
+
+test "live topic names a new turn's command as the summary of the turn before comes late" {
+  for written in [false, true] {
+    let l = tr_line()
+    tr_must(l.begins("a") == "a" && l.told("\"clear\"") == "busy", "the turn before is over")
+    tr_must(l.begins("b") == "b", "the new turn's command")
+    if written {
+      let _ = l.told("\"timeline\",\"start\":1,\"entries\":[{\"kind\":\"tool_call\",\"tool\":\"Bash\",\"callId\":\"b\",\"text\":\"{}\"}]")
+    }
+    l.core.live_calls_stream_opened("another")
+    tr_must(l.says("\"process\":\"idle\"," + TR_TURN_OVER) == "b", "the summary of the turn before")
+    tr_must(l.ends("b") == "busy", "its end")
+    l.core.stop()
+  }
+}
+
+test "live topic lets go of a command whose turn ended while no stream stood, never of one the new stream tells" {
+  for cut in [false, true] {
+    for summary_first in [false, true] {
+      let l = tr_line()
+      tr_must(l.begins("a") == "a", "a command")
+      if summary_first {
+        tr_must(l.says(TR_TURN_OVER) == "a", "the stream that told of it would tell its turn's end too")
+        let _ = l.core.take_transcripts_touched()
+        tr_must(l.opens_again(cut) == "busy", "the new one tells nothing of it")
+        let (touched, _, _) = l.core.take_transcripts_touched()
+        tr_must(touched.length() == 1 && touched[0].1 == "k1", "its page is told: " + touched.length().to_string())
+      } else {
+        tr_must(l.opens_again(cut) == "busy", "the new one tells nothing of it, as one of a station that just started")
+        tr_must(l.says("\"lastTurn\":{\"startedAt\":1}") == "busy", "its turn goes on, whether it runs not known")
+        tr_must(l.says(TR_TURN_OVER) == "busy", "its turn is over")
+      }
+      tr_must(l.begins("b") == "b", "a new turn's")
+      let _ = l.opens_again(cut)
+      tr_must(l.told("\"steps\",\"steps\":[{\"id\":\"b\",\"step\":\"tool\",\"tool\":\"Bash\",\"input\":\"\",\"startedAt\":1}],\"phase\":{\"phase\":\"working\",\"elapsedMs\":0}") == "b", "named by the new stream")
+      tr_must(l.says(TR_TURN_OVER) == "b", "the summary of the turn before")
+      let _ = l.opens_again(cut)
+      tr_must(l.begins("b") == "b" && l.says(TR_TURN_OVER) == "b", "and named by a step of the next one")
+      tr_must(l.told("\"clear\"") == "busy", "its turn ended")
+      l.core.stop()
+    }
+  }
+}
+
 test "live timeline cache skips SQLite and activity rescans on streaming updates, updates incrementally on append/replace, and invalidates on cut/direct SQL/unsubscribe" {
   let rt = effect::Runtime::new()
   let station = TrStation::new()
@@ -1036,7 +1209,7 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   let _ = rt.run_ready()
   // Activate live view on k1 and warm both k1 and k2 caches
   station.push("live", "{\"key\":\"k1\",\"type\":\"timeline\",\"start\":20,\"entries\":[{\"kind\":\"user\",\"text\":\"work\"},{\"kind\":\"tool_call\",\"tool\":\"Read\",\"callId\":\"r1\",\"text\":\"{\\\"file_path\\\":\\\"/a.pion\\\"}\"}]}")
-  station.push("live", "{\"key\":\"k1\",\"type\":\"steps\",\"steps\":[{\"id\":\"s1\",\"step\":\"thinking\"}],\"phase\":{\"phase\":\"thinking\",\"elapsedMs\":100}}")
+  station.push("live", "{\"key\":\"k1\",\"type\":\"steps\",\"steps\":[],\"phase\":{\"phase\":\"working\",\"elapsedMs\":100}}")
   let _ = rt.run_ready()
   let _ = core.live_value(tr_st(), "k1")
   let _ = core.history_value(tr_st(), "k1")
@@ -1073,7 +1246,7 @@ test "live timeline cache skips SQLite and activity rescans on streaming updates
   let after_res = core.live_value(tr_st(), "k1")
   let _ = core.live_value(tr_st(), "k2")
   tr_must(core.transcripts.timeline_reads == reads_after_warm, "contiguous tail append on k1 and unaffected k2 must do 0 SQLite reads, got " + core.transcripts.timeline_reads.to_string())
-  tr_must(base_codec::json_stringify(after_res).contains("\"key\":\"think\""), "activity updated after tool_result: " + base_codec::json_stringify(after_res))
+  tr_must(base_codec::json_stringify(after_res).contains("\"key\":\"busy\""), "activity updated after tool_result: " + base_codec::json_stringify(after_res))
   let next_tl = match core.transcripts.timelines.get(tk(tr_st(), "k1")) { Some(t) => t.timeline; None => [] }
   tr_must(next_tl.length() == 23 && prev_tl.length() == 22 && physical_equal(prev_tl[0], next_tl[0]), "unchanged prefix preserves physical_equal identity")
   // 3) In-place replacement via transcript_put_db (e.g. history.detail) -> 0 SQLite reads and new entry reflected immediately

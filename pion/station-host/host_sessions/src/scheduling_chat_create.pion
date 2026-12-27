@@ -166,13 +166,12 @@ fn sched_chat_resolve_target(
         let pm = prop(p, "model")
         let prt = field(pm, "runtime").trim()
         let pmod = field(pm, "model").trim()
-        let pspeed = optional(field(pm, "speed")).unwrap_or(field(args, "speed"))
         let rt = if prt != "" { prt } else if pmod != "" {
-          preset_model_runtime(cfg, statuses, preset_name, pmod, ws, home, caller_runtime).unwrap_or("")
+          preset_model_runtime(cfg, statuses, preset_name, pmod, ws, home, caller_runtime, accounts=preset_accounts(pm)).unwrap_or("")
         } else {
           caller_runtime
         }
-        return (requester, rt, pmod, pspeed, preset_id, "", "")
+        return (requester, rt, pmod, created_place_speed(rt, args, pm), preset_id, "", "")
       }
       _ => ()
     }
@@ -180,7 +179,6 @@ fn sched_chat_resolve_target(
   }
   let explicit_rt = optional(field(args, "runtime").trim())
   let explicit_mod = match base_codec::json_get(args, "model") { Some(Str(s)) => optional(s.trim()); _ => None }
-  let speed = field(args, "speed")
   // Do not constrain placement with a model guessed from this station's `chosen_here` or caller session.
   // Only an explicitly requested model (or a preset's bound model above) enters the placement request.
   let (rt, fallback_rt, fallback_model) = if explicit_mod.is_none() && values(prop(cfg, "profiles")).length() > 0 {
@@ -195,7 +193,7 @@ fn sched_chat_resolve_target(
   } else {
     (explicit_rt.unwrap_or(caller_runtime), "", "")
   }
-  (requester, rt, explicit_mod.unwrap_or(""), speed, preset_id, fallback_rt, fallback_model)
+  (requester, rt, explicit_mod.unwrap_or(""), created_place_speed(rt, args, base_codec::json_null()), preset_id, fallback_rt, fallback_model)
 }
 
 // Decision outcome of one `chat_placement` evaluation. `station == ""` on `Ok` means fall back locally (`default` policy).
@@ -294,13 +292,17 @@ fn SchedChatJob::run(self : SchedChatJob, w : World, cache : host_plugins::Compi
 
 // For the compiled default policy (`default:chat` has `stationOnly: true` and only inspects `target.runtimes`),
 // filter and rank candidate stations in pool `auto` by `station_account_fit` so a station with the CLI installed
-// but zero usable accounts (`accountSummary: []`) is never picked over a busy station with a usable account.
-// Returns `None` when no `auto` candidate can run `(runtime, model)` (caller falls back locally).
+// but zero usable accounts (`accountSummary: []`) is never picked over a busy station with a usable account, nor one
+// whose accounts cannot run the chat at MAR's Fast over one whose can.
+// Returns `None` when no `auto` candidate can run `(runtime, model)` at `speed` (caller falls back locally).
 fn sched_chat_default_rows(
   rows : Array[base_codec::Json],
   policy : base_codec::Json,
   runtime : String,
   model : String,
+  speed~ : String = "",
+  excluded~ : Array[String] = [],
+  full~ : Array[String] = [],
 ) -> Option[Array[base_codec::Json]] {
   if runtime == "" && model == "" { return Some(rows) }
   let auto_members : Array[String] = []
@@ -310,12 +312,22 @@ fn sched_chat_default_rows(
     }
   }
   let has_auto = auto_members.length() > 0
+  let explicit_mar_speed = runtime == "mar" && (speed == "fast" || speed == "standard")
   let mut best_rank = -1
   let ranks : Array[Int] = []
   for row in rows {
     let id = field(row, "id")
-    let in_auto = !has_auto || auto_members.contains(id)
-    let rank = if in_auto { station_fit_rank(station_account_fit(row, runtime, model)) } else { -1 }
+    let in_auto = (!has_auto || auto_members.contains(id)) && !excluded.contains(id)
+    let rank = if !in_auto {
+      -1
+    } else {
+      let fit = station_account_fit(row, runtime, model, speed~, strict_mar_standard=true)
+      if explicit_mar_speed && fit is NoMatch && full.contains(id) && base_codec::json_get(prop(row, "scheduling"), "accountSummary").is_none() {
+        0
+      } else {
+        station_fit_rank(fit)
+      }
+    }
     ranks.push(rank)
     if rank >= 0 && (best_rank < 0 || rank < best_rank) { best_rank = rank }
   }
@@ -346,17 +358,20 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
   let key = field(request, "key")
   let runtime = field(request, "runtime")
   let model = field(request, "model")
+  let speed = field(request, "speed")
   let world_for = fn(given : base_codec::Json, pol : base_codec::Json) -> base_codec::Json {
     sched_fair_world(sched_projected(given, runtime=runtime), pol, input, self.ws, request)
   }
   let book = self.shadow.chats_of(self.ws)
   let (outcome, req_with_prefer) : (Result[ChatPlaceDecision, String], base_codec::Json) = book.with_lock(fn(chats) {
     let held = chats.held_input(key, input, self.now_ms)
-    let req_p = sched_chat_with_prefer(request, values(prop(held, "stations")), chats.recent)
+    let excluded = mar_speed_excluded_targets(held, request)
+    let req_p = sched_chat_with_prefer(request_with_excluded_targets(request, excluded), values(prop(held, "stations")), chats.recent)
     let res = if self.source == "workspace" {
       sched_chat_placed(policy, self.source, world_for(held, policy), req_p, self.now_ms, plugins~)
     } else {
-      match sched_chat_default_rows(values(prop(held, "stations")), policy, runtime, model) {
+      let full = string_items(prop(held, "fullAccountStations"))
+      match sched_chat_default_rows(values(prop(held, "stations")), policy, runtime, model, speed~, excluded~, full~) {
         Some(fit_rows) => sched_chat_placed(policy, self.source, world_for(sched_chat_with_stations(held, fit_rows), policy), req_p, self.now_ms, plugins~)
         None => Ok(ChatPlaceDecision::{ station: "", account: "", action: "reject", decision: base_codec::json_obj([("action", base_codec::json_str("reject")), ("why", base_codec::json_str("no_account"))]) })
       }
@@ -390,7 +405,7 @@ fn SchedChatJob::run_with(self : SchedChatJob, plugins : Option[host_plugins::Sc
   let (placed, placed_rt, placed_model) : (Result[String, String], String, String) = match outcome {
     Ok(d) => {
       let (frt, fmod) = if d.station != "" && d.station != self.here {
-        sched_chat_remote_model(values(prop(input, "stations")), d.station, self.fallback_runtime, self.fallback_model)
+        sched_chat_remote_model(values(prop(input, "stations")), d.station, self.fallback_runtime, self.fallback_model, speed~)
       } else {
         ("", "")
       }

@@ -230,10 +230,31 @@ fn pd_roster_id(roster : PcRoster, id : String) -> Option[PcRosterStation] {
   }
 }
 
+/// Of a station's runtime plugins, the one an account runs on (`acp.plugin`): the only one its page reads, as the whole
+/// list grows with the workspace. None for any other account.
+fn pd_own_plugin(list : base_codec::Json, plugin : Option[String]) -> Option[base_codec::Json] {
+  let id = match plugin {
+    Some(x) => x
+    None => return None
+  }
+  let kept : Array[base_codec::Json] = []
+  match list {
+    base_codec::Json::Arr(xs) => {
+      for x in xs {
+        if present::cj_string(x, "id") == Some(id) {
+          kept.push(x)
+        }
+      }
+    }
+    _ => ()
+  }
+  if kept.length() == 0 { None } else { Some(base_codec::json_arr(kept)) }
+}
+
 /// Station `address`'s head as an account's page reads it (`StationView`'s fields it reads), its overview its flags,
 /// the connects of `used` (at most `PD_CONNECTS`) as its page shows them, and its profile's quick ways to Google AI Ultra
 /// (`ultra`, `ultraEntries`) where it has any.
-fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStation, used : Array[base_codec::Json], ultra : Array[base_codec::Json]) -> base_codec::Json {
+fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStation, used : Array[base_codec::Json], ultra : Array[base_codec::Json], plugin : Option[String]) -> base_codec::Json {
   let head = match store::pc_head_of(self.db, rs.address) {
     sql::SqlResult::Ok(Some(h)) => pc_parse(h)
     _ => base_codec::Json::Null
@@ -242,7 +263,12 @@ fn ClientCore::pd_station_head(self : ClientCore, ws : String, rs : PcRosterStat
   match head {
     base_codec::Json::Obj(fs) => {
       for f in fs {
-        if f.0 != "online" {
+        if f.0 == "runtimePlugins" {
+          match pd_own_plugin(f.1, plugin) {
+            Some(xs) => ov.push((f.0, xs))
+            None => ()
+          }
+        } else if f.0 != "online" {
           ov.push(f)
         }
       }
@@ -742,7 +768,7 @@ fn ClientCore::evaluate_profile_detail_topic(self : ClientCore, id : Int64, topi
   }
   let fs : Array[(String, base_codec::Json)] = [
     ("key", match key { Some(k) => base_codec::json_str(k); None => base_codec::Json::Null }),
-    ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), ultra)),
+    ("station", self.pd_station_head(ws, rs, present::cj_arr(p, "usedBy"), ultra, present::cj_string(present::cj_at(p, "acp"), "plugin"))),
     ("profile", {
       let profile = self.pd_machines_chats(p, address)
       let count = base_codec::json_int(present::cj_arr(profile, "available").length())

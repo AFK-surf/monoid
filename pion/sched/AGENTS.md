@@ -10,6 +10,7 @@ matches; `packages/sched_plugin` runs Monoid's schedule plugins (`pion/plugin_sd
 
 - `rule.match.speed` matches `request.speed`. Omitted speed leaves eligibility unchanged.
   Ultrafast requires Codex and the requested model in `account.ultrafastModels` (any listed model if none requested).
+  Fast on MAR requires `account.marFast`: only some of its accounts run it, and their runtime does not say which.
   `SPEED_UNSUPPORTED` precedes circuit and capacity checks so an incompatible account cannot trigger spillover.
 
 - `sched_core` is pure Pion on `pion/rules/packages/form` alone: no IO, clock, random number, global mutable state,
