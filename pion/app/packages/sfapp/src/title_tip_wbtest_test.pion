@@ -592,6 +592,35 @@ fn assert_seamless_row_tip(t : ui::Tester, label : String, ctx : String) -> Unit
   if !t.words_over_now().is_empty() {
     panic("\{ctx}: words_over faults: \{t.words_over_now().length()}")
   }
+  if tip.0 + tip.2 < row1.0 + row1.2 - 0.5 {
+    panic("\{ctx}: tip right \{tip.0 + tip.2} did not cover row right \{row1.0 + row1.2}")
+  }
+  if tip.0 + tip.2 > 1280.0 - 12.0 + 0.5 {
+    panic("\{ctx}: tip right \{tip.0 + tip.2} exceeded window margin")
+  }
+}
+
+///|
+test "大屏: Comma compact in-place expansion covers row right edge for medium truncated title" {
+  let label = "和 Ana 一起看新版的引导页"
+  new_run()
+  let src = fixture_app("projects-arc-compact")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=fn(root) { app_tree(src)(root) }, w=1280.0, h=800.0, dark=false, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/title_tip_wbtest_test.pion@stillfail")
+  t.run_for(first_page_ms + ui::move_most_ms)
+  let row = t.get(.Link, label=label).rect
+  let bw = title_tip_word_in(t, row, "和 Ana")
+  let at = (bw.1 + 10.0, bw.2 + bw.4 / 2.0)
+  title_tip_rest(t, at)
+  let tip = t.get(.Tooltip, label=label).rect
+  if tip.0 + tip.2 < row.0 + row.2 - 0.5 {
+    panic("medium truncated title tip right \{tip.0 + tip.2} < row right \{row.0 + row.2}")
+  }
+  if tip.0 + tip.2 > 1280.0 - 12.0 + 0.5 {
+    panic("medium truncated title tip right \{tip.0 + tip.2} exceeded window margin")
+  }
+  assert_seamless_row_tip(t, label, "medium-title")
+  t.dispose()
+  sf::set_comma_look(false)
 }
 
 ///|

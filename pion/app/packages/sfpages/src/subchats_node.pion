@@ -800,7 +800,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       // (as chat_row_node's title: whole in a tip, the pointer over it the row's)
       if signals::untracked(sf::pointer_rests) {
         if in_place {
-          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, pressed?=pressed) |> ignore
+          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, in_place_cover_to=row, pressed?=pressed) |> ignore
         } else {
           sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, pressed?=pressed) |> ignore
         }
