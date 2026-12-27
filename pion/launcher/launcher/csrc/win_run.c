@@ -27,12 +27,49 @@ HANDLE spawn(char **args, DWORD flags, HANDLE output, HANDLE error, DWORD *pid) 
     free(argv);
     return p;
 }
+static volatile UINT pass_prev_cp = 0;
+static BOOL WINAPI pass_ctrl(DWORD event) {
+    if (event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT)
+        return TRUE;
+    UINT prev = pass_prev_cp;
+    if (prev)
+        SetConsoleOutputCP(prev);
+    return FALSE;
+}
 int sf_pass(char **args) {
     DWORD pid;
-    HANDLE p = spawn(args, 0, GetStdHandle(STD_OUTPUT_HANDLE), GetStdHandle(STD_ERROR_HANDLE), &pid);
-    if (!p)
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    HANDLE err = GetStdHandle(STD_ERROR_HANDLE);
+    DWORD mode = 0;
+    UINT prev_cp = 0;
+    if ((out && out != INVALID_HANDLE_VALUE && GetConsoleMode(out, &mode)) ||
+        (err && err != INVALID_HANDLE_VALUE && GetConsoleMode(err, &mode))) {
+        UINT cp = GetConsoleOutputCP();
+        if (cp != 0 && cp != CP_UTF8 && SetConsoleCtrlHandler(pass_ctrl, TRUE)) {
+            if (SetConsoleOutputCP(CP_UTF8)) {
+                prev_cp = cp;
+                pass_prev_cp = cp;
+            } else {
+                SetConsoleCtrlHandler(pass_ctrl, FALSE);
+            }
+        }
+    }
+    HANDLE p = spawn(args, 0, out, err, &pid);
+    if (!p) {
+        if (prev_cp) {
+            pass_prev_cp = 0;
+            SetConsoleOutputCP(prev_cp);
+            SetConsoleCtrlHandler(pass_ctrl, FALSE);
+        }
         return -1;
-    ExitProcess((UINT)await_exit(p));
+    }
+    int code = await_exit(p);
+    if (prev_cp) {
+        pass_prev_cp = 0;
+        SetConsoleOutputCP(prev_cp);
+        SetConsoleCtrlHandler(pass_ctrl, FALSE);
+    }
+    ExitProcess((UINT)code);
 }
 const char *sf_exe(void) {
     static char path[131072];
