@@ -178,8 +178,26 @@ fn skill_word_start(words : String, caret : Int) -> Int {
 }
 
 ///|
+/// Replacing even part of a mention replaces the whole span. Only plain text can be a command.
+fn skill_plain_range(input : ui::Field, start : Int, caret : Int) -> Bool {
+  if start < 0 || start >= caret {
+    return false
+  }
+  for span in input.spans() {
+    if span.start < caret && start < span.end {
+      return false
+    }
+  }
+  true
+}
+
+///|
 /// The person's edit `e` of draft `key`'s field (`input`), tracking `/query` at the caret for the skill menu.
 pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::FieldEdit) -> Unit {
+  // Converting a pasted link can already have started a lookup for the new field contents.
+  if e.now != input.text() || e.selection != input.selection() {
+    return
+  }
   let f = skill_field(key)
   // A title update moves the caret with the slash word. It does not start a new lookup.
   f.lookup_caret = e.selection.1
@@ -204,7 +222,7 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
     return
   }
   let start = skill_word_start(now, caret)
-  if start < 0 {
+  if !skill_plain_range(input, start, caret) {
     f.closed.set(-1)
     f.at.set(Option::None)
     f.at_of.set(ref_key(now, caret))
@@ -236,6 +254,9 @@ pub fn skills_edited(src : Source, key : String, input : ui::Field, e : ui::Fiel
           o if (match o { Some(codec::Json::Object(_)) => true, _ => false }) => Some((settings::number(o, "start").to_int() + shift, settings::text(o, "query")))
           _ => Option::None
         }
+        if at is Some((pos, _)) && !skill_plain_range(field, pos, here) {
+          return
+        }
         if at is Option::None {
           f.closed.set(-1)
         }
@@ -257,7 +278,7 @@ pub fn skills_at(key : String) -> Option[(Int, String)] {
   guard start != f.closed.get() else { return Option::None }
   guard f.input is Some(input) else { return Option::None }
   let (anchor, caret) = input.selection()
-  if anchor != caret {
+  if anchor != caret || !skill_plain_range(input, start, caret) {
     return Option::None
   }
   let words = input.text()
@@ -294,8 +315,7 @@ pub fn skills_pick_now(key : String, input : ui::Field, start : Int, name : Stri
   f.closed.set(start)
   f.at.set(Option::None)
   let now = input.text()
-  if name == "" || start < 0 || start >= utf16::len(now) || utf16::code_unit_at(now, start).to_int() != 47 || caret > utf16::len(now) || caret < start {
-
+  if name == "" || !skill_plain_range(input, start, caret) || caret > utf16::len(now) || utf16::code_unit_at(now, start).to_int() != 47 {
     return
   }
   let inserted = "/" + name + " "

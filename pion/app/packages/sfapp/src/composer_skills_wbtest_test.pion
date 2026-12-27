@@ -662,3 +662,82 @@ test "composer /: returning to the same slash word keeps the newer answer" {
   t.key(ui::key_code_enter)
   if f.text() != "/monoid " { panic("expected completion from the newer answer") }
 }
+
+///|
+fn slash_near_mention(title : signals::Signal[String], held : Array[() -> Unit]) -> sfbase::Source {
+  let base = slash_chat_with_title(title)
+  let src = sfbase::Source::{ ..base, call: fn(name, params, done) {
+    if name == "skill.at" {
+      let caret = settings::number(Some(params), "caret").to_int()
+      let words = settings::text(Some(params), "text")
+      if caret < 3 || utf16::slice(words, caret - 3, caret) != "/mo" { panic("unexpected slash lookup: " + words) }
+      let at = settings::obj([("start", codec::Json::number((caret - 3).to_double())), ("query", codec::Json::String("mo"))])
+      held.push(fn() { done(Ok(settings::obj([("at", at)]))) })
+      return
+    }
+    (base.call)(name, params, done)
+  } }
+  (src.call)("prefs.set", settings::obj([("sendKey", codec::Json::String("mod"))]), fn(_) { })
+  sfbase::open_chat(btw_parent())
+  src
+}
+
+///|
+test "composer /: a slash inside a renamed mention cannot take Enter" {
+  new_run()
+  let held : Array[() -> Unit] = []
+  let title = signals::signal("rock /mo")
+  let src = slash_near_mention(title, held)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_skills_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  desk_focus(t)
+  let f = recall_field(src)
+  fmm_pick(t, src, recall_key, f, "s-c2", "rock /mo", [("openai", "codex")])
+  t.key(ui::key_code_left)
+  t.draw()
+  if f.text() != "@rock /mo " || f.selection() != (9, 9) || f.spans().length() != 1 || f.spans()[0].end != 9 {
+    panic("expected the caret at the end of the mention")
+  }
+  title.set("planet /mo")
+  t.frame()
+  t.draw()
+  if f.text() != "@planet /mo " || f.selection() != (11, 11) || f.spans().length() != 1 || f.spans()[0].end != 11 {
+    panic("expected the caret to move with the title: " + f.text())
+  }
+  let id = f.spans()[0].id
+  for reply in held { reply() }
+  t.run_for(motion::pop_ms)
+  let menu = sfbase::skills_at(recall_key) is Some(_) || t.find("/monoid") is Some(_)
+  t.key(ui::key_code_enter)
+  t.frame()
+  if menu || f.text() != "@planet /mo\n " || f.spans().length() != 1 || f.spans()[0].id != id {
+    panic("requests=\{held.length()} menu=\{menu} spans=\{f.spans().length()} Enter: " + f.text())
+  }
+  if !held.is_empty() { panic("asked for a command inside the title") }
+}
+
+///|
+test "composer /: a slash after a pasted chat link keeps its answer" {
+  new_run()
+  let held : Array[() -> Unit] = []
+  let src = slash_near_mention(signals::signal("title"), held)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1280.0, h=800.0, platform=0, loc="src/sfapp/composer_skills_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  desk_focus(t)
+  let f = recall_field(src)
+  let link = "[title](" + sfbase::chat_link("ws1/st1", "s-c2") + ")"
+  t.paste(link + " /mo")
+  t.frame()
+  if f.text() != "@title /mo" || f.selection() != (10, 10) || f.spans().length() != 1 || f.spans()[0].end != 6 {
+    panic("expected a mention followed by the slash word: " + f.text())
+  }
+  for reply in held { reply() }
+  t.run_for(motion::pop_ms)
+  let menu = sfbase::skills_at(recall_key) is Some((7, "mo")) && t.find("/monoid") is Some(_)
+  t.key(ui::key_code_enter)
+  t.frame()
+  if !menu || f.text() != "@title /monoid " || f.spans().length() != 1 || sfbase::refs_serialized(recall_key, f) != link + " /monoid " {
+    panic("requests=\{held.length()} menu=\{menu} Enter: " + f.text())
+  }
+  if held.length() != 1 { panic("expected only the converted draft to ask") }
+}
