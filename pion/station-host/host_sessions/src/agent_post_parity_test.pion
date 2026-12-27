@@ -75,6 +75,7 @@ fn AgentPostFixture::platform_post(self : AgentPostFixture, w : World, args : St
 
 // A Slack that answers every call but an upload's, for which the app has no scope.
 fn app_slack(target : String) -> String {
+  if target.contains("/users.info") { return "{\"ok\":true,\"user\":{\"profile\":{\"display_name\":\"Lin & <Kai>\"}}}" }
   if target.contains("files.") { "{\"ok\":false,\"error\":\"missing_scope\",\"needed\":\"files:write\"}" } else { "{\"ok\":true,\"channel\":\"C777\",\"ts\":\"1700.9\"}" }
 }
 

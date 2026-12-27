@@ -27,7 +27,6 @@ enum PeerKept {
   // One nothing follows but a line of the log if it did not get there: what the line says before why.
   KeptTold(String)
   KeptMeta(RemoteMetaLookupJob)
-  KeptCard(FeishuCardEndedJob)
   KeptVaultRun(VaultSent)
   // (a connect's message handed to a station; whether once more)
   KeptRoute(PeerConnectRouteJob, Bool)
@@ -281,7 +280,6 @@ fn PeerKept::told(self : PeerKept, w : World, got : Result[host_mesh::PeerAnswer
     KeptConnect(forward) => forward.told(w,got)
     KeptBots(told) => if got.is_err() { told.forget() }
     KeptMeta(job) => remote_meta_told(job,got)
-    KeptCard(job) => job.told(w,got)
     KeptVaultRun(sent) => sent.told(got)
     KeptRoute(job,_) => job.ended(got.is_ok())
     // (of the station stopping alone: any other answer is `run`'s to hand on)
