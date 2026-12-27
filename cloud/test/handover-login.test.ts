@@ -305,3 +305,31 @@ test("a session never answered goes with its approval: given up, or whoever appr
       assert.deepEqual(left.sort(), (how === "revoke" ? [keep.session_id, old.session_id] : [keep.session_id]).sort());
     });
 });
+
+test("cancelling an expired taken handover attempt returns 401 without crashing or revoking the handed-over session", () =>
+  withHarness(async (h, old) => {
+    const d = await device(h);
+    assert.equal((await d.approve(old.refresh_token)).status, 200);
+    const taken = await d.take();
+    assert.equal(taken.status, 200);
+    await later(h, 300);
+    // Past HANDOVER_TTL_SEC (before DO alarm deletes the attempt): cancel must return 401 invalid_grant,
+    // not crash with HTTP 500 on an expired sealed receipt or revoke the active handed-over session.
+    const cancelRes = await h.fetch("/v1/auth/device/cancel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id: d.id, code_verifier: d.verifier }),
+    });
+    assert.equal(cancelRes.status, 401, "expired handover cancel must return 401, not 500 JWTExpired");
+    assert.deepEqual(await cancelRes.json(), { error: "invalid_grant" });
+    assert.equal((await refresh(h, taken.body.refresh_token)).status, 200, "handed-over session stays active");
+    assert.equal((await sessions(h, old.subject)).length, 2);
+  }));
+
+test("cancelling an expired approved-before-take handover attempt returns 401 invalid_grant", () =>
+  withHarness(async (h, old) => {
+    const e = await device(h);
+    assert.equal((await e.approve(old.refresh_token)).status, 200);
+    await later(h, 300);
+    assert.deepEqual(await e.cancel(), { status: 401, body: { error: "invalid_grant" } });
+  }));
