@@ -160,6 +160,43 @@ test "a thread's -stop after a message not given yet is done at once, the messag
   db2.close()
 }
 
+// `say M`, all that waits for session `key`, held: its start failed, or a turn given up on may have read it (`read`).
+fn tc_hold(db : sql_db::Db, owner : TurnOwner, key : String, read : Bool) -> Unit {
+  let batch = match pending_batches(db, owner.notices) { Ok(rows) => rows[0]; Err(e) => panic(e.message) }
+  if read { hold_unanswered(owner, key, batch.newest()); owner.failover.held_said.set(key, batch.newest_said()) } else { fail_input(owner, key, batch.newest()) }
+}
+
+test "a thread's -clear or -compact after a message that is held is done at once, and what is said after it is given with that message" (w : World) {
+  station_sys::set_world(w)
+  for read in [false, true] { for cmd in ["clear", "compact"] {
+    let at = (if read { "read" } else { "failed" }) + ", " + cmd
+    let (tmp, db, key, tid) = tc_chat(["say M"])
+    let owner = tar_owner(tmp)
+    tc_hold(db, owner, key, read)
+    let (p1, c1) = tc_pass(w, db, owner, key, 2000L)
+    tc_must(p1.length() == 0 && c1.length() == 0, at + ": M held: " + p1.join(" | "))
+    tc_say(db, key, tid, 2, "-" + cmd)
+    tc_say(db, key, tid, 3, "say N")
+    tc_say(db, key, tid, 4, "-compact")
+    let (p2, c2) = tc_pass(w, db, owner, key, 2100L)
+    tc_must(p2.length() == 0 && c2.length() == 1 && c2[0].0 == cmd && c2[0].1 == 2L, at + ": done, it alone: " + c2.length().to_string() + " done, " + p2.join(" | "))
+    let (p3, c3) = tc_pass(w, db, owner, key, 2200L)
+    tc_must(p3.length() == 1 && p3[0].contains("say M") && p3[0].contains("say N") && c3.length() == 0, at + ": both given, the -compact after them waiting for them: " + p3.join(" | "))
+    db.close()
+  } }
+  // (before a notice of the station's, given alone past what a turn may have read)
+  let (tmp, db, key, tid) = tc_chat(["say M"])
+  let owner = tar_owner(tmp)
+  tc_hold(db, owner, key, true)
+  tc_say(db, key, tid, 2, "-clear")
+  tc_must(owner.notices.push(db, key, "a job is over", 1500L) is Ok(true), "a notice")
+  let (p1, c1) = tc_pass(w, db, owner, key, 2000L)
+  tc_must(p1.length() == 0 && c1.length() == 1 && c1[0].0 == "clear", "cleared first: " + p1.join(" | "))
+  let (p2, _) = tc_pass(w, db, owner, key, 2100L)
+  tc_must(p2.length() == 1 && p2[0].contains("a job is over") && !p2[0].contains("say M"), "then the notice alone: " + p2.join(" | "))
+  db.close()
+}
+
 test "a thread command not handed on to be done is given back to wait, and taken the next round" (w : World) {
   station_sys::set_world(w)
   let (tmp, db, key, _) = tc_chat(["-stop"])

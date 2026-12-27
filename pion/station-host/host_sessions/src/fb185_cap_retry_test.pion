@@ -92,8 +92,12 @@ test "fb185: direct reply after unavailable switch jumps queue on original accou
   debug_assert(nac_run_deliver(w, db, owner, 110L).length() == 0, "cc2 full -> unavailable")
   // Without a new reply, another deliver does NOT jump the queue.
   debug_assert(nac_run_deliver(w, db, owner, 115L).length() == 0 && cap_admitted(db, "chat") == "", "old message does not jump")
+  // Nor does a command to the station typed after it (and taken back then), which asks for no turn.
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,4,'message','100.4','person','lin@example.com','@bot -compact',117); INSERT INTO deliveries(thread,n,session) VALUES(1,4,'chat');").is_ok(), "insert a command")
+  debug_assert(nac_run_deliver(w, db, owner, 118L).length() == 0 && owner.failover.cap_queue.is_queued("chat") && cap_admitted(db, "chat") == "", "a command does not jump")
+  debug_assert(db.exec("DELETE FROM deliveries WHERE n=4").is_ok(), "take the command back")
   // User sends a new direct reply ("继续") -> must jump queue and admit on original cc.
-  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,4,'message','100.4','person','lin@example.com','继续',120); INSERT INTO deliveries(thread,n,session) VALUES(1,4,'chat');").is_ok(), "insert direct reply")
+  debug_assert(db.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,5,'message','100.5','person','lin@example.com','继续',120); INSERT INTO deliveries(thread,n,session) VALUES(1,5,'chat');").is_ok(), "insert direct reply")
   let prompts : Array[String] = []
   let started = nac_run_deliver(w, db, owner, 125L, prompts=prompts)
   debug_assert(started.length() == 1 && owner.active["chat"].profile == "cc" && cap_admitted(db, "chat") == "cc", "direct reply jumped queue on original cc")

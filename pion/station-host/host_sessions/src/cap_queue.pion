@@ -238,21 +238,26 @@ fn CapQueue::enqueue_and_notice(
   }
 }
 
-/// Returns the latest undelivered direct PERSON message timestamp for `key` (`""` if none).
+/// Returns the latest undelivered direct PERSON message timestamp for `key` (`""` if none). A command to the station
+/// (`thread_command`) is none: it asks for no turn, so what waits before it goes past nothing for it.
 /// System notices (`notices_upto` / `author_kind='station'`) and agent letters never advance this,
 /// so a second notice or letter while queued never jumps the cap queue (`new-account-cap.test.ts:355`).
 /// Not read, it tells nothing said before from what is said since: whoever asks it puts nobody in line, tells nobody that
 /// it waits and lets nobody past, and the inbox is looked at again. (One that waits there is put back in line all the same,
 /// `restore_cap_waits`: it is read then before anything goes by it, `cap_read_rest`.)
 fn cap_latest_person_msg(db : sql_db::Db, key : String) -> Result[String, String] {
-  match db.first(
-    "SELECT e.ts FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
-    [base_codec::json_str(key)],
-  ) {
-    Ok(Some(r)) => Ok(text_column(r, "ts"))
-    Ok(None) => Ok("")
-    Err(e) => Err(e.message)
+  let mut before = base_codec::json_null()
+  while true {
+    match db.first(
+      "SELECT d.rowid AS at,e.ts,e.text FROM deliveries d INDEXED BY deliveries_pending JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND (?2 IS NULL OR d.rowid<?2) AND e.kind='message' AND e.author_kind='person' ORDER BY d.rowid DESC LIMIT 1",
+      [base_codec::json_str(key), before],
+    ) {
+      Ok(Some(r)) => if thread_command(text_column(r, "text")) is None { return Ok(text_column(r, "ts")) } else { before = sql_db::row_val(r, "at") }
+      Ok(None) => return Ok("")
+      Err(e) => return Err(e.message)
+    }
   }
+  Ok("")
 }
 
 // What came after the notice of `key`'s pause, read where it was not as it was put in line: whether it took a switch that was
