@@ -57,10 +57,16 @@ const millis = (x: unknown, max: number): x is number => typeof x === "number" &
 const validTurnOrder = (x: unknown): number | undefined => typeof x === "number" && Number.isSafeInteger(x) && x >= 1 ? x : undefined;
 const lifetime = 8 * 3600_000;
 
+const phasePriority = ["approval", "reply", "attention", "running", "failed", "unavailable"] as const;
+
 function preservedTurnOrder(prevPhase: Phase, prevOrder: number | undefined, nextPhase: Phase): number | undefined {
   if (prevOrder === undefined) return undefined;
-  // A fresh foreground refresh moving from a turn outcome back to `running` can only reflect a subsequent turn.
-  return prevPhase !== "running" && nextPhase === "running" ? prevOrder + 1 : prevOrder;
+  // A fresh foreground refresh moving from a turn outcome back to `running` reflects a subsequent turn;
+  // transient `unavailable -> running` reconnects to the same turn.
+  if (prevPhase !== "running" && prevPhase !== "unavailable" && nextPhase === "running") {
+    return prevOrder < Number.MAX_SAFE_INTEGER ? prevOrder + 1 : Number.MAX_SAFE_INTEGER;
+  }
+  return prevOrder;
 }
 
 function supersedes(
@@ -80,7 +86,23 @@ function supersedes(
     if (curPhase !== "running" && inPhase === "running") return false;
     return inAt >= curAt;
   }
+  // A first numbered event establishes ordering even when the station clock lags the phone's revision.
+  if (inOrder !== undefined) return true;
   return inAt >= curAt;
+}
+
+function previousAgentsOf(row: Selection): Record<string, AgentState> {
+  if (row.agents) return row.agents;
+  const ord = validTurnOrder(row.turnOrder);
+  return { [row.tag]: { phase: row.phase, at: row.at, ...(ord !== undefined ? { turnOrder: ord } : {}) } };
+}
+
+function aggregateAgents(agents: Record<string, AgentState>): Phase {
+  const active = Object.values(agents).map((agent) => agent.phase);
+  for (const phase of phasePriority) {
+    if (active.includes(phase)) return phase;
+  }
+  return "done";
 }
 
 function batchPreferred(prev: LiveChange, next: LiveChange): boolean {
@@ -173,35 +195,41 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
       const previous = old.rows.find((r) => r.id === row.id && r.number === row.number);
       if (!previous) return row.number > old.highWater;
       if (previous.tag !== row.tag) return true; // a local key moved to a new Station
-      const hasTurnOrder = previous.turnOrder !== undefined || Object.values(previous.agents ?? {}).some((agent) => agent.turnOrder !== undefined);
+      const prevAgents = previousAgentsOf(previous);
+      const hasTurnOrder = Object.values(prevAgents).some((agent) => validTurnOrder(agent.turnOrder) !== undefined);
       const rotation = old.token !== reg.token && (row.since === previous.since || ((previous.at > old.revision || hasTurnOrder) && row.since <= old.revision));
-      if (previous.at > reg.revision || (row.since > 0 && row.since < previous.since && previous.at > old.revision) || (rotation && hasTurnOrder)) {
-        Object.assign(row, previous);
-      } else if (previous.phase === row.phase) {
-        row.at = previous.at;
-        if (!row.agents && previous.turnOrder !== undefined) row.turnOrder = previous.turnOrder;
-        // A token can rotate without a new reading. Some agents may have finished
-        // without changing the row, so the phone never saw their completion.
-        for (const [tag, agent] of Object.entries(row.agents ?? {})) {
-          const oldAgent = previous.agents?.[tag];
-          if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);
-          else if (oldAgent?.turnOrder !== undefined) {
-            const kept = preservedTurnOrder(oldAgent.phase, oldAgent.turnOrder, agent.phase);
+      const keepPrevious = previous.at > reg.revision || (row.since > 0 && row.since < previous.since && previous.at > old.revision) || (rotation && hasTurnOrder);
+      if (row.agents) {
+        delete row.turnOrder;
+        for (const [tag, agent] of Object.entries(row.agents)) {
+          const oldAgent = prevAgents[tag];
+          if (!oldAgent) continue;
+          const oldOrd = validTurnOrder(oldAgent.turnOrder);
+          if (keepPrevious || rotation || oldAgent.phase === agent.phase) {
+            agent.phase = oldAgent.phase;
+            agent.at = oldAgent.at;
+            if (oldOrd !== undefined) agent.turnOrder = oldOrd;
+          } else if (oldOrd !== undefined) {
+            const kept = preservedTurnOrder(oldAgent.phase, oldOrd, agent.phase);
             if (kept !== undefined) agent.turnOrder = kept;
           }
+        }
+        row.phase = aggregateAgents(row.agents);
+        if (keepPrevious || previous.phase === row.phase) {
+          row.at = Math.max(previous.at, ...Object.values(row.agents).map((agent) => agent.at));
+          if (keepPrevious && row.phase === previous.phase) row.since = previous.since;
         }
       } else {
-        if (!row.agents && previous.turnOrder !== undefined) {
-          const kept = preservedTurnOrder(previous.phase, previous.turnOrder, row.phase);
+        const oldAgent = prevAgents[row.tag];
+        const oldOrd = validTurnOrder(oldAgent?.turnOrder);
+        if (oldAgent && (keepPrevious || rotation || oldAgent.phase === row.phase)) {
+          row.phase = oldAgent.phase;
+          row.at = oldAgent.at;
+          if (keepPrevious && row.phase === previous.phase) row.since = previous.since;
+          if (oldOrd !== undefined) row.turnOrder = oldOrd;
+        } else if (oldAgent && oldOrd !== undefined) {
+          const kept = preservedTurnOrder(oldAgent.phase, oldOrd, row.phase);
           if (kept !== undefined) row.turnOrder = kept;
-        }
-        for (const [tag, agent] of Object.entries(row.agents ?? {})) {
-          const oldAgent = previous.agents?.[tag];
-          if (oldAgent && (rotation || oldAgent.phase === agent.phase)) Object.assign(agent, oldAgent);
-          else if (oldAgent?.turnOrder !== undefined) {
-            const kept = preservedTurnOrder(oldAgent.phase, oldAgent.turnOrder, agent.phase);
-            if (kept !== undefined) agent.turnOrder = kept;
-          }
         }
       }
       return true;
@@ -210,22 +238,6 @@ export function saveActivity(db: DirectoryDb, sub: string, sid: string, reg: Liv
   const highWater = Math.max(same ? old.highWater : 0, ...reg.rows.map((r) => r.number));
   write(db, sub, sid, { ...reg, highWater, timestamp: same ? old.timestamp : 0 });
   return true;
-}
-
-// A Station sends turn events for individual agents. A chat finishes only when its last
-// agent finishes. A pending decision stays ahead of concurrent work on another agent.
-function aggregate(row: Selection, change: LiveChange): Phase {
-  const ord = validTurnOrder(change.turnOrder);
-  if (!row.agents) {
-    if (ord !== undefined) row.turnOrder = ord;
-    return change.phase;
-  }
-  row.agents[change.tag] = { phase: change.phase, at: change.at, ...(ord !== undefined ? { turnOrder: ord } : {}) };
-  const active = Object.values(row.agents).map((agent) => agent.phase);
-  for (const phase of ["approval", "reply", "attention", "running", "failed", "unavailable"] as const) {
-    if (active.includes(phase)) return phase;
-  }
-  return "done";
 }
 
 // Apply one signed batch synchronously in the directory object. Concurrent Stations therefore
@@ -256,32 +268,97 @@ export function activityPushes(db: DirectoryDb, station: string, workspace: stri
     const state: Snapshot = JSON.parse(t.snapshot as string);
     let changed = false, urgent = false, touched = false;
     const ordered = byViewer.get(t.email_lower as string) ?? [];
-    const winners = new Map<string, LiveChange>();
+    const byRow = new Map<Selection, LiveChange[]>();
     for (const change of ordered) {
       const row = state.rows.find((r) => r.tag === change.tag || r.agents?.[change.tag] !== undefined);
       // A failed chat can retry on another device while a sibling keeps the group alive.
       if (!row || row.phase === "done") continue;
-      const cur = row.agents?.[change.tag];
-      const curPhase = cur ? cur.phase : row.phase;
-      const curAt = cur ? cur.at : row.at;
-      const curOrder = validTurnOrder(cur ? cur.turnOrder : row.turnOrder);
-      const inOrder = validTurnOrder(change.turnOrder);
-      // Batches for different agents can arrive out of order. Only a newer event for
-      // this agent (by per-agent turnOrder when present, else wall clock) supersedes it.
-      if (!supersedes(curPhase, curAt, curOrder, change.phase, change.at, inOrder)) continue;
-      const prev = winners.get(change.tag);
-      if (!prev || batchPreferred(prev, change)) winners.set(change.tag, change);
+      const list = byRow.get(row) ?? [];
+      list.push(change);
+      byRow.set(row, list);
     }
-    for (const change of [...winners.values()].sort((a, b) => a.at - b.at)) {
-      const row = state.rows.find((r) => r.tag === change.tag || r.agents?.[change.tag] !== undefined);
-      if (!row || row.phase === "done") continue;
-      const phase = aggregate(row, change);
-      row.at = Math.max(row.at, change.at);
+    for (const [row, rowChanges] of byRow) {
+      if (!row.agents) {
+        const curOrder = validTurnOrder(row.turnOrder);
+        const hasNumbered = curOrder !== undefined || rowChanges.some((c) => validTurnOrder(c.turnOrder) !== undefined);
+        if (!hasNumbered) {
+          for (const change of [...rowChanges].sort((a, b) => a.at - b.at)) {
+            if (row.phase === "done") break;
+            if (change.at < row.at) continue;
+            row.at = Math.max(row.at, change.at);
+            touched = true;
+            if (row.phase === change.phase) continue;
+            if (change.phase !== "running" || row.phase !== "unavailable") urgent = true;
+            row.phase = change.phase;
+            row.since = change.at;
+            changed = true;
+          }
+          continue;
+        }
+        // Compare events within the batch first so a higher or numbered event beats lower/unnumbered
+        // siblings even when `curOrder` is not yet established and `at < row.at`.
+        let winner = rowChanges[0]!;
+        for (let i = 1; i < rowChanges.length; i++) {
+          if (batchPreferred(winner, rowChanges[i]!)) winner = rowChanges[i]!;
+        }
+        const inOrder = validTurnOrder(winner.turnOrder);
+        if (!supersedes(row.phase, row.at, curOrder, winner.phase, winner.at, inOrder)) continue;
+        if (inOrder !== undefined) {
+          row.turnOrder = inOrder;
+          row.at = winner.at;
+        } else {
+          row.at = Math.max(row.at, winner.at);
+        }
+        touched = true;
+        if (row.phase === winner.phase) continue;
+        if (winner.phase !== "running" || row.phase !== "unavailable") urgent = true;
+        row.phase = winner.phase;
+        row.since = winner.at;
+        changed = true;
+        continue;
+      }
+      // Multi-agent row: apply all winning per-agent updates in the batch before recomputing aggregate
+      // phase so one agent finishing in the same batch cannot prematurely end the row and skip a sibling resuming.
+      const byAgent = new Map<string, LiveChange[]>();
+      for (const change of rowChanges) {
+        if (row.agents[change.tag] === undefined) continue;
+        const list = byAgent.get(change.tag) ?? [];
+        list.push(change);
+        byAgent.set(change.tag, list);
+      }
+      let rowTouched = false;
+      let latestAt = -1;
+      for (const [tag, agentChanges] of byAgent) {
+        const cur = row.agents[tag]!;
+        const curOrder = validTurnOrder(cur.turnOrder);
+        const hasNumbered = curOrder !== undefined || agentChanges.some((c) => validTurnOrder(c.turnOrder) !== undefined);
+        if (!hasNumbered) {
+          for (const change of [...agentChanges].sort((a, b) => a.at - b.at)) {
+            if (change.at < row.agents[tag]!.at) continue;
+            row.agents[tag] = { phase: change.phase, at: change.at };
+            rowTouched = true;
+            latestAt = Math.max(latestAt, change.at);
+          }
+          continue;
+        }
+        let winner = agentChanges[0]!;
+        for (let i = 1; i < agentChanges.length; i++) {
+          if (batchPreferred(winner, agentChanges[i]!)) winner = agentChanges[i]!;
+        }
+        const inOrder = validTurnOrder(winner.turnOrder);
+        if (!supersedes(cur.phase, cur.at, curOrder, winner.phase, winner.at, inOrder)) continue;
+        row.agents[tag] = { phase: winner.phase, at: winner.at, ...(inOrder !== undefined ? { turnOrder: inOrder } : {}) };
+        rowTouched = true;
+        latestAt = Math.max(latestAt, winner.at);
+      }
+      if (!rowTouched) continue;
+      row.at = Math.max(row.at, latestAt);
       touched = true;
+      const phase = aggregateAgents(row.agents);
       if (row.phase === phase) continue;
       if (phase !== "running" || row.phase !== "unavailable") urgent = true;
       row.phase = phase;
-      row.since = change.at;
+      row.since = latestAt;
       changed = true;
     }
     if (!changed) {
