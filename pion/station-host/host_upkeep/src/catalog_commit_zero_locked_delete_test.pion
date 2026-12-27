@@ -702,9 +702,10 @@ test "czld r2 p1-2: broker cleanup never takes catalog write lock on 412, 503, o
   ca_cleanup(rig.root)
 }
 
-// R2 P2-3: immutable legacy paths (`chunks/`, `files/`, `log/`) enter `CATALOG_CONFIRMED_DELETED`,
-// while mutable legacy v1 `head/<gen>.enc` never does and is re-deleted unlocked on the next round.
-test "czld r2 p2-3: mutable v1 head stays outside cross-round confirmation cache" (w : World) {
+// R2 P2-3 + R3 P2: immutable legacy paths (`chunks/`, `files/`) enter `CATALOG_CONFIRMED_DELETED`,
+// while mutable legacy v1 `head/<gen>.enc` and `log/<gen>/<batch>.enc` never do and are re-deleted
+// unlocked on the next round and subsequent commit.
+test "czld r2 p2-3: mutable v1 head and log stay outside cross-round confirmation cache" (w : World) {
   station_sys::set_world(w)
   cdr_clear_confirmed_cache()
   let rig = CaRig::new()
@@ -715,10 +716,12 @@ test "czld r2 p2-3: mutable v1 head stays outside cross-round confirmation cache
   let files_path = v1_base + "files/" + h + ".enc"
   let log_path = v1_base + "log/" + GEN + "/" + S3_BATCH + ".enc"
   let head_path = v1_base + "head/" + GEN + ".enc"
-  debug_assert(c0.confirmable_retired(chunks_path) && c0.confirmable_retired(files_path) && c0.confirmable_retired(log_path),
+  debug_assert(c0.confirmable_retired(chunks_path) && c0.confirmable_retired(files_path),
     "immutable legacy paths must be confirmable")
   debug_assert(c0.valid_legacy(head_path) && !c0.confirmable_retired(head_path),
     "mutable v1 head must be valid_legacy but not confirmable")
+  debug_assert(c0.valid_legacy(log_path) && !c0.confirmable_retired(log_path),
+    "mutable v1 log must be valid_legacy but not confirmable")
   for p in [chunks_path, files_path, log_path, head_path] {
     rig.bucket.objects.set(p, "leg".to_bytes())
     live_ok(c0.retire_legacy(p))
@@ -726,23 +729,33 @@ test "czld r2 p2-3: mutable v1 head stays outside cross-round confirmation cache
   live_ok(c0.commit([], 1L, defer_delete=true))
   let pin1 = c0.committed_hash
   live_ok(c0.flush_deferred_delete())
-  debug_assert(catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [chunks_path, files_path, log_path]).length() == 0,
-    "chunks/, files/, and log/ must enter confirmation cache after flush")
-  debug_assert(catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [head_path]) == [head_path],
-    "mutable v1 head must not enter confirmation cache after flush")
+  debug_assert(catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [chunks_path, files_path]).length() == 0,
+    "chunks/ and files/ must enter confirmation cache after flush")
+  let unconf1 = catalog_unconfirmed_previous(c0.client.target, "ws", CA_ORIGIN, pin1, [log_path, head_path])
+  debug_assert(unconf1.length() == 2 && unconf1.contains(log_path) && unconf1.contains(head_path),
+    "mutable v1 log and head must not enter confirmation cache after flush")
 
-  // Rewrite v1 head in place without advancing the fence; next unlocked drain must delete it again.
-  rig.bucket.objects.set(head_path, "rewritten-1".to_bytes())
+  // Rewrite v1 head and log in place without advancing the fence; next unlocked drain must delete both again.
+  rig.bucket.objects.set(head_path, "rewritten-head-1".to_bytes())
+  rig.bucket.objects.set(log_path, "rewritten-log-1".to_bytes())
   let c1 = old_catalog(rig)
   live_ok(c1.drain_unconfirmed_previous_unlocked())
-  debug_assert(!rig.bucket.objects.contains(head_path), "drain deleted rewritten v1 head")
-  debug_assert(catalog_unconfirmed_previous(c1.client.target, "ws", CA_ORIGIN, pin1, [head_path]) == [head_path],
-    "mutable v1 head must remain uncached after drain")
+  debug_assert(!rig.bucket.objects.contains(head_path) && !rig.bucket.objects.contains(log_path),
+    "drain deleted rewritten v1 head and log")
+  let unconf2 = catalog_unconfirmed_previous(c1.client.target, "ws", CA_ORIGIN, pin1, [log_path, head_path])
+  debug_assert(unconf2.length() == 2 && unconf2.contains(log_path) && unconf2.contains(head_path),
+    "mutable v1 log and head must remain uncached after drain")
 
-  rig.bucket.objects.set(head_path, "rewritten-2".to_bytes())
+  rig.bucket.objects.set(head_path, "rewritten-head-2".to_bytes())
+  rig.bucket.objects.set(log_path, "rewritten-log-2".to_bytes())
   let c2 = old_catalog(rig)
   live_ok(c2.drain_unconfirmed_previous_unlocked())
-  debug_assert(!rig.bucket.objects.contains(head_path), "second round re-deleted rewritten v1 head")
+  live_ok(c2.set("x:" + crypto::sha256_hex("r3-p2-follow".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
+  live_ok(c2.commit([], 2L, defer_delete=true))
+  debug_assert(!rig.bucket.objects.contains(head_path) && !rig.bucket.objects.contains(log_path),
+    "second round drain and follow-up commit re-deleted rewritten v1 head and log")
+  debug_assert(catalog_unconfirmed_previous(c2.client.target, "ws", CA_ORIGIN, pin1, [chunks_path, files_path]).length() == 0,
+    "chunks/ and files/ remain cached across rounds")
   rig.db.close()
   ca_cleanup(rig.root)
   cdr_clear_confirmed_cache()

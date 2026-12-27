@@ -593,7 +593,6 @@ fn seal_delete_paths_best_effort(
   last_cat : Option[Catalog],
   paths : Array[String],
 ) -> Bool {
-  let _ = db
   let unique : Array[String] = []
   let seen : Map[String, Bool] = Map::new()
   for p in paths {
@@ -605,12 +604,12 @@ fn seal_delete_paths_best_effort(
   if unique.length() == 0 { return true }
   match last_cat {
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
-      catalog_broker_delete_unlocked(cat.sink, ws, arch.cfg.origin, unique, cat_opt=Some(cat))
+      catalog_broker_delete_unlocked(db, t, cat.sink, ws, arch.cfg.origin, unique, cat_opt=Some(cat))
     }
     Some(cat) => ca_delete_objects_strict(cat.client, unique).is_ok()
     None => if t.kind == "broker" {
       match arch.sink_of(t) {
-        Ok(sink) => catalog_broker_delete_unlocked(sink, ws, arch.cfg.origin, unique)
+        Ok(sink) => catalog_broker_delete_unlocked(db, t, sink, ws, arch.cfg.origin, unique)
         Err(_) => false
       }
     } else {

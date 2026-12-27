@@ -256,19 +256,23 @@ fn Catalog::settle_unconfirmed_previous(
 }
 
 /// Returns true only for immutable retired paths safe to cache across commits in
-/// `CATALOG_CONFIRMED_DELETED`. Mutable legacy v1 `head/<gen>.enc` can be rewritten
-/// in place without advancing the fence, so it is excluded from cross-round caching.
+/// `CATALOG_CONFIRMED_DELETED`. Mutable legacy v1 `head/<gen>.enc` and
+/// `log/<gen>/<batch>.enc` can be rewritten in place without advancing the fence,
+/// so both are excluded from cross-round caching.
 fn Catalog::confirmable_retired(self : Catalog, path : String) -> Bool {
   if self.valid_object(path) || archive_legacy_path(self.base, path) { return true }
   let base = station_replica::s3_known_base(self.sink.prefix, self.key, self.ws, self.origin)
   if !path.starts_with(base) || !path.ends_with(".enc") || path.length() < base.length() + 4 { return false }
   let parts = path.slice(base.length(), path.length() - 4).split("/")
-  if parts.length() == 2 { return parts[0] == "files" && station_replica::is_hash(parts[1]) }
-  parts.length() == 3 && parts[0] == "log" && station_replica::is_gen(parts[1]) && station_replica::is_batch(parts[2])
+  parts.length() == 2 && parts[0] == "files" && station_replica::is_hash(parts[1])
 }
 
 /// Best-effort unlocked broker GC delete retry without acquiring `with_catalog_write_lock`.
+/// Reads the local verified pin via `catalog_read` before calling `fence.read` so fallbacks
+/// skip historical `tombstones.enc` pages and fail closed if the local pin cannot be read.
 fn catalog_broker_delete_unlocked(
+  db : sql_db::Db,
+  target : station_replica::NormalizedS3Target,
   sink : station_replica::ReplicaSink,
   ws : String,
   origin : String,
@@ -280,17 +284,25 @@ fn catalog_broker_delete_unlocked(
       if let Some(s) = cat.state {
         if cat.delete_retired(s, unique).is_ok() { return true }
       }
-      if let Ok(Some(fresh)) = cat.fence.read(None, fn(_) { Ok(()) }) {
+      let local_pin = match catalog_read(Some(db), target, ws, origin) {
+        Ok(r) => r.pin
+        Err(_) => return false
+      }
+      if let Ok(Some(fresh)) = cat.fence.read(local_pin, fn(_) { Ok(()) }) {
         return cat.delete_retired(fresh, unique).is_ok()
       }
       false
     }
     None => {
+      let local_pin = match catalog_read(Some(db), target, ws, origin) {
+        Ok(r) => r.pin
+        Err(_) => return false
+      }
       let fence = match station_replica::S3Fence::from_sink(sink, ws, origin, ca_nonce) {
         Ok(f) => f
         Err(_) => return false
       }
-      let fresh = match fence.read(None, fn(_) { Ok(()) }) {
+      let fresh = match fence.read(local_pin, fn(_) { Ok(()) }) {
         Ok(Some(s)) => s
         _ => return false
       }

@@ -500,7 +500,6 @@ fn dcu_delete_paths_best_effort(
   last_cat : Option[Catalog],
   paths : Array[String],
 ) -> Unit {
-  let _ = db
   let unique : Array[String] = []
   let seen : Map[String,Bool] = Map::new()
   for p in paths {
@@ -512,12 +511,12 @@ fn dcu_delete_paths_best_effort(
   if unique.length() == 0 { return }
   match last_cat {
     Some(cat) if cat.sink.kind == station_replica::ReplicaSinkKind::CloudBroker => {
-      let _ = catalog_broker_delete_unlocked(cat.sink, ws, origin, unique, cat_opt=Some(cat))
+      let _ = catalog_broker_delete_unlocked(db, t, cat.sink, ws, origin, unique, cat_opt=Some(cat))
     }
     Some(cat) => { let _ = ca_delete_objects_strict(cat.client, unique) }
     None => if t.kind == "broker" {
       if let Ok(sink) = arch.sink_of(t) {
-        let _ = catalog_broker_delete_unlocked(sink, ws, origin, unique)
+        let _ = catalog_broker_delete_unlocked(db, t, sink, ws, origin, unique)
       }
     } else {
       let _ = ca_delete_objects_strict(arch.client_of(t), unique)
