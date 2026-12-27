@@ -108,7 +108,8 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     " BEGIN " + drop("new") + " END"
   } else if self.table == "station_model_head" {
     "AFTER UPDATE OF address, kind, json, made ON station" +
-    " WHEN old.kind = 'overview' OR new.kind = 'overview'" +
+    " WHEN (old.kind = 'overview' OR new.kind = 'overview')" +
+    " AND (old.address IS NOT new.address OR old.kind IS NOT new.kind OR old.json IS NOT new.json OR old.made IS NOT new.made)" +
     " BEGIN DELETE FROM station_model_head WHERE old.kind = 'overview' AND address = old.address;" +
     " DELETE FROM station_model_head WHERE new.kind = 'overview' AND address = new.address; END"
   } else if self.changed == "" {
@@ -127,7 +128,7 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
   }
   if self.table == "station_model_head" {
     events.push(("field_put", "AFTER INSERT ON station_overview_field WHEN new.field = 'updates' BEGIN " + drop("new") + " END"))
-    events.push(("field_set", "AFTER UPDATE OF address, field, present, json ON station_overview_field WHEN old.field = 'updates' OR new.field = 'updates' BEGIN DELETE FROM station_model_head WHERE old.field = 'updates' AND address = old.address; DELETE FROM station_model_head WHERE new.field = 'updates' AND address = new.address; END"))
+    events.push(("field_set", "AFTER UPDATE OF address, field, present, json ON station_overview_field WHEN (old.field = 'updates' OR new.field = 'updates') AND (old.address IS NOT new.address OR old.field IS NOT new.field OR old.present IS NOT new.present OR old.json IS NOT new.json) BEGIN DELETE FROM station_model_head WHERE old.field = 'updates' AND address = old.address; DELETE FROM station_model_head WHERE new.field = 'updates' AND address = new.address; END"))
     events.push(("field_drop", "AFTER DELETE ON station_overview_field WHEN old.field = 'updates' BEGIN " + drop("old") + " END"))
   }
   let result : Array[(String, String)] = []

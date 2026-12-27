@@ -56,7 +56,13 @@ fn ClientCore::prewarm_auto_model_overviews(self : ClientCore, ws : String, pool
     seen.set(addr, true)
     if kept_ws is Some(k) && (k.station_joined(present::choose_station_id(addr)).is_none() || self.overview_readable_cached(addr) == Some(false)) { continue }
     if !self.can_read_station_key(addr, "chats:" + addr) || self.warm_overview_fields(addr).is_some() { continue }
-    if (kept && self.overview_cache.model_overviews.contains(addr)) || (scoped && self.overview_cache.model.contains(addr)) { continue }
+    if kept {
+      match self.overview_cache.model_overviews.get(addr) {
+        Some(m) => { if scoped && !self.overview_cache.model.contains(addr) { self.overview_cache.model.set(addr, m.ov) }; continue }
+        None => ()
+      }
+    }
+    if scoped && self.overview_cache.model.contains(addr) { continue }
     if (scoped && self.overview_cache.full.contains(addr) && self.overview_readings.of(self.db.id, addr).length() == 0) || self.overview_cache.kept.contains(addr) { continue }
     need.push(addr)
   }
