@@ -457,11 +457,11 @@ fn Sql::note_tx_sql(self : Sql, sql : String, allow_multi : Bool = true) -> Unit
 /// Guard the form supplied by the index owner. SQLite checks the expressions.
 /// Never admit a batch, a comment or a truncated statement, even in a literal.
 fn sql_index_definition(s : String) -> Bool {
-  let drop = "DROP INDEX "
+  let drop = if s.starts_with("DROP INDEX IF EXISTS ") { "DROP INDEX IF EXISTS " } else { "DROP INDEX " }
   if s.starts_with(drop) {
     return s.length() > drop.length() && sql_plain_name_end(s, drop.length()) == s.length()
   }
-  let create = "CREATE INDEX IF NOT EXISTS "
+  let create = if s.starts_with("CREATE INDEX IF NOT EXISTS ") { "CREATE INDEX IF NOT EXISTS " } else { "CREATE INDEX " }
   if !s.starts_with(create) || s.contains(";") || s.contains("\u{0}") || s.contains("--") || s.contains("/*") || s.contains("*/") { return false }
   let name = sql_plain_name_end(s, create.length())
   if name == create.length() || name + 4 >= s.length() || s.slice(name, name + 4) != " ON " { return false }

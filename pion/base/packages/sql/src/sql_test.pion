@@ -987,15 +987,65 @@ test "only a single known index definition can carry row coverage" {
   for q in [
     create + ";", create + "; DELETE FROM t", create + "\u{0}", create + " -- tail",
     create + " /* tail */", create + " WHERE a /*x*/ = 2", create + " WHERE a = ';'",
-    "DROP INDEX by_v;", "DROP INDEX by_v -- tail", "DROP INDEX IF EXISTS by_v", "DROP INDEX main.by_v",
-    "CREATE INDEX by_v ON t (v)", "CREATE INDEX IF NOT EXISTS by_v ON t", "CREATE INDEX IF NOT EXISTS by_v ON t ()",
+    "DROP INDEX by_v;", "DROP INDEX by_v -- tail", "DROP INDEX main.by_v",
+    "DROP INDEX IF EXISTS ", "DROP INDEX IF EXISTS by_v; DELETE FROM t", "DROP INDEX IF EXISTS by_v -- c",
+    "CREATE INDEX by_v ON t (v); DELETE FROM t", "CREATE INDEX IF EXISTS by_v ON t (v)",
+    "CREATE INDEX IF NOT EXISTS by_v ON t", "CREATE INDEX IF NOT EXISTS by_v ON t ()",
     "CREATE INDEX IF NOT EXISTS by_v ON t (v", "CREATE INDEX IF NOT EXISTS by_v ON t (v) extra",
     "CREATE TABLE other (k INT)", "DELETE FROM t", "VACUUM",
   ] {
+    if sql_index_definition(q) { panic("sql_index_definition accepted " + q) }
     let db = unwrap_sql(Sql::open(Stand::new().shell, "acct"))
     let _ = db.watch_table("t", "read", false)
     let _ = unwrap_sql(db.exec_index(q))
     if db.watched_since("t", "read", 0L).is_some() { panic("unexpected continuity " + q) }
+  }
+}
+
+test "bare CREATE INDEX and DROP INDEX IF EXISTS preserve unrelated watches on success and rollback" {
+  let create = "CREATE INDEX by_v ON t (v)"
+  let predicated = "CREATE INDEX by_v ON t (v) WHERE v > 0"
+  let drop = "DROP INDEX IF EXISTS by_v"
+  for q in [create, predicated, drop] {
+    if !sql_index_definition(q) { panic("sql_index_definition rejected " + q) }
+  }
+  let st = Stand::new()
+  let db = unwrap_sql(Sql::open(st.shell, "acct"))
+  let lease = db.watch_table("u", "rows", false)
+  let _ = unwrap_sql(db.exec_index(create))
+  let _ = unwrap_sql(db.exec_index(drop))
+  let _ = unwrap_sql(db.exec_index(predicated))
+  if db.watched_since("u", "rows", 0L).is_none() || !lease.finish() {
+    panic("unrelated watch lost on success")
+  }
+  lease.release()
+  for stmt in [create, predicated] {
+    let st2 = Stand::new()
+    let db2 = unwrap_sql(Sql::open(st2.shell, "acct"))
+    let peer = db2.watch_table("u", "rows", false)
+    st2.interrupt = "end"
+    let res = db2.within_step(budget(steps=Some(5000L)), fn(d : Sql) -> SqlResult[Unit] {
+      let _ = unwrap_sql(d.exec_index(drop))
+      d.exec_index(stmt)
+    })
+    if !(res is Within::Out(_)) || st2.transaction_checks() != 1 {
+      panic("expected single-check preemption rollback: " + stmt)
+    }
+    if db2.watched_since("u", "rows", 0L).is_none() || !peer.finish() {
+      panic("unrelated watch lost on rollback: " + stmt)
+    }
+    peer.release()
+  }
+  let st3 = Stand::new()
+  let db3 = unwrap_sql(Sql::open(st3.shell, "acct"))
+  let _ = db3.watch_table("u", "rows", false)
+  st3.fails = fn(q : String) -> Bool { q == create }
+  match db3.exec_index(create) {
+    SqlResult::Err(_) => ()
+    SqlResult::Ok(_) => panic("expected exec_index failure")
+  }
+  if db3.watched_since("u", "rows", 0L).is_some() {
+    panic("non-preempted failure must break watch")
   }
 }
 
