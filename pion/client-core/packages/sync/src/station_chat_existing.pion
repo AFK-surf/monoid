@@ -546,7 +546,7 @@ fn chat_row_volatile_top(k : String, ignore_last_active : Bool, ignore_unread : 
 
 fn chat_row_volatile_agent(k : String, ignore_turn_at : Bool) -> Bool {
   match k {
-    "transcriptLength" | "usage" | "compactions" | "compactionTimes" | "note" => true
+    "transcriptLength" | "transcriptAnew" | "usage" | "compactions" | "compactionTimes" | "note" => true
     "lastActiveAt" => ignore_turn_at
     _ => false
   }

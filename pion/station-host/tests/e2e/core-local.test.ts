@@ -9,7 +9,7 @@ import { DatabaseSync } from "node:sqlite";
 import { before, test } from "node:test";
 import { ask, buildCore, coreAndStation, coreAt, coreSkip } from "./core-station-harness.ts";
 import { MAR_WIRE } from "../../../../station/test/mar-wire.ts";
-import { binary, binOf, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
+import { binary, binOf, findNamed, fresh, given, launch, readJson, rows, setupRetireHarness, stationDir, type Launched } from "./fault-replica-retire-harness.ts";
 
 const LOCAL = "00000000000000000000000000";
 const skip = binary === null ? "no station host built (STILLFAIL_MB_STATION_BIN)" : process.platform === "win32" ? "the core's stdio driver is POSIX's" : false;
@@ -333,6 +333,55 @@ test("what is said at this machine is no member's of the workspace its station i
   assert.ok((await ask(w.door, "POST", `/threads/${chat.thread}/messages`, { text: "hello" })).status >= 400, "written into");
   assert.equal(rows<{ n: number }>(w.data, `SELECT count(*) AS n FROM entries WHERE text = 'hello'`)[0].n, 0);
   assert.equal(rows<{ ws: string }>(w.data, "SELECT ws FROM sessions")[0].ws, LOCAL);
+});
+
+/// Lines of Claude Code's own record, an entry each: `alder 0`, `alder 1`, ….
+const recorded = (word: string, n: number) => Array.from({ length: n }, (_, i) => `${JSON.stringify({ uuid: `${word}-${i}`, type: "user", timestamp: "2026-11-30T23:50:00.000Z", message: { role: "user", content: `${word} ${i}` } })}\n`).join("");
+
+// A page open before its agent's record has an entry fills as it comes. A runtime may write that record anew (Grok Build
+// does as it compacts): what the station tells the core by, the summary's `transcriptAnew`, is held here between the two.
+test("the execution history shows an agent's record as it is: begun after its page, and written anew", { skip, timeout: 60_000 }, async () => {
+  const { s, up, door } = await station();
+  const core = await localCore(fresh("core-data"));
+  assert.deepEqual((await core.call(1, "local.open", { door: door() })).ok, { open: true });
+  const st = `${LOCAL}/${s.id}`;
+  core.send({ id: 12, subscribe: { topic: "newChat", scope: LOCAL } });
+  await core.shown(12, (v) => v?.station?.station === st && v.runtime === "claude");
+  const picked = await core.call(20, "newChat.create", { station: st, scope: LOCAL, key: "" });
+  assert.ok(picked.ok?.key, JSON.stringify(picked));
+  const ended = () => rows<{ n: number }>(s.data, "SELECT count(*) AS n FROM turns WHERE ended_at IS NOT NULL")[0].n;
+  let asked = 20;
+  const turn = async (session: string) => {
+    const before = ended();
+    const sent = await core.call(++asked, "chat.send", { station: st, session, text: `words ${asked}` });
+    assert.ok(!sent.error, JSON.stringify(sent));
+    await given("the turn over", () => ended() > before && rows(s.data, "SELECT id FROM turns WHERE ended_at IS NULL").length === 0, up.err, 30_000);
+  };
+  await turn(picked.ok.key);
+  const [chat] = rows<{ key: string; id: string; at: string }>(s.data, "SELECT key, runtime_session_id AS id, coalesce(cwd, workspace) AS at FROM sessions");
+  // (where Claude Code itself keeps it: its project's folder is named by where it runs, the fake's is not)
+  const projects = path.dirname(path.dirname(findNamed(path.join(s.data, "homes"), `${chat.id}.jsonl`)[0]!));
+  const record = path.join(projects, chat.at.replace(/[^A-Za-z0-9]/g, "-"), `${chat.id}.jsonl`);
+  const show = (id: number) => core.send({ id, subscribe: { topic: "history", station: st, key: chat.key } });
+  /// Until the execution history says `n` entries of `word`, and no other's.
+  const shown = (id: number, word: string, n: number) =>
+    core.until(id, (v) => [...new Set(JSON.stringify(v?.items ?? []).match(/\b(?:alder|birch|cedar) \d+\b/g))].join() === Array.from({ length: n }, (_, i) => `${word} ${i}`).join(), `${n} of ${word}`);
+  show(30);
+  await core.shown(30, (v) => v?.loaded === true && v.items.length === 0);
+  put(record, recorded("alder", 5));
+  await turn(chat.key);
+  await shown(30, "alder", 5);
+  // Longer than it was, its page open.
+  put(record, recorded("birch", 9));
+  await turn(chat.key);
+  await shown(30, "birch", 9);
+  // Shorter, its page opened after.
+  core.send({ id: 30, unsubscribe: true });
+  put(record, recorded("cedar", 3));
+  await turn(chat.key);
+  show(31);
+  await shown(31, "cedar", 3);
+  await up.stop();
 });
 
 // Its person let someone into the workspace they were alone in, and took the station the app carries out of it first: its

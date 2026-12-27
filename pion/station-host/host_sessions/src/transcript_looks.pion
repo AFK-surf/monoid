@@ -136,8 +136,7 @@ fn TranscriptLooks::due(self : TranscriptLooks) -> Option[Int64] {
 
 // Whether those who have the chat open are told its record is now `n` long: as it grew, and once after one more of them
 // opened it. Nobody is told less than any of them may have, whoever opened it since: an app drops what is past the length
-// it hears. So of a record written anew they are told nothing until it is as long as it was, which leaves it to the chat's
-// summary and to what each app reads by itself, as with no look.
+// it hears.
 fn TranscriptLooks::grew(self : TranscriptLooks, session : String, n : Int64) -> Bool {
   let c = self.of(session)
   if n < c.most { return false }
@@ -145,6 +144,14 @@ fn TranscriptLooks::grew(self : TranscriptLooks, session : String, n : Int64) ->
   if n <= c.told { return false }
   c.told = n
   true
+}
+
+// Its record was written anew: what they have and were told of it is of the one before, so it is counted from nothing.
+fn TranscriptLooks::written_anew(self : TranscriptLooks, session : String) -> Unit {
+  if let Some(c) = self.chats.get(session) {
+    c.told = 0L
+    c.most = 0L
+  }
 }
 
 // One of those who have the chat open read `n` of its record by itself. The others are told with the next look.

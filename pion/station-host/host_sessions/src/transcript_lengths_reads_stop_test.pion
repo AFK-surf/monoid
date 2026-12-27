@@ -53,7 +53,7 @@ test "transcript-lengths-reads: no statement begins once the stop is said, and n
       if ran.fetch_add(1) + 1 == cut { stop.say() }
     }))
     let client = builders_core::ShellClient::new(stopped=fn() -> Bool { stop.said() }, stops_sync=true)
-    let said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
+    let said = tlu_length(readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0)))
     db.close()
     (said, ran.load())
   }
@@ -78,7 +78,7 @@ test "transcript-lengths-reads: what cannot be read is no length, and what is no
   let reader = TranscriptLengthsReader::new(sep="/")
   let stop = host_runtime::CancelToken::new()
   let read = fn() -> Option[Int64] {
-    readops_local::session_transcript_length(db, readops_core::ReaderState::new(reader.routed_client(stop), "/"), dir, ucx_key(0))
+    tlu_length(readops_local::session_transcript_length(db, readops_core::ReaderState::new(reader.routed_client(stop), "/"), dir, ucx_key(0)))
   }
   let there = read()
   let projects = dir + "/transcripts/claude"

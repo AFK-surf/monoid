@@ -323,7 +323,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   mtw_assert(drained1.length() == 1 && drained1[0].0 == "s_live" && drained1[0].1 == v2, "multiple requests coalesce to latest version")
   // Stale version v1 must be dropped; current version v2 applies authoritative chain length 2:
   mtw_assert(!gather_live.apply_read(db, "s_live", v1, 999L, 41000L), "stale version must be dropped")
-  let len1 = match readops_local::session_transcript_length(db, rstate_live, tmp, "s_live") { Some(n) => n; None => panic("expected length 2") }
+  let len1 = match readops_local::session_transcript_length(db, rstate_live, tmp, "s_live") { Some(r) => r.n; None => panic("expected length 2") }
   mtw_assert(len1 == 2L, "disk length == 2")
   mtw_assert(gather_live.apply_read(db, "s_live", v2, len1, 41000L), "current version applies")
   mtw_assert(mtw_read_lengths(db).get("s_live") == Some(2L), "real live_wire start/end updates transcript_lengths to real chain length 2 without GET /timeline")
@@ -361,7 +361,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   }))
   let rstate_zst = readops_core::ReaderState::new(routed_client, transcript_path_sep())
   let v3 = reader_live.request(gather_live, "s_live")
-  let len_zst = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(n) => n; None => panic("expected compressed length 3") }
+  let len_zst = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(r) => r.n; None => panic("expected compressed length 3") }
   // Drain any still-pending other_shell_id completion if lengths_shell_id finished first.
   if !other_done_seen {
     let other_deadline = host_shim::now_ms() + 1000L
@@ -392,7 +392,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   let gather_restarted = TranscriptLengthsGatherer::new()
   let reader_restarted = TranscriptLengthsReader::new()
   let v4 = reader_restarted.request(gather_restarted, "s_live")
-  let len_after_clear = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(n) => n; None => panic("expected length 3 after clear") }
+  let len_after_clear = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(r) => r.n; None => panic("expected length 3 after clear") }
   mtw_assert(gather_restarted.apply_read(db, "s_live", v4, len_after_clear, 42010L), "apply length after clear")
   gather_restarted.flush(db, 42011L, blocking=true)
   mtw_assert(mtw_read_lengths(db).get("s_live") == Some(3L), "clear_context preserving runtime_sessions keeps transcript_lengths == 3 after restart")
@@ -400,7 +400,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   // When runtime_sessions are truly empty, off-actor read zeroes out old positive value to 0:
   mtw_assert(db.run("DELETE FROM runtime_sessions WHERE session_key='s_live'", []).is_ok(), "clear runtime_sessions")
   let v5 = reader_restarted.request(gather_restarted, "s_live")
-  let len_empty = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(n) => n; None => panic("expected length 0") }
+  let len_empty = match readops_local::session_transcript_length(db, rstate_zst, tmp, "s_live") { Some(r) => r.n; None => panic("expected length 0") }
   mtw_assert(gather_restarted.apply_read(db, "s_live", v5, len_empty, 43000L), "apply empty length 0")
   gather_restarted.flush(db, 43001L, blocking=true)
   mtw_assert(mtw_read_lengths(db).get("s_live") == Some(0L), "empty transcript chain clears old positive value back to 0")
@@ -437,7 +437,7 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   g_ho.flush(db, 43501L, blocking=true)
   mtw_assert(mtw_read_lengths(db).get("s_live") == Some(3L), "DB starts at old length 3")
   let v_new = g_ho.bump_version("s_live")
-  g_ho.reader.record_undelivered("s_live", v_new, 4L)
+  g_ho.reader.record_undelivered("s_live", v_new, readops_local::TranscriptLength::{ n: 4L, anew: 0L })
   g_ho.reader.flush_undelivered(tiny_box)
   mtw_assert(g_ho.reader.has_undelivered(), "full 1-slot mailbox retains undelivered length 4")
   // Handover pre-flush drains reader.undelivered directly into gatherer and flushes SQLite to 4 (not stale 3)!
@@ -447,13 +447,13 @@ test "parity(main-thread-waits): TranscriptLengthsGatherer real tail_read length
   mtw_assert(mtw_read_lengths(db).get("s_live") == Some(4L), "handover flush persisted latest length 4 instead of stale 3")
   // Also verify normal runtime retry once mailbox frees:
   let v_retry = g_ho.bump_version("s_live")
-  g_ho.reader.record_undelivered("s_live", v_retry, 5L)
+  g_ho.reader.record_undelivered("s_live", v_retry, readops_local::TranscriptLength::{ n: 5L, anew: 9L })
   g_ho.reader.flush_undelivered(tiny_box)
   mtw_assert(g_ho.reader.has_undelivered(), "full mailbox retains 5")
   let _ = tiny_box.receive()
   g_ho.reader.flush_undelivered(tiny_box)
   mtw_assert(!g_ho.reader.has_undelivered(), "freed mailbox delivers retained length 5")
-  mtw_assert(match tiny_box.receive() { Some(Request::TranscriptLengthRead(sk, sv, sn)) if sk == "s_live" && sv == v_retry && sn == 5L => true; _ => false }, "delivered exact retained TranscriptLengthRead")
+  mtw_assert(match tiny_box.receive() { Some(Request::TranscriptLengthRead(sk, sv, sn, at)) if sk == "s_live" && sv == v_retry && sn == 5L && at == 9L => true; _ => false }, "delivered exact retained TranscriptLengthRead")
 
   // 6) Non-busy SQLite write error is reported (never silently dropped).
   mtw_assert(db.run("DROP TABLE transcript_lengths", []).is_ok(), "drop table to trigger non-busy error")

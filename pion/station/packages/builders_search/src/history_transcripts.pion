@@ -24,6 +24,9 @@ let MARK_BYTES : Int64 = 1048576.to_int64() // 1 << 20
 
 let PIECE_READ : Int64 = 1048576.to_int64() // 1 << 20
 
+// How many of the last bytes read are kept, to tell a file that goes on from another in its place.
+let SEEN_BYTES : Int = 64
+
 pub struct Mark {
   pub offset : Int64
   pub index : Int
@@ -38,6 +41,10 @@ pub struct TailState {
   pub count : Int
   pub inner : Array[(String, Int)]
   pub packed_stamp : Option[String]
+  // The last bytes read before `offset`: none where they are not known (marks an earlier build kept).
+  pub seen : Bytes
+  // When the file was last found written anew, what was read of it before being of another one; 0 where it never was.
+  pub anew_at : Int64
 }
 
 pub struct Marked {
@@ -980,6 +987,9 @@ struct Tail {
   mut state : ReadState
   mut count : Int
   mut marks : Array[Mark]
+  mut seen : Bytes
+  mut anew_at : Int64
+  // Set by a read that finds the file does not go on from what was read: all this tail holds is of another one.
   mut anew : Bool
   mut collect : Option[Array[Entry]]
   mut began : Option[Int]
@@ -996,6 +1006,8 @@ fn Tail::new(runtime : String, path : String) -> Tail {
     state: ReadState::new(),
     count: 0,
     marks: [],
+    seen: Bytes::new(0),
+    anew_at: 0L,
     anew: false,
     collect: None,
     began: None,
@@ -1026,6 +1038,8 @@ fn Tail::from(runtime : String, state : TailState, marks : Array[Mark]) -> Tail 
   tail.count = state.count
   tail.state = ReadState::of(state.inner)
   tail.packed_stamp = state.packed_stamp
+  tail.seen = state.seen
+  tail.anew_at = state.anew_at
   tail
 }
 
@@ -1042,7 +1056,27 @@ fn Tail::snapshot(self : Tail) -> TailState {
     count: self.count,
     inner: self.state.pairs(),
     packed_stamp: self.packed_stamp,
+    seen: self.seen,
+    anew_at: self.anew_at,
   }
+}
+
+/// The last bytes read once `piece` followed those `seen`.
+fn seen_after(seen : Bytes, piece : Bytes) -> Bytes {
+  let all = if piece.length() < SEEN_BYTES && seen.length() > 0 { bytes_concat([seen, piece]) } else { piece }
+  host_shim::slice_bytes_range(all, all.length() - SEEN_BYTES, all.length())
+}
+
+fn goes_on(seen : Bytes, now : Bytes) -> Bool {
+  if now.length() < seen.length() {
+    return false
+  }
+  for i in 0..<seen.length() {
+    if now[i] != seen[i] {
+      return false
+    }
+  }
+  true
 }
 
 struct TailRun {
@@ -1055,6 +1089,7 @@ struct TailRun {
 
 fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
   let tail = self.tail
+  tail.seen = seen_after(tail.seen, piece)
   let last = last_newline(piece)
   if last < 0 {
     tail.parts.push(piece)
@@ -1124,29 +1159,45 @@ fn TailRun::take(self : TailRun, piece : Bytes) -> Result[Unit, String] {
 fn TailRun::back(self : TailRun) -> Unit {
   self.tail.offset = self.unread_at
   self.tail.hold(Bytes::new(0))
+  self.tail.seen = Bytes::new(0)
 }
 
 fn TailRun::end(self : TailRun) -> Unit {
   self.tail.count = self.tail.count + self.read
 }
 
-/// A read's start, `None` where all of `size` was read before. The stamp says that all of the file it names was read, so
-/// there is none from here till the read is known to have come to the end: kept by one that broke off, no later one would
-/// go on from there.
+/// A read's start, `None` where all of `size` was read before, or more: such a file was written anew. The stamp says that
+/// all of the file it names was read, so there is none from here till the read is known to have come to the end: kept by
+/// one that broke off, no later one would go on from there.
 fn Tail::begin(self : Tail, size : Int64) -> Option[TailRun] {
   self.packed_stamp = None
   if size < self.offset {
     self.anew = true
-    self.offset = 0.to_int64()
-    self.hold(Bytes::new(0))
-    self.count = 0
-    self.marks = []
   }
-  if size == self.offset {
+  if size <= self.offset {
     return None
   }
   self.began = Some(self.count)
   Some(TailRun::{ tail: self, had: self.count, read: 0, unread_at: 0.to_int64() })
+}
+
+/// Looks whether a file with nothing more to read still ends as it did: one written anew can be as long.
+fn Tail::look_again(self : Tail, client : builders_core::ShellClient) -> Unit {
+  let known = self.seen.length()
+  let n = if known > 0 { known } else if self.offset < SEEN_BYTES.to_int64() { self.offset.to_int() } else { SEEN_BYTES }
+  if n == 0 {
+    return
+  }
+  match tr_bytes_of(client, self.path, from=self.offset - n.to_int64(), length=Some(n.to_int64())) {
+    Ok(Some(b)) if b.length() == n => {
+      if known == 0 {
+        self.seen = b
+      } else if !goes_on(self.seen, b) {
+        self.anew = true
+      }
+    }
+    _ => ()
+  }
 }
 
 /// Reads on from where it is to the transcript's end. An error once `client` is told to stop (`ShellClient::going`),
@@ -1188,7 +1239,6 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
   }
   let mut whole : Option[Bytes] = None
   let mut size = disk_size
-  let mut read_as = if compressed { Some(stamp) } else { None }
   if compressed {
     match transcript_io::packed_written_size(client, disk) {
       Ok(Some(w)) => size = w
@@ -1198,13 +1248,8 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
             whole = Some(b)
             size = b.length().to_int64()
           }
-          Ok(None) => {
-            client.note_unread()
-            read_as = None
-            whole = Some(Bytes::new(0))
-            size = 0.to_int64()
-          }
-          Err(_) => { client.note_unread(); return Ok(()) }
+          // (gone since it was looked at: nothing is known of it, which is no file of no bytes)
+          Ok(None) | Err(_) => { client.note_unread(); return Ok(()) }
         }
       }
       Err(_) => { client.note_unread(); return Ok(()) }
@@ -1212,12 +1257,55 @@ fn Tail::read_pieces(self : Tail, client : builders_core::ShellClient) -> Result
   }
   let all = match self.begin(size) {
     Some(run) => self.read_on(client, run, disk, compressed, whole, size)?
-    None => true
+    None => {
+      if !compressed && !self.anew {
+        self.look_again(client)
+      }
+      true
+    }
   }
   if all {
-    self.packed_stamp = read_as
+    self.packed_stamp = if compressed { Some(stamp) } else { None }
   }
   Ok(())
+}
+
+/// `tail` read to its file's end; a file written anew is read from its start, by a tail that says when this was found.
+/// `kept` is what another reader of the file keeps of it now, which has found it so perhaps: then this one goes on from
+/// there, and both say the same. A put-away file and MAR's are looked at for their length alone: the station puts away
+/// what is no longer written, and MAR only adds to its own.
+fn read_through(
+  client : builders_core::ShellClient,
+  tail : Tail,
+  kept : () -> Option[Marked],
+) -> Result[Tail, String] {
+  tail.read(client)?
+  if !tail.anew {
+    return Ok(tail)
+  }
+  let mut found = tail.anew_at
+  match kept() {
+    Some(m) if m.state.anew_at > found => {
+      let other = Tail::from(tail.runtime, m.state, m.marks)
+      other.read(client)?
+      if !other.anew {
+        return Ok(other)
+      }
+      found = m.state.anew_at
+    }
+    _ => ()
+  }
+  let fresh = Tail::new(tail.runtime, tail.path)
+  let now = host_shim::wall_ms()
+  fresh.anew_at = if now > found { now } else { found + 1L }
+  if tail.collect.is_some() {
+    fresh.collect = Some([])
+  }
+  fresh.read(client)?
+  if fresh.anew {
+    client.note_unread()
+  }
+  Ok(fresh)
 }
 
 /// Takes in what `run` has to read, of a put-away file from `whole` where it had to be unpacked at once; whether it came
@@ -1277,8 +1365,15 @@ fn Tail::read_on(
           client.going()?
           let rem = size - self.offset
           let n = if PIECE_SIZE < rem { PIECE_SIZE } else { rem }
-          match tr_bytes_of(client, self.path, from=self.offset, length=Some(n)) {
-            Ok(Some(piece)) => {
+          let seen = self.seen.length()
+          match tr_bytes_of(client, self.path, from=self.offset - seen.to_int64(), length=Some(n + seen.to_int64())) {
+            Ok(Some(b)) => {
+              if !goes_on(self.seen, b) {
+                self.anew = true
+                all = false
+                break
+              }
+              let piece = host_shim::slice_bytes_range(b, seen, b.length())
               if piece.length() == 0 {
                 break
               }
@@ -1339,6 +1434,17 @@ fn pairs_of(v : Option[base_codec::Json]) -> Result[Array[(String, Int)], String
   Ok(out)
 }
 
+/// What tells a file that goes on from one written anew, as both the marks and a tail's state keep it: said only where
+/// there is something to say, and passed over by a build that knows neither.
+fn push_goes_on(fields : Array[(String, base_codec::Json)], s : TailState) -> Unit {
+  if s.seen.length() > 0 {
+    fields.push(("seen", base_codec::json_str(base_codec::base64_encode(s.seen))))
+  }
+  if s.anew_at > 0L {
+    fields.push(("anewAt", base_codec::json_int64(s.anew_at)))
+  }
+}
+
 fn marked_json(m : Marked) -> base_codec::Json {
   let s = m.state
   let marks_arr : Array[base_codec::Json] = []
@@ -1352,32 +1458,31 @@ fn marked_json(m : Marked) -> base_codec::Json {
       ]),
     )
   }
+  let state : Array[(String, base_codec::Json)] = [
+    ("path", base_codec::json_str(s.path)),
+    (
+      "runtime",
+      match s.runtime {
+        Some(r) => base_codec::json_str(r)
+        None => base_codec::json_null()
+      },
+    ),
+    ("offset", base_codec::json_num(s.offset.to_double())),
+    ("partial", base_codec::json_str(base_codec::base64_encode(s.partial))),
+    ("count", base_codec::json_int(s.count)),
+    ("inner", pairs_json(s.inner)),
+    (
+      "packedStamp",
+      match s.packed_stamp {
+        Some(p) => base_codec::json_str(p)
+        None => base_codec::json_null()
+      },
+    ),
+  ]
+  push_goes_on(state, s)
   base_codec::json_obj([
     ("reading", base_codec::json_int(READING_VERSION)),
-    (
-      "state",
-      base_codec::json_obj([
-        ("path", base_codec::json_str(s.path)),
-        (
-          "runtime",
-          match s.runtime {
-            Some(r) => base_codec::json_str(r)
-            None => base_codec::json_null()
-          },
-        ),
-        ("offset", base_codec::json_num(s.offset.to_double())),
-        ("partial", base_codec::json_str(base_codec::base64_encode(s.partial))),
-        ("count", base_codec::json_int(s.count)),
-        ("inner", pairs_json(s.inner)),
-        (
-          "packedStamp",
-          match s.packed_stamp {
-            Some(p) => base_codec::json_str(p)
-            None => base_codec::json_null()
-          },
-        ),
-      ]),
-    ),
+    ("state", base_codec::json_obj(state)),
     ("marks", base_codec::json_arr(marks_arr)),
   ])
 }
@@ -1415,6 +1520,14 @@ fn state_of_json(v : base_codec::Json) -> Result[TailState, String] {
     Some(base_codec::Json::Str(p)) => Some(p)
     _ => None
   }
+  let seen = match builders_core::json_get_last(v, "seen") {
+    Some(base_codec::Json::Str(b)) => base_codec::base64_decode(b).unwrap_or(Bytes::new(0))
+    _ => Bytes::new(0)
+  }
+  let anew_at = match builders_core::json_get_last(v, "anewAt") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
   Ok(
     TailState::{
       path: path,
@@ -1424,6 +1537,8 @@ fn state_of_json(v : base_codec::Json) -> Result[TailState, String] {
       count: count,
       inner: inner,
       packed_stamp: packed_stamp,
+      seen: seen,
+      anew_at: anew_at,
     },
   )
 }
@@ -1465,6 +1580,33 @@ fn marked_of_json(v : base_codec::Json) -> Result[(Int, Marked), String] {
   Ok((r, Marked::{ state: state, marks: marks }))
 }
 
+/// What the readers of `path` keep of it together, on the disk.
+fn marked_on_disk(
+  cache : TranscriptCache,
+  client : builders_core::ShellClient,
+  sep : String,
+  runtime : String,
+  path : String,
+  dir : Option[String],
+) -> Option[Marked] {
+  let fpath = mark_file_of(sep, match dir { Some(d) => d; None => return None }, path)
+  let text = match client.shell_sync_json("fs.read", base_codec::json_obj([("path", base_codec::json_str(fpath)), ("strict", base_codec::json_bool(false))])) {
+    Ok(base_codec::Json::Str(t)) => t
+    _ => return None
+  }
+  let read = match sql_db::parse_json(text) {
+    base_codec::JsonParseResult::Ok(j) => marked_of_json(j)
+    base_codec::JsonParseResult::Err(_) => return None
+  }
+  match read {
+    Ok((r, v)) if r == READING_VERSION && v.state.path == path && v.state.runtime.unwrap_or(runtime) == runtime => {
+      cache.on_disk.set(path, v.state.offset)
+      Some(v)
+    }
+    _ => None
+  }
+}
+
 fn marked_of(
   cache : TranscriptCache,
   client : builders_core::ShellClient,
@@ -1473,58 +1615,19 @@ fn marked_of(
   path : String,
   dir : Option[String],
 ) -> Result[Marked, String] {
-  let mut had = cache.kept.get(path)
+  let kept = cache.kept.get(path)
   cache.kept.remove(path)
   cache.remove_kept_order(path)
-  match (had, dir) {
-    (None, Some(d)) => {
-      let fpath = mark_file_of(sep, d, path)
-      match client.shell_sync_json("fs.read", base_codec::json_obj([("path", base_codec::json_str(fpath)), ("strict", base_codec::json_bool(false))])) {
-        Ok(base_codec::Json::Str(text)) => {
-          match sql_db::parse_json(text) {
-            base_codec::JsonParseResult::Ok(j) => {
-              match marked_of_json(j) {
-                Ok((r, v)) => {
-                  let rt = match v.state.runtime {
-                    Some(x) => x
-                    None => runtime
-                  }
-                  if r == READING_VERSION && v.state.path == path && rt == runtime {
-                    had = Some(v)
-                    cache.on_disk.set(path, v.state.offset)
-                  }
-                }
-                Err(_) => ()
-              }
-            }
-            base_codec::JsonParseResult::Err(_) => ()
-          }
-        }
-        _ => ()
-      }
-    }
-    _ => ()
+  let on_disk = fn() -> Option[Marked] { marked_on_disk(cache, client, sep, runtime, path, dir) }
+  let had = match kept {
+    Some(h) => if h.state.runtime.unwrap_or(runtime) == runtime { Some(h) } else { None }
+    None => on_disk()
   }
-  match had {
-    Some(h) => {
-      let rt = match h.state.runtime {
-        Some(x) => x
-        None => runtime
-      }
-      if rt != runtime {
-        had = None
-      }
-    }
-    None => ()
-  }
-  let tail = match had {
+  let begun = match had {
     None => Tail::new(runtime, path)
     Some(h) => Tail::from(runtime, h.state, h.marks)
   }
-  match tail.read(client) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let tail = read_through(client, begun, on_disk)?
   let now = Marked::{ state: tail.snapshot(), marks: tail.marks }
   cache.touch_kept(path, now)
   let behind = match cache.on_disk.get(path) {
@@ -1534,9 +1637,11 @@ fn marked_of(
   let changed = match had {
     None => true
     Some(h) => {
-      tail.anew ||
+      now.state.anew_at != h.state.anew_at ||
       now.marks.length() != h.marks.length() ||
       !host_shim::opt_str_eq(now.state.packed_stamp, h.state.packed_stamp) ||
+      // (so that the next process can look too)
+      (now.state.seen.length() > 0 && h.state.seen.length() == 0) ||
       behind
     }
   }
@@ -1605,6 +1710,17 @@ pub fn length_of(chain : Array[Marked]) -> Int {
   n
 }
 
+/// When any file of the chain was last found written anew, 0 where none was: entries read of it before may be others now.
+pub fn anew_of(chain : Array[Marked]) -> Int64 {
+  let mut at = 0L
+  for m in chain {
+    if m.state.anew_at > at {
+      at = m.state.anew_at
+    }
+  }
+  at
+}
+
 /// test/reference/tail.ts `TailState` as JSON.
 pub fn state_json(s : TailState) -> base_codec::Json {
   let fields : Array[(String, base_codec::Json)] = [("path", base_codec::json_str(s.path))]
@@ -1623,6 +1739,7 @@ pub fn state_json(s : TailState) -> base_codec::Json {
       None => base_codec::json_null()
     },
   ))
+  push_goes_on(fields, s)
   base_codec::json_obj(fields)
 }
 
@@ -1819,25 +1936,24 @@ pub fn tail_read(
             count: 0,
             inner: [],
             packed_stamp: None,
+            seen: Bytes::new(0),
+            anew_at: 0L,
           }
         }
         _ => return Err("no state")
       }
     }
   }
-  let tail = Tail::from(runtime, st, [])
-  let out : Array[Entry] = []
+  let begun = Tail::from(runtime, st, [])
   let skip_entries = match builders_core::json_get_last(state, "entries") {
     Some(base_codec::Json::Bool(false)) => true
     _ => false
   }
   if !skip_entries {
-    tail.collect = Some(out)
+    begun.collect = Some([])
   }
-  match tail.read(client) {
-    Ok(_) => ()
-    Err(e) => return Err(e)
-  }
+  let tail = read_through(client, begun, fn() -> Option[Marked] { None })?
+  let out = tail.collect.unwrap_or([])
   let start = match tail.began {
     Some(at) => at
     None => tail.count

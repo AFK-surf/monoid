@@ -100,6 +100,8 @@ test "state_json encodes raw partial bytes as base64" {
     count: 4,
     inner: [("c1", 2)],
     packed_stamp: None,
+    seen: Bytes::new(0),
+    anew_at: 0L,
   }
   let j = state_json(st)
   let s = base_codec::json_stringify(j)

@@ -527,6 +527,25 @@ pub fn transcripts_of_with_current(
   readops_core::transcripts_of_with_current(db, state, data, key)
 }
 
+/// A page as it is answered, with how many entries the transcripts have (`end`). Of one written anew since it was first
+/// read, when that was found (`anew`): who hears of each page's end tells it on (host_sessions `TimelineEnd`).
+fn timeline_page(
+  start : Double,
+  entries : Array[base_codec::Json],
+  chain : Array[builders_search::Marked],
+) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = [
+    ("start", base_codec::json_num(start)),
+    ("entries", base_codec::json_arr(entries)),
+    (timeline_end_key(), base_codec::json_num(builders_search::length_of(chain).to_double())),
+  ]
+  let anew = builders_search::anew_of(chain)
+  if anew > 0L {
+    fields.push(("anew", base_codec::json_int64(anew)))
+  }
+  base_codec::json_obj(fields)
+}
+
 /// sessions.ts `timeline`: entries before `before` (0), up to `limit` (200, 1..1000);
 /// `after` instead, those just after it; `from` and `to` instead (both included, at most 1000);
 /// in brief with `brief=1`. `end`: how many the transcripts have.
@@ -594,13 +613,7 @@ pub fn timeline(
         key_json,
         builders_search::entries_of(state.tx_cache, state.client, runtime, chain, f, b, in_brief),
       )
-      return Ok(
-        base_codec::json_obj([
-          ("start", base_codec::json_num(f)),
-          ("entries", base_codec::json_arr(entries)),
-          (timeline_end_key(), base_codec::json_num(end)),
-        ]),
-      )
+      return Ok(timeline_page(f, entries, chain))
     }
     _ => ()
   }
@@ -620,13 +633,7 @@ pub fn timeline(
           in_brief,
         ),
       )
-      return Ok(
-        base_codec::json_obj([
-          ("start", base_codec::json_num(start)),
-          ("entries", base_codec::json_arr(entries)),
-          (timeline_end_key(), base_codec::json_num(end)),
-        ]),
-      )
+      return Ok(timeline_page(start, entries, chain))
     }
     Ok(None) => ()
     Err(e) => return Err(e)
@@ -638,13 +645,7 @@ pub fn timeline(
     key_json,
     builders_search::entries_of(state.tx_cache, state.client, runtime, chain, start, upto, in_brief),
   )
-  Ok(
-    base_codec::json_obj([
-      ("start", base_codec::json_num(start)),
-      ("entries", base_codec::json_arr(entries)),
-      (timeline_end_key(), base_codec::json_num(end)),
-    ]),
-  )
+  Ok(timeline_page(start, entries, chain))
 }
 
 /// sessions.ts `transcriptState`: where the reading of a session's transcripts stands;
@@ -693,14 +694,21 @@ pub fn tail_read(
   }
 }
 
+/// How long a session's record is, and when a file of it was last found written anew (`builders_search::anew_of`): an
+/// app that read it before then holds entries that may be others now.
+pub struct TranscriptLength {
+  pub n : Int64
+  pub anew : Int64
+}
+
 /// Authoritative on-disk transcript chain length for `key` (same calculation as `GET /timeline`'s `end`),
-/// or `Some(0L)` when the session currently has no transcript files, or `None` on read error.
+/// or of no entries when the session currently has no transcript files, or `None` on read error.
 pub fn session_transcript_length(
   db : sql_db::Db,
   state : readops_core::ReaderState,
   data : String,
   key : String,
-) -> Option[Int64] {
+) -> Option[TranscriptLength] {
   let unread = state.client.unread()
   let whole = fn() -> Bool { state.client.going().is_ok() && state.client.unread() == unread }
   match transcripts_of(db, state, data, base_codec::json_str(key)) {
@@ -712,10 +720,13 @@ pub fn session_transcript_length(
       Some(builders_search::marks_dir(state.sep, data)),
     ) {
       // (files a stop kept from being found, or that could not be read, are no transcript of no entries)
-      Ok(chain) if whole() => Some(builders_search::length_of(chain).to_int64())
+      Ok(chain) if whole() => Some(TranscriptLength::{
+        n: builders_search::length_of(chain).to_int64(),
+        anew: builders_search::anew_of(chain),
+      })
       _ => None
     }
-    Ok(None) if whole() => Some(0L)
+    Ok(None) if whole() => Some(TranscriptLength::{ n: 0L, anew: 0L })
     _ => None
   }
 }

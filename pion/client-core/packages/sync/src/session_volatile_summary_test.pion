@@ -81,6 +81,22 @@ test "session volatile head wakes a watched reader and ignores a repeated length
   c.stop()
 }
 
+test "session volatile head of an app just started: the first longer length its stream's summary says is read" {
+  let r = tan_shown()
+  r.starts_again()
+  r.shows(1)
+  let _ = r.answers()
+  tr_must(!r.core.transcripts.heads.contains(tk(tr_st(), "k1")), "nothing but the summary written down says how far it goes")
+  let reads = r.reads()
+  r.grows(2)
+  r.says()
+  tr_must(r.answers() == 1, "read by the summary alone: " + tr_asked(r.station))
+  r.stands("alder 0-6", "told of seven")
+  r.says()
+  tr_must(r.reads() == reads + 1, "said again: " + tr_asked(r.station))
+  r.over()
+}
+
 test "session volatile summary falls back to durable puts for changes, invalid stored JSON and pending" {
   let rt = effect::Runtime::new()
   let sh = sqlite_shell::SqliteShell::new(rt)

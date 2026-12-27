@@ -18,6 +18,8 @@ import "station_sys"
 // When another connection holds the SQLite write lock (`SQLITE_BUSY`), deferred entries not superseded by newer
 // updates are re-queued and retried on the next gather tick.
 // Whoever has a chat at work open is told its length as it grows, apart from the store (transcript_looks.pion).
+// With each length comes when the record was last found written anew (`readops_local::TranscriptLength`): kept beside it
+// and said in the chat's summary, which tells whoever holds entries read before then to read them again.
 
 let LENGTHS_GATHER_MS : Int64 = 30000L
 let LENGTHS_BUSY_RETRY_MS : Int64 = 250L
@@ -34,6 +36,8 @@ struct TranscriptLengthsGatherer {
   pending : Map[String, Int64]
   written_value : Map[String, Int64]
   counts : Map[String, Int64]
+  // When each record was last written anew, as far as this process was told: it only grows.
+  anew : Map[String, Int64]
   deferred_refreshes : Map[String, Bool]
   flush_on_read : Map[String, Bool]
   versions : Map[String, Int64]
@@ -58,6 +62,7 @@ fn TranscriptLengthsGatherer::new(
     pending: Map::new(),
     written_value: Map::new(),
     counts: Map::new(),
+    anew: Map::new(),
     deferred_refreshes: Map::new(),
     flush_on_read: Map::new(),
     versions: Map::new(),
@@ -105,16 +110,34 @@ fn TranscriptLengthsGatherer::bump_version(self : TranscriptLengthsGatherer, key
   next
 }
 
-fn write_transcript_lengths(db : sql_db::Db, pairs : Array[(String, Int64)], try_write : Bool) -> Result[Array[String], sql_db::SqlError] {
+let LENGTHS_SQL : String =
+"INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) " +
+"WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n WHERE transcript_lengths.n <> excluded.n RETURNING session"
+// Where one of them was written anew. The time only grows in the store too: what a process before kept is not taken back.
+let LENGTHS_ANEW_SQL : String =
+"INSERT INTO transcript_lengths (session, n, anew) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]'), json_extract(value, '$[2]') " +
+"FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n, anew = MAX(transcript_lengths.anew, excluded.anew) " +
+"WHERE transcript_lengths.n <> excluded.n OR transcript_lengths.anew < excluded.anew RETURNING session"
+
+fn write_transcript_lengths(
+  db : sql_db::Db,
+  pairs : Array[(String, Int64)],
+  try_write : Bool,
+  anew~ : Map[String, Int64] = Map::new(),
+) -> Result[Array[String], sql_db::SqlError] {
   if pairs.length() == 0 { return Ok([]) }
   let arr : Array[base_codec::Json] = []
+  let mut any_anew = false
   for pair in pairs {
-    arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1)]))
+    let at = anew.get(pair.0).unwrap_or(0L)
+    if at > 0L { any_anew = true }
+    arr.push(base_codec::json_arr([base_codec::json_str(pair.0), sql_db::int64_to_json(pair.1), sql_db::int64_to_json(at)]))
   }
   let payload = base_codec::json_stringify(base_codec::json_arr(arr))
-  let sql = "INSERT INTO transcript_lengths (session, n) SELECT json_extract(value, '$[0]'), json_extract(value, '$[1]') FROM json_each(?1) WHERE true ON CONFLICT(session) DO UPDATE SET n = excluded.n WHERE transcript_lengths.n <> excluded.n RETURNING session"
   let run_upsert = fn() -> Result[Array[String], sql_db::SqlError] {
-    let rows = db.all(sql, [base_codec::json_str(payload)])?
+    // (missing where the store was locked as this station opened it: added as something is first to be kept there)
+    if any_anew { let _ = station_store::add_column_if_missing(db, "transcript_lengths", "anew", "INTEGER NOT NULL DEFAULT 0")? }
+    let rows = db.all(if any_anew { LENGTHS_ANEW_SQL } else { LENGTHS_SQL }, [base_codec::json_str(payload)])?
     let changed : Array[String] = []
     for r in rows {
       let key = text_column(r, "session")
@@ -144,7 +167,7 @@ fn TranscriptLengthsGatherer::report_write_error(self : TranscriptLengthsGathere
 }
 
 fn TranscriptLengthsGatherer::write_one(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, count : Int64, now_mono : Int64, w : Option[World]) -> Bool {
-  match write_transcript_lengths(db, [(key, count)], true) {
+  match write_transcript_lengths(db, [(key, count)], true, anew=self.anew) {
     Ok(changed) => {
       self.written_value.set(key, count)
       self.last_error = None
@@ -194,23 +217,39 @@ fn TranscriptLengthsGatherer::note_inner(self : TranscriptLengthsGatherer, db : 
   self.schedule(now_mono)
 }
 
-fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Unit {
+// `at`: when the record was last written anew, as one who read it says; whether that is news.
+fn TranscriptLengthsGatherer::heard_anew(self : TranscriptLengthsGatherer, key : String, at : Int64) -> Bool {
+  if at <= self.anew.get(key).unwrap_or(0L) { return false }
+  self.anew.set(key, at)
+  let _ = self.written_value.remove(key)
+  self.looks.written_anew(key)
+  true
+}
+
+/// A length someone's read of the record came to. `anew`: when it was last written anew, written at once where that is news.
+fn TranscriptLengthsGatherer::note(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, n : Int64, now_mono : Int64, w~ : Option[World] = None, anew~ : Int64 = 0L) -> Unit {
+  let written_anew = self.heard_anew(key, anew)
   if (self.is_open)(key) { self.looks.read_by_one(key, n) }
   self.cancel_deferred(key)
   let _ = self.bump_version(key)
-  self.note_inner(db, key, n, now_mono, w=w)
+  self.note_inner(db, key, n, now_mono, w=w, immediate=written_anew)
 }
 
 /// Applies an off-actor `TranscriptLengthsReader` result if its monotonic `version` is still current
-/// (drops stale reads superseded by newer refreshes, `note()`, or `clear`).
-fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None) -> Bool {
+/// (drops stale reads superseded by newer refreshes, `note()`, or `clear`). `anew`: as `note` takes it.
+fn TranscriptLengthsGatherer::apply_read(self : TranscriptLengthsGatherer, db : sql_db::Db, key : String, version : Int64, n : Int64, now_mono : Int64, w~ : Option[World] = None, anew~ : Int64 = 0L) -> Bool {
   // (0: a length made up for as the station began, still right while nothing was asked of the session here)
   if self.versions.get(key).unwrap_or(0L) != version {
     self.looks.overtaken(key, now_mono)
+    // (what overtook it may have read the record before that, and be the last to read it for now)
+    if anew > self.anew.get(key).unwrap_or(0L) { self.read_again(key) }
     return false
   }
-  if (self.is_open)(key) && self.looks.grew(key, n) { (self.on_longer)(key, n) }
-  let immediate = self.flush_on_read.contains(key)
+  let written_anew = self.heard_anew(key, anew)
+  // (its summary tells of one found written anew, with when, and an app reads that whole: its length goes on being told
+  // from the next look)
+  if !written_anew && (self.is_open)(key) && self.looks.grew(key, n) { (self.on_longer)(key, n) }
+  let immediate = written_anew || self.flush_on_read.contains(key)
   if immediate { let _ = self.flush_on_read.remove(key) }
   if immediate || self.counts.get(key) != Some(n) || !self.written_value.contains(key) {
     self.note_inner(db, key, n, now_mono, w=w, immediate=immediate)
@@ -226,7 +265,7 @@ fn TranscriptLengthsGatherer::flush(self : TranscriptLengthsGatherer, db : sql_d
     match self.pending.get(k) { Some(n) => pairs.push((k, n)); None => () }
   }
   self.pending.clear()
-  match write_transcript_lengths(db, pairs, !blocking) {
+  match write_transcript_lengths(db, pairs, !blocking, anew=self.anew) {
     Ok(changed) => {
       for pair in pairs { self.written_value.set(pair.0, pair.1) }
       self.last_error = None
@@ -308,7 +347,7 @@ struct TranscriptLengthsPending {
 
 struct TranscriptLengthsReader {
   pending : Mutex[TranscriptLengthsPending]
-  undelivered : Mutex[Map[String, (Int64, Int64)]]
+  undelivered : Mutex[Map[String, (Int64, readops_local::TranscriptLength)]]
   wake : Channel[Bool]
   done : Channel[UsageCompletion]
   // (what its own connection and its look-ups are stopped on: `stop_reads`)
@@ -390,11 +429,11 @@ fn TranscriptLengthsReader::told_to_stop(self : TranscriptLengthsReader, stop : 
   host_runtime::cancelled(stop) || self.reads.said()
 }
 
-fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, n : Int64) -> Unit {
+fn TranscriptLengthsReader::record_undelivered(self : TranscriptLengthsReader, session : String, ver : Int64, read : readops_local::TranscriptLength) -> Unit {
   self.undelivered.with_lock(fn(m) {
     match m.get(session) {
       Some((prev_ver, _)) if prev_ver > ver => ()
-      _ => m.set(session, (ver, n))
+      _ => m.set(session, (ver, read))
     }
   })
 }
@@ -411,8 +450,8 @@ fn TranscriptLengthsReader::flush_undelivered(self : TranscriptLengthsReader, bo
   self.undelivered.with_lock(fn(m) {
     for session in m.keys() {
       match m.get(session) {
-        Some((ver, n)) => {
-          if box.try_send(Request::TranscriptLengthRead(session, ver, n)) {
+        Some((ver, read)) => {
+          if box.try_send(Request::TranscriptLengthRead(session, ver, read.n, read.anew)) {
             wake()
             let _ = m.remove(session)
           }
@@ -426,10 +465,10 @@ fn TranscriptLengthsReader::flush_undelivered(self : TranscriptLengthsReader, bo
 /// Handover drain: apply any latest completed reads still waiting for mailbox space directly into `lengths` before flushing SQLite.
 fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReader, lengths : TranscriptLengthsGatherer, db : sql_db::Db, now_mono : Int64) -> Unit {
   let items = self.undelivered.with_lock(fn(m) {
-    let items : Array[(String, Int64, Int64)] = []
+    let items : Array[(String, Int64, readops_local::TranscriptLength)] = []
     for session in m.keys() {
       match m.get(session) {
-        Some((ver, n)) => items.push((session, ver, n))
+        Some((ver, read)) => items.push((session, ver, read))
         None => ()
       }
       let _ = m.remove(session)
@@ -437,7 +476,7 @@ fn TranscriptLengthsReader::drain_undelivered_into(self : TranscriptLengthsReade
     items
   })
   for it in items {
-    let _ = lengths.apply_read(db, it.0, it.1, it.2, now_mono)
+    let _ = lengths.apply_read(db, it.0, it.1, it.2.n, now_mono, anew=it.2.anew)
   }
 }
 
@@ -472,27 +511,28 @@ fn TranscriptLengthsReader::catch_up(self : TranscriptLengthsReader) -> Unit {
 let OWED_TURNS : Int = 200
 let OWED_MS : Int64 = 600000L
 let OWED_SQL : String =
-"SELECT t.session_key AS key, COALESCE(tl.n, 0) AS n FROM (SELECT session_key, MAX(ended_at) AS at FROM " +
+"SELECT t.session_key AS key, COALESCE(tl.n, 0) AS kept, tl.* FROM (SELECT session_key, MAX(ended_at) AS at FROM " +
 "(SELECT session_key, ended_at FROM turns WHERE ended_at >= COALESCE((SELECT ended_at FROM turns WHERE ended_at IS NOT NULL AND detail IS NOT 'other: cut off by restart' " +
 "ORDER BY ended_at DESC LIMIT 1), 0) - ?2 ORDER BY ended_at DESC LIMIT ?1) GROUP BY session_key) t " +
 "JOIN sessions s ON s.key = t.session_key LEFT JOIN transcript_lengths tl ON tl.session = t.session_key " +
 "WHERE s.cloud_evicted_at IS NULL ORDER BY t.at"
 
-/// The sessions to read again and the length kept of each, the one whose turn ended last at the end.
-fn owed_lengths(db : sql_db::Db) -> Array[(String, Int64)] {
-  let out : Array[(String, Int64)] = []
+/// The sessions to read again and what is kept of each, the one whose turn ended last at the end.
+fn owed_lengths(db : sql_db::Db) -> Array[(String, readops_local::TranscriptLength)] {
+  let out : Array[(String, readops_local::TranscriptLength)] = []
   match db.all(OWED_SQL, [base_codec::json_int(OWED_TURNS), base_codec::json_int64(OWED_MS)]) {
-    Ok(rows) => { for r in rows { out.push((text_column(r, "key"), int_column(r, "n"))) } }
+    // (`tl.*`, and never `tl.anew` by its name: a store locked as it was opened may lack it yet, and none is said then)
+    Ok(rows) => { for r in rows { out.push((text_column(r, "key"), readops_local::TranscriptLength::{ n: int_column(r, "kept"), anew: max_i64(int_column(r, "anew"), 0L) })) } }
     Err(_) => ()
   }
   out
 }
 
-// The next of `owed`, said only where it grew: files gone since say nothing.
-fn TranscriptLengthsReader::make_up(self : TranscriptLengthsReader, db : sql_db::Db, state : readops_core::ReaderState, data : String, owed : Array[(String, Int64)]) -> Unit {
+// The next of `owed`, said only where it grew or was written anew: files gone since say nothing.
+fn TranscriptLengthsReader::make_up(self : TranscriptLengthsReader, db : sql_db::Db, state : readops_core::ReaderState, data : String, owed : Array[(String, readops_local::TranscriptLength)]) -> Unit {
   let (session, kept) = match owed.pop() { Some(o) => o; None => return }
   match readops_local::session_transcript_length(db, state, data, session) {
-    Some(n) if n > kept => self.record_undelivered(session, 0L, n)
+    Some(read) if read.n > kept.n || read.anew > kept.anew => self.record_undelivered(session, 0L, read)
     _ => ()
   }
 }
@@ -512,7 +552,7 @@ fn TranscriptLengthsReader::read_asked(
     if self.told_to_stop(stop) { return }
     let (session, ver) = item
     match readops_local::session_transcript_length(db, state, data, session) {
-      Some(n) => self.record_undelivered(session, ver, n)
+      Some(read) => self.record_undelivered(session, ver, read)
       None => ()
     }
     self.flush_undelivered(box)
@@ -529,7 +569,7 @@ fn TranscriptLengthsReader::serve(self : TranscriptLengthsReader, w : World, dat
   // allocator caches its reads left: `host_runtime::recv_trim_idle`)
   let held : Array[readops_core::ReaderState] = []
   let mut trimmed_idle = true
-  let mut owed : Array[(String, Int64)] = []
+  let mut owed : Array[(String, readops_local::TranscriptLength)] = []
   while !self.told_to_stop(stop) {
     let (awake, woke_from_chan) = if owed.length() > 0 {
       (true, false)

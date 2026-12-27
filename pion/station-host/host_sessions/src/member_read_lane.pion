@@ -726,7 +726,7 @@ fn LaneRead::run(self : LaneRead, w : World, conn : ReadConn, now_ms : Int64) ->
           match base_codec::json_parse(raw.body) {
             Ok(j) => match station_store::json_i64(prop(j, "end")) {
               // (one send, one wake: the actor takes one request a wake)
-              Some(n) if n >= 0L => if box.try_send(Request::TimelineEnd(key, n)) { wake() }
+              Some(n) if n >= 0L => if box.try_send(Request::TimelineEnd(key, n, station_store::json_i64(prop(j, "anew")).unwrap_or(0L))) { wake() }
               _ => ()
             }
             Err(_) => ()

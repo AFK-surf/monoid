@@ -34,7 +34,7 @@ fn tls_read(w : World, dir : String, at : Int) -> (Option[Int64], Int) {
   let mut said : Option[Int64] = None
   scope(w, fn(s : Scope) -> Unit {
     tls_spawn_answers(s, reader)
-    said = readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0))
+    said = tlu_length(readops_local::session_transcript_length(db, readops_core::ReaderState::new(client, "/"), dir, ucx_key(0)))
     host_shim::shell_call(TLS_READ_OVER, "fs.stat", "{\"path\":\"/\"}", None)
   })
   db.close()

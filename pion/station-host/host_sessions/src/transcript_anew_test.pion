@@ -1,0 +1,740 @@
+// A transcript written anew (cut back, another one put in its place, gone and come back) is read from its start again and
+// says when that was found (`anew_of`). One only added to never does. Real files, read as the station's reader threads
+// read them: each remembers what it read, and all keep their marks in one directory.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_shim"
+import "prop"
+import "station_sys"
+
+fn an_expect(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("transcript_anew_test: " + msg) }
+}
+
+fn an_write(path : String, bytes : Bytes) -> Unit {
+  // (in place, as a runtime writes its own, and never another file moved there)
+  an_expect(station_sys::write_file_mode(path, bytes, mode=384, append=false), "write " + path)
+}
+
+fn an_text(n : Int, words : Int) -> String {
+  let id = (1000000 + n).to_string().slice(1, 7)
+  let out : Array[String] = []
+  for _ in 0..<words {
+    out.push(id)
+  }
+  out.join(" ")
+}
+
+/// What is compared of an entry's text: no more than the station keeps of a long one.
+fn an_first(text : String) -> String {
+  if text.length() > 60 { text.slice(0, 60) } else { text }
+}
+
+/// A Claude Code line, one entry each. All are as long, and any 64 bytes hold the whole number of their line or of the
+/// one before: no two lines ever written are taken for each other.
+fn an_line(n : Int, words~ : Int = 2) -> String {
+  let id = an_text(n, 1)
+  "{\"uuid\":\"" + id + "\",\"type\":\"user\",\"at\":\"" + id + "\",\"message\":{\"role\":\"user\",\"at\":\"" + id + "\",\"content\":\"" + an_text(n, words) + "\"}}\n"
+}
+
+/// The file as its writer leaves it: whole lines, and the first bytes of one more. No number is used twice.
+struct AnFile {
+  path : String
+  words : Int
+  mut lines : Array[Int]
+  mut next : Int
+  mut part : Int
+  mut there : Bool
+}
+
+fn AnFile::new(path : String, words~ : Int = 2) -> AnFile {
+  AnFile::{ path, words, lines: [], next: 1, part: 0, there: false }
+}
+
+fn AnFile::said(self : AnFile) -> String {
+  let out = StringBuilder::new()
+  for n in self.lines {
+    out.write_string(an_line(n, words=self.words))
+  }
+  if self.part > 0 {
+    out.write_string(an_line(self.next, words=self.words).slice(0, self.part))
+  }
+  out.to_string()
+}
+
+fn AnFile::texts(self : AnFile) -> Array[String] {
+  let out : Array[String] = []
+  for n in self.lines {
+    out.push(an_first(an_text(n, self.words)))
+  }
+  out
+}
+
+fn AnFile::write(self : AnFile) -> Unit {
+  an_write(self.path, self.said().to_bytes())
+  self.there = true
+}
+
+fn AnFile::one_more(self : AnFile) -> Unit {
+  self.lines.push(self.next)
+  self.next = self.next + 1
+  self.part = 0
+}
+
+/// Lines written on, the begun one to its end first.
+fn AnFile::add(self : AnFile, n : Int) -> Unit {
+  if self.part > 0 {
+    self.one_more()
+  }
+  for _ in 0..<n {
+    self.one_more()
+  }
+  self.write()
+}
+
+/// The first bytes of one more line, or some more of them.
+fn AnFile::begin_line(self : AnFile, bytes : Int) -> Unit {
+  let most = an_line(0, words=self.words).length() - 1
+  self.part = if self.part + bytes < most { self.part + bytes } else { most }
+  self.write()
+}
+
+/// In the place of what was there: its first lines, lines of its own, and the first bytes of one more.
+fn AnFile::write_anew(self : AnFile, keep~ : Int = 0, own~ : Int = 0, part~ : Int = 0) -> Unit {
+  let kept : Array[Int] = []
+  for n in self.lines {
+    if kept.length() < keep {
+      kept.push(n)
+    }
+  }
+  self.lines = kept
+  self.next = self.next + 1
+  self.part = 0
+  for _ in 0..<own {
+    self.one_more()
+  }
+  self.part = part
+  self.write()
+}
+
+fn AnFile::remove(self : AnFile) -> Unit {
+  let _ = station_sys::unlink(self.path)
+  self.lines = []
+  self.next = self.next + 1
+  self.part = 0
+  self.there = false
+}
+
+/// What happens as a reader asks for the `left`th time whether to go on (0: nothing).
+struct AnRace {
+  mut left : Int
+  mut change : () -> Unit
+}
+
+fn AnRace::asked(self : AnRace) -> Unit {
+  if self.left > 0 {
+    self.left = self.left - 1
+    if self.left == 0 {
+      (self.change)()
+    }
+  }
+}
+
+/// A reader thread of the station: what it remembers is its own.
+struct AnReader {
+  mut cache : builders_search::TranscriptCache
+  client : builders_core::ShellClient
+  race : AnRace
+}
+
+struct AnSaid {
+  count : Int
+  texts : Array[String]
+  anew : Int64
+}
+
+fn AnReader::new() -> AnReader {
+  let race = AnRace::{ left: 0, change: fn() -> Unit { () } }
+  let client = builders_core::ShellClient::new(
+    stopped=fn() -> Bool {
+      race.asked()
+      false
+    },
+  )
+  AnReader::{ cache: builders_search::TranscriptCache::new(), client: client, race: race }
+}
+
+/// Where the station keeps what it read of a transcript, and nothing of any other in these tests.
+fn an_marks_file(dir : String) -> Option[String] {
+  let marks = builders_search::marks_dir("/", dir)
+  match station_sys::read_dir(marks) {
+    Some(names) => {
+      an_expect(names.length() <= 1, "one file's marks: " + names.join(", "))
+      if names.length() == 1 { Some(marks + "/" + names[0]) } else { None }
+    }
+    None => None
+  }
+}
+
+fn an_marks(dir : String) -> String {
+  match an_marks_file(dir) {
+    Some(path) => match station_sys::read_file_strict(path) { Ok(b) => b.to_string(); Err(_) => panic("transcript_anew_test: read " + path) }
+    None => ""
+  }
+}
+
+/// The marks as they are, with another state in them.
+fn an_change_marks(dir : String, state : (Array[(String, base_codec::Json)]) -> Array[(String, base_codec::Json)]) -> Unit {
+  let kept = match base_codec::json_parse(an_marks(dir)) { Ok(base_codec::Json::Obj(fs)) => fs; _ => panic("transcript_anew_test: marks") }
+  let out : Array[(String, base_codec::Json)] = []
+  for field in kept {
+    out.push(match field { ("state", base_codec::Json::Obj(fs)) => ("state", base_codec::json_obj(state(fs))); _ => field })
+  }
+  an_write(an_marks_file(dir).unwrap_or(""), base_codec::json_stringify(base_codec::json_obj(out)).to_bytes())
+}
+
+fn an_texts(entries : Array[base_codec::Json]) -> Array[String] {
+  let out : Array[String] = []
+  for e in entries {
+    match builders_core::json_get_last(e, "text") {
+      Some(base_codec::Json::Str(t)) => out.push(an_first(t))
+      _ => out.push("(none)")
+    }
+  }
+  out
+}
+
+fn AnReader::read(self : AnReader, path : String, marks : Option[String], from~ : Int = 0, most~ : Int = 1000000) -> AnSaid {
+  let chain = match builders_search::chain_of(self.cache, self.client, "/", [(path, "claude")], marks) {
+    Ok(c) => c
+    Err(e) => panic("transcript_anew_test: read: " + e)
+  }
+  let n = builders_search::length_of(chain)
+  let to = if n < from + most { n } else { from + most }
+  let entries = builders_search::entries_of(self.cache, self.client, "claude", chain, from.to_double(), to.to_double(), false)
+  AnSaid::{ count: n, texts: an_texts(entries), anew: builders_search::anew_of(chain) }
+}
+
+/// Whether `held` are the first of `all`, or all of them.
+fn an_begins(all : Array[String], held : Array[String]) -> Bool {
+  if held.length() > all.length() {
+    return false
+  }
+  for i in 0..<held.length() {
+    if held[i] != all[i] {
+      return false
+    }
+  }
+  true
+}
+
+fn an_same(a : Array[String], b : Array[String]) -> Bool { a.length() == b.length() && an_begins(a, b) }
+
+fn an_show(said : AnSaid) -> String {
+  let out : Array[String] = []
+  for t in said.texts {
+    out.push(t.slice(0, 6))
+  }
+  said.count.to_string() + " [" + out.join(",") + "] anew " + said.anew.to_string()
+}
+
+/// What `reader` says of all of the file, which is just what the file has.
+fn an_reads(reader : AnReader, f : AnFile, marks : Option[String], what : String) -> Int64 {
+  let said = reader.read(f.path, marks)
+  an_expect(said.count == f.lines.length() && an_same(said.texts, f.texts()), what + ": " + an_show(said))
+  said.anew
+}
+
+test "a transcript written anew: shorter, as long or longer, whoever knew it reads it from its start and says when, all the same" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-all")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  // Of 4 lines: cut back, and with lines of its own after those kept.
+  for lines in [(2, 0), (0, 0), (0, 1), (3, 1), (0, 4), (1, 3), (3, 4), (0, 9)] {
+    let (keep, own) = lines
+    let name = keep.to_string() + " kept, " + own.to_string() + " of its own"
+    let f = AnFile::new(dir + "/a-" + keep.to_string() + "-" + own.to_string() + ".jsonl")
+    let (knows, other, alone) = (AnReader::new(), AnReader::new(), AnReader::new())
+    f.add(4)
+    for r in [knows, other] {
+      an_expect(an_reads(r, f, marks, name) == 0L, name + ": read for the first time")
+    }
+    an_expect(an_reads(alone, f, None, name) == 0L, name + ": and with no marks")
+    f.write_anew(keep=keep, own=own)
+    // The next process, with the marks alone.
+    let when = an_reads(AnReader::new(), f, marks, name)
+    an_expect(when > 0L, name + ": found by the marks")
+    // Those here go on from what it found: one writing is said once.
+    for r in [knows, other, knows, AnReader::new()] {
+      let at = an_reads(r, f, marks, name)
+      an_expect(at == when, name + ": found at " + when.to_string() + ", then said " + at.to_string())
+    }
+    an_expect(an_reads(alone, f, None, name) > 0L, name + ": found by itself")
+    // Who never read it has nothing to say of it.
+    an_expect(an_reads(AnReader::new(), f, None, name) == 0L, name + ": new to it")
+  }
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: one only added to is none, however it is written and read" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-added")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  let knows = AnReader::new()
+  let still = fn(what : String) -> Unit {
+    for r in [knows, AnReader::new()] {
+      an_expect(an_reads(r, f, marks, what) == 0L, what + ": no other")
+    }
+  }
+  f.write()
+  still("empty")
+  // (fewer bytes than are looked at)
+  f.begin_line(3)
+  still("three bytes")
+  f.begin_line(20)
+  still("half a line")
+  f.add(0)
+  still("its rest")
+  for _ in 0..<20 {
+    f.add(1)
+    still("a line")
+    still("as it was")
+    f.begin_line(70)
+    still("most of a line")
+  }
+  f.add(300)
+  still("many lines")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: each time says a later one, also within a millisecond and with the clock set back" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-later")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  let knows = AnReader::new()
+  f.add(3)
+  let mut last = an_reads(knows, f, marks, "first")
+  for i in 0..<40 {
+    f.write_anew(own=3)
+    let r = if i % 2 == 0 { knows } else { AnReader::new() }
+    let at = an_reads(r, f, marks, "written " + i.to_string())
+    an_expect(at > last, "written " + i.to_string() + ": " + at.to_string() + " after " + last.to_string())
+    last = at
+  }
+  // Found by a station whose clock was ahead.
+  let ahead = 9000000000000L
+  an_change_marks(dir, fn(state) {
+    let out : Array[(String, base_codec::Json)] = []
+    for field in state { out.push(if field.0 == "anewAt" { ("anewAt", base_codec::json_int64(ahead)) } else { field }) }
+    out
+  })
+  f.write_anew(own=5)
+  an_expect(an_reads(AnReader::new(), f, marks, "ahead") == ahead + 1L, "later than what is known, not than the clock")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: gone it says nothing, back with others it is another" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-gone")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  let knows = AnReader::new()
+  f.add(4)
+  let _ = an_reads(knows, f, marks, "there")
+  f.remove()
+  for r in [knows, AnReader::new()] {
+    let said = r.read(f.path, marks)
+    an_expect(said.count == 4 && said.anew == 0L, "gone: " + an_show(said))
+  }
+  f.add(6)
+  let when = an_reads(knows, f, marks, "back")
+  an_expect(when > 0L && an_reads(AnReader::new(), f, marks, "back") == when, "another one")
+  // Emptied, it is another once more, and what is written to it from then on goes on from nothing.
+  f.write_anew()
+  let empty = an_reads(knows, f, marks, "emptied")
+  an_expect(empty > when, "emptied")
+  f.add(2)
+  an_expect(an_reads(knows, f, marks, "begun again") == empty, "begun again")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: a page from its middle is read by the new one's own marks" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-page")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  let (knows, other) = (AnReader::new(), AnReader::new())
+  f.add(900)
+  for r in [knows, other] {
+    let _ = r.read(f.path, marks)
+  }
+  // (another beginning: every line after it stands at another place)
+  f.write_anew(own=1)
+  f.write_anew(keep=1, own=800)
+  for r in [knows, other, AnReader::new()] {
+    let said = r.read(f.path, marks, from=600, most=5)
+    let want : Array[String] = []
+    for i in 600..<605 {
+      want.push(an_text(f.lines[i], 2))
+    }
+    an_expect(said.count == 801 && said.anew > 0L && an_same(said.texts, want), "the page: " + an_show(said))
+  }
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew: marks an earlier station left say no number, and are enough to notice the next time" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-earlier")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  let f = AnFile::new(dir + "/a.jsonl")
+  f.add(4)
+  let _ = an_reads(AnReader::new(), f, marks, "read")
+  let now = an_marks(dir)
+  an_change_marks(dir, fn(state) {
+    let out : Array[(String, base_codec::Json)] = []
+    for field in state { if field.0 != "seen" && field.0 != "anewAt" { out.push(field) } }
+    out
+  })
+  let earlier = an_marks(dir)
+  an_expect(now.contains("\"seen\"") && !earlier.contains("seen") && now.length() > earlier.length(), "as an earlier one writes them: " + earlier)
+  an_expect(an_reads(AnReader::new(), f, marks, "taken over") == 0L, "nothing is known of before")
+  an_expect(an_marks(dir) == now, "what it ends with is kept: " + an_marks(dir))
+  f.write_anew(own=4)
+  an_expect(an_reads(AnReader::new(), f, marks, "written anew") > 0L, "as long, and noticed")
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew while it is read: between two pieces, the next read is right and says so" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-meanwhile")
+  // 9 lines of 560 KB: a read of all takes two pieces.
+  let words = 80000
+  for new_to_it in [true, false] {
+    let f = AnFile::new(dir + "/a-" + new_to_it.to_string() + ".jsonl", words=words)
+    let r = AnReader::new()
+    if !new_to_it {
+      f.add(1)
+      an_expect(an_reads(r, f, None, "one line") == 0L, "one line")
+    }
+    f.add(9)
+    // (asked as the read begins, and before each piece)
+    r.race.left = 3
+    r.race.change = fn() -> Unit { f.write_anew(own=10) }
+    let _ = r.read(f.path, None)
+    an_expect(r.race.left == 0, "written anew before the second piece")
+    r.race.change = fn() -> Unit { () }
+    an_expect(an_reads(r, f, None, "after it") > 0L, "it says so")
+  }
+  uc_rm_rf(dir)
+}
+
+test "a transcript written anew while it is read: again as it is read from its start, that read is known not to be whole" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-twice")
+  let marks = Some(builders_search::marks_dir("/", dir))
+  // (9 lines and more: two pieces, as above)
+  let f = AnFile::new(dir + "/a.jsonl", words=80000)
+  let (r, other) = (AnReader::new(), AnReader::new())
+  f.add(9)
+  for one in [r, other] { an_expect(an_reads(one, f, marks, "as it was") == 0L, "as it was") }
+  f.write_anew(own=10)
+  // Asked as the read begins, before the piece that does not follow and as it ends there. Then, from the start, as it
+  // begins and before each piece.
+  r.race.left = 6
+  r.race.change = fn() -> Unit { f.write_anew(own=11) }
+  let first = r.read(f.path, marks).anew
+  an_expect(first > 0L && r.race.left == 0, "written anew again before the second piece")
+  an_expect(r.client.unread() == 1, "known not to be whole: " + r.client.unread().to_string())
+  r.race.change = fn() -> Unit { () }
+  // Whoever is next reads it whole, by the marks it left too, and says a later one.
+  let next = an_reads(AnReader::new(), f, marks, "by the marks")
+  an_expect(next > first, "said again: " + first.to_string() + ", " + next.to_string())
+  for one in [r, other] { an_expect(an_reads(one, f, marks, "after it") == next, "all the same") }
+  an_expect(r.client.unread() == 1, "whole")
+  uc_rm_rf(dir)
+}
+
+/// What the live steps' reader (`tail_read`) answers for `state`: where its entries begin, their texts, and its state.
+fn an_tail(f : AnFile, state : base_codec::Json) -> (Int, Array[String], base_codec::Json) {
+  let answer = match builders_search::tail_read(AnReader::new().client, "claude", state) {
+    Ok(a) => a
+    Err(e) => panic("transcript_anew_test: tail: " + e)
+  }
+  match (builders_core::json_get_last(answer, "start"), builders_core::json_get_last(answer, "entries"), builders_core::json_get_last(answer, "state")) {
+    (Some(base_codec::Json::Num(n, _)), Some(base_codec::Json::Arr(es)), Some(next)) => (n.to_int(), an_texts(es), next)
+    _ => panic("transcript_anew_test: tail: " + base_codec::json_stringify(answer))
+  }
+}
+
+test "a transcript written anew: the live steps' reader begins at its start again, once, by the state it handed back" (w : World) {
+  host_shim::set_world(w)
+  let dir = uc_tmp_dir("anew-tail")
+  let f = AnFile::new(dir + "/a.jsonl")
+  f.add(4)
+  let (start, texts, first) = an_tail(f, base_codec::json_obj([("path", base_codec::json_str(f.path)), ("runtime", base_codec::json_str("claude"))]))
+  an_expect(start == 0 && an_same(texts, f.texts()), "all of it")
+  let (again, none, still) = an_tail(f, first)
+  an_expect(again == 4 && none.length() == 0, "nothing more")
+  an_expect(base_codec::json_stringify(still) == base_codec::json_stringify(first), "and the same state")
+  // As long as before: its length alone says nothing.
+  f.write_anew(own=4)
+  let (anew, others, after) = an_tail(f, still)
+  an_expect(anew == 0 && an_same(others, f.texts()), "all of the other one, from " + anew.to_string())
+  an_expect(base_codec::json_stringify(after).contains("\"anewAt\":"), "when it was found goes with its state")
+  let (rest, no_more, _) = an_tail(f, after)
+  an_expect(rest == 4 && no_more.length() == 0, "once")
+  uc_rm_rf(dir)
+}
+
+// Any order of what happens to a file two readers read, each step carrying the choice it makes.
+enum AnStep {
+  AnAdd(Int)
+  AnPart(Int)
+  // Lines kept, lines of its own, bytes of one more.
+  AnAnew(Int, Int, Int)
+  AnGone
+  AnRead(Int)
+  // A reader begins again, as the next process does: it knows what the marks say.
+  AnRestart(Int)
+  // A read, and what happens as it asks for the n-th time whether to go on (its `Read` and `Restart`: the other reader's).
+  AnMeanwhile(Int, Int, Array[AnStep])
+}
+
+fn an_step_show(s : AnStep) -> String {
+  match s {
+    AnStep::AnAdd(n) => "Add(" + n.to_string() + ")"
+    AnStep::AnPart(n) => "Part(" + n.to_string() + ")"
+    AnStep::AnAnew(k, o, p) => "Anew(" + k.to_string() + ", " + o.to_string() + ", " + p.to_string() + ")"
+    AnStep::AnGone => "Gone"
+    AnStep::AnRead(r) => "Read(" + r.to_string() + ")"
+    AnStep::AnRestart(r) => "Restart(" + r.to_string() + ")"
+    AnStep::AnMeanwhile(r, n, steps) => {
+      let shown : Array[String] = []
+      for each in steps {
+        shown.push(an_step_show(each))
+      }
+      "Meanwhile(" + r.to_string() + ", " + n.to_string() + ", [" + shown.join(", ") + "])"
+    }
+  }
+}
+
+fn an_step_any(rng : prop::Rng, nested : Bool) -> AnStep {
+  let part = fn() -> Int { if rng.below(3) == 0 { rng.between(1, 110) } else { 0 } }
+  match rng.below(if nested { 9 } else { 15 }) {
+    0 | 1 => AnStep::AnAdd(rng.below(5))
+    2 => AnStep::AnPart(rng.between(1, 110))
+    3 | 4 | 5 => AnStep::AnAnew(rng.below(12), rng.below(6), part())
+    6 => if rng.below(4) == 0 { AnStep::AnGone } else { AnStep::AnAdd(1) }
+    7 => AnStep::AnRead(rng.below(2))
+    8 => AnStep::AnRestart(rng.below(2))
+    9 | 10 | 11 => AnStep::AnRead(rng.below(2))
+    _ => {
+      let steps : Array[AnStep] = []
+      for _ in 0..<rng.between(1, 3) {
+        steps.push(an_step_any(rng, true))
+      }
+      AnStep::AnMeanwhile(rng.below(2), rng.between(1, 7), steps)
+    }
+  }
+}
+
+fn an_steps(rng : prop::Rng) -> Array[AnStep] {
+  let out : Array[AnStep] = []
+  for _ in 0..<rng.between(3, 40) {
+    out.push(an_step_any(rng, false))
+  }
+  out
+}
+
+fn an_smaller(s : AnStep) -> Array[AnStep] {
+  match s {
+    AnStep::AnAdd(n) if n > 1 => [AnStep::AnAdd(1)]
+    AnStep::AnAnew(k, o, p) if p > 0 => [AnStep::AnAnew(k, o, 0)]
+    AnStep::AnMeanwhile(r, n, steps) if steps.length() > 1 => [AnStep::AnRead(r), AnStep::AnMeanwhile(r, n, [steps[0]]), AnStep::AnMeanwhile(r, n, [steps[1]])]
+    AnStep::AnMeanwhile(r, _, _) => [AnStep::AnRead(r)]
+    _ => []
+  }
+}
+
+/// What someone read of the file with nothing changing meanwhile: its bytes, and when it was last found written anew.
+struct AnKnown {
+  bytes : String
+  anew : Int64
+}
+
+fn an_nothing() -> Option[AnKnown] { Some(AnKnown::{ bytes: "", anew: 0L }) }
+
+/// What is held of every read, `said` by one reader since it began:
+/// - `right`: one that nothing raced says the file's whole lines, whatever came before it;
+/// - `held`: what any read said before is the beginning of that, or the number is another by then. An app that keeps what
+///   it was told while the number stays the same is never wrong;
+/// - `news`, `no_news`: the number is another just where the bytes read last are no longer what the file begins with;
+/// - `later`: it only grows, and `added_to`: it is 0 while the file was only ever added to.
+struct AnRig {
+  dir : String
+  file : AnFile
+  marks : Option[String]
+  readers : Array[AnReader]
+  // By reader: `None` where the file changed as it was read. One that did not read it yet begins with what the marks know
+  // as it first does.
+  known : Array[Option[AnKnown]]
+  began : Array[Bool]
+  said : Array[Array[AnSaid]]
+  // The marks as they were last looked at, and what they know.
+  mut on_disk : String
+  mut marked : Option[AnKnown]
+  mut only_added : Bool
+  mut step : Int
+  mut failed : Option[prop::PropFailure]
+}
+
+fn AnRig::must(self : AnRig, ok : Bool, id : String, detail : String) -> Unit {
+  if !ok && self.failed.is_none() {
+    self.failed = Some(prop::failure(id, detail, step_index=self.step))
+  }
+}
+
+fn AnRig::change(self : AnRig, how : () -> Unit) -> Unit {
+  let before = self.file.said()
+  how()
+  if !self.file.said().starts_with(before) {
+    self.only_added = false
+  }
+}
+
+fn AnRig::take(self : AnRig, s : AnStep, other : Option[Int]) -> Unit {
+  let f = self.file
+  match s {
+    AnStep::AnAdd(n) => f.add(n)
+    AnStep::AnPart(n) => f.begin_line(n)
+    AnStep::AnAnew(keep, own, part) => self.change(fn() -> Unit { f.write_anew(keep=keep, own=own, part=part) })
+    AnStep::AnGone => self.change(fn() -> Unit { f.remove() })
+    AnStep::AnRead(r) => self.read(other.unwrap_or(r), 0, [])
+    AnStep::AnRestart(r) => {
+      let who = other.unwrap_or(r)
+      self.readers[who].cache = builders_search::TranscriptCache::new()
+      self.began[who] = false
+      self.said[who] = []
+    }
+    AnStep::AnMeanwhile(r, n, steps) => self.read(r, n, steps)
+  }
+}
+
+fn AnRig::read(self : AnRig, who : Int, nth : Int, meanwhile : Array[AnStep]) -> Unit {
+  let r = self.readers[who]
+  if !self.began[who] {
+    self.began[who] = true
+    self.known[who] = if self.marks.is_some() { self.marked } else { an_nothing() }
+  }
+  r.race.left = nth
+  r.race.change = fn() -> Unit {
+    for s in meanwhile {
+      self.take(s, Some(1 - who))
+    }
+  }
+  let said = r.read(self.file.path, self.marks)
+  r.race.change = fn() -> Unit { () }
+  let raced = nth > 0 && r.race.left == 0
+  let too_late = r.race.left > 0
+  r.race.left = 0
+  self.look(who, said, raced)
+  if too_late {
+    // (the read had ended by then)
+    for s in meanwhile {
+      self.take(s, Some(1 - who))
+    }
+  }
+}
+
+fn AnRig::look(self : AnRig, who : Int, said : AnSaid, raced : Bool) -> Unit {
+  let before = self.said[who]
+  let shown = "reader " + who.to_string() + " says " + an_show(said)
+  if before.length() > 0 {
+    let last = before[before.length() - 1].anew
+    self.must(said.anew >= last, "later", shown + ", and said " + last.to_string())
+  }
+  self.must(!self.only_added || said.anew == 0L, "added_to", shown)
+  if raced {
+    self.known[who] = None
+    before.push(said)
+  } else if self.file.there {
+    let texts = self.file.texts()
+    self.must(said.count == texts.length() && an_same(said.texts, texts), "right", shown + " of " + texts.length().to_string())
+    for each in before {
+      self.must(each.anew != said.anew || an_begins(said.texts, each.texts), "held", shown + ", and said " + an_show(each))
+    }
+    let now = self.file.said()
+    match self.known[who] {
+      Some(k) => {
+        let goes_on = now.starts_with(k.bytes)
+        self.must(!goes_on || said.anew == k.anew, "no_news", shown + ", after " + k.anew.to_string())
+        self.must(goes_on || said.anew > k.anew, "news", shown + ", after " + k.anew.to_string())
+      }
+      None => ()
+    }
+    self.known[who] = Some(AnKnown::{ bytes: now, anew: said.anew })
+    self.said[who] = [said]
+  } else {
+    match self.known[who] {
+      Some(k) => self.must(said.anew == k.anew, "no_news", shown + " of a file that is gone, after " + k.anew.to_string())
+      None => ()
+    }
+    before.push(said)
+  }
+  let on_disk = an_marks(self.dir)
+  if on_disk != self.on_disk {
+    self.on_disk = on_disk
+    self.marked = self.known[who]
+  }
+}
+
+fn an_run(steps : Array[AnStep], with_marks : Bool) -> Option[prop::PropFailure] {
+  let dir = uc_tmp_dir("anew-any")
+  let rig = AnRig::{
+    dir,
+    file: AnFile::new(dir + "/a.jsonl"),
+    marks: if with_marks { Some(builders_search::marks_dir("/", dir)) } else { None },
+    readers: [AnReader::new(), AnReader::new()],
+    known: [an_nothing(), an_nothing()],
+    began: [false, false],
+    said: [[], []],
+    on_disk: "",
+    marked: an_nothing(),
+    only_added: true,
+    step: 0,
+    failed: None,
+  }
+  for i in 0..<steps.length() {
+    rig.step = i
+    rig.take(steps[i], None)
+    if rig.failed.is_some() {
+      break
+    }
+  }
+  if rig.failed.is_none() && rig.file.there {
+    rig.step = steps.length()
+    for who in 0..<2 {
+      rig.read(who, 0, [])
+    }
+  }
+  uc_rm_rf(dir)
+  rig.failed
+}
+
+test "a transcript written anew: whatever is written and whoever reads meanwhile, what is said is right and what was held is known to be wrong" (w : World) {
+  host_shim::set_world(w)
+  for with_marks in [true, false] {
+    prop::check_commands(
+      "transcript_anew",
+      prop::config(60),
+      an_steps,
+      fn(steps) { an_run(steps, with_marks) },
+      an_step_show,
+      simplify=Some(an_smaller),
+    )
+  }
+}
