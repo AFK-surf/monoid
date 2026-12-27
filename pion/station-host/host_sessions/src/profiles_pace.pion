@@ -881,7 +881,7 @@ fn ProfileCreateJob::run(
   // The same machine login must not gain a second set of workspace permissions.
   let duplicate = if edition == "" { "" } else { words.tr("station.machine.alreadyUsed", []) }
   if edition != "" {
-    let refused = match open_local_config(Some(w), self.data) {
+    let refused = match open_local_config(w, self.data) {
       Ok(cfg) if in_use(values(prop(cfg, "profiles"))) => Some((409, duplicate))
       Err(e) => Some((500, e))
       _ => None

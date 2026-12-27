@@ -35,8 +35,6 @@ fn own_turn(db : sql_db::Db, owner : TurnOwner, key : String) -> OwnTurn {
     Some(false) => return OwnTurn::Away
     None => return OwnTurn::NotYet("the station's workspaces are not read", CAP_LOOK_MS)
   }
-  // (where its account is said)
-  if let Err(why) = open_local_config(None, owner.data) { return OwnTurn::NotYet(why, CAP_LOOK_MS) }
   match has_pending_delivery_checked(db, key) { Ok(said) => OwnTurn::May(row, said); Err(err) => OwnTurn::NotYet(err, ORPHAN_RETRY_MS) }
 }
 

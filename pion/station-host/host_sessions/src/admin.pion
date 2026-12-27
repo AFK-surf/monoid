@@ -493,7 +493,7 @@ fn open_local(w : World, db : sql_db::Db, owner : TurnOwner, body : String, crea
   // (a project the opener named, not a preset's default, is theirs: kept from agents, lifecycle.ts `lockedByOpener`)
   let lock_project = opener_locks_project(asked, initial_project)
   let cwd = match open_local_dir(asked, ws, words_lazy) { Ok(d) => d; Err(r) => return r }
-  let cfg = match open_local_config(Some(w), owner.data) {
+  let cfg = match open_local_config(w, owner.data) {
     Ok(c) => c
     Err(e) => return said(500, e)
   }

@@ -16,8 +16,9 @@ fn crm_accounts(dir : String, ids : Array[String], most : Int) -> Unit {
 
 test "cap room: the cap of its account raised, or another account added, a chat that waits there goes on at once" (w : World) {
   station_sys::set_world(w)
-  // (late: that cap lowered as the chat came and raised again before the actor was told of either)
-  for how in ["raised", "added", "late"] {
+  // (late: that cap lowered as the chat came and raised again before the actor was told of either; broken: config.json not to
+  // be read for a while first)
+  for how in ["raised", "added", "late", "broken"] {
     let (dir, engine, db) = hcr_station("room-" + how)
     crm_accounts(dir, ["p1"], if how == "late" { 2 } else { 1 })
     // (one with no context yet may start on any account; the other keeps to its own)
@@ -37,6 +38,7 @@ test "cap room: the cap of its account raised, or another account added, a chat 
       let told = hcr_told(db)
       if how != "late" {
         // (else the same accounts said again)
+        if how == "broken" { sched_must(station_sys::write_file_atomic(dir + "/config.json", "{".to_bytes(), mode=384), "config.json") }
         sched_must(profiles_came(Some(w), db, owner) == [], how + ": nothing changed")
         fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
         sched_must(bpr_launched(launched).length() == 0 && owner.failover.cap_queue.is_queued("chat") && hcr_told(db) == told, how + ": waits on: " + hcr_told(db))
@@ -53,43 +55,4 @@ test "cap room: the cap of its account raised, or another account added, a chat 
     })
     engine.close()
   }
-}
-
-test "cap room: a chat keeps its place while config.json cannot be read, and goes on once, with nobody to tell that it can be" (w : World) {
-  station_sys::set_world(w)
-  // (not to be read as the actor is told of the cap raised, or only as it looks then who has room. Read again, the cap is as
-  // it was at first: the chat goes on after the other; or it is raised, and the actor is told of it or is not)
-  for waits in ["a message", "a wait"] { for unread in ["as it is told", "as it looks"] { for then in ["as it was", "raised", "raised, told"] {
-    let at = waits + ", " + unread + ", " + then + ": "
-    let (dir, engine, db) = hcr_station("room-" + (waits + "-" + unread + "-" + then).replace(" ", "-").replace(",", ""))
-    crm_accounts(dir, ["p1"], 1)
-    if waits == "a message" { hcr_says(db, "say M") } else { hcr_waits(db, "chat", 1) }
-    let clock = ActorClock::new(HCR_NOW, 100L)
-    hcr_run(w, fn(s : Scope, launches : Channel[ActorRunnerRequest], launched : Channel[String]) -> Unit {
-      let owner = hcr_process(dir, clock, launches)
-      owner.active.set("busy", nac_fake_running("p1", "busy", 3L))
-      let _ = owner.failover.hourly_calls.enable_and_request(clock.now_wall())
-      if waits == "a wait" { waits_back(w, db, owner) }
-      hcr_counted(w, s, engine, db, owner, clock, 0)
-      sched_must(deliver_pending(w, s, engine, db, owner).is_ok() && owner.failover.cap_queue.is_queued("chat"), at + "waits for room: " + cr_stands(db, owner))
-      let stood = cr_stands(db, owner)
-      crm_accounts(dir, ["p1"], 2)
-      if unread == "as it looks" { let _ = profiles_came(Some(w), db, owner) }
-      let read_again = os_unread(db, dir, "the settings")
-      if unread == "as it is told" { let _ = profiles_came(Some(w), db, owner) }
-      let _ = os_alone(w, s, engine, db, owner, clock, dir, 5000L)
-      sched_must(bpr_launched(launched).length() == 0 && cr_stands(db, owner) == stood, at + "keeps its place: " + cr_stands(db, owner))
-      if then == "as it was" { crm_accounts(dir, ["p1"], 1) } else { read_again() }
-      if then == "raised, told" { let _ = profiles_came(Some(w), db, owner) }
-      let _ = os_alone(w, s, engine, db, owner, clock, dir, LOOK_AGAIN_MOST_MS)
-      if then == "as it was" {
-        sched_must(bpr_launched(launched).length() == 0 && cr_stands(db, owner) == stood, at + "waits on: " + cr_stands(db, owner))
-        owner.active_drop("busy")
-        sched_must(deliver_pending(w, s, engine, db, owner).is_ok(), at + "the other over")
-      }
-      let went = bpr_launched(launched)
-      sched_must(went.length() == 1 && went[0].contains(if waits == "a message" { "say M" } else { cl_words("a wait") }) && owner.active["chat"].profile == "p1", at + "goes on, once: " + cr_stands(db, owner) + ", " + went.join("|"))
-    })
-    engine.close()
-  } } }
 }
