@@ -416,6 +416,30 @@ test "peer-http: the gateway's connection is closed only once it was told why it
   told(70L, "no this station is not on the mesh yet")
 }
 
+test "peer-http: a connection lost at any step of a tunnel is told with its reason, as gone where it has none" {
+  let (p, _front) = pr_make_plane()
+  // What a probe is told whose first `through` calls were answered, the next one failing with `error`.
+  let told = fn(through : Int, error : String) -> String {
+    let said : Array[String] = []
+    p.probe("w1", "st-b", 8080, fn(_ok : Bool, why : String) -> Unit { said.push(why) }, 1000L, WR_SECS)
+    pdf_flush_relays(p, "st-b")
+    for n in 0..<(through + 1) {
+      let mut call = 0L
+      for id in p.forwards.calls.keys() { if p.forwards.calls[id] is Tunneling(_) { call = id } }
+      let d = if n < through { host_shim::ShellDone::{ id: call, error: "", json: "{\"id\":601}", bytes: None } } else { host_shim::ShellDone::{ id: call, error: error, json: "{}", bytes: None } }
+      debug_assert(said.length() == 0 && p.forward_completed(d, 1000L, WR_SECS), "call " + n.to_string() + " under way")
+    }
+    debug_assert(said.length() == 1, "told once")
+    said[0]
+  }
+  // The dial, the stream opened, its head written, then finished, and the answer read.
+  for through in 0..<5 {
+    let why = told(through, "peer unavailable")
+    debug_assert(why == "station st-b cannot be reached: peer unavailable", "after " + through.to_string() + " calls: " + why)
+  }
+  debug_assert(told(0, "") == "station st-b cannot be reached: connection was gone", "neither a connection nor a reason")
+}
+
 fn pdf_has_shell_op(ops : Array[String], prefix : String, needle : String) -> Bool {
   for entry in ops {
     if entry.starts_with(prefix) && entry.contains(needle) {

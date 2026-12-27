@@ -3,6 +3,7 @@ import "host_runtime"
 import "host_shim"
 import "station_cloud"
 import "station_common"
+import "station_mesh"
 
 let RPH_PERSON : String = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 let RPH_RIG_1 : String = "1111111111111111111111111111111111111111111111111111111111111111"
@@ -10,8 +11,8 @@ let RPH_RIG_2 : String = "222222222222222222222222222222222222222222222222222222
 let RPH_RIG_B : String = "3333333333333333333333333333333333333333333333333333333333333333"
 let RPH_ORG_NODE : String = "4444444444444444444444444444444444444444444444444444444444444444"
 
-fn rph_plane(station_id : String, cloud_json : String) -> (Plane, Array[(String, String)], DuplexQueue[MemberDuplexOpen]) {
-  let p = wr_plane(cloud_json, key=Some(station_cloud::StationKey::{ seed: Bytes::new(32), id: station_id }))
+fn rph_plane(station_id : String, cloud_json : String, front : Option[FrontLink] = None) -> (Plane, Array[(String, String)], DuplexQueue[MemberDuplexOpen]) {
+  let p = wr_plane(cloud_json, front=front, key=Some(station_cloud::StationKey::{ seed: Bytes::new(32), id: station_id }))
   p.net.endpoint = 1L
   p.client.store.reached = true
   let writes : Array[(String, String)] = []
@@ -252,6 +253,49 @@ test "rig peer-http: security invariants reject waiting rigs, org oneway reverse
   phs_serve(np, 740L, "st-c", 741L, "{\"workspace\":\"ws-a\",\"port\":8080,\"method\":\"GET\",\"path\":\"/\"}\n")
   debug_assert(nwrites.length() > 0 && nwrites[nwrites.length() - 1].1.contains("403"), "non-shared peer HTTP refused 403")
   nq.close()
+}
+
+test "rig peer-http: the cloud's socket lost past its grace turns away nobody the roster names, a one-way workspace's excepted" {
+  let rigs = fn(id : String) -> String { "[{\"id\":\"" + id + "\",\"name\":\"rig\",\"owner\":\"u1\",\"owner_email\":\"u1@example.com\",\"owner_name\":\"U1\"}]" }
+  let full = rph_full_cloud(rigs(RPH_RIG_1), "[]")
+  let rig = rph_rig_cloud(RPH_RIG_1, "[{\"id\":\"st-full\",\"name\":\"alpha\",\"ips\":[]}]", rigs(RPH_RIG_2))
+  // This station, its cloud.json, who connects to it, and whether it serves the workspace one way.
+  for c in [("st-full", full, "st-b", false), ("st-full", full, RPH_RIG_1, false), (RPH_RIG_1, rig, "st-full", false), (RPH_RIG_1, rig, RPH_RIG_2, false), ("st-full", full, "st-b", true)] {
+    let (self_id, cloud, peer, oneway) = c
+    let who = peer + " to " + self_id + (if oneway { " one way: " } else { ": " })
+    let front = FrontLink::new("/nonexistent/front.sock", 1)
+    let (p, _writes, q) = rph_plane(self_id, cloud, front=Some(front))
+    let store = p.client.store
+    let state = match store.state { Some(s) => s; None => panic("state") }
+    if oneway {
+      state.org = Some(station_cloud::OrgPolicy::{ id: "org", name: "Team", managed: true, mode: "compute", allow_external_xshare: false, workspaces: ["ws-a"] })
+      state.access = "oneway"
+    }
+    // Whether `conn`, a new connection of `peer`, is served; else it is closed with its reason.
+    let served = fn(conn : Int64) -> Bool {
+      front.remotes.set(conn, peer)
+      front.alpns.set(conn, station_mesh::PEER_HTTP_ALPN)
+      p.accepted(conn, 1000L, WR_SECS)
+      let kept = p.forwards.conns.contains(conn)
+      debug_assert(ap_close_count(front, conn, 1, "peer unavailable") == (if kept { 0 } else { 1 }), who + "served, or closed as unavailable")
+      debug_assert(eligible_peer_http(store, "ws-a", peer, WR_SECS).is_some() == kept, who + "served by the rule")
+      kept
+    }
+    debug_assert(served(1L), who + "the cloud reached")
+    p.disconnect(Some(1006), "socket closed", 1000L, WR_SECS)
+    p.roster_grace_tick(1000L + station_cloud::ROSTER_GRACE_MS)
+    debug_assert(store.peers_current && !store.reached, "the roster stays as the grace ends")
+    debug_assert(served(2L) == !oneway, who + "a new connection")
+    p.peer_duplex_check(WR_SECS)
+    debug_assert(p.forwards.conns.contains(1L) == !oneway, who + "the one under way")
+    store.reached = true
+    store.peers_current = false
+    debug_assert(!served(3L), who + "no roster to go by")
+    store.peers_current = true
+    state.removed_at = Some(WR_SECS)
+    debug_assert(!served(4L), who + "removed from the workspace")
+    q.close()
+  }
 }
 
 test "rig peer-http: ways_roster includes admitted sibling rigs for custom ways dial_addr" {

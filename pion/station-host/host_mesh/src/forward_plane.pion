@@ -588,7 +588,8 @@ fn Plane::tunnel_step(self : Plane, t : Tunnel, d : host_shim::ShellDone, handle
   if t.stage is TConnect { t.conn=handle }
   if d.error!="" || t.conn<0L {
     let label = if t.name != "" { t.name } else { t.peer }
-    let why = if t.stage is TConnect { "station "+label+" cannot be reached: "+d.error } else { "station "+label+" cannot be reached: connection was gone" }
+    let detail = if d.error != "" { d.error } else { "connection was gone" }
+    let why = "station " + label + " cannot be reached: " + detail
     self.end_tunnel(t,why,unreachable=true,now=now)
     return
   }
