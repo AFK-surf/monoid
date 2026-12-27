@@ -188,6 +188,7 @@ const handleFrame = (type, _stream, payload) => {
         readyWritten = true;
         mkdirSync(store, { recursive: true });
         writeFileSync(logFile + ".ready", "ready");
+        sendFrame(T.stdout, 0, Buffer.from("READY\n"));
       }
       return;
     }
@@ -644,11 +645,13 @@ exit 0
     child.stderr.on("data", (d) => (stderr += d.toString()));
 
     const readyFile = sigLog + ".ready";
-    const deadline = Date.now() + 10_000;
-    while (!existsSync(readyFile) && Date.now() < deadline) {
-      await new Promise((r) => setTimeout(r, 25));
-    }
-    assert.equal(existsSync(readyFile), true, `remote never became ready; stderr=${stderr}`);
+    const ready = await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const done = (ok: boolean) => { if (!settled) { settled = true; resolve(ok); } };
+      child.stdout.on("data", () => { if (stdout.includes("READY\n")) done(true); });
+      child.once("close", () => done(existsSync(readyFile)));
+    });
+    assert.equal(ready && existsSync(readyFile), true, `remote never became ready; stderr=${stderr}`);
 
     // Send SIGTERM to the task's process group (just like station stop does).
     process.kill(-child.pid!, "SIGTERM");
