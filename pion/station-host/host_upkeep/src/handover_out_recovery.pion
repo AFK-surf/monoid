@@ -78,7 +78,7 @@ pub fn settle_outs(w : World, data : String, here : String, only : String, hooks
       // (all of it came there already, only its answer lost: done here too, nothing shown again)
       match asked {
         Ok(a) if station_common::json_bool_field(a,"done").unwrap_or(false) => {
-          let r = given_there(w,o,db,sent_of(meta))
+          let r = given_there_checked(w,o,db,sent_of(meta))
           match r {
             Ok(_) => {
               let routed = match routes { Some(route) => route(o,db); None => Ok(()) }

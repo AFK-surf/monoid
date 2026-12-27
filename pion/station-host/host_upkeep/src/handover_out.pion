@@ -632,7 +632,7 @@ fn after_gone(w : World, o : HandOut, hooks : HandoverHooks, db : sql_db::Db, us
   send_rows(db,o.keys,usage,letters,false,sent,true,ask,thread_mentions=thread_mentions,rows_body=rows_body)?
   let _ = note_out(w,o,"gone",sent_fields(sent,usage,letters,thread_mentions=thread_mentions,rows_body=rows_body))
   let _ = ask(base_codec::json_obj([("method",base_codec::json_str("handover.show")),("sends",base_codec::json_arr([])),("done",base_codec::json_bool(true))]),None)?
-  given_there(w,o,db,sent)?
+  given_there_checked(w,o,db,sent)?
   match routes { Some(route) => route(o,db)?; None => () }
   if !usage { usage_again_for(w, o.data, o.to) }
   note_out(w,o,"done",[("usage",base_codec::json_bool(usage))])
@@ -732,22 +732,31 @@ fn handover_mark_messages_sql(db : sql_db::Db) -> Result[String, sql_db::SqlErro
 
 // Its input given there, here marked so, the letters that went alone (handover.ts `deliveredThere`). A chat on its way back
 // here by now, or here again, brought along what waits: that is this station's to give.
-fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[Unit,String] {
+fn given_there_in_tx(w : World, o : HandOut, t : sql_db::Db, sent : Sent) -> Result[Unit,sql_db::SqlError] {
+  let mark_messages = handover_mark_messages_sql(t)?
+  let there : Map[String,Bool] = Map::new()
+  for k in o.keys {
+    if t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND s.ws LIKE 'handed:%' AND h.station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? is None { continue }
+    there.set(k,true)
+    let whose = [base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))]
+    let _ = t.run(mark_messages,whose)?
+    let _ = t.run(station_store::ASIDE_GONE_SQL,whose)?
+  }
+  // (only the letters that went: one said meanwhile and not sent stays to be taken here)
+  for g in sent.given { match g { Arr(p) if p.length() == 3 && p[2] is Str(k) && there.contains(k) => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
+  Ok(())
+}
+
+fn given_there(w : World, o : HandOut, db : sql_db::Db, sent : Sent, check_returning~ : Bool = false) -> Result[Unit,String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    check_returning_chats(t, o.keys, o.to)?
-    let mark_messages = handover_mark_messages_sql(t)?
-    let there : Map[String,Bool] = Map::new()
-    for k in o.keys {
-      if t.first("SELECT 1 FROM sessions s JOIN handed_over h ON h.session=s.key WHERE s.key=?1 AND s.ws LIKE 'handed:%' AND h.station=?2",[base_codec::json_str(k),base_codec::json_str(o.to)])? is None { continue }
-      there.set(k,true)
-      let whose = [base_codec::json_str(k),base_codec::json_int64(clock_now_ms(w))]
-      let _ = t.run(mark_messages,whose)?
-      let _ = t.run(station_store::ASIDE_GONE_SQL,whose)?
-    }
-    // (only the letters that went: one said meanwhile and not sent stays to be taken here)
-    for g in sent.given { match g { Arr(p) if p.length() == 3 && p[2] is Str(k) && there.contains(k) => { let _ = t.run("UPDATE letter_deliveries SET delivered_at=?4 WHERE thread=?1 AND n=?2 AND session=?3 AND delivered_at IS NULL",[p[0],p[1],p[2],base_codec::json_int64(clock_now_ms(w))])? }; _ => () } }
-    Ok(())
+    if check_returning { check_returning_chats(t, o.keys, o.to)? }
+    given_there_in_tx(w,o,t,sent)
   }) { Err(e) => Err(e.message); Ok(_) => Ok(()) }
+}
+
+// A retry also updates the routes and completes the hand-over. Stop it if any chat has returned.
+fn given_there_checked(w : World, o : HandOut, db : sql_db::Db, sent : Sent) -> Result[Unit,String] {
+  given_there(w,o,db,sent,check_returning=true)
 }
 
 // How the connects chats `keys` take part in through go on station `to` (handover.ts `#beginThere`, retire.ts
