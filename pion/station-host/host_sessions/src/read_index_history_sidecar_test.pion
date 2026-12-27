@@ -34,6 +34,7 @@ fn rhs_tmp(tag : String) -> String {
 
 fn rhs_cleanup(dir : String) -> Unit {
   builders_search::clear_history_sidecar_urgent_queue()
+  builders_search::clear_history_prefilter_warm_queue()
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), dir)
 }
 
