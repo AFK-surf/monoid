@@ -1656,7 +1656,9 @@ fn import_opened_row(
     } else if ours(parent_station) {
       // (come to its opener's station: the row its opener kept of it, on the station it left, is this one now)
       copy.set("parent_station", base_codec::json_str(""))
-      if before("child_station = ?1 AND child = ?2 AND parent_station = '' AND parent = ?3", [base_codec::json_str(from), base_codec::json_str(child), base_codec::json_str(parent)])? {
+      // (never to a row left here from before that says another leads it, or that its leader is elsewhere)
+      let stays = db.first("SELECT 1 FROM opened_chats WHERE child_station = '' AND child = ?1 AND (parent_station <> '' OR parent <> ?2)", [base_codec::json_str(child), base_codec::json_str(parent)])?.is_some()
+      if !stays && before("child_station = ?1 AND child = ?2 AND parent_station = '' AND parent = ?3", [base_codec::json_str(from), base_codec::json_str(child), base_codec::json_str(parent)])? {
         took = opener_owed_kept(db, from, child, parent)?
         let _ = db.run("DELETE FROM opened_chats WHERE child_station = ?1 AND child = ?2", [base_codec::json_str(from), base_codec::json_str(child)])?
       }
@@ -1678,10 +1680,9 @@ fn import_opened_row(
   let chg = insert_row_tolerant(db, "opened_chats", copy, or_ignore=true)?
   if chg > 0 {
     next.added_rows.push(("opened_chats", [("child_station", sql_db::row_val(copy, "child_station")), ("child", sql_db::row_val(copy, "child"))]))
-    opener_owed_take(db, row_str(copy, "child_station", ""), child, parent, took)?
-    return Ok(1)
   }
-  Ok(0)
+  opener_owed_take(db, row_str(copy, "child_station", ""), child, parent, took)?
+  Ok(if chg > 0 { 1 } else { 0 })
 }
 
 /// A person's letting be of a chat a restart cut off put in (1:1 with `handover.ts` `importRows`): the one of its
@@ -2190,7 +2191,11 @@ pub fn drop_import_in_tx(
     let _ = db.run("DELETE FROM letters WHERE thread = ?1 AND n = ?2", [sql_db::int64_to_json(tid), sql_db::int64_to_json(n_val)])?
   }
   let backs : Array[Map[String, base_codec::Json]] = []
-  for b in state.before_rows { backs.push(if b.0 == "opened_chats" { opener_owed_still(db, b.1)? } else { b.1 }) }
+  let goes = fn(child : String) -> Bool {
+    for r in state.added_rows { if r.0 == "opened_chats" && r.1[0].1 is Str("") && r.1[1].1 is Str(k) && k == child { return true } }
+    false
+  }
+  for b in state.before_rows { backs.push(if b.0 == "opened_chats" { opener_owed_still(db, b.1, goes(row_str(b.1, "child", "")))? } else { b.1 }) }
   let has_turn_sync_seq = db.has_schema("table", "turn_sync_seq")?
   for i in 0..<state.added_rows.length() {
     let (tbl, kvs) = state.added_rows[i]

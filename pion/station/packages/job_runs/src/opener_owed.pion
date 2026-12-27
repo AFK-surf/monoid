@@ -74,9 +74,10 @@ pub fn opener_owed_strike(on : RunsDb, child_station : String, child : String, i
 /// Where `id` is owed leader `parent` of `child` here, and how many stations had it before this one: the row naming
 /// `child_station`, or the one it gave way to as its chat went or came. None: it is owed no such.
 pub fn opener_owed_at(on : RunsDb, child_station : String, child : String, parent : String, id : String) -> Result[Option[(String, Int)], sql_db::SqlError] {
-  let rows = (on.all)("SELECT opened_chats.child_station AS station,COALESCE(json_extract(j.value,'$.over'),0) AS n FROM opened_chats, json_each" + KEPT + " j WHERE opened_chats.child=?2 AND opened_chats.parent=?3 AND json_extract(j.value,'$.id')=?4 ORDER BY opened_chats.child_station=?1 DESC LIMIT 1", [
+  let found = (on.all)("SELECT opened_chats.child_station AS station,COALESCE(json_extract(j.value,'$.over'),0) AS n FROM opened_chats, json_each" + KEPT + " j WHERE opened_chats.child=?2 AND opened_chats.parent=?3 AND owed IS NOT NULL AND json_extract(j.value,'$.id')=?4 ORDER BY opened_chats.child_station=?1 DESC LIMIT 1", [
     base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent), base_codec::json_str(id),
-  ])?
+  ])
+  let rows = match found { Err(e) if e.message.contains("no such column: owed") => return Ok(None); _ => found? }
   if rows.length() == 0 { return Ok(None) }
   let station = match sql_db::row_val(rows[0], "station") { Str(s) => s; _ => child_station }
   Ok(Some((station, match sql_db::row_val(rows[0], "n") { Num(n, _) => n.to_int(); _ => 0 })))

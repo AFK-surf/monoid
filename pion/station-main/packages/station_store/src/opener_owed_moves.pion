@@ -112,13 +112,16 @@ pub fn opener_owed_take(t : sql_db::Db, station : String, child : String, parent
 
 /// Row `was`, to be put back as a hand-over is given up, owing what its row here owes now, or the one it gave way to: a chat
 /// goes on ending turns while its leader is on the way, and a leader reads on while its chat is. Asked before what came is
-/// taken out again.
-pub fn opener_owed_still(t : sql_db::Db, was : Map[String, base_codec::Json]) -> Result[Map[String, base_codec::Json], sql_db::SqlError] {
+/// taken out again (`goes`: the row it gave way to is). A row that was here before and stays owes on what it took over.
+pub fn opener_owed_still(t : sql_db::Db, was : Map[String, base_codec::Json], goes : Bool) -> Result[Map[String, base_codec::Json], sql_db::SqlError] {
   let back : Map[String, base_codec::Json] = Map::new()
   for k in was.keys() { back.set(k, was[k]) }
   let its = "child = ?2 AND parent = ?3 AND parent_station = '' AND child_station = ''"
   match t.first("SELECT * FROM opened_chats WHERE (child_station = ?1 AND child = ?2 AND parent = ?3) OR (" + its + ") ORDER BY child_station = ?1 DESC LIMIT 1", [sql_db::row_val(was, "child_station"), sql_db::row_val(was, "child"), sql_db::row_val(was, "parent")])? {
-    Some(now) if now.contains("owed") => back.set("owed", sql_db::row_val(now, "owed"))
+    Some(now) if now.contains("owed") => {
+      let took = !goes && row_str(now, "child_station", "") != row_str(was, "child_station", "")
+      back.set("owed", if took { base_codec::json_null() } else { sql_db::row_val(now, "owed") })
+    }
     _ => ()
   }
   Ok(back)

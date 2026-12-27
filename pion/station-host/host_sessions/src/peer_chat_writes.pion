@@ -373,8 +373,8 @@ fn peer_notice_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, peer :
   let record = match opened_notice_record(db,cloud,ws,peer,ask)? {
     Some(row) => row
     None => match on_owed {
-      // (its chat came here while the ask was on its way)
-      Some(f) if field(ask,"id") != "" && chat_led_here(db,parent,child)? => return peer_owed_at(db,cloud,ws,ask,f)
+      // (its chat went on from `peer` while the ask was on its way, or its leader did: no row need name `peer`)
+      Some(f) if field(ask,"id") != "" => return peer_owed_at(db,cloud,ws,ask,f)
       _ => return Err(reject(leader_coming(db,parent,child,at=" on that station")))
     }
   }
@@ -410,11 +410,6 @@ fn owed_moved_on(db : sql_db::Db, home : String, ws : String, ask : base_codec::
     }
   }
   Ok(Some(base_codec::json_obj([("told",base_codec::json_bool(false)),("movedTo",base_codec::json_str(to))])))
-}
-
-// Whether chat `child` is on this station now, led by `parent` here: never one that went on.
-fn chat_led_here(db : sql_db::Db, parent : String, child : String) -> Result[Bool,sql_db::SqlError] {
-  Ok(db.first("SELECT 1 FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.child_station='' AND o.child=?1 AND o.parent_station='' AND o.parent=?2 AND NOT EXISTS (SELECT 1 FROM handed_over h WHERE h.session=o.child)",[base_codec::json_str(child),base_codec::json_str(parent)])?.is_some())
 }
 
 // One a station asks this one to take over, as this one would owe it, the key it goes by, and how many had it before.
@@ -461,7 +456,8 @@ fn peer_owed_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : ba
     Some(r) => r
     None => return Err(reject(leader_coming(db,parent,child)))
   }
-  if sql_db::row_val(row,"led") is Num(n,_) && n == 0.0 { return told(false) }
+  let lead = match sql_db::row_val(row,"led") { Num(n,_) => n; _ => -1.0 }
+  if lead == 0.0 || (field(ask,"state") == OPENER_COMPACT_FAILED && lead != 1.0) { return told(false) }
   match owed_from_peer(db,ws,text_column(row,"child_station"),ask)? {
     Some(Some(o)) => on_owed(parent,owed_row_text(row,child,field(ask,"title"),field(ask,"link"),o.owed),o)
     Some(None) => ()

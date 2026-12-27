@@ -344,25 +344,93 @@ test "opener_owed: one asked over as its chat comes is owed here no more once th
   }
 }
 
-test "opener_owed: one told of as its chat comes to its leader's station is told there, one gone on since is not" (w : World) {
+test "opener_owed: one asked over as its chat goes is told where its leader is, wherever either went since" (w : World) {
   station_sys::set_world(w)
-  for gone in [false, true] {
+  for since in ["", "chat", "leader"] {
     let (c, a, g) = on_three(w)
     on_child_goes(c, a)
-    if gone {
-      jno_must_run(a.db, "INSERT INTO handed_over(session,station,ws,at) VALUES('c','st-z',?1,1)", [base_codec::json_str(OO_WS)])
-      let ask = with_key(on_ask(0), "method", base_codec::json_str("session.notice"))
-      let said = peer_notice(a.remote, a.remote.cloud_state(), OO_WS, c.name, ask)
-      debug_assert(said is Err(_) && a.owes() == "", "another station has it: " + a.owes())
-    } else {
-      debug_assert(oo_carry(c, a) == 1 && c.owes() == "" && a.owes() == "/c:t1:all_done" && a.heard("p").length() == 1, "told: " + c.owes() + a.owes())
-      a.turn_reads("p1")
-      on_none([a, c, g], "once")
-      continue
-    }
+    if since == "chat" { jno_must_run(a.db, "INSERT INTO handed_over(session,station,ws,at) VALUES('c','st-d',?1,1)", [base_codec::json_str(OO_WS)]) }
+    let to = if since == "leader" {
+      om_moves(a, g)
+      jno_must_run(g.db, "UPDATE opened_chats SET child_station=?1 WHERE child='c'", [base_codec::json_str(a.name)])
+      g
+    } else { a }
+    debug_assert(oo_carry_any(c, [a, g]) == (if since == "leader" { 2 } else { 1 }), since + ": asked")
+    debug_assert(c.owes() == "" && to.owes() == (if since == "leader" { "st-b" } else { "" }) + "/c:t1:all_done" && to.heard("p").length() == 1, since + ": told: " + c.owes() + to.owes())
+    to.turn_reads("p1")
+    on_none([a, c, g], since)
+  }
+}
+
+test "opener_owed: a compaction that failed is told as its chat goes only to who leads it" (w : World) {
+  station_sys::set_world(w)
+  for led in ["1", "0", "NULL"] {
+    let (c, a, g) = on_three(w)
+    on_child_goes(c, a)
+    jno_must_run(a.db, "UPDATE opened_chats SET led=" + led, [])
+    let ask = with_key(with_key(on_ask(0), "method", base_codec::json_str("session.notice")), "state", base_codec::json_str(OPENER_COMPACT_FAILED))
+    let said = match peer_notice(a.remote, a.remote.cloud_state(), OO_WS, c.name, ask) { Ok(j) => j; Err(e) => panic(e.message) }
+    debug_assert((prop(said, "told") is Bool(true)) == (led == "1") && a.heard("p").length() == (if led == "1" { 1 } else { 0 }), led + ": " + base_codec::json_stringify(said))
     c.close()
     a.close()
     g.close()
+  }
+}
+
+test "opener_owed: one a leader has is read by it though the row that owes it names another station since" (w : World) {
+  station_sys::set_world(w)
+  let (c, a, g) = on_three(w)
+  debug_assert(oo_carry(c, a) == 1, "taken")
+  om_moves(a, g)
+  on_held(a, g)
+  debug_assert(g.heard("p").length() == 1 && g.over() == "2", "on: " + g.over())
+  on_child_goes(c, a)
+  a.looks()
+  on_child_goes(a, g)
+  // (what the chat's station before asked meanwhile makes the row of the one before that its own)
+  let ask = with_key(with_key(on_ask(1), "method", base_codec::json_str("session.notice")), "cameFrom", base_codec::json_arr([base_codec::json_str(c.name)]))
+  debug_assert(peer_notice(g.remote, g.remote.cloud_state(), OO_WS, a.name, ask).is_ok() && g.owes() == "st-b/c:t1:all_done", "renamed: " + g.owes())
+  g.turn_reads("p1")
+  debug_assert(g.owes() == "", "read: " + g.owes())
+  oo_answers(a)
+  on_none([g, a, c], "once")
+}
+
+// `c` comes from `from` to `to` in a whole hand-over, given up before it is done unless `done`.
+fn on_comes(from : OoStation, to : OoStation, done : Bool) -> Unit {
+  let mut state = station_store::HandoverImportState::new(from.name, from.data, to.data, "coming:" + OO_WS, here_station=Some(to.name), home_ws=OO_WS)
+  for table in ["sessions", "opened_chats"] {
+    let rows = match station_store::chat_page(from.db, table, base_codec::json_str("c"), keys=["c"]) { Ok(r) => r; Err(e) => panic(e.message) }
+    state = match station_store::import_rows_tx(to.db, state, table, rows) { Ok(r) => r.1; Err(e) => panic(e.message) }
+  }
+  if !done { debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, state) }).is_ok(), "given up") }
+}
+
+test "opener_owed: a chat that comes back to a station that has its row still leaves one there owing each, given up or not" (w : World) {
+  station_sys::set_world(w)
+  // (`home`: which of the two rows here owes it; `led`: whether the one left from before names the same leader)
+  for done in [true, false] {
+    for home in [true, false] {
+      for led in [true, false] {
+        let why = done.to_string() + "," + home.to_string() + "," + led.to_string()
+        let (c, a, g) = on_three(w)
+        debug_assert(oo_carry(c, a) == 1, "taken")
+        a.opened("", "c", if led { "" } else { "st-z" }, "p")
+        if home { jno_must_run(a.db, "UPDATE opened_chats SET owed=(SELECT o.owed FROM opened_chats o WHERE o.child_station='st-a') WHERE child_station=''", []); jno_must_run(a.db, "UPDATE opened_chats SET owed=NULL WHERE child_station='st-a'", []) }
+        on_comes(c, a, done)
+        let rows = ot_said(a.db, "SELECT group_concat(child_station) AS said FROM (SELECT child_station FROM opened_chats ORDER BY child_station)")
+        debug_assert(rows == (if done && led { "" } else { ",st-a" }), why + ", rows " + rows)
+        debug_assert(a.owes() == (if home || led { "/c:t1:all_done" } else { "st-a/c:t1:all_done" }), why + ": " + a.owes())
+        if led || !home {
+          a.turn_reads("p1")
+          on_none([a, c, g], why)
+        } else {
+          c.close()
+          a.close()
+          g.close()
+        }
+      }
+    }
   }
 }
 

@@ -40,8 +40,10 @@ fn owed_rows(db : sql_db::Db, child : String) -> job_runs::RunsDb {
 
 fn OwedToOpener::id(self : OwedToOpener) -> String { job_runs::opener_owed_id_of(self.owed) }
 
-// The station its row names now: a chat that moved on since is told of on another.
+// The station the row that owes it names now: a chat that moved on since is told of on another. Owed by none: that of its
+// leader's row.
 fn OwedToOpener::station_now(self : OwedToOpener, t : sql_db::Db) -> Result[String,sql_db::SqlError] {
+  if job_runs::opener_owed_at(owed_rows(t,self.child),self.station,self.child,self.parent,self.id())? is Some((station,_)) { return Ok(station) }
   let rows = t.all("SELECT child_station FROM opened_chats WHERE parent_station='' AND parent=?1 AND child=?2",[base_codec::json_str(self.parent),base_codec::json_str(self.child)])?
   for r in rows { if text_column(r,"child_station") == self.station { return Ok(self.station) } }
   Ok(if rows.length() > 0 { text_column(rows[0],"child_station") } else { self.station })
