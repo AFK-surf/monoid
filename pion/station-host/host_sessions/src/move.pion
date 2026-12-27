@@ -1301,7 +1301,7 @@ fn MoveHandle::turn_loop(self : MoveHandle, w : World, data : String, plane : ho
         }
         else if mod_name == "connects" {
           let done_c : Array[base_codec::Json] = []
-          match self.move_single_connect(w,data,plane,box,req.peer,req.workspace,key,done_c) {
+          match self.move_single_connect(w,data,plane,box,req.peer,req.workspace,key,done_c,returning=true) {
             Null => Ok(())
             f => Err(field(f,"error"))
           }
@@ -1459,9 +1459,7 @@ fn MoveHandle::back_account_with_cleanup(
       _ => ()
     }
   }
-  if let Some(pid) = host_upkeep::mapped_pid(w,data,here,ws,src,account_id)? {
-    host_upkeep::mapped_drop(w,data,ws,src,pid)?
-  }
+  host_upkeep::release_returned(w, data, here, ws, src, account_id)?
   let rel = release_stopped_for(box)
   let arrived = host_upkeep::take_arrived(data, ws, "accounts", account_id, here=here, home=home)?
   for ck in arrived {

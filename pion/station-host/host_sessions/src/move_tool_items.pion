@@ -596,9 +596,9 @@ fn MoveHandle::follow_jobs_back(self : MoveHandle, w : World, data : String, pla
 // Pure wiring core of `fetch_peer_accounts`: builds `move.accounts` via `move_accounts_request_for`,
 // invokes `ask` when non-empty (or when `probe_empty` is true for live chats with zero local profiles),
 // and maps peer failure to `(None, err)` so `account_items` fails closed.
-fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String], probe_empty~ : Bool = false, mapped~ : Map[String, String] = Map::new()) -> (Option[base_codec::Json], String) {
+fn fetch_peer_accounts_with(data : String, cfg : base_codec::Json, here : String, to : String, ask : (base_codec::Json) -> Result[base_codec::Json, String], probe_empty~ : Bool = false, given~ : Map[String, String] = Map::new()) -> (Option[base_codec::Json], String) {
   if to == "" { return (None, "") }
-  let req = match host_upkeep::move_accounts_request_for(data, cfg, here, mapped=mapped, to=to) {
+  let req = match host_upkeep::move_accounts_request_for(data, cfg, here, given=given, to=to) {
     Some(r) => r
     None if probe_empty => base_codec::json_obj([("method", base_codec::json_str("move.accounts")), ("accounts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])
     None => return (Some(base_codec::json_obj([("here", base_codec::json_obj([])), ("hosts", base_codec::json_obj([])), ("machines", base_codec::json_obj([]))])), "")
@@ -629,8 +629,8 @@ fn fetch_peer_accounts(w : World, data : String, plane : host_mesh::PlaneInbox, 
     Ok(db) => { let ok = has_owned_sessions_in_ws(db, home, ws); db.close(); ok }
     Err(_) => false
   }
-  let mapped = host_upkeep::mapped_of(w, data, ws, to).unwrap_or(Map::new())
-  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws), mapped=mapped)
+  let given = host_upkeep::given_of(w, data, ws, to).unwrap_or(Map::new())
+  fetch_peer_accounts_with(data, cfg, here, to, fn(req : base_codec::Json) -> Result[base_codec::Json, String] { ask_station(lang, plane, ws, to, req, None) }, probe_empty=has_owned || host_upkeep::config_has_bound_connect_in_ws(cfg, home, ws), given=given)
 }
 
 // Fetches peer `to`'s values for all local MOVED_SETTINGS so `plan`/`status` marks conflicts as `cannot` (Node `settings.ts:63`).

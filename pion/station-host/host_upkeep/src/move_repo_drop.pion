@@ -16,7 +16,11 @@ fn repo_peer_commits(has : base_codec::Json) -> Option[Map[String, Bool]] {
   Some(ids)
 }
 
-// Linked worktrees keep the clone even with a clean checkout. The one exception is a room
+fn repo_checkout_clean(w : World, dir : String, stop : host_runtime::CancelToken) -> Bool {
+  repo_git(w, dir, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], stop=stop, inspect=true) == Ok("")
+}
+
+// Linked worktrees keep the clone even with a clean checkout. The one exception is a clean room
 // left on disk by a chat that already moved away. A live or arriving chat using the same
 // path, a preset or a running job takes precedence, also across workspace boundaries.
 fn repo_worktrees_free(w : World, data : String, url : String, dir : String, stop : host_runtime::CancelToken) -> Bool {
@@ -42,7 +46,14 @@ fn repo_worktrees_free(w : World, data : String, url : String, dir : String, sto
     for p in used { if within(wd, p) || within(p, wd) { return false } }
     let mut gone = false
     for p in away { if within(wd, p) { gone = true; break } }
-    if !gone { return false }
+    // A hand-over without files can leave changes in the room. A submodule's own
+    // repository lives in this clone, even when its checkout looks clean.
+    if !gone || stat(admin + "/" + name + "/modules").kind != 0 { return false }
+    match stat(wd).kind {
+      0 => ()
+      1 => if !repo_checkout_clean(w, wd, stop) { return false }
+      _ => return false
+    }
   }
   true
 }
@@ -63,7 +74,7 @@ fn repo_can_drop(w : World, data : String, url : String, dir : String, has : bas
   for id in ids.split("\n") {
     if id != "" && !kept.contains(id) { return false }
   }
-  if read(["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"]) != Ok("") { return false }
+  if !repo_checkout_clean(w, dir, stop) { return false }
   // Check live use last. A new worktree can arrive while history is being walked.
   repo_worktrees_free(w, data, url, dir, stop)
 }

@@ -14,10 +14,12 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
   if let Err(e) = db.exec("CREATE TABLE sessions(key TEXT PRIMARY KEY,ws TEXT,workspace TEXT,cwd TEXT,archived_at INTEGER); CREATE TABLE jobs(cwd TEXT,state TEXT,port INTEGER)") { panic(e.message) }
   let url = data + "/upstream"
   let _ = rst_git(w, data, ["init", "-q", "-b", "main", url])
-  let _ = rst_git(w, url, ["commit", "-q", "--allow-empty", "-m", "published"])
+  mcw_write(url + "/notes", "published")
+  let _ = rst_git(w, url, ["add", "notes"])
+  let _ = rst_git(w, url, ["commit", "-q", "-m", "published"])
   match move_repo_clone(w, data, url, "proj") { Ok(_) => (); Err(e) => panic(e) }
   let dir = data + "/repos/proj"
-  let ws = data + "/sessions/chat/c/workspace"
+  let ws = data + (if which == "personal" { "/projects" } else { "/sessions/chat/c/workspace" })
   let has : Array[base_codec::Json] = []
   match which {
     "clean" | "old peer" | "bad has" => ()
@@ -50,10 +52,29 @@ fn mrd_try(w : World, which : String, remove : Bool) -> Unit {
     "session" => run("INSERT INTO sessions VALUES('c','ws',NULL,?1,NULL)", dir)
     "bad db" => { let _ = db.exec("DROP TABLE jobs") }
     "bad git" => mcw_write(dir + "/.git/index", "not an index")
-    "ws" | "coming:ws" | "handed:ws" | "retired:ws" | "shared" => {
+    "ws" | "coming:ws" | "handed:ws" | "retired:ws" | "shared" | "personal" | "left dirty" | "left staged" | "left untracked" | "left submodule" | "left unreadable" => {
       let _ = station_sys::mkdir_p(ws)
-      let _ = rst_git(w, dir, ["worktree", "add", "-q", "--detach", ws + "/proj"])
-      let owner = if which == "shared" { "handed:ws" } else { which }
+      let wd = ws + "/proj"
+      let _ = rst_git(w, dir, ["worktree", "add", "-q", "--detach", wd])
+      let owner = match which { "ws" | "coming:ws" | "retired:ws" => which; _ => "handed:ws" }
+      match which {
+        "left dirty" | "left staged" => {
+          mcw_write(wd + "/notes", "only here")
+          if which == "left staged" { let _ = rst_git(w, wd, ["add", "notes"]) }
+        }
+        "left untracked" => mcw_write(wd + "/draft", "only here")
+        "left unreadable" => mcw_write(wd + "/.git", "not a gitdir")
+        "left submodule" => {
+          let _ = rst_git(w, wd, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", url, "lib"])
+          let _ = rst_git(w, wd, ["commit", "-q", "-m", "uses lib"])
+          has.push(base_codec::json_str(rst_git(w, wd, ["rev-parse", "HEAD"])))
+          // The private commit remains in the submodule's reflog, invisible to both parent checkouts.
+          let _ = rst_git(w, wd + "/lib", ["commit", "-q", "--allow-empty", "-m", "private"])
+          let _ = rst_git(w, wd + "/lib", ["reset", "--hard", "HEAD^"])
+          debug_assert(rst_git(w, wd, ["status", "--porcelain", "--ignore-submodules=none"]) == "", "clean parent")
+        }
+        _ => ()
+      }
       run("INSERT INTO sessions VALUES('c','" + owner + "',?1,NULL,NULL)", ws)
       if which == "shared" { run("INSERT INTO sessions VALUES('other','elsewhere',?1,NULL,NULL)", ws) }
     }
@@ -90,6 +111,28 @@ test "move repo drop: a live or incoming chat, job or preset keeps its clone but
   station_sys::set_world(w)
   for which in ["ws", "coming:ws", "shared", "session", "preset", "job"] { mrd_try(w, which, false) }
   for which in ["handed:ws", "retired:ws"] { mrd_try(w, which, true) }
+}
+
+test "move repo drop: protect changes and submodules in a handed room and any worktree in a personal directory" (w : World) {
+  station_sys::set_world(w)
+  for which in ["left dirty", "left staged", "left untracked", "left submodule", "left unreadable", "personal"] { mrd_try(w, which, false) }
+}
+
+test "move repo bundle: a Git advisory does not turn a successful revision walk into an error" (w : World) {
+  station_sys::set_world(w)
+  let (parent, data) = cp3_tmp_dir("bundle-warning")
+  let dir = data + "/proj"
+  let _ = rst_git(w, data, ["init", "-q", "-b", "main", dir])
+  let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "base"])
+  let _ = rst_git(w, dir, ["update-ref", "refs/remotes/origin/main", "HEAD"])
+  let _ = station_sys::mkdir_p(dir + "/.git/info")
+  mcw_write(dir + "/.git/info/grafts", "")
+  let stop = host_runtime::CancelToken::new()
+  let file = data + "/move.bundle"
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Ok(false) && !rst_there(file), "empty range with advice")
+  let _ = rst_git(w, dir, ["commit", "-q", "--allow-empty", "-m", "local"])
+  debug_assert(move_repo_bundle(w, dir, file, stop) == Ok(true) && rst_there(file), "nonempty range with advice")
+  let _ = remove_tree_under_root(parent, data)
 }
 
 test "move repo bundle: only an empty range skips the bundle, a git or write error fails the move" (w : World) {

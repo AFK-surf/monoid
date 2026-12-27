@@ -85,11 +85,10 @@ pub fn hub_ask_body(request : base_codec::Json) -> base_codec::Json {
   }
 }
 
-/// Answers or bodies that are streams of bytes: never through the hub. A method that answers bytes stands here, or
-/// each ask of it says `whole`.
+/// Streams and large requests (including the commit list on a drop) stay on iroh. A byte reply can also say `whole`.
 pub let HUB_STREAM_ONLY_METHODS : ImmArray[String] = [
   "file.get", "file.put", "task.file", "task.files", "session.file", "session.handoff.file", "drive.walk", "drive.part",
-  "drive.release", "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "handover.put", "handover.rows",
+  "drive.release", "replica.put", "replica.get", "replica.chat", "move.repo.bundle", "move.open", "move.repo.drop", "handover.put", "handover.rows",
   "plugin.registry.get", "plugin.blob.get",
 ]
 

@@ -79,15 +79,16 @@ fn shared_repo_refs(
       let cwd = match row.get("cwd") { Some(Str(s)) => s; _ => "" }
       if dropping != "" {
         let owner = match row.get("ws") { Some(Str(name)) => name; _ => "" }
-        if owner.starts_with("handed:") || owner.starts_with("retired:") {
-          if ws != "" {
-            let room = if in_own_room(ws) { room_of_workspace(ws) } else { ws }
+        // Hand-over carries only a station room. A person's own directory stays in use.
+        if in_own_room(ws) {
+          let room = room_of_workspace(ws)
+          if owner.starts_with("handed:") || owner.starts_with("retired:") {
             away.push(room)
             if let Some(r) = real(room) { away.push(r) }
+            continue
           }
-          continue
+          add_ref(room)
         }
-        if in_own_room(ws) { add_ref(room_of_workspace(ws)) }
       }
       add_ref(ws)
       add_ref(cwd)

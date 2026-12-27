@@ -391,8 +391,7 @@ pub fn connect_fingerprint(w : World, data : String, id : String) -> String {
 
 fn entry_print(e : base_codec::Json) -> String { crypto::sha256_hex(base_codec::json_stringify(e).to_bytes()) }
 
-// The logins moved to `to` from workspace `ws`, by their ids here and there (`<data>/move/accounts-mapped.json`): kept so
-// that a connect moved after is bound to the right one there, and one gone from here can be asked back (`mapped_done`).
+// Profile ids for binding connects and chats, including logins the other station already hosted.
 fn mapped_all(w : World, data : String) -> Result[Array[(String,base_codec::Json)],String] {
   match read_json(w,data + "/move/accounts-mapped.json")? { Obj(f) => Ok(f); _ => Ok([]) }
 }

@@ -55,15 +55,9 @@ fn MoveHandle::back_account(
 ) -> Result[Unit, String] {
   let peer_resumed : Array[String] = []
   let came = self.back_account_with_cleanup(w, data, home, here, ws, from, id, box, fn() -> Result[Unit, String] {
-    let wire = resolve_account_back_id(w, data, ws, here, from, id)
+    let (wire, pid) = resolve_account_back_id(w, data, ws, here, from, id)?
     let told = "back:accounts:" + wire + ":" + host_upkeep::random_hex(6)
     let fields = back_request(ws, here, "accounts", wire, told)
-    let suffix = "@" + here
-    let pid = if id.starts_with("own:") && id.ends_with(suffix) {
-      id.slice(4, id.length() - suffix.length())
-    } else {
-      host_upkeep::mapped_pid(w, data, here, ws, from, id)?.unwrap_or("")
-    }
     if pid != "" { fields.push(("restoreId", base_codec::json_str(pid))) }
     let inflight = acct_back_inflight_key(ws, from, wire)
     self.state.with_lock(fn(m) { m.set(inflight, "[]") })
@@ -186,7 +180,7 @@ fn back_scheduler(
     let _ = initial.remove(it.module_id + " " + it.id)
     Ok(())
   }
-  let mapped = host_upkeep::mapped_account_pids(w, data, here, ws, from)?
+  let given = host_upkeep::given_account_pids(w, data, here, ws, from)?
   for m in snap.modules {
     let items : Array[station_replica::MoveItem] = []
     for entry in m.items {
@@ -197,7 +191,7 @@ fn back_scheduler(
       if field(entry, "state") == "there" && field(entry, "at") == "" {
         // The same login can exist independently at both stations. The page shows
         // it there, but only a local move record entitles us to bring it back.
-        if m.id != "accounts" || mapped.contains(id) {
+        if m.id != "accounts" || given.contains(id) {
           initial.set(key, station_replica::MoveItemStateKind::There)
         }
       } else if field(entry, "state") == "stopped" {
@@ -236,9 +230,13 @@ fn MoveHandle::run_back(
   let run = fn() -> Result[station_replica::MoveOutcome, String] {
     self.going(lang)?
     let dirs : Map[String, String] = Map::new()
-    let (plan, _, _, _, _) = self.plan_turn(w, data, lang, plane, ws, from, repo_dirs=dirs)
+    let (plan, accounts, accounts_err, _, _) = self.plan_turn(w, data, lang, plane, ws, from, repo_dirs=dirs)
     let (here, home) = here_of(plane)
-    let sched = back_scheduler(w, data, here, ws, from, plan?, fn(it : station_replica::MoveItem) -> Result[Unit, String] {
+    let snap = plan?
+    if accounts_err == "" {
+      if let Some(answer) = accounts { host_upkeep::recover_given_shares(w, data, snap.last, ws, from, answer)? }
+    }
+    let sched = back_scheduler(w, data, here, ws, from, snap, fn(it : station_replica::MoveItem) -> Result[Unit, String] {
       self.going(lang)?
       self.back_moving(ws, it.module_id, it.id, it.label)
       self.back_one(w, data, lang, plane, box, here, home, ws, from, it, ask_history, history, notes, extra_resumed, repo_dir=dirs.get(it.id).unwrap_or(""))

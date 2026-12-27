@@ -108,7 +108,7 @@ fn repo_git_collect(
 
 // `git` in `dir` as the station runs it (no prompt; the environment's repository left out), its output, or what it
 // said as it failed. `stop` ends it and all it started, within a look (`REPO_GIT_STOPPED`). `input`: what it reads.
-pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), input : String = "", inspect~ : Bool = false) -> Result[String, String] {
+pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000, stop : host_runtime::CancelToken = host_runtime::CancelToken::new(), input : String = "", inspect~ : Bool = false, allow_warnings~ : Bool = false) -> Result[String, String] {
   if host_runtime::cancelled(stop) { return Err(REPO_GIT_STOPPED) }
   let (argv, options) = repo_git_spawn_spec(dir, args, inspect)
   let out : Array[Bytes] = []
@@ -145,7 +145,7 @@ pub fn repo_git(w : World, dir : String, args : Array[String], ms : Int = 60000,
     let c = m.get("code").unwrap_or(-1)
     c
   })
-  if c != 0 || (inspect && said.trim() != "") { return Err(if said.trim() != "" { said.trim() } else { "git exited " + c.to_string() }) }
+  if c != 0 || (inspect && !allow_warnings && said.trim() != "") { return Err(if said.trim() != "" { said.trim() } else { "git exited " + c.to_string() }) }
   Ok(station_common::bytes_concat_all(out).to_string())
 }
 
@@ -203,7 +203,8 @@ pub fn move_repo_bundle(w : World, dir : String, path : String, stop : host_runt
   let probe = ["rev-list", "--max-count=1"]
   let create = ["bundle", "create", "-q", path]
   for arg in ["--branches", "--tags", "--not", "--remotes"] { probe.push(arg); create.push(arg) }
-  if repo_git(w, dir, probe, stop=stop, inspect=true)?.trim() == "" { return Ok(false) }
+  // Unlike deleting a clone, a successful walk may continue with a Git advisory.
+  if repo_git(w, dir, probe, stop=stop, inspect=true, allow_warnings=true)?.trim() == "" { return Ok(false) }
   let _ = repo_git(w, dir, create, stop=stop)?
   match station_sys::file_open_ro(path) {
     Ok(f) => {

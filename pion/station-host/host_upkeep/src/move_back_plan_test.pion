@@ -51,6 +51,7 @@ test "move back plan: remember renamed and keyed logins without claiming the pee
   mcw_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"local\",\"runtime\":\"claude\"}]}")
   for pid in ["local", "renamed", "keyed", "older"] {
     mcb_check(mapped_set(w,dir,"ws1","dst",pid,pid + "-2").is_ok(), "map " + pid)
+    if pid != "local" { mcb_check(given_set(w,dir,"ws1","dst",pid,pid + "-2").is_ok(), "given " + pid) }
   }
   mcb_check(mapped_set(w,dir,"ws2","dst","local","keep").is_ok(), "other workspace")
   mcb_check(mapped_set(w,dir,"ws1","other","local","keep").is_ok(), "other station")
@@ -61,14 +62,57 @@ test "move back plan: remember renamed and keyed logins without claiming the pee
   mcb_check(mapped_of(w,dir,"ws2","dst").unwrap_or(Map::new()).contains("local"), "keep unrelated workspace")
   mcb_check(mapped_of(w,dir,"ws1","other").unwrap_or(Map::new()).contains("local"), "keep unrelated station")
   let cfg = ma_j("{\"profiles\":[]}")
-  let req = move_accounts_request_for(dir,cfg,"src",mapped=mapped,to="dst").unwrap_or(base_codec::json_null())
+  let given = given_of(w,dir,"ws1","dst").unwrap_or(Map::new())
+  let req = move_accounts_request_for(dir,cfg,"src",given=given,to="dst").unwrap_or(base_codec::json_null())
   let asks = jget(req,"accounts")
   mcb_check(jstr(jget(asks,"own:renamed@src"),"own") == "renamed-2@dst", "ask under its name there")
   mcb_check(jstr(jget(asks,"own:older@src"),"own") == "older-2@dst", "no prior name")
   mcb_check(jstr(jget(asks,"key:key-id"),"key") == "key-id", "key kept")
   let known = load_accounts_known(dir)
-  let gone = gone_accounts(known,"src",[],mapped,Some(ma_j("{\"here\":{\"own:older@src\":null}}")),"")
+  let gone = gone_accounts(known,"src",[],given,Some(ma_j("{\"here\":{\"own:older@src\":null}}")),"")
   mcb_check(gone["renamed"].label == "Mine" && gone["keyed"].id == "key:key-id" && !gone.contains("older"), "known names, missing there")
-  mcb_check(mapped_pid(w,dir,"src","ws1","dst","key:key-id") == Ok(Some("keyed")), "restore keyed profile id")
-  mcb_check(mapped_pid(w,dir,"src","ws1","dst","own:local@src") == Ok(None), "do not take the peer's login")
+  mcb_check(given_pid(w,dir,"src","ws1","dst","key:key-id") == Ok(Some("keyed")), "restore keyed profile id")
+  mcb_check(given_pid(w,dir,"src","ws1","dst","own:local@src") == Ok(None), "do not take the peer's login")
+}
+
+test "move back: keep a handover through binding cleanup and reject unreadable ownership records" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcb_tmpdir("back-given")
+  mcw_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"p\",\"share\":{\"id\":\"s\",\"host\":\"dst\",\"borrowed\":true}}]}")
+  for ws in ["ws1", "ws2"] {
+    mcb_check(given_set(w,dir,ws,"dst","p","there").is_ok(), "record host transfer")
+    mcb_check(mapped_set(w,dir,ws,"dst","p","there").is_ok(), "record binding")
+  }
+  mcb_check(mapped_done(w,dir,"ws1","dst").is_ok(), "whole move done")
+  mcb_check(!mapped_of(w,dir,"ws1","dst").unwrap_or(Map::new()).contains("p"), "binding released")
+  mcb_check(given_pid(w,dir,"src","ws1","dst","share:s") == Ok(Some("p")), "ours even with a copy here")
+  mcw_write(dir + "/move/accounts-mapped.json", "[")
+  mcb_check(release_returned(w,dir,"src","ws1","dst","share:s").is_err(), "report binding cleanup failure")
+  mcb_check(given_pid(w,dir,"src","ws1","dst","share:s") == Ok(Some("p")), "handover retained for retry")
+  mcw_write(dir + "/move/accounts-mapped.json", "{}")
+  mcb_check(release_returned(w,dir,"src","ws1","dst","share:s").is_ok(), "retry cleanup")
+  mcb_check(given_pid(w,dir,"src","ws1","dst","share:s") == Ok(None), "ours no longer")
+  mcb_check(given_pid(w,dir,"src","ws2","dst","share:s") == Ok(Some("p")), "other workspace kept")
+  for bad in ["[", "[]", "{\"bogus\":false}"] {
+    mcw_write(dir + "/move/accounts-given.json", bad)
+    mcb_check(given_of(w,dir,"ws1","dst").is_err(), "no guess from unreadable handovers")
+    mcb_check(given_set(w,dir,"ws1","dst","new","new").is_err(), "never overwrite unreadable handovers")
+  }
+}
+
+test "move back: recover an older shared login only with its completed move and the peer's confirmation" (w : World) {
+  station_sys::set_world(w)
+  let dir = mcb_tmpdir("back-older-share")
+  mcw_write(dir + "/config.json", "{\"profiles\":[{\"id\":\"p\",\"share\":{\"id\":\"s\",\"host\":\"dst\",\"borrowed\":true}}]}")
+  let last = ma_j("{\"how\":\"move\",\"ws\":\"ws1\",\"station\":\"dst\",\"done\":[\"accounts share:s\"]}")
+  let other = ma_j("{\"how\":\"move\",\"ws\":\"ws1\",\"station\":\"dst\",\"done\":[\"connects c@src\",\"accounts share:someone\"]}")
+  let host = ma_j("{\"here\":{\"share:s\":\"theirs\"},\"hosts\":{\"share:s\":true}}")
+  let copy = ma_j("{\"here\":{\"share:s\":\"theirs\"},\"hosts\":{\"share:s\":false}}")
+  for args in [(last,"ws2","dst",host), (last,"ws1","other",host), (other,"ws1","dst",host), (last,"ws1","dst",copy)] {
+    let (turn, ws, to, answer) = args
+    mcb_check(recover_given_shares(w,dir,turn,ws,to,answer).is_ok(), "no recovery")
+    mcb_check(!given_of(w,dir,ws,to).unwrap_or(Map::new()).contains("p"), "insufficient evidence")
+  }
+  mcb_check(recover_given_shares(w,dir,last,"ws1","dst",host).is_ok(), "earlier move confirmed")
+  mcb_check(given_of(w,dir,"ws1","dst").unwrap_or(Map::new()).get("p") == Some("theirs"), "remote profile id")
 }

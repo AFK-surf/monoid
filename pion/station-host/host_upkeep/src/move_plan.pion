@@ -168,7 +168,7 @@ fn build_snapshot_core(
   cfg : base_codec::Json,
   raw_connects : Array[base_codec::Json],
   lent : LentLog,
-  mapped : Map[String, String],
+  given : Map[String, String],
   pending_accounts : Array[String],
   peer_settings : Map[String, base_codec::Json],
   peer_settings_err : String,
@@ -200,7 +200,7 @@ fn build_snapshot_core(
   let chat_runtimes : Map[String, Array[String]] = Map::new()
   let (_, failed_why_here) = failed_here
   let failed_outs = LazyFailedOuts::new(data, to)
-  let gone = gone_accounts(load_accounts_known(data), here, profiles, mapped, peer_accounts, peer_accounts_err)
+  let gone = gone_accounts(load_accounts_known(data), here, profiles, given, peer_accounts, peer_accounts_err)
   let chats = chat_items(
     data,
     db,
@@ -230,7 +230,8 @@ fn build_snapshot_core(
     let (pid, _, _) = entry
     if !used.contains(pid) { used.push(pid) }
   }
-  for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }
+  for pid in given.keys() { if !used.contains(pid) { used.push(pid) } }
+  for pid in last_given_shares(profiles, last, ws, to).keys() { if !used.contains(pid) { used.push(pid) } }
   let logins = account_items(
     lang,
     here,
@@ -310,7 +311,7 @@ fn build_snapshot(
     for c in connects_away(directory_of(w, data, ws), here, to, raw_connects, plugins_moved(data, ws), previous) { raw_connects.push(c) }
   }
   let lent = lent_load(w, data)?
-  let mapped = if to != "" { mapped_of(w, data, ws, to).unwrap_or(Map::new()) } else { Map::new() }
+  let given = if to != "" { given_of(w, data, ws, to).unwrap_or(Map::new()) } else { Map::new() }
   let pending = hosts_pending(w, data, to, ws)?
   build_snapshot_core(
     data,
@@ -326,7 +327,7 @@ fn build_snapshot(
     cfg,
     raw_connects,
     lent,
-    mapped,
+    given,
     pending,
     peer_settings,
     peer_settings_err,

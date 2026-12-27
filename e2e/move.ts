@@ -1105,7 +1105,7 @@ try {
           const lc = await moveBack(k2, "B");
           log(`  the chat's 迁回 again: ${outcome(lc)}; ${standings(k2)}`);
         }
-        // (what is left, its repository, by `reset`: for now an item at a time, as it says)
+        // Bring back what remains, including the repository, in one turn.
         await reset("2");
         backed = true;
         const ra = roomOn("A", k2)!;
@@ -1841,8 +1841,7 @@ try {
       if (cId !== "") {
         const t0 = Date.now();
         await a.call("move.back", { station: A, from: cId, all: true }).then(() => turnEnds("A", t0, 120_000)).then((l) => log(`  what moved to C brought back: ${outcome(l)}`), (e) => log(`  what moved to C not brought back: ${String(e).slice(0, 300)}`));
-        // (全部迁回 stops at its first item that fails, a chat whose move to C failed among them (move/scheduler.ts
-        // `#back`): each login brought back alone then, or it is lost with C, drill 10)
+        // A failed chat can leave a login it needs on C. Retry each remaining login before taking C down.
         // (a login shared as it moved is named `share:…` after its move, accounts.ts: what A's page to C says is there)
         const thereOnC = await a.until({ topic: "stationMove", station: A, to: cId, module: "accounts" }, (v) => v?.modules && v, 30_000)
           .then((v) => (v.modules.find((m: J) => m.id === "accounts")?.items ?? []).filter((x: J) => x.state === "there" || x.state === "failed").map((x: J) => x.id as string), () => [] as string[]);
