@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import test from "node:test";
-import { runInNewContext } from "node:vm";
+import { createContext, runInContext } from "node:vm";
 import { ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL } from "../web/src/app/client-error.ts";
 import { CoreWorker } from "../web/src/app/core-worker.ts";
 import { DriveHeld, prepareCoreMessage } from "../web/src/app/drive-held.ts";
@@ -11,15 +11,20 @@ import { pageLife } from "../web/src/app/page-life.ts";
 
 // Run the app's worker setup through its first start, before the host loads.
 const core = readFileSync(new URL("../web/src/app/core.ts", import.meta.url), "utf8");
+const worker = readFileSync(new URL("../web/src/app/boot-worker.ts", import.meta.url), "utf8");
+const preload = stripTypeScriptTypes(worker.replace(/^import .*$/gm, "").replaceAll("export ", "")
+  .replaceAll("import.meta.url", JSON.stringify(import.meta.url)));
 const setup = stripTypeScriptTypes(core.slice(0, core.indexOf("\nstartWorker();") + "\nstartWorker();".length)
-  .replace(/^import .*$/gm, "").replaceAll("import.meta.url", JSON.stringify(import.meta.url)));
+  .replace(/^import .*$/gm, ""));
 
-function page(heldFile: (id: number) => Blob | null = () => null) {
+type EarlyWorker = { onmessage(data: unknown): void; onerror(event: { message: string }): void; ready(): void };
+function page(heldFile: (id: number) => Blob | null = () => null, beforeStart?: (worker: EarlyWorker) => void) {
   const window = new EventTarget(), document = new EventTarget();
   const events: unknown[] = [];
   const workers: Worker[] = [];
   let fail = false;
   class Worker {
+    ready!: () => void;
     onmessage!: (data: unknown) => void;
     onerror!: (event: { message: string }) => void;
     constructor() {
@@ -29,25 +34,102 @@ function page(heldFile: (id: number) => Blob | null = () => null) {
     postMessage(message: unknown) { events.push(structuredClone(message)); }
     terminate() { events.push("terminate"); }
   }
-  const app = runInNewContext(setup + "\nglobalThis.__mbcore", {
+  const host = {
+    heldFile,
+    post(_channel: string, json: string, bytes?: Uint8Array) {
+      events.push(JSON.parse(json));
+      if (bytes) events.push(bytes);
+    },
+  };
+  const context = createContext({
     BUILT_AT: 1, BETA: false, Error, URL, navigator: {}, document, Worker, CoreWorker, pageLife,
     addEventListener: window.addEventListener.bind(window), installWebReports() {}, handedOn: () => [],
     ClientErrors, fatalText, isNoise, thrownText, WEB_FATAL, createHostBackendTracker, bootFailed() {},
-    prepareCoreMessage, queueMicrotask,
+    prepareCoreMessage, queueMicrotask, AbortController, Uint8Array, bootChannelDone: () => events.push("ready"),
     DriveHeld: class extends DriveHeld { override clear() { super.clear(); events.push("clear"); } },
     ScreenPeripherals: class { stop() { events.push("stop"); } fromCore() {} fromApp() {} },
     ReferralClaimer: class { reset() { events.push("reset"); } heard() { return false; } },
-    workerPage(worker: Worker, receive: (data: unknown) => void) { worker.onmessage = receive; return worker; },
-    __mbhost: { heldFile, post(_channel: string, json: string) { events.push(JSON.parse(json)); } },
+    workerPage(worker: Worker, receive: (data: unknown) => void, _progress: unknown, ready: () => void) {
+      worker.onmessage = receive;
+      worker.ready = ready;
+      return worker;
+    },
+    __mbhost: beforeStart ? undefined : host,
   });
+  runInContext(preload, context);
+  if (beforeStart) {
+    // Retrying the import must reuse the first worker.
+    runInContext("preloadWorker(); preloadWorker();", context);
+    beforeStart(workers[0]!);
+  }
+  const app = runInContext(setup + "\nglobalThis.__mbcore", context);
   events.length = 0;
   return {
     workers, events, app, fail: () => { fail = true; },
+    loadHost() { context.__mbhost = host; runInContext("flushCorePosts()", context); },
+    isReady: () => runInContext("cores.isReady", context),
     hide: (persisted = true) => window.dispatchEvent(Object.assign(new Event("pagehide"), { persisted })),
     show: (persisted = true) => window.dispatchEvent(Object.assign(new Event("pageshow"), { persisted })),
     freeze: () => document.dispatchEvent(new Event("freeze")), resume: () => document.dispatchEvent(new Event("resume")),
     hidden: () => document.dispatchEvent(new Event("visibilitychange")),
   };
+}
+
+test("a failed import, pagehide or freeze releases a worker that core.ts has not taken", () => {
+  const window = new EventTarget(), document = new EventTarget();
+  let stopped = 0;
+  const context = createContext({
+    BUILT_AT: 1, BETA: false, URL, AbortController, document, addEventListener: window.addEventListener.bind(window),
+    Worker: class { terminate() { stopped++; } }, workerPage: (worker: unknown) => worker,
+  });
+  const boot = runInContext(preload + "\n({ preloadWorker, cancelWorkerPreload })", context);
+  boot.preloadWorker();
+  boot.cancelWorkerPreload();
+  boot.cancelWorkerPreload();
+  assert.equal(stopped, 1);
+  boot.preloadWorker();
+  window.dispatchEvent(new Event("pagehide"));
+  assert.equal(stopped, 2);
+  boot.preloadWorker();
+  document.dispatchEvent(new Event("freeze"));
+  assert.equal(stopped, 3);
+});
+
+test("the same worker delivers early auth, readiness and bytes before live messages reach the host", async () => {
+  const auth = { id: 0, auth: { account: "one" } };
+  const bytes = Uint8Array.of(1, 2);
+  const p = page(undefined, (w) => {
+    w.onmessage(auth);
+    w.ready();
+    w.onmessage({ id: 1, bytes });
+  });
+  assert.equal(p.workers.length, 1);
+  await Promise.resolve();
+  assert.equal(p.isReady(), true);
+  assert.deepEqual(p.events, ["ready"]);
+  p.workers[0]!.onmessage({ id: 2 });
+  p.loadHost();
+  p.workers[0]!.onmessage({ id: 3 });
+  assert.deepEqual(p.events, ["ready", auth, { id: 1 }, bytes, { id: 2 }, { id: 3 }]);
+  p.freeze();
+  assert.deepEqual(p.events.slice(-2), ["stop", "terminate"]);
+});
+
+for (const failure of ["fatal", "error"]) {
+  test(`an early worker ${failure} reaches the host in order and lets the app restart`, async () => {
+    const p = page(undefined, (w) => {
+      w.onmessage({ auth: true });
+      w.ready();
+      if (failure === "error") w.onerror({ message: "failed" });
+      else w.onmessage({ fatal: "failed" });
+    });
+    await Promise.resolve();
+    assert.equal(p.isReady(), false);
+    p.loadHost();
+    assert.deepEqual(p.events, ["ready", "terminate", { auth: true }, { fatal: "failed" }]);
+    p.app.start();
+    assert.equal(p.workers.length, 2);
+  });
 }
 
 for (const order of ["freeze", "cache", "resume first", "pageshow first"]) {

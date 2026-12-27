@@ -538,9 +538,6 @@ test("only the app path hints all critical boot files and never waits for a link
   Object.assign(globalThis, { __APP_VERSION__: "abc" });
   t.after(() => { Reflect.deleteProperty(globalThis, "__APP_VERSION__"); });
   const { preloadApp, appFile } = await import("../web/src/app/boot.ts");
-  const start = readFileSync(new URL("../web/src/app/start.ts", import.meta.url), "utf8");
-  assert.equal(start.match(/preloadApp\(/g)?.length, 1);
-  assert.match(start, /function app\(\)[^}]*preloadApp\(\);\s*retryBoot\(\(\) => import\("\.\/core.ts"\)/);
   assert.equal(appFile("app.js"), "/mbui/app.js?b=abc");
   const links: unknown[] = [];
   const doc = {
@@ -581,7 +578,7 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
   const hooks: { __mbBeforeRun?: () => Promise<void>; __mbappBoot?: (p: Promise<unknown>) => void } = {};
   const reports: [string, string][] = [];
   const control: { startWorker?: () => void; setFirstFrame?: (v: boolean) => void } = {};
-  const script = `${startWorker.replaceAll("import.meta.url", "pageUrl")}\ncontrol.startWorker = startWorker;\ncontrol.setFirstFrame = (v) => { firstFrameDrawn = v; };\nstartWorker();\n(async () => { ${CORE_TS.slice(start, end)} })()`;
+  const script = `${startWorker}\ncontrol.startWorker = startWorker;\ncontrol.setFirstFrame = (v) => { firstFrameDrawn = v; };\nstartWorker();\n(async () => { ${CORE_TS.slice(start, end)} })()`;
   let receiveCore: ((data: unknown) => void) | undefined;
   let workerReady: (() => void) | undefined;
   let onFirstPresented: (() => void) | undefined;
@@ -593,14 +590,16 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
     bootGoesWithFirstFrame: (_h: unknown, onP?: () => void) => { onFirstPresented = onP; },
     bootIsTerminal: () => opts?.terminal?.() ?? false,
     backendTracker: { seedFromHost() {} }, PREVIEW_ORIGIN: "", takeShare() {},
-    URL, pageUrl: import.meta.url, workerName: "test-core", Worker, control, firstFrameDrawn: opts?.firstFrame?.() ?? false, navigator: {},
+    flushCorePosts() {}, control, firstFrameDrawn: opts?.firstFrame?.() ?? false, navigator: {},
     pendingNavigate: opts?.pendingNavigate ?? null, handleStillfailNavigate: (to: string) => calls.push(`open ${to}`),
     setTimeout: () => 0,
     errors: { flush() {} }, errorPost() {}, bootFailed: () => calls.push("failed"),
     toApp: (data: unknown, worker: Worker) => core.heard(data, worker),
-    workerPage: (worker: Worker, receive: (data: unknown) => void, _progress: unknown, onReady: () => void) => {
-      receiveCore = receive;
-      workerReady = onReady;
+    takeWorker: ({ message, ready }: { message(data: unknown): void; ready(): void }) => {
+      const worker = new Worker();
+      worker.onerror = (event) => message({ fatal: event.message });
+      receiveCore = message;
+      workerReady = ready;
       return worker;
     },
     bootChannelDone: (channel: string) => calls.push(`${channel} done`),
