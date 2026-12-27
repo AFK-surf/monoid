@@ -40,7 +40,7 @@ fn bf_long_text(rng : Array[UInt64]) -> String {
 fn bf_make(index_dir : String, path : String, st : HistFileStamp, text : String, wall_ms~ : Int64 = 1000L) -> Int {
   let b = BlockFilterBuilder::new()
   b.feed(text, 0L)
-  match write_block_filter(index_dir, path, st, block_filter_fold(b.bits), wall_ms) {
+  match write_block_filter_v2(index_dir, path, "", st, b.finalize(st.is_zst, st.size), wall_ms) {
     Some(n) => n
     None => panic("not written")
   }
@@ -101,9 +101,10 @@ test "block filter: a damaged file is no filter, wherever it is damaged, and is 
   let _ = bf_make(dir, "/t/b.jsonl", st, bf_long_text(rng))
   let file = block_filter_dir(dir) + "/" + block_filter_file_name("/t/a.jsonl")
   let good = bf_read(w, file)
-  let head_len = 88 + 16 + 8
-  let blocks = (good.length() - head_len) / 1032
-  bf_expect(blocks >= 16 && blocks * 1032 + head_len == good.length(), "blocks " + blocks.to_string())
+  let head_len = block_filter_head_len("/t/a.jsonl", "")
+  let tbl_len = BLOCK_FILTER_CHUNK_REC_BYTES + BLOCK_FILTER_CRC_BYTES
+  let blocks = (good.length() - head_len - tbl_len) / 1032
+  bf_expect(blocks >= 16 && blocks * 1032 + head_len + tbl_len == good.length(), "blocks " + blocks.to_string())
   let stamps : Map[String, HistFileStamp] = Map::new()
   stamps.set("/t/a.jsonl", st)
   stamps.set("/t/b.jsonl", st)

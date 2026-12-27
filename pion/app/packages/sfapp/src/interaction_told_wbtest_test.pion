@@ -1,8 +1,12 @@
+import "codec"
 import "collections"
+import "hostapi"
 import "settings"
 import "sf"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
+import "signals"
 import "ui"
 
 // An interaction that waited for the core, told once every wait it began was over (sfbase's interaction_timing,
@@ -177,6 +181,684 @@ test "a settings' page switched to in the pane on 大屏 is told as the pane's w
     }
     if !never && (told[0].ready_ms < open_late_ms || told[0].ready_ms >= page_local_ms) {
       panic("as long as the core was late: \{told[0].ready_ms}")
+    }
+    if told[0].warm is Some(_) || told[0].first_frame_ms is Some(_) {
+      panic("non-profiles interaction must keep warm and first_frame_ms unset")
+    }
+  }
+}
+
+///|
+test "Profiles 暖切与冷切上报 warm 与 first_frame_ms，且不干扰非 Profiles 交互" {
+  // Cold narrow stack open to Place profiles (gate "profiles" so places_ahead_node cannot pre-fill it before push)
+  new_run()
+  sfbase::app.nav.replace(.Place("stations"))
+  let profiles_open : signals::Signal[Bool] = signals::signal(false)
+  let base_cold = sffixture::fixture("settings")
+  let src_cold : sfbase::Source = sfbase::Source::{
+    ..base_cold,
+    topic_read: fn(name, params) {
+      if name == "profiles" && !profiles_open.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base_cold.topic_read)(name, params)
+      }
+    },
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let t_cold = ui::Tester::new(fn(c) { view(c, src_cold) }, tree=app_tree(src_cold), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  t_cold.draw()
+  t_cold.run_for(ui::move_most_ms * 2.0)
+  let told_cold : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told_cold.push(i) })
+  collections::opt_unwrap(ui::view_tree()).event(t_cold.time(), fn() { sfbase::app.nav.push(sfbase::Page::Place("profiles")) })
+  t_cold.run_for(60.0)
+  collections::opt_unwrap(ui::view_tree()).event(t_cold.time(), fn() { profiles_open.set(true) })
+  t_cold.run_for(page_local_ms)
+  sfbase::interaction_timing.v = Option::None
+  if told_cold.length() != 1 || told_cold[0].page != "Place profiles" || told_cold[0].via != "stack" || told_cold[0].warm != Some(false) || told_cold[0].first_frame_ms is Option::None || told_cold[0].ready_ms < 60.0 || told_cold[0].cut || told_cold[0].cancelled {
+    let detail = if told_cold.length() > 0 {
+      let i = told_cold[0]
+      let ws = match i.warm { Some(true) => "true", Some(false) => "false", Option::None => "none" }
+      let ff = match i.first_frame_ms { Some(x) => x.to_string(), Option::None => "none" }
+      " page=\{i.page} via=\{i.via} warm=\{ws} ff=\{ff} ready=\{i.ready_ms} cut=\{i.cut} cancelled=\{i.cancelled}"
+    } else {
+      ""
+    }
+    panic("cold narrow profiles mismatch: len=\{told_cold.length()}\{detail}")
+  }
+  // Warm narrow stack open to Place profiles
+  let (t_warm, _, told_warm) = interaction_tester(false, fn(_) { 0.0 })
+  interaction_pushed(t_warm, sfbase::Page::Place("profiles"))
+  t_warm.run_for(page_local_ms)
+  told_warm.clear()
+  // Pop back then push again while profiles is already answered
+  collections::opt_unwrap(ui::view_tree()).event(t_warm.time(), fn() { sfbase::app.nav.pop() })
+  t_warm.run_for(ui::move_most_ms)
+  told_warm.clear()
+  interaction_pushed(t_warm, sfbase::Page::Place("profiles"))
+  sfbase::interaction_timing.v = Option::None
+  if told_warm.length() != 1 || told_warm[0].page != "Place profiles" || told_warm[0].via != "stack" || told_warm[0].warm != Some(true) || told_warm[0].first_frame_ms is Option::None {
+    panic("warm narrow profiles mismatch: len=\{told_warm.length()}")
+  }
+  // Wide pane warm switch to Place profiles
+  let calls : Array[Made] = []
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t_wide = wide_tester(calls, mode="chat", w=1440.0, h=900.0, before=fn(s) { src_ref.v = Some(s) })
+  let base = collections::opt_unwrap(src_ref.v)
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  t_wide.run_for(page_local_ms)
+  let told_wide : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told_wide.push(i) })
+  collections::opt_unwrap(ui::view_tree()).event(t_wide.time(), fn() { sfdesk::rail_go(t_wide.ctx(), base, w, "profiles") })
+  t_wide.run_for(page_local_ms)
+  collections::opt_unwrap(ui::view_tree()).event(t_wide.time(), fn() { sfdesk::rail_go(t_wide.ctx(), base, w, "chats") })
+  t_wide.run_for(page_local_ms)
+  told_wide.clear()
+  collections::opt_unwrap(ui::view_tree()).event(t_wide.time(), fn() { sfdesk::rail_go(t_wide.ctx(), base, w, "profiles") })
+  t_wide.run_for(page_local_ms)
+  sfbase::interaction_timing.v = Option::None
+  if told_wide.length() != 1 || told_wide[0].page != "Place profiles" || told_wide[0].via != "pane" || told_wide[0].warm != Some(true) || told_wide[0].first_frame_ms is Option::None {
+    panic("warm wide profiles mismatch: len=\{told_wide.length()}")
+  }
+}
+
+///|
+test "宽屏 Profiles 侧栏点击概览/批量管理上报 ui.interaction，重复点击不重复记；modelCache 不阻塞渲染并独立报 ui.profiles_cache" {
+  new_run()
+  let base0 = sffixture::fixture("chat")
+  let cache_ready : signals::Signal[Bool] = signals::signal(false)
+  let base : sfbase::Source = sfbase::Source::{ ..base0, topic_read: fn(name, params) {
+    if name == "modelCache" && !cache_ready.get() {
+      sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+    } else {
+      (base0.topic_read)(name, params)
+    }
+  } }
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1440.0, h=900.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let told : Array[sfbase::InteractionTiming] = []
+  let cache_told : Array[sfbase::ProfilesCacheReport] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: fn() { t.time() },
+    tell: fn(r) { cache_told.push(r) },
+    enabled: fn() { true },
+  })
+  // Enter wide Profiles with modelCache still unanswered: page renders immediately while ui.profiles_cache waits
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
+  t.run_for(120.0)
+  if t.shown_of(sf::t("web-pages.profiles.overview.title")) is Option::None {
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    panic("ProfilesOverview must render without waiting for modelCache")
+  }
+  if cache_told.length() != 0 {
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    panic("ui.profiles_cache must wait until modelCache settles: \{cache_told.length()}")
+  }
+  cache_ready.set(true)
+  t.run_for(ui::move_most_ms)
+  if cache_told.length() != 1 || cache_told[0].warm || cache_told[0].cut || cache_told[0].cancelled || cache_told[0].via != "mount" || cache_told[0].cache_ready_ms < 100.0 || cache_told[0].first_frame_ms < 0.0 {
+    let n = cache_told.length()
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    panic("expected cold ui.profiles_cache after modelCache settled, len=\{n}")
+  }
+  // Clicking already-selected 概览 emits no interaction; switching to 批量管理 and back emits sidebar interactions + wake cache report
+  told.clear()
+  cache_told.clear()
+  t.click(.Button, label=sf::t("web-pages.profiles.overview.title"))
+  t.run_for(ui::move_most_ms)
+  if told.length() != 0 {
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    panic("same-route overview click must not emit ui.interaction: \{told.length()}")
+  }
+  t.click(.Button, label=sf::t("web-pages.profiles.sharing.title"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.profiles.sharing.title"))
+  t.run_for(ui::move_most_ms)
+  t.click(.Button, label=sf::t("web-pages.profiles.overview.title"))
+  t.run_for(ui::move_most_ms)
+  sfbase::interaction_timing.v = Option::None
+  sfbase::profiles_cache_timing.v = Option::None
+  if told.length() != 2 || told[0].page != "Setting ProfilesManage" || told[0].via != "sidebar" || told[0].warm != Some(true) || told[0].first_frame_ms is Option::None {
+    panic("sidebar manage mismatch: len=\{told.length()}")
+  }
+  if told[1].page != "Setting ProfilesOverview" || told[1].via != "sidebar" || told[1].warm != Some(true) || told[1].first_frame_ms is Option::None {
+    panic("sidebar overview mismatch: len=\{told.length()}")
+  }
+  if cache_told.length() != 1 || !cache_told[0].warm || cache_told[0].via != "wake" || cache_told[0].cache_ready_ms != 0.0 || cache_told[0].cut || cache_told[0].cancelled {
+    let r = cache_told[0]
+    panic("expected warm wake ui.profiles_cache, len=\{cache_told.length()} via=\{r.via} warm=\{r.warm} cr=\{r.cache_ready_ms} ff=\{r.first_frame_ms} dur=\{r.duration_ms} cut=\{r.cut} cancelled=\{r.cancelled}")
+  }
+}
+
+///|
+test "冷 show_answered 仅报一次 press 冷等待，取消时不报成功完成" {
+  new_run()
+  let base0 = sffixture::fixture("chat")
+  let detail_ready : signals::Signal[Bool] = signals::signal(false)
+  let base : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "profileDetail" && !detail_ready.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else if name == "profileDetail" {
+        sfbase::Topic::{ value: Some(codec::Json::Object(collections::ordered_map_from_array([]))), error: Option::None, version: 1 }
+      } else {
+        (base0.topic_read)(name, params)
+      }
+    },
+  }
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  let t = ui::Tester::new(fn(c) { view(c, base) }, tree=app_tree(base), w=1440.0, h=900.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
+  t.run_for(ui::move_most_ms)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  let asks : Array[(String, collections::OrderedMap[String, codec::Json])] = [
+    ("profileDetail", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("key", codec::Json::String("k1"))])),
+  ]
+  // 1) Cold answered: 0 spans while waiting; after 60 ms answer, exactly 1 cold press span
+  let shown_count : signals::Ref[Int] = signals::ref_new(0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    sfbase::show_answered(base, sfbase::decision_open(asks), sfbase::profile_shown_at("st1", "p1"), fn() {
+      shown_count.v += 1
+    })
+  })
+  t.run_for(60.0)
+  if told.length() != 0 || shown_count.v != 0 {
+    sfbase::interaction_timing.v = Option::None
+    panic("cold show_answered must not emit before answered: told=\{told.length()} shown=\{shown_count.v}")
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { detail_ready.set(true) })
+  t.run_for(ui::move_most_ms)
+  if told.length() != 1 || shown_count.v != 1 || told[0].page != "Place profiles" || told[0].via != "press" || told[0].warm != Some(false) || told[0].first_frame_ms is Option::None || told[0].ready_ms < 60.0 || told[0].cut || told[0].cancelled {
+    sfbase::interaction_timing.v = Option::None
+    panic("cold show_answered mismatch: told=\{told.length()} shown=\{shown_count.v}")
+  }
+  // 2) Cold cancelled: give_up emits cancelled=true without first_frame_ms, and show callback never runs
+  told.clear()
+  shown_count.v = 0
+  let asks2 : Array[(String, collections::OrderedMap[String, codec::Json])] = [
+    ("profileDetail", collections::ordered_map_from_array([("scope", codec::Json::String(w.id)), ("key", codec::Json::String("k2"))])),
+  ]
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { detail_ready.set(false) })
+  let pw_ref : signals::Ref[Option[sfbase::PressWait]] = signals::ref_new(Option::None)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    pw_ref.v = Some(sfbase::show_answered_wait(base, sfbase::decision_open(asks2), sfbase::profile_shown_at("st1", "p2"), fn() {
+      shown_count.v += 1
+    }))
+  })
+  t.run_for(40.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    match pw_ref.v {
+      Some(pw) => pw.give_up()
+      Option::None => ()
+    }
+  })
+  t.run_for(ui::move_most_ms)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || shown_count.v != 0 || told[0].page != "Place profiles" || told[0].via != "press" || told[0].warm != Some(false) || !told[0].cancelled || told[0].first_frame_ms is Some(_) {
+    panic("cancelled show_answered mismatch: told=\{told.length()} shown=\{shown_count.v}")
+  }
+}
+
+///|
+fn it_told_diag(told : Array[sfbase::InteractionTiming]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("len=\{told.length()}")
+  for i in 0..<told.length() {
+    let x = told[i]
+    let warm = match x.warm {
+      Some(b) => "Some(\{b})"
+      Option::None => "None"
+    }
+    let ff = match x.first_frame_ms {
+      Some(d) => "Some(\{d})"
+      Option::None => "None"
+    }
+    sb.write_string(" [\{i}: page=\{x.page} via=\{x.via} ready=\{x.ready_ms} warm=\{warm} ff=\{ff} cut=\{x.cut} cancelled=\{x.cancelled}]")
+  }
+  sb.to_string()
+}
+
+///|
+test "窄屏冷按概览接 push 仅报一次 press，不干扰后续独立热 push" {
+  new_run()
+  sfbase::app.nav.replace(.Place("profiles"))
+  let ov_ready : signals::Signal[Bool] = signals::signal(false)
+  let base0 = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "profilesOverview" && !ov_ready.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base0.topic_read)(name, params)
+      }
+    },
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  let ov_title = sf::t("web-pages.profiles.overview.title")
+  t.click(.Link, label=ov_title)
+  t.run_for(60.0)
+  if told.length() != 0 {
+    sfbase::interaction_timing.v = Option::None
+    panic("cold press to overview must wait before emitting: len=\{told.length()}")
+  }
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { ov_ready.set(true) })
+  t.run_for(page_local_ms)
+  if told.length() != 1 || told[0].page != "Place profiles" || told[0].via != "press" || told[0].warm != Some(false) || told[0].first_frame_ms is Option::None || told[0].ready_ms < 60.0 || told[0].cancelled {
+    let msg = it_told_diag(told)
+    sfbase::interaction_timing.v = Option::None
+    panic("narrow cold press+push must emit single press span, got \{msg}")
+  }
+  // Independent warm push afterwards must still emit its own stack warm=true span
+  told.clear()
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.pop() })
+  t.run_for(ui::move_most_ms)
+  told.clear()
+  interaction_pushed(t, sfbase::Page::Setting(settings::Route::ProfilesManage("")))
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].page != "Setting ProfilesManage" || told[0].via != "stack" || told[0].warm != Some(true) || told[0].first_frame_ms is Option::None || told[0].cancelled {
+    panic("independent warm push after cold press must still emit: len=\{told.length()}")
+  }
+}
+
+///|
+test "离页、A->B->A 快速连点与未呈现帧取消并省略 first_frame_ms，interaction_reset 隔离旧回调" {
+  // 1) Wide A->B->A every 4 ms before drawing at 12 ms: only the last activation succeeds
+  new_run()
+  let calls : Array[Made] = []
+  let src_ref : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  let t = wide_tester(calls, mode="chat", w=1440.0, h=900.0, before=fn(s) { src_ref.v = Some(s) })
+  let base = collections::opt_unwrap(src_ref.v)
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(base).0)
+  t.run_for(page_local_ms)
+  let cache_told : Array[sfbase::ProfilesCacheReport] = []
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: fn() { t.time() },
+    tell: fn(r) { cache_told.push(r) },
+    enabled: fn() { true },
+  })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
+  t.run_for(page_local_ms)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  let pk = sfbase::place_key(w.id, "profiles")
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    sfbase::place_pick.put(pk, settings::Route::ProfilesManage(""))
+    sfbase::show_chosen()
+  })
+  t.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
+    sfbase::show_chosen()
+  })
+  t.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    sfbase::place_pick.put(pk, settings::Route::ProfilesManage(""))
+    sfbase::show_chosen()
+  })
+  t.advance(4.0)
+  t.draw()
+  let aba_ok = told.length() == 3 && told[0].cancelled && told[0].first_frame_ms is Option::None && told[1].cancelled && told[1].first_frame_ms is Option::None && !told[2].cancelled && told[2].page == "Setting ProfilesManage" && told[2].first_frame_ms == Some(4.0)
+  if !aba_ok {
+    let n = told.length()
+    sfbase::interaction_timing.v = Option::None
+    panic("A->B->A 4ms mismatch: len=\{n}")
+  }
+  // 2) Warm rail switch profiles -> chats before draw cancels
+  told.clear()
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
+  t.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
+  t.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "chats") })
+  t.advance(4.0)
+  t.draw()
+  if told.length() != 1 || !told[0].cancelled || told[0].first_frame_ms is Some(_) {
+    let n = told.length()
+    sfbase::interaction_timing.v = Option::None
+    panic("warm rail switch back must cancel: len=\{n}")
+  }
+  // 3) frame_unpresented at t+12ms cancels ui.interaction/pane and ui.profiles_cache/wake, and t+220ms present emits nothing more
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+    sfbase::place_pick.put(pk, settings::Route::ProfilesOverview)
+  })
+  told.clear()
+  cache_told.clear()
+  let h = hostapi::host()
+  let hidden = signals::ref_new(true)
+  h.frame_unpresented = Some(fn() { hidden.v })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfdesk::rail_go(t.ctx(), base, w, "profiles") })
+  t.advance(12.0)
+  t.draw()
+  let unp_len = told.length()
+  let unp_cache_len = cache_told.length()
+  let unp_ok = unp_len == 1 && told[0].cancelled && told[0].first_frame_ms is Option::None && unp_cache_len == 1 && cache_told[0].cancelled && cache_told[0].first_frame_ms < 0.0
+  hidden.v = false
+  t.advance(208.0)
+  t.draw()
+  let after_len = told.length()
+  let after_cache_len = cache_told.length()
+  let after_ok = after_len == 1 && after_cache_len == 1
+  h.frame_unpresented = Option::None
+  // 4) interaction_reset drops pending frame callbacks so a new sink sees nothing
+  sfbase::profiles_interaction_open("Setting ProfilesOverview", "sidebar", true)
+  sfbase::interaction_reset()
+  let fresh_told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { fresh_told.push(i) })
+  t.draw()
+  sfbase::interaction_timing.v = Option::None
+  if !unp_ok || !after_ok {
+    panic("unpresented frame mismatch: inter_len=\{unp_len} cache_len=\{unp_cache_len} after_inter=\{after_len} after_cache=\{after_cache_len} after_ok=\{after_ok}")
+  }
+  if fresh_told.length() != 0 {
+    panic("interaction_reset must drop stale callbacks: len=\{fresh_told.length()}")
+  }
+  // 5) Narrow warm stack pop and cold stack ready->pop both cancel and omit first_frame_ms
+  let (tw, _, tw_told) = interaction_tester(false, fn(_) { 0.0 })
+  interaction_pushed(tw, sfbase::Page::Place("profiles"))
+  tw.run_for(page_local_ms)
+  collections::opt_unwrap(ui::view_tree()).event(tw.time(), fn() { sfbase::app.nav.pop() })
+  tw.run_for(ui::move_most_ms)
+  tw_told.clear()
+  collections::opt_unwrap(ui::view_tree()).event(tw.time(), fn() { sfbase::app.nav.push(sfbase::Page::Place("profiles")) })
+  tw.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(tw.time(), fn() { sfbase::app.nav.pop() })
+  tw.advance(4.0)
+  tw.draw()
+  sfbase::interaction_timing.v = Option::None
+  if tw_told.length() != 1 || !tw_told[0].cancelled || tw_told[0].first_frame_ms is Some(_) {
+    panic("warm stack pop must cancel: len=\{tw_told.length()}")
+  }
+  new_run()
+  sfbase::app.nav.replace(.Place("stations"))
+  let prof_open : signals::Signal[Bool] = signals::signal(false)
+  let base_c = sffixture::fixture("settings")
+  let src_c : sfbase::Source = sfbase::Source::{
+    ..base_c,
+    topic_read: fn(name, params) {
+      if name == "profiles" && !prof_open.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base_c.topic_read)(name, params)
+      }
+    },
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let tc = ui::Tester::new(fn(c) { view(c, src_c) }, tree=app_tree(src_c), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  tc.draw()
+  tc.run_for(ui::move_most_ms * 2.0)
+  let tc_told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { tc_told.push(i) })
+  collections::opt_unwrap(ui::view_tree()).event(tc.time(), fn() { sfbase::app.nav.push(sfbase::Page::Place("profiles")) })
+  tc.advance(60.0)
+  collections::opt_unwrap(ui::view_tree()).event(tc.time(), fn() { prof_open.set(true) })
+  tc.advance(2.0)
+  collections::opt_unwrap(ui::view_tree()).event(tc.time(), fn() { sfbase::app.nav.pop() })
+  tc.advance(6.0)
+  tc.draw()
+  sfbase::interaction_timing.v = Option::None
+  if tc_told.length() != 1 || !tc_told[0].cancelled || tc_told[0].warm != Some(false) || tc_told[0].first_frame_ms is Some(_) {
+    panic("cold stack ready->pop must cancel: len=\{tc_told.length()}")
+  }
+}
+
+///|
+test "窄屏冷按 Overview 60ms 答复时同事件 after_flush(pop) 与 after_frame(back_raw) 均取消且无 first_frame_ms" {
+  for use_back_raw in [false, true] {
+    let mode = if use_back_raw { "after_frame(back_raw)" } else { "after_flush(pop)" }
+    new_run()
+    sfbase::app.nav.replace(.Place("profiles"))
+    let ov_ready : signals::Signal[Bool] = signals::signal(false)
+    let base0 = sffixture::fixture("settings")
+    let src : sfbase::Source = sfbase::Source::{
+      ..base0,
+      topic_read: fn(name, params) {
+        if name == "profilesOverview" && !ov_ready.get() {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else {
+          (base0.topic_read)(name, params)
+        }
+      },
+      reads_ahead: fn() { true },
+      gates_opens: fn() { true },
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+    t.draw()
+    t.run_for(ui::move_most_ms * 2.0)
+    let told : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+    t.click(.Link, label=sf::t("web-pages.profiles.overview.title"))
+    t.run_for(60.0)
+    let at = t.time()
+    collections::opt_unwrap(ui::view_tree()).event(at, fn() {
+      if use_back_raw {
+        ui::after_frame(fn() { t.back_raw(2, 0.0, at) })
+      } else {
+        signals::after_flush(fn() { sfbase::app.nav.pop() })
+      }
+      ov_ready.set(true)
+    })
+    t.advance(6.0)
+    t.draw()
+    sfbase::interaction_timing.v = Option::None
+    if told.length() != 1 || told[0].via != "press" || told[0].warm != Some(false) || !told[0].cancelled || told[0].first_frame_ms is Some(_) {
+      panic("\{mode}: expected cancelled press without first_frame_ms, got \{it_told_diag(told)}")
+    }
+  }
+}
+
+///|
+test "窄屏 back_raw 出栈后热 profiles_cache 绘制与 2ms 后冷 modelCache 答复均取消且无 first_frame_ms" {
+  // 1) Warm profiles_cache mount -> back_raw before draw -> cancelled with first_frame_ms < 0
+  new_run()
+  sfbase::app.nav.replace(.Place("profiles"))
+  let base_w = sffixture::fixture("settings")
+  let tw = ui::Tester::new(fn(c) { view(c, base_w) }, tree=app_tree(base_w), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  tw.draw()
+  tw.run_for(ui::move_most_ms * 2.0)
+  let warm_cache : Array[sfbase::ProfilesCacheReport] = []
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: fn() { tw.time() },
+    tell: fn(r) { warm_cache.push(r) },
+    enabled: fn() { true },
+  })
+  collections::opt_unwrap(ui::view_tree()).event(tw.time(), fn() { sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::ProfilesOverview)) })
+  tw.back_raw(2, 0.0, tw.time())
+  tw.advance(8.0)
+  tw.draw()
+  tw.run_for(ui::move_most_ms * 2.0)
+  sfbase::profiles_cache_timing.v = Option::None
+  if warm_cache.length() != 1 || !warm_cache[0].warm || !warm_cache[0].cancelled || warm_cache[0].first_frame_ms >= 0.0 {
+    let n = warm_cache.length()
+    let info = if n > 0 { "warm=\{warm_cache[0].warm} cancelled=\{warm_cache[0].cancelled} ff=\{warm_cache[0].first_frame_ms}" } else { "empty" }
+    panic("warm profiles_cache after back_raw must cancel without ff: len=\{n} \{info}")
+  }
+  // 2) Cold modelCache replying 2ms after back_raw -> cancelled with first_frame_ms < 0
+  new_run()
+  sfbase::app.nav.replace(.Place("profiles"))
+  let cache_ready : signals::Signal[Bool] = signals::signal(false)
+  let base_c = sffixture::fixture("settings")
+  let src_c : sfbase::Source = sfbase::Source::{
+    ..base_c,
+    topic_read: fn(name, params) {
+      if name == "modelCache" && !cache_ready.get() {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base_c.topic_read)(name, params)
+      }
+    },
+  }
+  let tc = ui::Tester::new(fn(c) { view(c, src_c) }, tree=app_tree(src_c), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  tc.draw()
+  tc.run_for(ui::move_most_ms * 2.0)
+  let cold_cache : Array[sfbase::ProfilesCacheReport] = []
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: fn() { tc.time() },
+    tell: fn(r) { cold_cache.push(r) },
+    enabled: fn() { true },
+  })
+  collections::opt_unwrap(ui::view_tree()).event(tc.time(), fn() { sfbase::app.nav.push(sfbase::Page::Setting(settings::Route::ProfilesOverview)) })
+  tc.draw()
+  if cold_cache.length() != 0 {
+    sfbase::profiles_cache_timing.v = Option::None
+    panic("cold modelCache must wait before back_raw: len=\{cold_cache.length()}")
+  }
+  tc.back_raw(2, 0.0, tc.time())
+  tc.advance(2.0)
+  collections::opt_unwrap(ui::view_tree()).event(tc.time(), fn() { cache_ready.set(true) })
+  tc.advance(8.0)
+  tc.draw()
+  tc.run_for(ui::move_most_ms * 2.0)
+  sfbase::profiles_cache_timing.v = Option::None
+  if cold_cache.length() != 1 || cold_cache[0].warm || !cold_cache[0].cancelled || cold_cache[0].first_frame_ms >= 0.0 {
+    let n = cold_cache.length()
+    let info = if n > 0 { "warm=\{cold_cache[0].warm} cancelled=\{cold_cache[0].cancelled} ff=\{cold_cache[0].first_frame_ms}" } else { "empty" }
+    panic("cold modelCache 2ms after back_raw must cancel without ff: len=\{n} \{info}")
+  }
+}
+
+///|
+test "冷打开 12ms 答复后 after_flush 推进单调时钟 215ms，同帧 draw 报 227，+6ms draw 报 233" {
+  for extra_ms in [0.0, 6.0] {
+    let want_ff = 227.0 + extra_ms
+    new_run()
+    sfbase::app.nav.replace(.Place("stations"))
+    let profiles_open : signals::Signal[Bool] = signals::signal(false)
+    let base0 = sffixture::fixture("settings")
+    let src : sfbase::Source = sfbase::Source::{
+      ..base0,
+      topic_read: fn(name, params) {
+        if name == "profiles" && !profiles_open.get() {
+          sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        } else {
+          (base0.topic_read)(name, params)
+        }
+      },
+      reads_ahead: fn() { true },
+      gates_opens: fn() { true },
+    }
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+    t.draw()
+    t.run_for(ui::move_most_ms * 2.0)
+    let base_mono = t.time()
+    let mono : signals::Ref[Double] = signals::ref_new(base_mono)
+    let told : Array[sfbase::InteractionTiming] = []
+    sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+    sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+      now_ms: fn() { mono.v },
+      tell: fn(_) { },
+      enabled: fn() { false },
+    })
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { sfbase::app.nav.push(sfbase::Page::Place("profiles")) })
+    t.advance(12.0)
+    mono.v = base_mono + 12.0
+    collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() {
+      signals::after_flush(fn() { mono.v = base_mono + 227.0 })
+      profiles_open.set(true)
+    })
+    if extra_ms > 0.0 {
+      t.advance(extra_ms)
+      mono.v = base_mono + 227.0 + extra_ms
+    }
+    t.draw()
+    sfbase::interaction_timing.v = Option::None
+    sfbase::profiles_cache_timing.v = Option::None
+    let ok = match told.length() == 1 && !told[0].cancelled && !told[0].cut && told[0].warm == Some(false) && (told[0].ready_ms - 12.0).abs() < 0.01 {
+      true =>
+      match told[0].first_frame_ms {
+        Some(ff) => (ff - want_ff).abs() < 0.01
+        Option::None => false
+      }
+      false => false
+    }
+    if !ok {
+      panic("extra_ms=\{extra_ms} want_ff=\{want_ff}: got \{it_told_diag(told)}")
+    }
+  }
+}
+
+///|
+test "真实栈等待超时 cut=true 且 cancelled=false 时省略 first_frame_ms" {
+  new_run()
+  sfbase::app.nav.replace(.Place("stations"))
+  let base0 = sffixture::fixture("settings")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "profiles" {
+        sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+      } else {
+        (base0.topic_read)(name, params)
+      }
+    },
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=390.0, h=844.0, loc="src/sfapp/interaction_told_wbtest_test.pion@stillfail")
+  t.draw()
+  t.run_for(ui::move_most_ms * 2.0)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  interaction_pushed(t, sfbase::Page::Place("profiles"))
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].page != "Place profiles" || told[0].via != "stack" || !told[0].cut || told[0].cancelled || told[0].warm != Some(false) || told[0].first_frame_ms is Some(_) {
+    panic("stack timeout must emit cut=true cancelled=false without first_frame_ms, got \{it_told_diag(told)}")
+  }
+}
+
+///|
+test "未答旧 press_wait 跨 new_run 与 interaction_reset 后第 5ms give_up 或答复不干扰新等待 60ms 正常上报" {
+  for old_answer in [false, true] {
+    let mode = if old_answer { "answer" } else { "give_up" }
+    let (t1, _, _) = interaction_tester(false, fn(_) { 0.0 })
+    let old_ready : signals::Signal[Bool] = signals::signal(false)
+    let old_pw = sfbase::press_wait(fn() { old_ready.get() }, fn() { }, most=sf::open_hold_ms)
+    let _ = t1
+    // Reset into a fresh run with a new timed press_wait
+    let (t2, _, told2) = interaction_tester(false, fn(_) { 0.0 })
+    let new_ready : signals::Signal[Bool] = signals::signal(false)
+    let _new_pw = sfbase::press_wait(fn() { new_ready.get() }, fn() { }, most=sf::open_hold_ms)
+    t2.advance(5.0)
+    collections::opt_unwrap(ui::view_tree()).event(t2.time(), fn() {
+      if old_answer {
+        old_ready.set(true)
+      } else {
+        old_pw.give_up()
+      }
+    })
+    t2.advance(5.0)
+    t2.draw()
+    if told2.length() != 0 {
+      sfbase::interaction_timing.v = Option::None
+      panic("old press_wait \{mode} at 5ms must not end new wait: \{it_told_diag(told2)}")
+    }
+    t2.advance(50.0)
+    collections::opt_unwrap(ui::view_tree()).event(t2.time(), fn() { new_ready.set(true) })
+    t2.advance(4.0)
+    t2.draw()
+    sfbase::interaction_timing.v = Option::None
+    if told2.length() != 1 || told2[0].cancelled || told2[0].cut || told2[0].ready_ms < 60.0 {
+      panic("new wait after old \{mode} must report normally at 60ms: \{it_told_diag(told2)}")
     }
   }
 }

@@ -382,7 +382,7 @@ fn ChromeHost::sweep_accounts(self : ChromeHost, w : World, s : Scope) -> Unit {
     if acct.closing {
       match acct.life.browser_gone_of(acct.epoch) {
         Some(Ok(_)) => { let _ = self.accounts.remove(home) }
-        Some(Err(_)) if unsafe { host_proc_is_live(acct.process.pid) } != 1 => {
+        Some(Err(_)) if !acct.still_live() => {
           // (refused for its process alone, gone since: ended after all; one whose passkeys were not kept stays refused)
           if acct.kept.load() == 1 { acct.life.settle_gone_of(acct.epoch,Ok(())) }
           let _ = self.accounts.remove(home)
@@ -426,7 +426,11 @@ fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : Accou
     if is_x11 {
       let stopped = account_worker_stopped(worker,10000L)
       kept_at.store(1)
-      life.settle_gone_of(epoch,if stopped { Ok(()) } else { Err("the X11 pool browser did not stop in time") })
+      if stopped {
+        life.settle_gone_of(epoch,Ok(()))
+      } else {
+        life.settle_gone_of_if_unset(epoch,fn() { Err("the X11 pool browser did not stop in time") })
+      }
       return
     }
     let stopped = account_worker_stopped(worker,ACCOUNT_END_MS)
@@ -434,19 +438,38 @@ fn ChromeHost::end_account(self : ChromeHost, w : World, s : Scope, acct : Accou
     kept_at.store(if kept.is_ok() { 1 } else { 2 })
     let _ = chrome_cdp_call(w,process,"Browser.close",base_codec::json_obj([]))
     let end = wait_account_end(w,process)
-    life.settle_gone_of(epoch,match kept { Err(e) => Err(e); Ok(_) => end })
+    let res = match kept { Err(e) => Err(e); Ok(_) => end }
+    if res.is_ok() {
+      life.settle_gone_of(epoch,res)
+    } else {
+      life.settle_gone_of_if_unset(epoch,fn() { res })
+    }
   })
 }
 
-/// Whether its pool's worker (if any) said it stopped within `ms`: a latch, read again by a later end.
+/// Whether its pool's worker (if any) closed its done channel within `ms`: a permanent latch safe for concurrent readers.
 fn account_worker_stopped(worker : Option[Channel[Bool]], ms : Int64) -> Bool {
   match worker {
     None => true
-    Some(done) => match done.recv_timeout(if ms < 0L { 0L } else { ms }) {
-      Ok(Some(_)) => { let _ = done.send(true); true }
-      _ => false
+    Some(done) => if ms <= 0L {
+      match done.try_recv() {
+        Ok(None) => true
+        Ok(Some(_)) => { done.close(); true }
+        Err(_) => false
+      }
+    } else {
+      match done.recv_timeout(ms) {
+        Ok(None) => true
+        Ok(Some(_)) => { done.close(); true }
+        Err(_) => false
+      }
     }
   }
+}
+
+/// Whether an account's Chrome (or X11 pool worker) has not finished stopping yet.
+fn AccountChrome::still_live(self : AccountChrome) -> Bool {
+  if self.x11 { !account_worker_stopped(self.worker, 0L) } else { (unsafe { host_proc_is_live(self.process.pid) }) == 1 }
 }
 
 /// Its passkeys written at its end: never where its file was not read (written over, it would lose what it kept), and
@@ -522,7 +545,7 @@ fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
   }
   let killed = clock_monotonic_us()+ACCOUNT_KILL_MS*1000L
   let live = fn() -> Bool {
-    for home in self.accounts.keys() { if (unsafe { host_proc_is_live(self.accounts[home].process.pid) }) == 1 { return true } }
+    for home in self.accounts.keys() { if self.accounts[home].still_live() { return true } }
     false
   }
   // timer: the kernel reaping what was ended, until its deadline.
@@ -536,18 +559,23 @@ fn ChromeHost::end_accounts(self : ChromeHost, w : World) -> Unit {
 fn ChromeHost::end_accounts_now(self : ChromeHost) -> Unit {
   for home in self.accounts.keys() {
     let acct = self.accounts[home]
-    if !acct.closing && !acct.x11 { end_account_process(acct.process) }
-    if acct.life.browser_gone_of(acct.epoch).is_some() { continue }
-    let end = if acct.x11 {
-      Ok(())
-    } else if (unsafe { host_proc_is_live(acct.process.pid) }) == 1 {
-      Err("the station stopped while the sign-in browser ended")
-    } else if acct.kept.load() != 1 {
-      Err("the station stopped before the sign-in's passkeys were kept")
-    } else {
-      Ok(())
+    if !acct.closing {
+      if acct.x11 {
+        acct.life.end_pool_browser("cancelled")
+        host_runtime::cancel(acct.stop)
+      } else {
+        end_account_process(acct.process)
+      }
     }
-    acct.life.settle_gone_of(acct.epoch,end)
+    acct.life.settle_gone_of_if_unset(acct.epoch,fn() {
+      if acct.still_live() {
+        Err("the station stopped while the sign-in browser ended")
+      } else if !acct.x11 && acct.kept.load() != 1 {
+        Err("the station stopped before the sign-in's passkeys were kept")
+      } else {
+        Ok(())
+      }
+    })
   }
   self.accounts.clear()
 }

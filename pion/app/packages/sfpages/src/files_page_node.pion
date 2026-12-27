@@ -669,8 +669,8 @@ fn roots_section_node(parent : view::View, s : () -> sfbase::DvStation, go : (sf
 /// The folders to come while the station is read (the library's Waiting, in its bones), in `parent`: roots_section of
 /// made-up ones.
 fn roots_sample_node(parent : view::View) -> Unit {
-  let roots : Array[sfbase::DvRoot] = collections::arr_map([(5, 18), (3, 24), (6, 15), (4, 21)], fn(r) {
-    sfbase::DvRoot::{ path: sf::sample_words(r.1), name: sf::sample_words(r.0), state: "ok" }
+  let roots : Array[core_bus::TypedDriveRoot] = collections::arr_map([(5, 18), (3, 24), (6, 15), (4, 21)], fn(r) {
+    core_bus::TypedDriveRoot::{ path: sf::sample_words(r.1), name: sf::sample_words(r.0), state: "ok" }
   })
   let s = sfbase::dv_station(codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String("sample")), ("name", codec::Json::String(sf::sample_words(4)))])))
   roots_section_node(parent, fn() { sfbase::DvStation::{ ..s, roots, } }, fn(_) { })

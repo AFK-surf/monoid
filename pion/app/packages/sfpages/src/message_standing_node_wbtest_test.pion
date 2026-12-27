@@ -881,3 +881,19 @@ test "a chat whose station is not reached says why and what becomes of what is s
     if st_line(one.0) != one.1 { panic("said     " + st_line(one.0) + "\nexpected " + one.1) }
   }
 }
+
+///|
+test "standing percent accepts 0..100 as Int64 and falls back to then outside range" {
+  sf::set_words(sfbase::fill)
+  for pair in [(0.0, "0%"), (55.0, "55%"), (100.0, "100%"), (-1.0, "恢复后接着做"), (101.0, "恢复后接着做")] {
+    let inst = settings::obj([("runtime", settings::str("codex")), ("state", settings::str("installing")), ("title", settings::str("正在安装 Codex")), ("action", settings::str("")), ("percent", nt_num(pair.0))])
+    let s_inst = standing_of(Some(nt_msg(words="x", state="stopped", then="恢复后接着做", install=inst)), Option::None, nt_view())
+    if s_inst.goes != pair.1 { panic("install percent \{pair.0}: got " + s_inst.goes + ", want " + pair.1) }
+    let soft = settings::obj([("runtime", settings::str("codex")), ("kind", settings::str("updating")), ("action", settings::str("")), ("title", settings::str("正在更新 Codex")), ("percent", nt_num(pair.0))])
+    let s_soft = standing_of(Some(nt_msg(words="x", state="stopped", then="恢复后接着做", software=soft)), Option::None, nt_view())
+    if s_soft.goes != pair.1 { panic("software percent \{pair.0}: got " + s_soft.goes + ", want " + pair.1) }
+  }
+  let inst_no_then = settings::obj([("runtime", settings::str("codex")), ("state", settings::str("installing")), ("title", settings::str("正在安装 Codex")), ("action", settings::str("")), ("percent", nt_num(101.0))])
+  let s_none = standing_of(Some(nt_msg(words="x", state="stopped", install=inst_no_then)), Option::None, nt_view())
+  if s_none.goes != "" { panic("out-of-range without then got: " + s_none.goes) }
+}

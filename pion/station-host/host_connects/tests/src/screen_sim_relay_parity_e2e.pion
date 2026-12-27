@@ -24,7 +24,7 @@ fn ssr_write_exec(w : World, path : String, content : String) -> Result[Unit, St
 // Concurrent single start_recording_on arriving while stop_recording is still pending:
 //   - while old stop is pending, old recording file stays intact & only 1 recorder is enqueued
 //   - once old worker finishes (ended + done), the SAME start_recording_on succeeds without retrying
-//   - old recording file is removed and sibling simulator recording survives
+//   - the old recording's file stays for its download, and the sibling simulator's recording survives
 fn test_sim_debug_concurrent_start_while_stopping(w : World, base : String) -> Result[Unit, String] {
   let dbg = match host_connects::SimulatorDebug::new() {
     Ok(d) => d
@@ -176,10 +176,10 @@ fn test_sim_debug_concurrent_start_while_stopping(w : World, base : String) -> R
     dbg.work.release(w)
     return Err("j1.finished was not set by start_recording_on wait")
   }
-  if station_sys::lstat_raw(f1).is_some() {
+  if station_sys::lstat_raw(f1).is_none() {
     dbg.drop_recordings()
     dbg.work.release(w)
-    return Err("old recording file f1 was not cleaned up after stop completed")
+    return Err("old recording file f1 was removed before its download could read it")
   }
   if station_sys::lstat_raw(f2).is_none() {
     dbg.drop_recordings()

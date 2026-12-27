@@ -625,43 +625,61 @@ pub fn hist_prefilter_import_entry(path : String, stamp : HistFileStamp, bits : 
 
 struct HistWarmQueue {
   buf : Array[String]
+  runtimes : Array[String]
   mut head : Int
   mut len : Int
-  seen : Map[String, Bool]
+  seen : Map[String, Int]
 }
 
 fn HistWarmQueue::new() -> HistWarmQueue {
-  HistWarmQueue::{ buf: [], head: 0, len: 0, seen: Map::new() }
+  HistWarmQueue::{ buf: [], runtimes: [], head: 0, len: 0, seen: Map::new() }
 }
 
 fn HistWarmQueue::ensure_buf(self : HistWarmQueue) -> Unit {
   if self.buf.length() == 0 {
     for _ in 0..<PREFILTER_WARM_QUEUE_CAP {
       self.buf.push("")
+      self.runtimes.push("")
     }
   }
 }
 
-fn HistWarmQueue::push(self : HistWarmQueue, path : String) -> Unit {
-  if path == "" || self.len >= PREFILTER_WARM_QUEUE_CAP || self.seen.contains(path) {
+fn HistWarmQueue::push(self : HistWarmQueue, path : String, runtime : String) -> Unit {
+  if path == "" {
+    return
+  }
+  match self.seen.get(path) {
+    Some(idx) => {
+      if self.runtimes[idx] == "" && runtime != "" {
+        self.runtimes[idx] = own_str(runtime)
+      }
+      return
+    }
+    None => ()
+  }
+  if self.len >= PREFILTER_WARM_QUEUE_CAP {
     return
   }
   self.ensure_buf()
   let owned = own_str(path)
+  let owned_rt = if runtime == "" { "" } else { own_str(runtime) }
   let tail = (self.head + self.len) % PREFILTER_WARM_QUEUE_CAP
   self.buf[tail] = owned
+  self.runtimes[tail] = owned_rt
   self.len = self.len + 1
-  self.seen.set(owned, true)
+  self.seen.set(owned, tail)
   HISTORY_PREFILTER_PENDING.store(self.len)
 }
 
-fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[String] {
+fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[(String, String)] {
   if self.len == 0 {
     return None
   }
   let idx = self.head
   let path = self.buf[idx]
+  let rt = self.runtimes[idx]
   self.buf[idx] = ""
+  self.runtimes[idx] = ""
   self.head = (idx + 1) % PREFILTER_WARM_QUEUE_CAP
   self.len = self.len - 1
   let _ = self.seen.remove(path)
@@ -669,13 +687,14 @@ fn HistWarmQueue::pop(self : HistWarmQueue) -> Option[String] {
     self.head = 0
   }
   HISTORY_PREFILTER_PENDING.store(self.len)
-  Some(path)
+  Some((path, rt))
 }
 
 fn HistWarmQueue::clear(self : HistWarmQueue) -> Unit {
   if self.buf.length() > 0 {
     for i in 0..<self.buf.length() {
       self.buf[i] = ""
+      self.runtimes[i] = ""
     }
   }
   self.head = 0
@@ -688,24 +707,32 @@ let HISTORY_PREFILTER_PENDING : AtomicInt = AtomicInt::new(0)
 
 let HISTORY_PREFILTER_WARM_QUEUE : Mutex[HistWarmQueue] = Mutex::new(HistWarmQueue::new())
 
-/// Pure-memory O(1) bounded enqueue of a transcript path for off-path Bloom warming.
-/// Deduplicates active pending paths and silently drops new items when full (never blocks or grows).
-pub fn hist_prefilter_enqueue_warm(path : String) -> Unit {
+/// Pure-memory O(1) bounded enqueue of a transcript path (and optional runtime) for off-path warming.
+/// Deduplicates active pending paths, upgrades an empty runtime if a concrete one arrives later,
+/// and silently drops new items when full (never blocks or grows).
+pub fn hist_prefilter_enqueue_warm(path : String, runtime~ : String = "") -> Unit {
   if path == "" {
     return
   }
   HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Unit {
-    q.push(path)
+    q.push(path, runtime)
+  })
+}
+
+pub fn hist_prefilter_pop_warm_with_runtime() -> Option[(String, String)] {
+  if HISTORY_PREFILTER_PENDING.load() <= 0 {
+    return None
+  }
+  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Option[(String, String)] {
+    q.pop()
   })
 }
 
 pub fn hist_prefilter_pop_warm() -> Option[String] {
-  if HISTORY_PREFILTER_PENDING.load() <= 0 {
-    return None
+  match hist_prefilter_pop_warm_with_runtime() {
+    Some((path, _)) => Some(path)
+    None => None
   }
-  HISTORY_PREFILTER_WARM_QUEUE.with_lock(fn(q : HistWarmQueue) -> Option[String] {
-    q.pop()
-  })
 }
 
 pub fn hist_prefilter_pending_count() -> Int {

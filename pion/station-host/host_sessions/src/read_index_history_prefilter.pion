@@ -430,16 +430,23 @@ fn ReadIndexBuilder::step_history_prefilter(
     }
     _ => state.low_disks = 0
   }
-  match builders_search::hist_prefilter_pop_warm() {
+  match builders_search::hist_prefilter_pop_warm_with_runtime() {
     None => {
       let _ = state.flush_staged(dir, now, read_now_us, w_opt, log_fn, "summary")
       Ok(!builders_search::write_block_filter_uses(read_wall()))
     }
-    Some(path) => {
+    Some((path, runtime)) => {
       if state.batch_start_us <= 0L {
         state.batch_start_us = read_now_us()
       }
-      match builders_search::make_history_filter(path, dir, free_now, wall_override=wall_override) {
+      match builders_search::make_history_filter(
+        path,
+        dir,
+        free_now,
+        runtime=runtime,
+        parse_line=Some(builders_search::timeline_of),
+        wall_override=wall_override,
+      ) {
         builders_search::HistoryFilterOutcome::Small(builders_search::HistPrefilterWarmOutcome::Warmed(snap)) => {
           state.batch_bytes = state.batch_bytes + snap.bits.length().to_int64()
           state.staged.push(snap)

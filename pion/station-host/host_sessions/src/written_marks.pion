@@ -11,7 +11,7 @@ import "sql_db"
 // no station reads them again: the next one settles that first. (An ack that waited till the store had it would need no
 // runner's word, but what the agent said meanwhile would be read again, and a kept transcript has no way to tell.) Where
 // anything is unsure (a runner from before, one that does not answer, a mark let go of) nothing is held back, and the
-// messages are given again.
+// messages are given again, but for those a station named itself as it went (handed_unread.pion).
 
 // How long a runner taken up is waited on to say what it took, and then the sessions actor to note it.
 let MARKS_TOLD_MS : Int64 = 5000L
@@ -204,8 +204,8 @@ fn taken_of(raw : String) -> Option[Array[MarkTaken]] {
   Some(out)
 }
 
-// What the thread that follows a turn was told of its writes as it asked, before it reads anything on. None: nothing
-// was in flight, or it was told too late to be waited for and it comes among the steers.
+// What the thread that follows a turn was told of its writes as the turn was taken up, or as it asked, before it reads
+// anything on. None: nothing was in flight, or it was told too late to be waited for and it comes among the steers.
 fn taken_first(input : RunnerInput) -> Option[String] { if input.mark == "" { None } else { Some(input.mark) } }
 
 // Before a turn taken up is read on, on its thread: what its runner took, noted by the sessions actor first, so the read
@@ -230,7 +230,7 @@ fn written_marks_ask(w : World, link : RunnerSocket, inputs : Array[RunnerInput]
     // (closed first: what the actor says from here on goes among the steers, what it said just before is here)
     noted.close()
     let line = match told { Some(line) => line; None => noted.recv().unwrap_or("") }
-    out.push(RunnerInput::{ ..inputs[i], mark: line })
+    out.push(RunnerInput::{ ..inputs[i], mark: if line == "" { inputs[i].mark } else { line } })
   }
   Ok(out)
 }
@@ -250,7 +250,7 @@ let STEER_FIRST : String = "first"
 // Whether `run` has nothing unread in its process but what `p` names. (A station from before names nothing it writes: with
 // one of its messages there too, a reply may be to the other.)
 fn written_only(run : Running, p : PendingInput) -> Bool {
-  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, notices_after: 0L, pending: p, text: "" }] } }
+  let named = Running::{ ..run, queue: SteerQueue::{ ..steer_queue("claude"), written: [WrittenInput::{ seq: 0, notices_after: 0L, pending: p, text: "", id: "" }] } }
   for b in run.queue.written {
     for r in written_refs(b.pending) {
       let row : Map[String, base_codec::Json] = Map::new()
@@ -312,7 +312,7 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   }
   if p.deliveries.length() + p.choices.length() == 0 { return Ok(()) }
   q.seq += 1
-  rest.push(WrittenInput::{ seq: q.seq, notices_after: 0L, pending: p, text: "" })
+  rest.push(WrittenInput::{ seq: q.seq, notices_after: 0L, pending: p, text: "", id: "" })
   q.written = rest
   if p.deliveries.length() > 0 { q.said = true }
   q.echoes.set(q.seq, true)
@@ -322,9 +322,16 @@ fn written_marks_settle(db : sql_db::Db, owner : TurnOwner, key : String, run : 
   done
 }
 
+// The write in flight that its agent knows by `id`, 0 for none.
+fn SteerQueue::in_flight_as(self : SteerQueue, id : String) -> Int {
+  for b in self.written { if b.id == id && !self.was_read(b.seq) { return b.seq } }
+  0
+}
+
 // Those of `marks` that a runtime which numbers its reads has yet to be known to have read: each write in flight again
 // under a number of its own, its runner's thread told by what the agent knows it. What was written twice (refused, then
-// given again) is under way as it was written last.
+// given again) is under way as it was written last. The thread is told of all that is in flight, for this takes the place
+// of what it was told as the turn was taken up.
 fn written_marks_taken(db : sql_db::Db, key : String, run : Running, marks : String, tell : (String) -> Bool) -> Result[Unit, sql_db::SqlError] {
   let mine : Array[base_codec::Json] = []
   for m in marks_of(marks, run.turn) { if field(m, "id") != "" { mine.push(m) } }
@@ -348,17 +355,20 @@ fn written_marks_taken(db : sql_db::Db, key : String, run : Running, marks : Str
   let taken : Array[MarkTaken] = []
   let batches : Array[WrittenInput] = []
   let mut steered = false
+  let named : Map[String, Bool] = Map::new()
   for i in 0..<mine.length() {
     let p = waiting[mine.length() - 1 - i]
-    let first = prop(mine[i], "first") is Bool(true)
+    let (first, id, text) = (prop(mine[i], "first") is Bool(true), field(mine[i], "id"), field(mine[i], "text"))
     let waits = p.deliveries.length() + p.choices.length() > 0
     if waits {
       seq += 1
-      batches.push(WrittenInput::{ seq, notices_after: 0L, pending: p, text: field(mine[i], "text") })
+      batches.push(WrittenInput::{ seq, notices_after: 0L, pending: p, text, id })
       if !first && p.deliveries.length() > 0 { steered = true }
     }
-    taken.push(MarkTaken::{ seq: if waits { seq } else { 0 }, first, id: field(mine[i], "id"), text: field(mine[i], "text") })
+    taken.push(MarkTaken::{ seq: if waits { seq } else { run.queue.in_flight_as(id) }, first, id, text })
+    named.set(id, true)
   }
+  for b in run.queue.written { if b.id != "" && !named.contains(b.id) { taken.push(MarkTaken::{ seq: b.seq, first: false, id: b.id, text: b.text }) } }
   if !tell(taken_line(seq, taken)) { return Ok(()) }
   run.queue.seq = seq
   if steered { run.queue.said = true }

@@ -654,9 +654,21 @@ test "chat_moving_norm reuses canonical identity and collapses false flags and e
     "{\"unit\":\"unknown\",\"done\":1,\"total\":4,\"text\":\"x\"}",
     "{\"unit\":\"files\",\"done\":5,\"total\":4,\"text\":\"x\"}",
     "{\"unit\":\"bytes\",\"done\":0,\"total\":0,\"text\":\"x\"}",
+    "{\"unit\":\"bytes\",\"done\":1,\"total\":9007199254740992,\"text\":\"x\"}",
   ] {
     let it_bad = item_of("{\"to\":\"st2\",\"text\":\"moving\",\"held\":false,\"progress\":" + bad_prog + "}")
     guard it_bad.moving is Some(bm) && bm.progress is Option::None else { panic("chat_item_from_typed kept bad progress: " + bad_prog) }
+  }
+  let it_max = item_of("{\"to\":\"st2\",\"text\":\"moving\",\"held\":false,\"progress\":{\"unit\":\"bytes\",\"done\":9007199254740991,\"total\":9007199254740991,\"text\":\"max\"}}")
+  guard it_max.moving is Some(mm) && mm.progress is Some(mp) && mp.total == 9007199254740991L else { panic("chat_moving_norm rejected max safe int total") }
+  // Direct core_bus::TypedPlace and TypedMessageBy pass through without reallocation.
+  let ev_json = head_json("{\"title\":\"t\",\"thread\":{\"surface\":\"web\",\"id\":1,\"unread\":0},\"people\":[],\"agents\":[],\"elsewhere\":[{\"key\":\"e1\",\"after\":1,\"createdAt\":1,\"text\":\"hi\",\"place\":{\"name\":\"#ops\",\"surface\":\"slack\",\"session\":\"s1\",\"url\":\"https://example.com\",\"app\":\"slack\"},\"by\":{\"name\":\"Bot\",\"agent\":\"a1\",\"maker\":{\"id\":\"anthropic\"},\"runtime\":\"claude\"},\"attachments\":[]}],\"messages\":[{\"seq\":1,\"ts\":\"t1\",\"authorKind\":\"agent\",\"text\":\"hi\",\"by\":{\"name\":\"Bot\",\"agent\":\"a1\"}}]}")
+  let ev_raw = chat_head_raw_of(ev_json, Option::None)
+  let ev_view = chat_view_from_head(ev_raw, [], Option::None)
+  if !physical_equal(ev_view.elsewhere[0].place, ev_raw.elsewhere.items[0].place) { panic("TypedPlace reallocated") }
+  if !physical_equal(ev_view.elsewhere[0].by, ev_raw.elsewhere.items[0].by) { panic("TypedMessageBy reallocated on elsewhere") }
+  if by_of(Some(head_json("{\"by\":{\"name\":\"Bot\",\"agent\":\"\",\"maker\":{\"id\":\"\"},\"runtime\":\"\",\"picture\":\"\",\"from\":\"\"}}"))) != core_bus::TypedMessageBy::{ name: "Bot", agent: None, maker: None, runtime: None, picture: None, from: None } {
+    panic("by_of did not normalize empty fields to None")
   }
   // Live chat_head & chat_read reuse across absent <-> explicit false/empty detail, while true/detail notify.
   let topic = signals::ref_new(head_with_field(base, "moving", head_json(mv_canon)))

@@ -8,8 +8,8 @@ import "utf16"
 ///|
 /// What the core's `link.parse` says of `url` (client/core-ts: LinkTarget), for the made-up chats' links and the
 /// tests': an item's (/o/<ws>/<station>/<session>, `service`, `history`, `entry`), a chat's
-/// (/w/<ws>/s/<station>/chats/<key>), an invitation's (/invite#<token>), a screen's (/w/…/s/…/screen/<id>),
-/// `?history=` alone; null for any other.
+/// (/w/<ws>/s/<station>/chats/<key>), an invitation's (/invite#<token>), a screen's (/w/…/s/…/screen/<id>), a
+/// machine's own (/w/<ws>/s/<station>), a workspace's 安全 (/w/<ws>/security), `?history=` alone; null for any other.
 pub fn fixture_link_parse(url : String) -> codec::Json {
   let (path, query) = match utf16::find(url, "?") {
     Some(i) => (utf16::exact_view(url, end=i), utf16::exact_view(url, start=i + 1))
@@ -59,6 +59,13 @@ pub fn fixture_link_parse(url : String) -> codec::Json {
     put("opens", "profiles")
     put("workspace", p[0])
     put("station", p[2])
+  } else if after("/w/") is Some(p) && p.length() == 3 && p[1] == "s" {
+    put("opens", "station")
+    put("workspace", p[0])
+    put("station", p[2])
+  } else if after("/w/") is Some(p) && p.length() == 2 && p[1] == "security" {
+    put("opens", "security")
+    put("workspace", p[0])
   } else if collections::ordered_map_contains_mapkey(q, "history") {
     put("opens", "history")
   } else {

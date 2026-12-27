@@ -41,7 +41,8 @@ planned skips (checking each segment diff separately, fail-open on any failure o
 On `schedule` (`--schedule`), perform a per-group 5-day cache freshness check for cache-writing
 groups only (excluding motion and contract jobs): skip a group when a recent completed
 attempt-1 `push`/`schedule` run on `main` actually executed and passed its cache-writing jobs within
-5 days with no changed inputs since; otherwise warm that group.
+5 days with no changed inputs since; otherwise warm that group. A round runs client_core_test on one of two
+machines (CORE_RUNNER), and only a run of it on that one counts.
 
 Main also checks MAIN_INPUTS and unmapped paths in each job's checkout. A workflow or toolchain change,
 a repeat attempt of this run, or an unverified baseline commit prevents baseline reuse.
@@ -234,6 +235,9 @@ MAIN_INPUTS: tuple[tuple[tuple[str, ...], tuple[str, ...]], ...] = (
     ((".github/ensure-win-unzip.sh",), ("host_win",)),
     ((".github/actions/ensure-sqlite-dev/",), ("fullstack",)),
     (("scripts/with-timeout.sh",), ("client_core_test",)),
+    # (the version of the SQLite the client core's tests run on, which main's run of them alone saves:
+    # pion/client-core/test/ci-sqlite.sh)
+    (("client/Cargo.lock",), ("client_core_test",)),
     # (the root's package.json and pnpm-lock.yaml)
     (("package.json", "pnpm-lock.yaml"), ("client_core_contract",)),
     # (the native shell the live contract and Windows real-SQLite WAL worker test link, `scripts/native.ts`'s `shell`
@@ -854,6 +858,10 @@ GROUP_RUNS: dict[str, dict[str, tuple[str, ...]]] = {
 }
 
 
+# The machine of client_core_test in every run but its x86_64 rounds: pion-client-core-test's `runs-on`.
+PUSH_CORE_RUNNER = "ubuntu-24.04-arm"
+
+
 def job_of(run_name: str) -> str:
     """The workflow's job id of a run GitHub names (`pion-app-ui-motion (2/2)`: `pion-app-ui-motion`)."""
     return run_name.split(" (", 1)[0]
@@ -1452,6 +1460,13 @@ _CLIENT_CORE_CACHE_PINS = frozenset({
     "pion/plugin_registry/pion.lock",
     "pion/station/pion.lock",
 })
+# (and what pion-client-core-test alone saves, for its own machine: the SQLite its tests run on, and mold)
+_CLIENT_CORE_TEST_CACHE_PINS = _CLIENT_CORE_CACHE_PINS | {
+    ".github/actions/linux-linker/action.yml",
+    ".github/actions/linux-linker/setup-linux-linker.sh",
+    "client/Cargo.lock",
+    "pion/client-core/test/ci-sqlite.sh",
+}
 MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "ui_check": _UI_CACHE_PINS,
     "ui_smoke": _UI_CACHE_PINS,
@@ -1462,7 +1477,7 @@ MAIN_CACHE_SEED_INPUTS: dict[str, frozenset[str]] = {
     "fullstack": _UI_CACHE_PINS | {"pion/fullstack/pion.lock"},
     # rules_sched restores the git checkouts for these locks. Its Zig and QEMU keys are fixed.
     "rules_sched": frozenset({"pion/rules/pion.lock", "pion/sched/pion.lock"}),
-    "client_core_test": _CLIENT_CORE_CACHE_PINS,
+    "client_core_test": _CLIENT_CORE_TEST_CACHE_PINS,
     "client_core_contract": _CLIENT_CORE_CACHE_PINS,
 }
 
@@ -2329,7 +2344,8 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
     - For each cache-writing group `g`, find the newest completed attempt-1 `push`/`schedule` run on `main`
       within 5 days that actually executed and passed `g`'s cache-writing jobs (never counting `skipped`).
       If found and `g` has no changed inputs between that run's `head_sha` and `HEAD`, skip `g`; else warm `g`.
-    - `client_core_test` runs whatever its cache where no run within a day ran all its tests (`_tested_whole`)."""
+    - `client_core_test` runs whatever its cache where no run within a day ran all its tests (`_tested_whole`), and only
+      runs of it on this round's machine count (`CORE_RUNNER`, by the label GitHub gives each job: none, none counts)."""
     deadline = time.monotonic() + MAIN_DEADLINE_S
     now = time.time() if now_epoch is None else now_epoch
     env = os.environ
@@ -2370,10 +2386,21 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
                 return None
         return diff_cache[r_sha]
 
+    core_runner = env.get("CORE_RUNNER")
+
+    def core_jobs(rid: int) -> list[dict]:
+        """A run's jobs, but for a client core's test of another machine than this round's."""
+        return [j for j in get_jobs(rid)
+                if j.get("name") not in GROUP_RUNS["client_core_test"] or j.get("labels") == [core_runner]]
+
     out = {k: False for k in ALL_KEYS}
     for g in SCHEDULE_WARM_GROUPS:
         warm_needed = True
         reason = "no fresh passing cache-writing run within 5 days"
+        jobs_of = get_jobs
+        if g == "client_core_test":
+            jobs_of = core_jobs
+            reason += f" on {core_runner}"
         for r in cands:
             if time.monotonic() >= deadline:
                 reason = "planning deadline reached"
@@ -2381,8 +2408,11 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
             age = _run_age_seconds(r, now)
             if age is None or age > SCHEDULE_CACHE_MAX_AGE_S:
                 break
+            if jobs_of is core_jobs and r["event"] == "push" and core_runner != PUSH_CORE_RUNNER:
+                # (no push runs it on this machine, and asking for the jobs of 100 of them takes this plan's time)
+                continue
             try:
-                r_jobs = get_jobs(r["id"])
+                r_jobs = jobs_of(r["id"])
             except Exception as e:
                 reason = f"run {r['id']} jobs unavailable ({e})"
                 break
@@ -2405,8 +2435,8 @@ def schedule_plan(workflow_path: str, log, now_epoch: float | None = None) -> di
                 return [r for r in got["workflow_runs"] if _is_main_run(r, repo, run_id, (event,))]
 
             try:
-                whole = _tested_whole(list_runs, get_jobs, now)
-                why = f"no run within {FULL_TESTS_MAX_AGE_S // 3600}h ran every test and passed"
+                whole = _tested_whole(list_runs, core_jobs, now)
+                why = f"no run within {FULL_TESTS_MAX_AGE_S // 3600}h ran every test and passed on {core_runner}"
             except Exception as e:
                 whole, why = None, f"cannot tell when every test last ran ({type(e).__name__}: {e})"
             if whole is None:

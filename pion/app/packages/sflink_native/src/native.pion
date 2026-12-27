@@ -227,7 +227,7 @@ fn hosted_in(host : link_ui::LinkPluginHost, src : sfbase::Source, frame : sfbas
     // (in the browser, as the app's own button does)
     on_request_monoid_login: fn() {
       // (what the sign-in says of itself is the app's window's to show)
-      if frame.window > 0 { sfbase::first_window_front() }
+      if frame.window > 0 { sfbase::first_window_front() |> ignore }
       (src.sign_in)()
     },
     on_exit_plugin: if frame.is_mobile { Some(frame.on_exit) } else { None },

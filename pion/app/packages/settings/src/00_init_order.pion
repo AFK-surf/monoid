@@ -870,11 +870,13 @@ let machine_sessions_asked : collections::OrderedMap[String, Bool] = collections
 
 // origin: run_more.mbt:59:1:37:37
 fn machine_offer_box() -> ui::Style {
-  css_kept("row px=S2_5 py=S1 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
+  style_kept("machine_offer_box", fn() {
+    ui::css("row px=S2_5 py=S1 gap=S1_5 align=AFirstLine radius=Full hovered{bg=Hover}").then(ui::style(mx=sf::room_of(-ui::Space::S2_5.px())))
+  })
 }
 
 // origin: run_more.mbt:63:1:43:43
-let machine_offer_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=false)
+let machine_offer_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=true)
 
 // origin: run_more.mbt:67:1:47:47
 let machine_offer_words_lit : ui::TextStyle = machine_offer_words.then(ui::text_style(color=.Fg))

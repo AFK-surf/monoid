@@ -180,6 +180,37 @@ test "who a runner runs as is kept beside it as a digest and checked on any syst
   let _ = (station_jobs::sys_fs().remove_dir_all)(runners)
 }
 
+// (its other fields may be ones no station here knows)
+test "who a runner runs as stays kept beside what is added of it later, in any order; what does not read is not written over by its version" (w : World) {
+  station_sys::set_world(w)
+  let runners = scratch("who-more")
+  let id = station_drivers::runner_id(station_drivers::RuntimeKind::Codex, "p")
+  let put = fn(ext : String, words : String) -> Unit { debug_assert(station_sys::write_file_atomic(runners + "/" + id + ext, words.to_bytes()), ext) }
+  let kept = fn() -> String { match station_sys::read_file_strict(runners + "/" + id + ".who") { Ok(b) => b.to_string(); Err(_) => "" } }
+  put(".json", "{\"runner\":4242}")
+  let account = AccountRunner::{ ..fake_codex().account, id: id }
+  codex_note_version(account, match base_codec::json_parse("{\"result\":{\"userAgent\":\"codex_cli_rs/0.179.0 (test)\"}}") { Ok(j) => j; Err(e) => panic(e) })
+  let who = "{\"runner\":4242,\"digest\":\"d\",\"account\":\"a\",\"tuned\":\"t\",\"other\":[1]"
+  let (version, stale) = (",\"version\":\"0.179.0\"", ",\"stale\":true")
+  for version_first in [true, false] {
+    put(".who", who + "}")
+    if version_first { account.version_kept(w, runners) }
+    mark_who_stale(runners, id)
+    account.version_kept(w, runners)
+    debug_assert(kept() == who + (if version_first { version + stale } else { stale + version }) + "}", kept())
+  }
+  // (longer than is read of it)
+  let long = StringBuilder()
+  long.write_string(who + "}")
+  for _ in 0..<65536 { long.write_string(" ") }
+  put(".who", long.to_string())
+  account.version_kept(w, runners)
+  debug_assert(kept() == long.to_string(), "left as it was")
+  mark_who_stale(runners, id)
+  debug_assert(kept() == "{\"runner\":4242,\"stale\":true}", "stale all the same")
+  rl_rm_tree(runners)
+}
+
 test "a turn under way is followed on the profile its process was started on" {
   let row : Map[String, base_codec::Json] = Map::new()
   row.set("profile", base_codec::json_str("pnext"))

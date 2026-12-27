@@ -193,11 +193,11 @@ pub fn chat_ref_of(item : ChatItem) -> ChatRef {
 
 ///|
 /// A chat the words found opened: in its own workspace, the one of the viewer's others it is of (`outside_workspace`)
-/// put in view first.
+/// put in view first, the search it was found by kept (a phone's, back to it).
 pub fn open_found_chat(src : Source, ch : FoundChat) -> Unit {
   // (one of another workspace: that workspace in view first, as a link to it does, then the chat in it)
   if ch.outside_workspace != "" {
-    pick_workspace(src, ch.outside_workspace)
+    pick_workspace(src, ch.outside_workspace, found=true)
   }
   open_page(Page::Chat(chat_ref_of(ch.item)))
 }

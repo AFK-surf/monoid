@@ -227,12 +227,16 @@ pub fn chat_find_open(r : sfbase::ChatRef) -> Unit {
 }
 
 ///|
-/// ⌘⇧H: an agent's history in front, the panel closed; else the first agent's open, or the first agent's opened.
+/// ⌘⇧H: an agent's history in front, the panel closed; else the first agent's open, or the first agent's opened: in the
+/// panel of the window that asks (window_side_for), a chat's window of its own's or the first window's.
 fn history_toggle(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) -> Unit {
-  let (tabs, front) = side_of(v, r)
+  let (tabs, front) = match window_side_for(r) {
+    Some((_, side)) => side.untracked()
+    None => side_of(v, r)
+  }
   let agent = fn(t : String) { collections::arr_iter(v.agents).any(fn(a) { a.key == t }) }
   if agent(front) {
-    side_change(src, r, "clear", Option::None)
+    side_change_here(src, r, "clear", Option::None)
   } else {
     let mut first_tab = v.agents[0].key
     for t in tabs {
@@ -241,20 +245,8 @@ fn history_toggle(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatVie
         break
       }
     }
-    side_change(src, r, "open", Some(first_tab))
+    side_change_here(src, r, "open", Some(first_tab))
   }
-}
-
-///|
-/// Whether one of the chat's agents is at work (or waiting to be) or keeps watch: what ⌘. stops.
-fn agents_working(v : sfbase::ChatView) -> Bool {
-  collections::arr_iter(v.agents).any(fn(a) { agent_stops(a) })
-}
-
-///|
-/// Whether ⌘. stops agent `a`: at work, queued or keeping watch (sfpages' agent_can_stop, of the chat's agents).
-fn agent_stops(a : sfbase::Agent) -> Bool {
-  a.status == "running" || a.status == "queued" || a.status_lead == "watch"
 }
 
 ///|
@@ -267,7 +259,7 @@ fn stop_agents(src : sfbase::Source, r : sfbase::ChatRef, v : sfbase::ChatView) 
   }
   guard !sfbase::chat_moving_refused(src, r) else { return }
   for a in v.agents {
-    if agent_stops(a) {
+    if sfbase::agent_stops(a) {
       let st = sfbase::chat_thread_station(r, v)
       sfbase::act(src, sf::t("web-pages.chat.stop"), "", "session.stop", codec::Json::Object(collections::ordered_map_from_array([("station", codec::Json::String(st)), ("key", codec::Json::String(a.key))])), done=sf::t("web-pages.chat.stopAsked"))
     }

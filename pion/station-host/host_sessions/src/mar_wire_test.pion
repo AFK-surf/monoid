@@ -59,7 +59,13 @@ test "MAR wire opens, ignores recoverable faults, handles late steer, retunes on
           if active != "steer" && active != "cancel" { finish() }
         }
         "steer" => {
-          debug_assert(target == active && active == "steer")
+          debug_assert(target == active)
+          if active == "taken" {
+            answer("{\"accepted\":true}")
+            finish()
+            return Ok(())
+          }
+          debug_assert(active == "steer")
           answer("{\"accepted\":false,\"code\":\"not_running\"}")
           last = active
           active = ""
@@ -78,18 +84,21 @@ test "MAR wire opens, ignores recoverable faults, handles late steer, retunes on
     revision:0L,last:0L,read:0L,lease:d::external_credential_lease("p"),settings:"",
     background:fn() -> Bool { false },mark:fn(_ : String) -> Unit { () }}
   let stop = host_runtime::CancelToken::new()
-  for name in ["steer","compact","cancel","adopt","recover"] {
+  for name in ["steer","compact","cancel","adopt","taken","recover"] {
     let token = host_runtime::CancelToken::new()
     let resume = if name == "recover" { sid } else { "" }
     let (input,_,_) = rdl_make_input("/test","chat:m",name,"x","","",resume,name == "compact",token)
     if name == "steer" { debug_assert(input.inbox.send(rdl_prompt_json("late"))) }
     if name == "cancel" { host_runtime::cancel(token) }
-    if name == "adopt" { active = "adopt" }
+    if name == "adopt" || name == "taken" { active = name }
+    if name == "taken" { debug_assert(input.inbox.send("seq:7\n" + rdl_prompt_json("in time"))) }
     if name == "recover" { link.p.opened = false }
     let setup = "{\"execution\":{\"profile_id\":\"p\",\"model\":\"x\",\"protocol\":\"test\"},\"system_prompt\":\""+if name == "cancel" { "new\"}" } else { "same\"}" }
-    let t = WarmTurn::{input,mar:Some(setup),warm_only:false,prompt:if name == "adopt" || name == "compact" { "" } else { rdl_prompt_json("hello") }}
+    let t = WarmTurn::{input,mar:Some(setup),warm_only:false,prompt:if name == "adopt" || name == "taken" || name == "compact" { "" } else { rdl_prompt_json("hello") }}
     match link.exchange(t,stop,[]) { Ok(_) => (); Err(e) => panic(name+": "+e) }
     debug_assert(!link.parser.busy && !link.parser.closed)
+    let wrote = wo_receipts(input)
+    debug_assert(wrote == (if name == "taken" { "7 wrote as " + link.last.to_string() } else { "" }),name+": "+wrote)
   }
-  debug_assert(seen.join(",") == "open,prompt,steer,status,status,compact,status,retune,prompt,cancel,status,open,retune,prompt",seen.join(","))
+  debug_assert(seen.join(",") == "open,prompt,steer,status,status,compact,status,retune,prompt,cancel,status,status,steer,open,retune,prompt",seen.join(","))
 }

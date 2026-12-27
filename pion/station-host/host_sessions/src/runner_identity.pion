@@ -100,37 +100,60 @@ fn write_who(runners : String, id : String, runner : Int, spec : station_drivers
   }
 }
 
+// What is kept of the agent on runner `id` (`write_who`, `who_add`) and that runner's pid (0: none here): Null where
+// nothing is, or only what one that had its id before left; none where it is there and does not read.
+fn who_kept(runners : String, id : String) -> (Int, Option[base_codec::Json]) {
+  let runner = pid_of(json_under(runners, id + ".json"), "runner")
+  let who = match json_read(runners, id + ".who") { Some(who) => who; None => return (runner, None) }
+  (runner, Some(if runner != 0 && pid_of(who, "runner") == runner { who } else { base_codec::json_null() }))
+}
+
+// What is kept of it as `name` ("" for nothing).
+fn who_said(runners : String, id : String, name : String) -> String {
+  match who_kept(runners, id).1 { Some(who) => field(who, name); None => "" }
+}
+
+// `name` kept of it too, beside the rest. Where the rest is there but does not read, nothing is written, or it would be
+// lost (`alone`: `name` is kept in its place).
+fn who_add(runners : String, id : String, name : String, value : base_codec::Json, alone~ : Bool = false) -> Result[Unit,String] {
+  let (runner, kept) = who_kept(runners, id)
+  if runner == 0 { return Ok(()) }
+  let of : Array[(String, base_codec::Json)] = []
+  match kept {
+    Some(Obj(fields)) => { for f in fields { of.push(f) } }
+    None if !alone => return Err("who runner " + id + " runs as does not read: its " + name + " not kept")
+    _ => of.push(("runner", base_codec::json_int(runner)))
+  }
+  base_codec::json_obj_set(of, name, value)
+  match station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(base_codec::json_obj(of)).to_bytes(), 384, sync=false) {
+    Ok(_) => Ok(())
+    Err(rc) => Err("the " + name + " of runner " + id + " not kept (" + rc.to_string() + ")")
+  }
+}
+
 // The agent of runner `id` no longer runs as its session would (its CMFT servers reopened or listed with no tools while
 // its turn ran): kept `stale`, so the turn under way is followed to its end, by the next process too, but no later turn
-// takes it up (`runs_as`). Its digest is kept where it is that runner's.
+// takes it up (`runs_as`): that matters more than what else is kept of it.
 fn mark_who_stale(runners : String, id : String) -> Unit {
-  let runner = pid_of(json_under(runners, id + ".json"), "runner")
-  if runner == 0 { return }
-  let who = json_under(runners, id + ".who")
-  let own = pid_of(who, "runner") == runner
-  let of = [("runner", base_codec::json_int(runner))]
-  for k in ["digest", "account", "tuned"] { of.push((k, base_codec::json_str(if own { field(who, k) } else { "" }))) }
-  of.push(("stale", base_codec::json_bool(true)))
-  let doc = base_codec::json_obj(of)
-  let _ = station_sys::write_atomic_under_nofollow(runners, id + ".who", base_codec::json_stringify(doc).to_bytes(), 384, sync=false)
+  let _ = who_add(runners, id, "stale", base_codec::json_bool(true), alone=true)
 }
 
 // What a Claude Code on runner `id` was set up with (`claude_tuned`), as the station that started it kept it; "" not known.
-fn who_tuned(runners : String, id : String) -> String {
-  let runner = pid_of(json_under(runners, id + ".json"), "runner")
-  let who = json_under(runners, id + ".who")
-  if runner != 0 && pid_of(who, "runner") == runner { field(who, "tuned") } else { "" }
-}
+fn who_tuned(runners : String, id : String) -> String { who_said(runners, id, "tuned") }
 
 fn forget_who(runners : String, id : String) -> Unit {
   let _ = station_sys::unlink_under_nofollow(runners,id + ".who")
 }
 
 // A small JSON file under `root` read without following a link (Null for none or not one).
-fn json_under(root : String, rel : String) -> base_codec::Json {
+fn json_under(root : String, rel : String) -> base_codec::Json { json_read(root, rel).unwrap_or(base_codec::json_null()) }
+
+// The same, none for one that is there and does not read.
+fn json_read(root : String, rel : String) -> Option[base_codec::Json] {
   match station_sys::read_file_under_nofollow_capped(root,rel,65536L) {
-    Ok(b) => match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() }
-    Err(_) => base_codec::json_null()
+    Ok(b) => Some(match base_codec::json_parse(b.to_string()) { Ok(j) => j; Err(_) => base_codec::json_null() })
+    Err(-2) => Some(base_codec::json_null())
+    Err(_) => None
   }
 }
 

@@ -45,9 +45,11 @@ fn handoff_connect_finalize_source_db(db : sql_db::Db, key : String, ws : String
         Err(e) => return Err(e.message)
       }
     }
-    match t.run(
+    match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL, conv=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), k],
+      key,
+      false,
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)

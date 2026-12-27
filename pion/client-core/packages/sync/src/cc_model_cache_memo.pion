@@ -2,7 +2,9 @@
 //
 // `model_cache_stations` returns the online station addresses matching `choose_online(scope_ws)`
 // (permission gates, confirmation gate, online predicate, and order) without calling `choose_rows`,
-// `station_marks_view`, `kept_os`, or per-station overview/row reads.
+// `station_marks_view`, `kept_os`, or per-station overview/row reads. It does not start `host_silent`
+// (only `stations` and `station` track silence, because `modelCache` neither reads overview fit nor
+// renders `problems`).
 //
 // `ModelCacheMemo` guards cached `TypedModelCacheView` values on:
 // - physical + id equality of `self.db`
@@ -131,34 +133,6 @@ fn model_cache_buckets(now_ms : Int64, span : String) -> (Double, Double) {
   (h, q)
 }
 
-/// Keep `host_silent`'s 15s timer aligned with `stations` using only in-memory host state (0 SQL).
-fn ClientCore::model_cache_note_silent(self : ClientCore, st : String, online : Bool) -> Unit {
-  let now = self.choose_now()
-  if !online {
-    let _ = self.host_silent(st, false, true, false, now)
-    return
-  }
-  let host_raw = match self.host_reading(st) {
-    Some(r) => Some(r)
-    None => if self.station_read_open(st) && !self.observations_fenced(st) {
-      match self.station_observations.get(st + "\nhost") {
-        Some(rec) if rec.looked && present::cj_is_obj(rec.value) => Some(rec.value)
-        _ => None
-      }
-    } else {
-      None
-    }
-  }
-  let (host_shaped, unreadable) = match host_raw {
-    Some(r) => {
-      let h = self.host_shaped_of(st, r)
-      (h.shaped, present::cj_is_obj(r) && h.shaped.is_none())
-    }
-    None => (None, false)
-  }
-  let _ = self.host_silent(st, true, host_shaped.is_none(), unreadable, now)
-}
-
 /// The stations of a scope up now (`#stationsOr`'s, `online`), their addresses: matches
 /// `choose_online(scope_ws)` permission gates, online state, and station order without reading
 /// `choose_rows`, overview parts, `stationOs`, or `stationMarks`.
@@ -199,7 +173,6 @@ fn ClientCore::model_cache_stations(self : ClientCore, scope_ws : String) -> Arr
             !present::link_down(state, last, cause)
           }
         }
-        self.model_cache_note_silent(address, online)
         if online && present::station_version_listable(present::cj_get(s, "version")) {
           out.push(address)
         }

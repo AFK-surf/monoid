@@ -1840,11 +1840,11 @@ fn person_said_node(v : view::View, src : sfbase::Source, here : MessageNodeHere
   let menu_on : signals::Ref[() -> Bool] = signals::ref_new(fn() { false })
   let row = message_row_frame_node(v, key, side, top, fn(r) {
     let (_, on) = message_others_node(r, here, fn() { m().time }, fn(av) {
-      person_avatar_node(av, src, here, fn() { m().author }, fn() { m().by.name }, fn() { m().by.picture })
+      person_avatar_node(av, src, here, fn() { m().author }, fn() { m().by.name }, fn() { m().by.picture.unwrap_or("") })
     }, fn(h) {
       // (a person's row, never one of the chat's agents': were it to come to be one, its row is another kind, made
       // again as an agent's: chat_body_node's pick by its kind)
-      message_name_node(h, src, here, fn() { m().by.name }, fn() { "" }, fn() { m().by.from }, may_be_agent=false)
+      message_name_node(h, src, here, fn() { m().by.name }, fn() { "" }, fn() { m().by.from.unwrap_or("") }, may_be_agent=false)
     }, Option::None, fn(b) {
       // (what it quotes ahead of its words, its other files under them, as the old body's)
       let at = fn() { message_place(m()) }

@@ -1345,7 +1345,7 @@ test "row insertion commits seen keys only after the complete old order matches"
 test "chat_body metadata agrees with every entry and handles ending turns" {
   let empty = codec::Json::Object(collections::ordered_map_new())
   let agent = sfbase::Agent::{ ..sfbase::agent_blank(), key: "agent", started: true, last_turn: "turn" }
-  let m = sfbase::Message::{ ..chat_body_none, by: sfbase::By::{ ..chat_body_none.by, agent: agent.key }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
+  let m = sfbase::Message::{ ..chat_body_none, by: core_bus::TypedMessageBy::{ ..chat_body_none.by, agent: Some(agent.key) }, author_kind: "agent", ending: "done", system: false, mine: false, said: true }
   let group = sfbase::NoticeGroupInfo::{ first_ts: "a", first_seq: 1.0, last_seq: 2.0, last_notice_seq: 2.0, total: 2, count: 2, failed: false, last_said: true, items: [] }
   let turns = ChatTurnsOut::{ answered: sf::LiveMap::new(), lingers: sf::LiveMap::new() }
   let head = sfbase::ChatView::{ ..sfbase::chat_view_made(scale_chat(1)), agents: [agent] }
@@ -1356,7 +1356,7 @@ test "chat_body metadata agrees with every entry and handles ending turns" {
   t.run_for(ui::frame_period_default)
   if turns.answered.get(agent.key) != Some("turn") { panic("agent line was not retired") }
   t.dispose()
-  let anonymous = sfbase::Message::{ ..m, by: sfbase::By::{ ..m.by, agent: "" } }
+  let anonymous = sfbase::Message::{ ..m, by: core_bus::TypedMessageBy::{ ..m.by, agent: Option::None } }
   let card = sfbase::message_of(codec::Json::Object(collections::ordered_map_from_array([("card", codec::Json::Object(collections::ordered_map_from_array([("type", codec::Json::String("vault")), ("vaultAsk", codec::Json::Object(collections::ordered_map_from_array([("name", codec::Json::String("key"))])))])))])))
   if card.card is None { panic("missing card fixture") }
   for msg in [anonymous, card, sfbase::Message::{ ..m, mine: true }, sfbase::Message::{ ..m, mine: true, system: true }, sfbase::Message::{ ..m, system: true }] {

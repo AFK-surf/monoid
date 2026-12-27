@@ -100,7 +100,7 @@ fn mf_running(owner : TurnOwner, runtime : String, profile~ : String = "cc", unr
 }
 
 fn mf_unread(run : Running) -> Unit {
-  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
 }
 
 fn mf_answer(text : String, error : Bool) -> host_http::Reply {
@@ -339,7 +339,7 @@ fn mf_give(run : Running) -> Unit {
 fn mf_told_by(db : sql_db::Db, owner : TurnOwner, run : Running, receipt : BatchReceipt) -> Unit {
   let _ = if run.queue.numbered { batch_receipt(db, owner, "chat:a", run.turn, run.queue.seq, receipt, 1000L) } else {
     match receipt {
-      Wrote => handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
+      Wrote | Took(_) => handle_turn_written(db, owner, "chat:a", run.turn, 1000L)
       Rejected => { handle_turn_steer_rejected(owner, "chat:a", run.turn); Ok(false) }
       Through | Echo => handle_turn_read(db, owner, "chat:a", run.turn, at_ms=1000L)
     }

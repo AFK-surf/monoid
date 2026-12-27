@@ -7,10 +7,12 @@ import "ui"
 // A window's shell (WindowShell): what a window that is the app whole keeps of its own, apart from every other such
 // window of the run: the stack and the workspace in view (app's), the frame's shell, a workspace switch waiting, the
 // history, what the frame opens ahead, the wide frame, the
-// archive's list (sfdesk's). Right clicks instead follow the display, including a detached chat.
-// The first window is shell 0; a window of its own (a page alone: window.pion) is the shell of the window it was opened
-// from, acting on that one's stack as it always did; a window opened as the app whole for a workspace (a workspace's own
-// window, window_shell_begin) is a shell of its own, its id the window's.
+// archive's list, ⌘K (sfdesk's), the search and what it finds (sfpages'), what its board has open. Right clicks instead
+// follow the display, including a detached chat.
+// The first window is shell 0; a window opened as the app whole for a workspace (a workspace's own window,
+// window_shell_begin) is a shell of its own, its id the window's; a window of a page alone (window.pion) has none: it is
+// of the one that shows its page's workspace, whichever window that is by then (window_shell_follow), else of the one it
+// was opened from, and acts on that one's stack.
 // A standalone chat keeps only its preview (viewer, strip and marking) apart. The display in place is its own window
 // for such a chat and the navigation shell for everything else.
 //
@@ -147,13 +149,12 @@ pub fn current_shell() -> Int {
 }
 
 ///|
-/// The shell window `wid` is of: its own for a workspace's own window, the one it was opened from for a page alone, 0
-/// for the first window.
+/// The shell window `wid` is of: its own for a workspace's own window, 0 for the first window; for a page alone the one
+/// that shows its page's workspace now (window_shell_follow), else the one it was opened from.
 pub fn window_shell_of(wid : Int) -> Int {
-  if wid == 0 {
-    0
-  } else {
-    collections::ordered_map_get_mapkey(window_shells, wid).unwrap_or(0)
+  match collections::ordered_map_get_mapkey(window_shells, wid) {
+    Some((sid, _)) => sid
+    None => 0
   }
 }
 
@@ -278,7 +279,7 @@ fn display_begin(wid : Int) -> Unit {
 /// builds and reads its own from now on, till it closes (window_shell_gone).
 pub fn window_shell_begin(wid : Int) -> Unit {
   guard wid > 0 else { return }
-  window_shells.set(wid, wid)
+  window_shells.set(wid, (wid, ""))
   shells_open.set(wid, true)
   // (this shell's life its own: an answer asked by one closed before in a window of the same id never comes here)
   display_begin(wid)
@@ -297,13 +298,37 @@ fn shell_gen_of(sid : Int) -> Int {
 }
 
 ///|
-/// Window `wid`, opened now from the shell in place for a page alone (open_window), of that shell: what it does to the
-/// app (移回主窗口, a link opened) done to that shell's stack.
+/// Window `wid`, opened now from the shell in place for `page` alone (open_window), of the shell that shows its workspace
+/// (window_shell_follow), else of that one: what it does to the app (移回主窗口, a link opened) done to that shell's stack.
 fn window_shell_inherit(wid : Int, page : Page) -> Unit {
-  ignore(page)
-  if wid > 0 { display_begin(wid) }
-  if wid > 0 && shell_in.v != 0 {
-    window_shells.set(wid, shell_in.v)
+  guard wid > 0 else { return }
+  display_begin(wid)
+  window_shells.set(wid, (shell_in.v, asked_workspace()))
+  window_shell_follow(wid, page)
+}
+
+///|
+/// Window `wid`, `page` alone in it, of the shell that shows its workspace now: its page's (page_workspace), else the one
+/// in view where it was opened. While none shows it, or the window opened for it has no tree yet, of the one it was of.
+fn window_shell_follow(wid : Int, page : Page) -> Unit {
+  guard !shells_open.contains(wid) && collections::ordered_map_get_mapkey(window_shells, wid) is Some((was, opened_in)) else { return }
+  let ws = match page_workspace(page) {
+    "" => opened_in
+    ws => ws
+  }
+  guard workspace_home(ws) is Some(now) && now != was && shell_live(now) else { return }
+  // (in place now: its shell's state let go of and the other's taken up, never the one written as the other)
+  let here = display_in.v == wid
+  if here { shell_use(0) }
+  window_shells.set(wid, (now, opened_in))
+  if here { shell_use(wid) }
+}
+
+///|
+/// Each window of a page alone of the shell that shows its workspace, as a workspace came to a window or left one.
+fn window_shells_follow() -> Unit {
+  for wid in windows_here_show.keys() {
+    if windows_here_show.get(wid) is Some(page) { window_shell_follow(wid, page) }
   }
 }
 
@@ -325,7 +350,7 @@ fn window_shell_gone(wid : Int) -> Unit {
       remote_space_close_shell(dying=true)
       // Pages opened from this workspace now navigate in the first shell. A chat keeps its display.
       for w in window_shells.keys() {
-        if window_shell_of(w) == wid { window_shells.remove(w) }
+        if w != wid && window_shells.get(w) is Some((sid, opened_in)) && sid == wid { window_shells.set(w, (0, opened_in)) }
       }
       shells_open.remove(wid)
       plugin_views_window_gone(wid)
@@ -434,9 +459,10 @@ pub fn in_shell(sid : Int, f : () -> Unit) -> Unit {
 
 ///|
 /// `f` to be called later (an answer of the core's, a stream's value) done in the window and shell/display in place now,
-/// the one that asks. An answer nobody reads stays as it is (unread_answer); one that comes after the window/shell that
-/// asked it closed is let be (its window gone: what it would open or move is that window's, never the one in place's),
-/// even where another window of the same id is open now (shell_gen_of).
+/// the one that asks, whichever shell that window is of by then (window_shell_follow). An answer nobody reads stays as it
+/// is (unread_answer); one that comes after the window/shell that asked it closed is let be (its window gone: what it
+/// would open or move is that window's, never the one in place's), even where another window of the same id is open now
+/// (shell_gen_of).
 pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
   let did = display_in.v
   let dgen = shell_gen_of(did)
@@ -446,11 +472,12 @@ pub fn shell_answer[T](f : (T) -> Unit) -> (T) -> Unit {
   fn(x) {
     // (asked by a shell/display closed since, even one whose window's id another window has now: its window gone,
     // nobody reads it; never done in the shell in place, which did not ask it)
-    guard sgen >= 0 && shell_gen_of(sid) == sgen else { return }
+    let there = dgen >= 0 && shell_gen_of(did) == dgen
+    guard there || (wid == 0 && sgen >= 0 && shell_gen_of(sid) == sgen) else { return }
     if wid > 0 {
-      guard dgen >= 0 && shell_gen_of(did) == dgen && ui::window_tree_of(wid) is Some(_) else { return }
+      guard ui::window_tree_of(wid) is Some(_) else { return }
     }
-    let target_did = if dgen >= 0 && shell_gen_of(did) == dgen { did } else { sid }
+    let target_did = if there { did } else { sid }
     let run = fn() {
       if display_in.v == target_did {
         f(x)
@@ -629,8 +656,8 @@ pub fn window_shells_reset() -> Unit {
 
 ///|
 /// Whether the shell of window `wid` runs the process's own loops now (the prefs' language and switches, the station
-/// updates' restart, what the core is told the app shows, the menu bar): one shell at a time, the first window's till
-/// it closes. Followed.
+/// updates' restart, what the core is told the app shows, the menu bar with no window of the app's in front): one shell
+/// at a time, the first window's till it closes. Followed.
 pub fn process_host_is(wid : Int) -> Bool {
   process_host.get() == window_shell_of(wid)
 }
@@ -664,9 +691,16 @@ pub fn window_writes_workspace() -> Bool {
 /// (the core's `prefs.set`): where the app opens next. A pinned window's switch never moves where the first opens. One
 /// another window shows live (window_workspace.pion's one live view of each): that window to the front, nothing changed
 /// here; whether it is in view here now (false: what was to follow it is that window's: in_workspace_window).
-pub fn window_workspace_to(ws : String, write : (String) -> Unit) -> Bool {
+/// `found`: gone to by what the window's search found of it, which stays, back to it (the lists' own, which a page opens
+/// over).
+pub fn window_workspace_to(ws : String, write : (String) -> Unit, found? : Bool) -> Bool {
   if workspace_window_front(ws) {
     return false
+  }
+  // (a search is of the workspace it was opened in: closed first, the lists' own too, so that what is typed in it is
+  // asked of none of the other's stations)
+  if !found.unwrap_or(false) && ws != shell_workspace_now() {
+    ui::as_window(current_shell(), fn() { (shell.v.search_put_by)() })
   }
   app.picked.set(ws)
   if window_writes_workspace() {

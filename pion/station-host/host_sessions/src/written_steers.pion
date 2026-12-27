@@ -6,9 +6,9 @@ import "station_store"
 
 // The messages written to a running Claude Code that has not said it read them. Its own queue holds them, and only its
 // process knows them: they are kept here so whoever takes the turn up, after a hand-over or a crash, neither writes them
-// again to the process that has them nor loses them with it. A hand-over marks them delivered as well (a station from
-// before reads that alone), so what is given back is unmarked. Their row goes in the transaction that takes them as
-// read. The table is made with the first one kept.
+// again to the process that has them nor loses them with it. What is given back is unmarked, for a station from before
+// marked them delivered as it handed over. Their row goes in the transaction that takes them as read. The table is made
+// with the first one kept.
 let WRITTEN_STEERS_DDL : String = "CREATE TABLE IF NOT EXISTS written_steers (session TEXT NOT NULL, turn TEXT NOT NULL, kind INTEGER NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (session, kind, thread, n)) WITHOUT ROWID"
 
 let WRITTEN_KINDS : Array[(String, String)] = [("deliveries", "delivered_at"), ("letter_deliveries", "delivered_at"), ("card_choices", "told_at")]
@@ -124,7 +124,7 @@ fn written_steers_taken_up(db : sql_db::Db, key : String, run : Running, steer :
     if writes.length() == 0 || taken[taken.length() - 1].id != names {
       seq += 1
       taken.push(MarkTaken::{ seq, first: false, id: names, text: "" })
-      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "" })
+      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
     }
     writes[writes.length() - 1].pending.hold((kind, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
     if kind != 2 { said = true }

@@ -127,7 +127,7 @@ fn wo_receipts(input : RunnerInput) -> String {
   let out : Array[String] = []
   for r in rdl_drain_requests(input.sessions) {
     match r {
-      SteerReceipt(_, _, seq, receipt) => out.push(seq.to_string() + (match receipt { Wrote => " wrote"; Through => " read"; Echo => " echo"; Rejected => " refused" }))
+      SteerReceipt(_, _, seq, receipt) => out.push(seq.to_string() + (match receipt { Wrote => " wrote"; Took(id) => " wrote as " + id; Through => " read"; Echo => " echo"; Rejected => " refused" }))
       _ => ()
     }
   }

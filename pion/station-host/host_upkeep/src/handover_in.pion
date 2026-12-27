@@ -710,7 +710,7 @@ fn show_chat_in_db(db : sql_db::Db, home : String, ws : String, keys : Array[Str
       let key = base_codec::json_str(k)
       // (told only as it comes out of coming here: a show tried again, its first already in, says nothing anew, as
       // Node's said only on its way to `shown`, never once its step is)
-      let arrived = t.run("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,base_codec::json_str("coming:" + ws)])? > 0
+      let arrived = t.run_opened_view_session("UPDATE sessions SET ws=?1 WHERE key=?2 AND ws=?3",[stored_ws,key,base_codec::json_str("coming:" + ws)],k,false)? > 0
       let _ = t.run("DELETE FROM handed_over WHERE session=?1",[key])?
       if origin != "" {
         station_store::hub_handover_record_peer_tx(t, k, origin, now_ms)?

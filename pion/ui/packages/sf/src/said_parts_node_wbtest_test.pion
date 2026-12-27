@@ -1,0 +1,225 @@
+import "collections"
+import "dmath"
+import "signals"
+import "ui"
+import "view"
+
+// What is said of one thing in parts beside each other (said_parts_node): each whole on its line, a dot between two on
+// one line and nowhere else, as join_meta's words say them where there is the room.
+
+///|
+/// What stands on a line, a line of words or a part drawn as itself ("[tag]"): from where to where.
+struct SaidAt {
+  text : String
+  x0 : Double
+  x1 : Double
+  mid : Double
+}
+
+///|
+/// The lines standing from `left` on, top to bottom, each from its left: the words drawn, and the part drawn as itself,
+/// `tag`. What is past `left` whole is cut away there, not seen.
+fn said_seen(t : ui::Tester, left : Double, tag : Option[view::View]) -> Array[Array[SaidAt]] {
+  let all : Array[SaidAt] = []
+  for r in t.text_runs() {
+    if r.x1 > left + 0.01 { all.push(SaidAt::{ text: r.text, x0: r.x0, x1: r.x1, mid: (r.top + r.bottom) / 2.0 }) }
+  }
+  match tag {
+    Some(v) => {
+      let (x, y, w, h) = v.placed_window_now()
+      all.push(SaidAt::{ text: "[tag]", x0: x, x1: x + w, mid: y + h / 2.0 })
+    }
+    Option::None => ()
+  }
+  collections::arr_sort_by(all, fn(a, b) { if a.mid < b.mid { -1 } else if a.mid > b.mid { 1 } else { 0 } })
+  let lines : Array[Array[SaidAt]] = []
+  for one in all {
+    if lines.is_empty() || (lines[lines.length() - 1][0].mid - one.mid).abs() > 4.0 { lines.push([]) }
+    lines[lines.length() - 1].push(one)
+  }
+  for line in lines { collections::arr_sort_by(line, fn(a, b) { if a.x0 < b.x0 { -1 } else if a.x0 > b.x0 { 1 } else { 0 } }) }
+  lines
+}
+
+///|
+fn said_words(line : Array[SaidAt]) -> String {
+  collections::arr_map(line, fn(x) { x.text }).join(" ")
+}
+
+///|
+/// The tag of these tests: a box of a size.
+fn said_tag(p : view::View) -> view::View {
+  p.box(fn(d) {
+    d.width(.Is(Some(48.0)), loc="src/controls/said_parts_node_wbtest.pion@ui").height(.Is(Some(16.0)), loc="src/controls/said_parts_node_wbtest.pion@ui").ground(.By(fn() { theme().p.muted }), loc="src/controls/said_parts_node_wbtest.pion@ui") |> ignore
+  }, loc="src/controls/said_parts_node_wbtest.pion@ui")
+}
+
+///|
+test "what is said in parts: each whole on its line, a dot between two on one line and nowhere else, at any width, in both looks, at large words" {
+  let left = 24.0
+  let (folder, ago) = ("~/Documents/ledger", "12 小时前")
+  let fails : Array[String] = []
+  let mut together = 0
+  let mut apart = 0
+  let mut broken = 0
+  for comma in [false, true] {
+    for c in [(0, 1.0), (0, 1.3), (2, 1.0), (1, 1.6)] {
+      let (platform, fs) = c
+      let wide : signals::Signal[Double] = signals::signal(600.0)
+      let tag : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let look = fn() { ui::text_style(size=.Meta, color=.Muted) }
+      let t = bw_case(comma, platform, fs, 640.0, fn(col) {
+        col.box(fn(b) {
+          b.margin(.Is((left, 0.0, 0.0, 0.0)), loc="src/controls/said_parts_node_wbtest.pion@ui").width(.By(fn() { Some(wide.get()) }), loc="src/controls/said_parts_node_wbtest.pion@ui") |> ignore
+          said_parts_node(b, [.Words(fn() { folder }), .Words(fn() { ago }), .Drawn(fn() { true }, fn(p) { tag.v = Some(said_tag(p)) })], look, loc="src/controls/said_parts_node_wbtest.pion@ui") |> ignore
+        }, loc="src/controls/said_parts_node_wbtest.pion@ui")
+        |> ignore
+      })
+      let size = signals::untracked(fn() { node_sp(collections::opt_unwrap(tag.v), ui::style_words(look()).size) })
+      let w_of = fn(s : String) { node_words_w(s, size) }
+      let mut w = 600.0
+      while w >= w_of(ago) + 7.0 {
+        wide.set(w)
+        t.draw()
+        let at = "Comma \{comma}, on \{platform}, words \{dmath::format_double_shortest(fs)} times, \{dmath::format_double_shortest(w)} wide"
+        let lines = said_seen(t, left, tag.v)
+        let seen = collections::arr_map(lines, said_words)
+        let say = seen.join(" | ")
+        // (one longer than a line goes on lines of its own, the others whole after it)
+        let fits = seen[0] == folder || seen[0].starts_with(folder + " ")
+        cc_fail(fails, fits == (w >= w_of(folder)) || (w - w_of(folder)).abs() < 0.5, "\{at}: \{folder} is \{w_of(folder)}: \{say}")
+        for part in if fits { [folder, ago, "[tag]"] } else { [ago, "[tag]"] } {
+          cc_fail(fails, collections::arr_filter(collections::arr_flatten(lines), fn(x) { x.text == part }).length() == 1, "\{at}: not once and whole, \{part}: \{say}")
+        }
+        for line in lines {
+          let (first, last) = (line[0], line[line.length() - 1])
+          cc_fail(fails, first.text != "·" && last.text != "·", "\{at}: a dot at a line's end: \{say}")
+          cc_fail(fails, (first.x0 - left).abs() < 0.5 && last.x1 <= left + w + 0.5, "\{at}: a line from \{first.x0} to \{last.x1}: \{say}")
+          for i in 1..<line.length() {
+            let (a, b) = (line[i - 1], line[i])
+            // (two of words on one line have their dot; before the tag there is its room and none)
+            cc_fail(fails, a.text == "·" || b.text == "·" || (b.text == "[tag]" && (b.x0 - a.x1 - w_of(" · ")).abs() < 0.5), "\{at}: no dot between \{a.text} and \{b.text}, or no room: \{say}")
+          }
+        }
+        // (as many on a line as have the room there: the next goes under only for want of it; within half a point, either)
+        let need = w_of(join_meta([folder, ago]))
+        if (w - need).abs() < 0.5 {
+          ()
+        } else if w > need {
+          together += 1
+          cc_fail(fails, seen[0].starts_with(join_meta([folder, ago])), "\{at}: apart, though they have the room: \{say}")
+          let end = collections::arr_filter(lines[0], fn(x) { x.text == ago })
+          cc_fail(fails, end.length() == 1 && (end[0].x1 - left - need).abs() < 0.5, "\{at}: not as wide as the same words in a line, \{need}: \{say}")
+        } else if fits {
+          apart += 1
+          cc_fail(fails, seen[0] == folder, "\{at}: \{say}")
+        } else {
+          broken += 1
+          cc_fail(fails, seen.join("").starts_with(folder), "\{at}: \{say}")
+        }
+        w -= 7.0
+      }
+      // (the dot before the first of a line is there, past the edge of what cuts it; a line for each)
+      wide.set(w_of(folder) + 1.0)
+      t.draw()
+      let tree = collections::opt_unwrap(ui::view_tree())
+      let dots = collections::arr_filter(tree.drawn(), fn(d) { d.words == "·" })
+      cc_fail(fails, dots.length() == 2 && collections::arr_all(dots, fn(d) { (tree.seen_bounds(d.id).0 - left).abs() < 0.01 }), "Comma \{comma}, on \{platform}: \{dots.length()} dots, not cut at the line's start")
+      cc_fail(fails, t.audit() == [], "Comma \{comma}, on \{platform}: \{t.audit().join("; ")}")
+    }
+  }
+  cc_fail(fails, together > 0 && apart > 0 && broken > 0, "\{together} widths with the room for both, \{apart} for each, \{broken} for less")
+  bw_over()
+  cc_end(fails)
+}
+
+///|
+test "what is said in parts: one longer than a line has its lines to itself, what comes after it under them and no dot before it; at any width, in both looks, at large words" {
+  let left = 24.0
+  let folder = "~/Library/Application Support/Code/User/workspaceStorage"
+  let bare = fn(s : String) { s.split(" ").join("") }
+  let fails : Array[String] = []
+  for comma in [false, true] {
+    for c in [(0, 1.0), (0, 1.3), (2, 1.0), (1, 1.6)] {
+      let (platform, fs) = c
+      let wide : signals::Signal[Double] = signals::signal(600.0)
+      let ago : signals::Signal[String] = signals::signal("")
+      let tag : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let look = fn() { ui::text_style(size=.Meta, color=.Muted) }
+      let t = bw_case(comma, platform, fs, 640.0, fn(col) {
+        col.box(fn(b) {
+          b.margin(.Is((left, 0.0, 0.0, 0.0)), loc="src/controls/said_parts_node_wbtest.pion@ui").width(.By(fn() { Some(wide.get()) }), loc="src/controls/said_parts_node_wbtest.pion@ui") |> ignore
+          said_parts_node(b, [.Words(fn() { folder }), .Words(fn() { ago.get() }), .Drawn(fn() { true }, fn(p) { tag.v = Some(said_tag(p)) })], look, loc="src/controls/said_parts_node_wbtest.pion@ui") |> ignore
+        }, loc="src/controls/said_parts_node_wbtest.pion@ui")
+        |> ignore
+      })
+      let size = signals::untracked(fn() { node_sp(collections::opt_unwrap(tag.v), ui::style_words(look()).size) })
+      let w_of = fn(s : String) { node_words_w(s, size) }
+      // (a time and the tag after it, then the tag alone)
+      for when in ["12 小时前", ""] {
+        ago.set(when)
+        let next = if when == "" { 48.0 } else { w_of(when) }
+        let both = w_of(when) + w_of(" · ") + 48.0
+        let mut roomy = 0
+        let mut w = dmin(600.0, w_of(folder) - 1.0)
+        while w >= w_of("12 小时前") + 7.0 {
+          wide.set(w)
+          t.draw()
+          let lines = said_seen(t, left, tag.v)
+          let seen = collections::arr_map(lines, said_words)
+          let mut own = ""
+          let mut end = left
+          let mut n = 0
+          while n < seen.length() && own != bare(folder) {
+            own = own + bare(seen[n])
+            end = dmax(end, lines[n][lines[n].length() - 1].x1)
+            n += 1
+          }
+          let from = n
+          let under = collections::arr_makei(seen.length() - from, fn(i) { seen[from + i] }).join(" | ")
+          let want = if when == "" { "[tag]" } else if w > both { when + " [tag]" } else { when + " | [tag]" }
+          cc_fail(fails, n > 1 && own == bare(folder) && (under == want || when != "" && (w - both).abs() < 0.5), "Comma \{comma}, on \{platform}, words \{dmath::format_double_shortest(fs)} times, \{dmath::format_double_shortest(w)} wide: \{seen.join(" | ")}")
+          // (its lines leave the room for the next beside them: it is under them all the same)
+          if end + w_of(" · ") + next <= left + w { roomy += 1 }
+          w -= 7.0
+        }
+        cc_fail(fails, roomy > 0, "Comma \{comma}, on \{platform}, words \{dmath::format_double_shortest(fs)} times: never the room for “\{when}” beside its lines")
+      }
+    }
+  }
+  bw_over()
+  cc_end(fails)
+}
+
+///|
+test "what is said in parts: each there by itself, whatever the others are, as they come and go" {
+  let left = 24.0
+  let folder : signals::Signal[String] = signals::signal("")
+  let ago : signals::Signal[String] = signals::signal("")
+  let marked : signals::Signal[Bool] = signals::signal(false)
+  let tag : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let node : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+  let t = bw_case(false, 2, 1.0, 640.0, fn(col) {
+    col.box(fn(b) {
+      b.margin(.Is((left, 0.0, 0.0, 0.0)), loc="src/controls/said_parts_node_wbtest.pion@ui").width(.Is(Some(600.0)), loc="src/controls/said_parts_node_wbtest.pion@ui") |> ignore
+      node.v = Some(said_parts_node(b, [.Words(fn() { folder.get() }), .Words(fn() { ago.get() }), .Drawn(fn() { marked.get() }, fn(p) { tag.v = Some(said_tag(p)) })], fn() { ui::text_style(size=.Meta, color=.Muted) }, loc="src/controls/said_parts_node_wbtest.pion@ui"))
+    }, loc="src/controls/said_parts_node_wbtest.pion@ui")
+    |> ignore
+  })
+  let fails : Array[String] = []
+  // (each of the eight from the last, all three at once from none and back among them)
+  for on in [0, 7, 1, 2, 4, 3, 5, 6, 7, 0] {
+    let has = fn(bit : Int) { (on & bit) != 0 }
+    folder.set(if has(1) { "~/ledger" } else { "" })
+    ago.set(if has(2) { "1 小时前" } else { "" })
+    marked.set(has(4))
+    t.draw()
+    let want = [join_meta([folder.untracked(), ago.untracked()]), if has(4) { "[tag]" } else { "" }]
+    let want = collections::arr_filter(want, fn(s) { s != "" }).join(" ")
+    let got = collections::arr_map(said_seen(t, left, if has(4) { tag.v } else { Option::None }), said_words).join(" | ")
+    cc_fail(fails, got == want, "“\{got}”, not “\{want}”")
+    if on == 0 { cc_fail(fails, collections::opt_unwrap(node.v).placed_window_now().3 == 0.0, "none said, and a line of it") }
+  }
+  bw_over()
+  cc_end(fails)
+}

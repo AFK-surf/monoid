@@ -47,6 +47,7 @@ fn ovx_surgical(db : sql_db::Db, unrelated : Array[String], now : Int64, what : 
       for t in ts {
         match t {
           sql_db::OpenedViewTouch::All => panic(what + ": told All")
+          sql_db::OpenedViewTouch::AllOpened => panic(what + ": told AllOpened")
           _ => ()
         }
       }

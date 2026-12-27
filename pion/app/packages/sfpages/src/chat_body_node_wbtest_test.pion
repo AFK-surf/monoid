@@ -350,7 +350,7 @@ fn body_steps(v : sfbase::ChatView) -> Array[(String, sfbase::ChatView)] {
   let failed : sfbase::Outgoing = sfbase::Outgoing::{ ..chat_body_no_out, id: "o-9", text: "这条没发出去", state: "failed", error: "station 不在线" }
   let v5 = sfbase::ChatView::{ ..v4, outbox: [failed] }
   let v6 = sfbase::ChatView::{ ..v5, outbox: [sfbase::Outgoing::{ ..failed, state: "sent", error: "", seq: 901.0, time: last.time }] }
-  let mine : sfbase::Message = sfbase::Message::{ ..came, seq: 901.0, ts: "ts901", text: "这条没发出去", md: Option::None, author_kind: "person", mine: true, outgoing: "o-9", by: sfbase::By::{ ..came.by, name: "林", agent: "" } }
+  let mine : sfbase::Message = sfbase::Message::{ ..came, seq: 901.0, ts: "ts901", text: "这条没发出去", md: Option::None, author_kind: "person", mine: true, outgoing: "o-9", by: core_bus::TypedMessageBy::{ ..came.by, name: "林", agent: Option::None } }
   let v7 = sfbase::ChatView::{ ..v6, outbox: [], messages: collections::arr_concat(v2.messages, [mine]) }
   [("a message comes", v1), ("its words change", v2), ("its agent at work", v3), ("its turn over", v4), ("one not sent", v5), ("sent after all", v6), ("the core has it as a message", v7)]
 }

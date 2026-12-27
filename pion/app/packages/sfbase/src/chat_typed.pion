@@ -227,11 +227,6 @@ fn ct_att(a : core_bus::TypedChatAttachment) -> Attachment {
 }
 
 ///|
-fn ct_by(b : core_bus::TypedMessageBy) -> By {
-  By::{ name: b.name, agent: b.agent.unwrap_or(""), maker: match b.maker { Some(m) => m.id; Option::None => "" }, runtime: b.runtime.unwrap_or(""), picture: b.picture.unwrap_or(""), from: b.from.unwrap_or("") }
-}
-
-///|
 fn ct_opener(o : core_bus::TypedChatOpener) -> Opener {
   Opener::{ chat: ChatRef::{ station: o.station, session: o.session, title: o.title, station_name: "" }, text: o.text, archived: o.archived.unwrap_or(false), note: o.note.unwrap_or(""), led: o.led.unwrap_or(false) }
 }
@@ -256,7 +251,7 @@ fn chat_moving_norm(m : Option[core_bus::TypedChatMoving]) -> Option[core_bus::T
     Some(x) => {
       let prog_ok = match x.progress {
         Option::None => true
-        Some(p) => (p.unit == "bytes" || p.unit == "files") && p.total > 0L && p.done >= 0L && p.done <= p.total
+        Some(p) => (p.unit == "bytes" || p.unit == "files") && p.total > 0L && p.total <= 9007199254740991L && p.done >= 0L && p.done <= p.total
       }
       let cm = x.can_move is Some(false)
       let cp = x.can_pause is Some(false)
@@ -320,8 +315,8 @@ fn chat_previews_typed(snap : core_bus::TypedChatView) -> Array[(String, String)
 fn ct_elsewhere(e : core_bus::TypedChatSentElsewhere) -> Elsewhere {
   Elsewhere::{
     key: e.key, after: e.after.to_double(), text: e.text,
-    place: match e.place { Some(pl) => Some(Place::{ name: pl.name, surface: pl.surface, session: pl.session.unwrap_or(""), url: pl.url.unwrap_or(""), app: pl.app.unwrap_or("") }); Option::None => Option::None },
-    failed: e.failed, received: e.received.unwrap_or(false), attachments: collections::arr_map(e.attachments.to_array(), ct_att), by: ct_by(e.by), time: ct_said_at(e.time, "createdAt"),
+    place: e.place,
+    failed: e.failed, received: e.received.unwrap_or(false), attachments: collections::arr_map(e.attachments.to_array(), ct_att), by: e.by, time: ct_said_at(e.time, "createdAt"),
   }
 }
 
@@ -714,7 +709,7 @@ pub fn message_of_typed(m : core_bus::TypedChatMessage, prev : Option[(core_bus:
     attachments: collections::arr_map(m.attachments.to_array(), ct_att),
     quotes: m.quotes.to_array(),
     created_at: m.created_at.to_double(), mine: m.mine, system: m.system, profile: m.profile.unwrap_or(""),
-    install: m.install, blocked: m.blocked, by: ct_by(m.by),
+    install: m.install, blocked: m.blocked, by: m.by,
     waiting: m.waiting, followed: m.followed.unwrap_or(false), joined: m.joined.unwrap_or(false),
     time: ct_said_at(m.time, "createdAt"), options: m.options, card: collections::opt_map(m.card, ct_card),
     decision: m.decision,
@@ -924,7 +919,7 @@ pub fn chat_said_of_message(m : Message) -> ChatSaid {
     system: m.system,
     said: m.said,
     author_kind: m.author_kind,
-    by_agent: m.by.agent,
+    by_agent: m.by.agent.unwrap_or(""),
     ending: m.ending,
     has_card: m.card is Some(_),
     notice_foldable: false,

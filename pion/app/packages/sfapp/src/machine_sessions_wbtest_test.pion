@@ -1,7 +1,11 @@
+import "codec"
 import "collections"
 import "dmath"
 import "hostapi"
+import "settings"
 import "sf"
+import "sfbase"
+import "signals"
 import "ui"
 
 // The sessions a station's machine kept, their dialog over a new chat (settings run_more.mbt open_machine_sessions):
@@ -23,18 +27,18 @@ test "machine sessions: the terminal's under their days, still.fail's own apart;
   if !(t.find("3 分钟前") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:17: expected true") }
   if !(t.find("Use your image generation tool to make the app icon") is Option::None) { panic("assertion failed at machine_sessions_wbtest.mbt:18: still.fail's own among the terminal's") }
   // the runtimes of those shown, each with how many
-  if !(t.find("全部 7") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:20: all of the terminal's counted") }
-  t.tap_text("Claude Code 3")
+  if !(t.find("全部 9") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:20: all of the terminal's counted") }
+  t.tap_text("Antigravity CLI 2")
   t.run_for(ui::move_most_ms)
-  if !(t.find("整理构建脚本，把 Windows 的打包也接进 CI") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:23: expected true") }
-  if !(t.find("检查线程并操作应用内浏览器") is Option::None) { panic("assertion failed at machine_sessions_wbtest.mbt:24: a Codex session under Claude Code") }
+  if !(t.find("比较三款降噪耳机的续航和佩戴感") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:23: expected true") }
+  if !(t.find("检查线程并操作应用内浏览器") is Option::None) { panic("assertion failed at machine_sessions_wbtest.mbt:24: a Codex session under Antigravity CLI") }
   // still.fail's own, chosen as a folder: they alone, all their runtimes (the one chosen not among them)
   t.tap_text("所有目录")
   t.run_for(ui::move_most_ms)
   t.tap_text("still.fail 运行的")
   t.run_for(ui::move_most_ms)
-  if !(t.find("Use your image generation tool to make the app icon") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:30: still.fail's own chosen") }
-  if !(t.find("整理构建脚本，把 Windows 的打包也接进 CI") is Option::None) { panic("assertion failed at machine_sessions_wbtest.mbt:31: a terminal's among still.fail's own") }
+  if !(t.find("Use your image generation tool to make the app icon") is Some(_) && t.find("Check the links in the guide") is Some(_)) { panic("assertion failed at machine_sessions_wbtest.mbt:30: still.fail's own chosen") }
+  if !(t.find("比较三款降噪耳机的续航和佩戴感") is Option::None) { panic("assertion failed at machine_sessions_wbtest.mbt:31: a terminal's among still.fail's own") }
 }
 
 ///|
@@ -68,6 +72,37 @@ test "machine sessions: one looked at is a step of the same dialog, back from it
     t.back()
     t.run_for(ui::move_most_ms * 2.0)
     if !(!sf::presenting()) { panic("assertion failed at machine_sessions_wbtest.mbt:64: " + at) }
+  }
+}
+
+///|
+test "machine sessions: the runtimes to choose among are the folder's own, fewer of them than before or more; on a phone and at 大屏" {
+  for win in [(400.0, 865.0, 1), (1280.0, 800.0, 0)] {
+    let src = fixture_app("newchat-machine")
+    let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=win.0, h=win.1, platform=win.2, loc="src/sfapp/machine_sessions_wbtest.mbt:73:13-73:107@stillfail")
+    let hold = fn(folder : String, runtimes : Array[String]) {
+      t.run_for(ui::move_most_ms * 2.0)
+      let seen = collections::arr_map(collections::arr_filter(t.semantics(), fn(n) { n.role == .Radio }), fn(n) { n.label })
+      if seen != runtimes { panic("\{dmath::format_double_shortest(win.0)} wide, \{folder}: \{seen.join(" | ")}") }
+    }
+    // (each of them one to choose: chosen, it leaves `kept` and not `gone`)
+    let choose = fn(runtime : String, kept : String, gone : String) {
+      t.tap_text(runtime)
+      t.run_for(ui::move_most_ms * 2.0)
+      if !(t.find(kept) is Some(_)) || t.find(gone) is Some(_) { panic("\{dmath::format_double_shortest(win.0)} wide: \{runtime} not chosen") }
+    }
+    let of_all = ["全部 9", "Codex 4", "Claude Code 3", "Antigravity CLI 2"]
+    hold("the terminal's", of_all)
+    t.tap_text("所有目录")
+    t.run_for(ui::move_most_ms * 2.0)
+    t.tap_text("still.fail 运行的")
+    hold("still.fail's own", ["全部 2", "Codex 1", "Claude Code 1"])
+    choose("Claude Code 1", "Check the links in the guide", "Use your image generation tool to make the app icon")
+    t.tap_text("still.fail 运行的")
+    t.run_for(ui::move_most_ms * 2.0)
+    t.tap_text("所有目录")
+    hold("the terminal's again", of_all)
+    choose("Antigravity CLI 2", "比较三款降噪耳机的续航和佩戴感", "Review the onboarding copy")
   }
 }
 
@@ -179,7 +214,7 @@ test "machine sessions on a phone: their last scrolls wholly into sight, whichev
     t.run_for(ui::move_most_ms * 2.0)
     hold("\{platform} twenty-four of another", machine_last_cut(t, "99. ", up))
     let few = machine_sheet("newchat-machine", platform=platform)
-    hold("\{platform} seven of a line or two", machine_last_cut(few, "把发票 PDF 按月份归档", fn() { few.drag(200.0, 780.0, 200.0, 520.0, steps=6) }))
+    hold("\{platform} nine of a line or two", machine_last_cut(few, "把发票 PDF 按月份归档", fn() { few.drag(200.0, 780.0, 200.0, 520.0, steps=6) }))
   }
   if !wrong.is_empty() { panic("the last session cannot be read:\n  " + wrong.join("\n  ")) }
 }
@@ -212,4 +247,247 @@ test "machine sessions at 大屏 with a wheel: their last scrolls wholly into si
     if cut != "" { wrong.push("\{dmath::format_double_shortest(h)} high: \{cut}") }
   }
   if !wrong.is_empty() { panic("the last session cannot be read:\n  " + wrong.join("\n  ")) }
+}
+
+///|
+test "machine sessions: a title of any length is two lines at most, the second ending in an ellipsis where it has more; on a phone and at 大屏, at large words, in either look" {
+  let wrong : Array[String] = []
+  for win in [("phone", 400.0, 865.0, 1, ""), ("phone", 400.0, 865.0, 2, ""), ("大屏", 1280.0, 800.0, 0, "")] {
+    for comma in [false, true] {
+      let at = "\{win.0} on \{win.3}, \{if comma { "Comma's look" } else { "still.fail's own" }}"
+      // (each title in sight as it is drawn: a line of it, two, or two and more to it)
+      let mut whole = 0
+      let mut cut = 0
+      for scale in [1.0, 1.3] {
+        let t = screen_in("newchat-machine-many", win, "zh", comma=comma, font_scale=scale, moves_held=false, loc="src/sfapp/machine_sessions_wbtest.mbt:210:15-210:109@stillfail")
+        if sf::comma_look_now() != comma { panic("\{at}: drawn in the other look") }
+        for n in t.semantics() {
+          guard n.role == .Button && n.label.contains(". ") else { continue }
+          let lines = t.lines_of(n.label)
+          let last = if lines.is_empty() { "" } else { lines[lines.length() - 1] }
+          if last != "" && lines.length() <= 2 && n.label.ends_with(last) {
+            whole += 1
+          } else if lines.length() == 2 && last.ends_with("…") {
+            cut += 1
+          } else {
+            wrong.push("\{at}, words \{dmath::format_double_shortest(scale)} times: \{lines.join(" | ")}")
+          }
+        }
+      }
+      if whole == 0 || cut == 0 { wrong.push("\{at}: \{whole} titles whole, \{cut} cut") }
+    }
+  }
+  sf::set_comma_look(false)
+  if !wrong.is_empty() { panic("titles not two lines at most:\n  " + wrong.join("\n  ")) }
+}
+
+///|
+test "machine sessions on a phone: a title has all of its row's line, when it last went on and that it is a chat already under it" {
+  for platform in [1, 2] {
+    let t = machine_sheet("newchat-machine", platform=platform)
+    let at = fn(s : String) { collections::opt_unwrap(t.rect_of(s)) }
+    // (one that is a chat already, one that is not)
+    let title = at("[财务] 建立全自动记账系统")
+    let other = at("检查线程并操作应用内浏览器")
+    if !((title.0, title.2) == (other.0, other.2)) { panic("\{platform}: a chat's title is \{dmath::format_double_shortest(title.2)} wide, another's \{dmath::format_double_shortest(other.2)}") }
+    for under in ["~/Documents/Codex/ledger", "1 小时前", "已在 still.fail 里"] {
+      if at(under).1 < title.1 + title.3 { panic("\{platform}: beside its title: " + under) }
+    }
+  }
+}
+
+///|
+/// The windows and looks the parts of a row are held in: two phones and a desk, each in still.fail's own look and Comma's.
+let machine_row_cases : Array[(String, Double, Double, Int, Bool)] = [
+  ("an iPhone", 400.0, 865.0, 1, false),
+  ("an iPhone, Comma's look", 400.0, 865.0, 1, true),
+  ("an Android phone", 400.0, 865.0, 2, false),
+  ("an Android phone, Comma's look", 400.0, 865.0, 2, true),
+  ("大屏", 1280.0, 800.0, 0, false),
+  ("大屏, Comma's look", 1280.0, 800.0, 0, true),
+]
+
+///|
+/// The machine's sessions' panel over the new chat with `sessions` in it, in one of machine_row_cases, `w` wide and
+/// `tall` high where that is said, its words `scale` times as large.
+fn machine_panel_of(on : (String, Double, Double, Int, Bool), sessions : Array[codec::Json], w? : Double, tall? : Double, scale~ : Double = 1.0) -> ui::Tester {
+  let (at, wide, h, platform, comma) = on
+  let src : signals::Ref[Option[sfbase::Source]] = signals::ref_new(Option::None)
+  // (made as the window's tree is, the sessions put in before the list is first made of them)
+  let made = fn() {
+    match src.v {
+      Some(s) => s
+      Option::None => {
+        let s = fixture_app("newchat-machine")
+        let kept = settings::machine_sessions_of("ws1/st1")
+        kept.clear()
+        for one in sessions { kept.push(one) }
+        src.v = Some(s)
+        s
+      }
+    }
+  }
+  let env = [("STILLFAIL_LOCALE", "zh")]
+  if comma { env.push(("STILLFAIL_LOOK", "comma")) }
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=w.unwrap_or(wide), h=tall.unwrap_or(h), platform=platform, env=env, loc="src/sfapp/machine_sessions_wbtest.mbt:300:11-300:130@stillfail")
+  t.set_font_scale(scale)
+  t.run_for(ui::move_most_ms * 2.0)
+  if sf::comma_look_now() != comma { panic("\{at}: drawn in the other look") }
+  t
+}
+
+///|
+/// The words seen in the row of the session titled `title`, a line each, from its top, each from its left; what is past
+/// its title's left is cut away there (sf::said_parts_node's dots).
+fn machine_row_lines(t : ui::Tester, title : String) -> Array[Array[ui::TextRun]] {
+  let (x, y, w, h) = t.get(.Button, label=title).rect
+  // (the panel's alone: drawn after the page under it, from its own head on)
+  let drawn = t.text_runs()
+  let mut head = -1
+  for i, r in drawn { if r.text == "继续会话" { head = i } }
+  if head < 0 { panic("no panel") }
+  let all = collections::arr_filter(collections::arr_makei(drawn.length() - head, fn(i) { drawn[head + i] }), fn(r) { r.x0 > x - 40.0 && r.x1 < x + w + 0.5 && r.top > y - 0.5 && r.bottom < y + h + 0.5 })
+  let mut left = x + w
+  for r in all { if title.contains(r.text) && r.text != "" { left = sf::dmin(left, r.x0) } }
+  let seen = collections::arr_filter(all, fn(r) { r.x1 > left + 0.01 })
+  let mid = fn(r : ui::TextRun) { (r.top + r.bottom) / 2.0 }
+  collections::arr_sort_by(seen, fn(a, b) { mid(a).compare(mid(b)) })
+  let lines : Array[Array[ui::TextRun]] = []
+  for r in seen {
+    // (its line's others stand about as high, the next line's further under it than half of its words)
+    if lines.is_empty() || mid(r) - mid(lines[lines.length() - 1][0]) > (r.bottom - r.top) / 2.0 { lines.push([]) }
+    lines[lines.length() - 1].push(r)
+  }
+  for line in lines { collections::arr_sort_by(line, fn(a, b) { a.x0.compare(b.x0) }) }
+  lines
+}
+
+///|
+/// A line of machine_row_lines as it is read.
+fn machine_line_said(line : Array[ui::TextRun]) -> String {
+  collections::arr_map(line, fn(r) { r.text }).join(" ")
+}
+
+///|
+test "machine sessions: where it ran, when, and that it is a chat already, each said wherever it is there, whatever the others are; on phones and at 大屏, in either look" {
+  let wrong : Array[String] = []
+  for on in machine_row_cases {
+    let desk = on.3 == 0
+    for chat in ["", "s-c2"] {
+      // (Antigravity CLI says no folder; a station may say no time)
+      let cases = [("", "1 小时前"), ("~/Codex/ledger", "1 小时前"), ("", ""), ("~/Codex/ledger", "")]
+      let title = fn(i : Int) { "第 \{i + 1} 个" }
+      let t = machine_panel_of(on, collections::arr_mapi(cases, fn(i, c) { settings::fixture_machine_session("s\{i}", if c.0 == "" { "agy" } else { "codex" }, "", title(i), c.0, ("今天", 0, c.1), chat) }))
+      let tag = if chat == "" { "" } else { sf::t("android-chat.new.machine.inApp", args=[("app", sf::product())]) }
+      let mut bare = 0.0
+      let mut noted = 1.0e9
+      for i, c in cases {
+        let (folder, when) = c
+        let says = fn(parts : Array[String], between : String) { collections::arr_filter(parts, fn(p) { p != "" }).join(between) }
+        let under = says([says([folder, if desk { "" } else { when }], " · "), tag], " ")
+        let want = says([says([title(i), if desk { when } else { "" }], " "), under], " | ")
+        let got = collections::arr_map(machine_row_lines(t, title(i)), machine_line_said).join(" | ")
+        if got != want { wrong.push("\{on.0}: “\{got}”, not “\{want}”") }
+        let tall = t.get(.Button, label=title(i)).rect.3
+        if under == "" { bare = sf::dmax(bare, tall) } else { noted = sf::dmin(noted, tall) }
+      }
+      // (a row with nothing to say under its title has no line for it)
+      if bare > 0.0 && bare >= noted { wrong.push("\{on.0}: \{dmath::format_double_shortest(bare)} tall with nothing under its title, \{dmath::format_double_shortest(noted)} with a line") }
+    }
+  }
+  sf::set_comma_look(false)
+  if !wrong.is_empty() { panic("what a session's row says:\n  " + wrong.join("\n  ")) }
+}
+
+///|
+test "machine sessions on a narrow phone or at large words: where it ran and when each stay whole, on two lines where one has not the room, and no dot is left at the end of one or before the other" {
+  let wrong : Array[String] = []
+  let mut parted = 0
+  for on in collections::arr_filter(machine_row_cases, fn(on) { on.3 != 0 }) {
+    for size in [(400.0, 1.0), (400.0, 1.3), (320.0, 1.0), (320.0, 1.3)] {
+      let (w, scale) = size
+      let folders = ["~/Documents/Codex/ledger", "~/Documents/GitHub/still.fail", "~/Documents/GitHub/onboarding", ""]
+      let sessions = collections::arr_mapi(folders, fn(i, folder) {
+        settings::fixture_machine_session("s\{i}", if folder == "" { "agy" } else { "codex" }, "", "第 \{i + 1} 个", folder, ("今天", 0, "12 小时前"), if i % 2 == 0 { "s-c2" } else { "" })
+      })
+      let t = machine_panel_of(on, sessions, w=w, tall=1600.0, scale=scale)
+      for i, folder in folders {
+        let lines = collections::arr_map(machine_row_lines(t, "第 \{i + 1} 个"), machine_line_said)
+        let at = "\{on.0} \{dmath::format_double_shortest(w)} wide, words \{dmath::format_double_shortest(scale)} times: \{lines.join(" | ")}"
+        for part in [folder, "12 小时前"] {
+          // (a folder longer than the narrowest line at large words goes on lines of its own)
+          let longer = part == folder && w < 400.0 && scale > 1.0 && lines.join("").contains(folder)
+          if part != "" && !longer && !collections::arr_any(lines, fn(l) { l.split(" · ").contains(part) || l.contains(part + " 已在") }) { wrong.push("\{at}: not whole, \{part}") }
+        }
+        if collections::arr_any(lines, fn(l) { l.starts_with("·") || l.ends_with("·") }) { wrong.push("\{at}: a dot by itself") }
+        if folder != "" && lines.length() > 1 && lines[1] == folder { parted += 1 }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if parted == 0 { wrong.push("no line too short for both") }
+  if !wrong.is_empty() { panic("what is said under a session's title:\n  " + wrong.join("\n  ")) }
+}
+
+///|
+test "machine sessions: a folder longer than its line has its lines to itself, when it last went on and that it is a chat already whole under it, no dot before them; on phones and at 大屏, in either look" {
+  let wrong : Array[String] = []
+  let bare = fn(s : String) { s.split(" ").join("") }
+  for on in machine_row_cases {
+    let desk = on.3 == 0
+    // (each on two lines, which leave the room for a time or for the tag beside them)
+    let folders = if desk {
+      ["~/Library/Application Support/Automation/QuarterlyCustomerInterviewTranscriptsAndRecordingsFor2026"]
+    } else {
+      ["~/Library/Application Support/Code/User/workspaceStorage", "~/Documents/Office/归档/longDirectoryWithoutAnySpacesExample_2026"]
+    }
+    for chat in ["", "s-c2"] {
+      let title = fn(i : Int) { "第 \{i + 1} 个" }
+      let t = machine_panel_of(on, collections::arr_mapi(folders, fn(i, folder) { settings::fixture_machine_session("s\{i}", "claude", title(i), "", folder, ("昨天", 1, "11:24"), chat) }))
+      let tag = if chat == "" { "" } else { sf::t("android-chat.new.machine.inApp", args=[("app", sf::product())]) }
+      let want = collections::arr_filter([if desk { "" } else { "11:24" }, tag], fn(s) { s != "" }).join(" ")
+      for i, folder in folders {
+        let lines = collections::arr_map(machine_row_lines(t, title(i)), machine_line_said)
+        let mut own = ""
+        let mut n = 1
+        while n < lines.length() && own != bare(folder) {
+          own = own + bare(lines[n])
+          n += 1
+        }
+        let from = n
+        let under = collections::arr_makei(lines.length() - from, fn(k) { lines[from + k] }).join(" | ")
+        if n != 3 || own != bare(folder) || under != want { wrong.push("\{on.0}: “\{lines.join(" | ")}”") }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !wrong.is_empty() { panic("a long folder and what is said after it:\n  " + wrong.join("\n  ")) }
+}
+
+///|
+test "machine sessions at 大屏: when it last went on stands on the baseline of its title's first line, however many lines and whatever is under it; in either look, at large words" {
+  let wrong : Array[String] = []
+  let long = "把下周出差的航班、酒店和要带的东西整理成一页，按天排好，每天留出两小时的空档；改签和退订的截止时间也标出来，再把每天的交通和要见的人补上"
+  for on in collections::arr_filter(machine_row_cases, fn(on) { on.3 == 0 }) {
+    for scale in [1.0, 1.3] {
+      let cases = [("短的", "", ""), (long, "", ""), ("短的，已是对话", "", "s-c2"), (long + "，已是对话", "", "s-c2"), ("短的，有目录", "~/Codex/ledger", ""), (long + "，有目录", "~/Codex/ledger", "")]
+      let ours = collections::arr_mapi(cases, fn(i, c) { settings::fixture_machine_session("s\{i}", if c.1 == "" { "agy" } else { "codex" }, "", c.0, c.1, ("今天", 0, "\{i + 1} 小时前"), c.2) })
+      // (and more under them, the panel as tall as it goes)
+      let more = collections::arr_makei(12, fn(i) { settings::fixture_machine_session("more\{i}", "codex", "", "其余第 \{i + 1} 个", "~/Codex/ledger", ("昨天", 1, "09:30"), "") })
+      let t = machine_panel_of(on, collections::arr_concat(ours, more), scale=scale)
+      for i, c in cases {
+        let lines = machine_row_lines(t, c.0)
+        let at = "\{on.0}, words \{dmath::format_double_shortest(scale)} times, “\{collections::arr_map(lines, machine_line_said).join(" | ")}”"
+        let runs = collections::arr_flatten(lines)
+        let when = collections::arr_filter(runs, fn(r) { r.text == "\{i + 1} 小时前" })
+        if when.length() != 1 || !c.0.starts_with(lines[0][0].text) {
+          wrong.push("\{at}: not a title and its time")
+        } else if (when[0].base - lines[0][0].base).abs() > 0.01 {
+          wrong.push("\{at}: on \{dmath::format_double_shortest(when[0].base)}, its title's first line on \{dmath::format_double_shortest(lines[0][0].base)}")
+        }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  if !wrong.is_empty() { panic("a session's time off its title's line:\n  " + wrong.join("\n  ")) }
 }

@@ -211,7 +211,7 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             } else if id == pending {
               pending = ""
               if prop(result,"accepted") is Bool(true) {
-                if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+                if !input.receipt(seq, BatchReceipt::Took(self.last.to_string())) { return Err("station stopped") }
                 p.opening = false
                 ready = true
               } else if ready && field(result,"code") == "not_running" {

@@ -157,7 +157,7 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
   let told = !left && !lost && codex_renewal_kept(w, account, state, run, result, fn(w : World, t : host_runtime::CancelToken) -> Option[AgentIo] {
     if link.read_under(w, t) { Some(watch.over(link_io(w, link), link)) } else { None }
   }, leaving~)
-  let over = if left { link.leave(w); false } else { link_ended(w, link, agent) }
+  let over = if left { account.version_kept(w, runners); link.leave(w); false } else { link_ended(w, link, agent) }
   if !told { codex_actor_cleanup(account, state, handed=handed, result=result) }
   if !left { codex_strays_end(state, link.pid, agent, over) }
   (result, left)
@@ -475,8 +475,9 @@ fn follow_codex_host(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, r
     if stopping { host_runtime::cancel(turn_stop) }
     interrupted.push((turn, turn_stop, stopping, switching.get(key) == Some(turn), pending))
     let input = RunnerInput::{ mark: "", compact: false, data: owner.data, mid_turn_waits: Some(owner.retries.mid_waits), profile_home: home, mcp_url: "http://127.0.0.1:" + owner.port.to_string() + "/mcp", credential: text_column(row, "token"), model: asked_model(w, db, owner.data, row), effort: text_column(row, "effort"), instructions: "", skills_dir: None, ws: text_column(row, "ws"), share: None, resume: text_column(row, "runtime_session_id"), sessions: owner.box, inbox: steer, events: owner.events, key: key, turn: turn, stop: turn_stop }
-    followed.push((CodexTurn::{ input: input, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
     owner.active_put(key, Running::{ queue: SteerQueue::{ ..steer_queue("codex"), asking: true }, progress_post: false, progress_seq: 0L, pending: None, tried: [profile], profile: profile, prompt: "", steerable: true, stop: turn_stop, turn: turn, input: steer, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, thread_id: thread, trigger_ts: "", opening: false, direct_ack: 0, compact: false })
+    let mark = unread_taken_up(db, key, owner.active[key], fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) })
+    followed.push((CodexTurn::{ input: RunnerInput::{ ..input, mark }, options: "", prompt: "", stop: turn_stop, service_tier: "" }, field(remote_ids, key)))
     cmft_adopt_running_turn(w, db, owner, key, row, turn_id=turn)
     owner.borrow.adopt_slot(w, owner.data, key, profile, ws=text_column(row, "ws"))
   }

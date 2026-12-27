@@ -88,9 +88,9 @@ pub fn say_agent_numbers(db : sql_db::Db, row : Map[String, base_codec::Json]) -
   Ok(())
 }
 
-/// A chat comes over the copy of it this station has (`tid`): its agents go by the numbers they have where it comes from
-/// (`said`, its row's). Whoever else has one here keeps it, deleted too, but where one of them goes by it: then who is in
-/// the chat here comes after them all, and one deleted goes by none. (A move given up on leaves them so.)
+/// A chat comes to this station, as `tid`, new here or over the copy it had: its agents go by the numbers they have where
+/// it comes from (`said`, its row's). Whoever else has one here keeps it, deleted too, but where one of them goes by it:
+/// then who is in the chat here comes after them all, and one deleted goes by none. (A move given up on leaves them so.)
 pub fn take_agent_numbers_in_tx(t : sql_db::Db, tid : Int64, said : String) -> Result[Unit, sql_db::SqlError] {
   let numbers = read_numbers(said)
   if numbers.length() == 0 || !t.has_column("threads", "agent_numbers")? { return Ok(()) }

@@ -1002,7 +1002,63 @@ test "modelCache memo: same-account switch_account_db during PROFILE_PACES_FOR d
   mcm_must(asked_new > 0 && mcm_first_key(after_200) == "claude/gemini-3-pro", diag)
 }
 
-test "modelCache stations: host_silent tracks 15s from modelCache-only subscription including version=42" {
+fn mcm_has_overview_or_host_sql(
+  ran : Array[String],
+  ran_params : Array[Array[base_codec::Json]],
+  from : Int,
+) -> Bool {
+  if mcm_has_param(ran_params, from, "memory\nhost") || mcm_has_param(ran_params, from, "overview") {
+    return true
+  }
+  for i in from..<ran.length() {
+    let q = ran[i]
+    if q.contains("station_fit") ||
+    q.contains("station_part") ||
+    q.contains("station_view_part") ||
+    q.contains("station_has_overview") ||
+    q.contains("stationOs") ||
+    q.contains("stationMarks") {
+      return true
+    }
+    let touches_station = q.contains("FROM station") ||
+    q.contains("JOIN station") ||
+    q.contains("INTO station") ||
+    q.contains("UPDATE station")
+    if touches_station && !q.contains("kind = 'memory\nprofilePace'") {
+      return true
+    }
+  }
+  false
+}
+
+fn mcm_first_station_problems(c : ClientCore) -> Array[base_codec::Json] {
+  let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(OPS_WS))] }
+  let first_station = match c.answer_stations_topic(74L, topic, c.choose_host()) {
+    Some(protocol::CoreEvent::Value(_, reply, _)) => present::cj_arr_of(reply)[0]
+    _ => panic("modelCache memo: stations missing")
+  }
+  present::cj_arr(first_station, "problems")
+}
+
+fn mcm_has_problem(problems : Array[base_codec::Json], key : String) -> Bool {
+  for p in problems {
+    if present::cj_string(p, "key") == Some(key) {
+      return true
+    }
+  }
+  false
+}
+
+fn mcm_write_ov(c : ClientCore, a : String, write_path : String, ov : String) -> Unit {
+  if write_path == "sql" {
+    pow_write(c, 1, ov)
+  } else {
+    ce_send(c, a, "overview", ov)
+  }
+  let _ = c.db.flush_soon()
+}
+
+test "modelCache stations: modelCache-only subscription does not start host_silent including version=42" {
   for initial in ["null", "42"] {
     let at = [1000L]
     let rt = effect::Runtime::live(fn() -> Int64 { at[0] })
@@ -1018,27 +1074,229 @@ test "modelCache stations: host_silent tracks 15s from modelCache-only subscript
       mcm_must(store::upsert_workspace(c.db, OPS_WS, base_codec::json_stringify(ws.raw), confirmed=Some(1000L)) is sql::SqlResult::Ok(_), "upsert ws")
     }
     put_ws(initial, 2)
-    mcm_must(!c.station_host.hostless.contains(a), "not tracked before modelCache")
+    mcm_must(!c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a), "not tracked before modelCache")
     let from_mc = s.ran.length()
     let _ = mcm_view(c, OPS_WS, "h24")
-    mcm_must(!mcm_has_param(s.ran_params, from_mc, "memory\nhost"), "modelCache silent check runs 0 host SQL")
-    mcm_must(c.station_host.hostless.contains(a), "tracked by modelCache alone for initial=" + initial)
+    mcm_must(!mcm_has_overview_or_host_sql(s.ran, s.ran_params, from_mc), "modelCache runs 0 overview/host SQL")
+    mcm_must(!c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a), "not tracked by modelCache alone for initial=" + initial)
     at[0] = 1000L + SILENT_MS + 1L
     put_ws("\"0.1.20000\"", 3)
-    let topic = protocol::Topic::{ name: "stations", params: [("scope", base_codec::json_str(OPS_WS))] }
-    let first_station = match c.answer_stations_topic(74L, topic, c.choose_host()) {
-      Some(protocol::CoreEvent::Value(_, reply, _)) => present::cj_arr_of(reply)[0]
-      _ => panic("modelCache memo: stations missing")
-    }
-    let problems = present::cj_arr(first_station, "problems")
-    let diag = "initial=" + initial + " problems=" + base_codec::json_stringify(present::cj_at(first_station, "problems"))
+    let problems1 = mcm_first_station_problems(c)
+    let tracked_after_open = c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a)
+    at[0] = 1000L + 2L * (SILENT_MS + 1L)
+    let problems2 = mcm_first_station_problems(c)
+    let diag = "initial=" + initial + " tracked=" + tracked_after_open.to_string() + " p1=" + base_codec::json_stringify(base_codec::json_arr(problems1)) + " p2=" + base_codec::json_stringify(base_codec::json_arr(problems2))
     if initial == "null" {
       let from_obs = s.ran.length()
       let _ = c.read_kept_station_memory(a, "host")
-      mcm_must(mcm_has_param(s.ran_params, from_obs, "memory\nhost"), "host SQL param check catches read_kept_station_memory")
+      mcm_must(mcm_has_param(s.ran_params, from_obs, "memory\nhost"), "SQL check catches read_kept_station_memory")
+      let from_fit = s.ran.length()
+      let _ = c.overview_readable_result(a)
+      mcm_must(mcm_has_overview_or_host_sql(s.ran, s.ran_params, from_fit), "SQL check catches overview_readable_result")
     }
     c.stop()
-    mcm_must(problems.length() > 0 && present::cj_string(problems[0], "key") == Some("silent"), diag)
+    mcm_must(problems1.length() == 0 && tracked_after_open, diag)
+    mcm_must(problems2.length() > 0 && present::cj_string(problems2[0], "key") == Some("silent"), diag)
+  }
+}
+
+test "modelCache stations: unreadable overview does not trigger premature silent across sql and sse cold and warm fit" {
+  let bad_ov = "{\"profiles\":7,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}"
+  let good_ov = ce_snapshot(false, "")
+  let cases = [
+    ("sql", "cold", false),
+    ("sql", "warm", false),
+    ("sse", "cold", false),
+    ("sse", "cold_live", false),
+    ("sse", "warm", false),
+    ("sql", "warm", true),
+    ("sse", "warm", true),
+  ]
+  for tc in cases {
+    let (write_path, fit_mode, readable) = tc
+    let label = write_path + "/" + fit_mode + "/readable=" + readable.to_string()
+    let at = [1000L]
+    let rt = effect::Runtime::live(fn() -> Int64 { at[0] })
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, 1)
+    let a = pow_address(1)
+    mcm_write_ov(c, a, write_path, if readable { good_ov } else { bad_ov })
+    if fit_mode == "warm" {
+      if write_path == "sql" {
+        mcm_must(c.keep_missing_overview_fits(OPS_WS), "keep missing fits " + label)
+      }
+      let fit = c.overview_readable_cached(a)
+      mcm_must(fit == Some(readable), "warm fit mismatch " + label)
+    } else if fit_mode == "cold" {
+      c.events.last_fit_readable = None
+      mcm_must(c.overview_cache.fit_readable.get(a).is_none(), "cold fit cache " + label)
+    } else {
+      mcm_must(c.overview_cache.fit_readable.get(a).is_none(), "cold_live fit cache " + label)
+    }
+    mcm_must(!c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a), "clean before modelCache " + label)
+    let from_mc = s.ran.length()
+    let _ = mcm_view(c, OPS_WS, "h24")
+    mcm_must(!mcm_has_overview_or_host_sql(s.ran, s.ran_params, from_mc), "0 overview/host SQL " + label)
+    let tracked_after_mc = c.station_host.hostless.contains(a) || c.station_host.silent_wakes.contains(a)
+    at[0] = 1000L + SILENT_MS + 1L
+    if !readable {
+      mcm_write_ov(c, a, write_path, good_ov)
+    }
+    let problems1 = mcm_first_station_problems(c)
+    let armed_after_open = c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a)
+    at[0] = 1000L + 2L * (SILENT_MS + 1L)
+    let problems2 = mcm_first_station_problems(c)
+    let diag = label + " mcTracked=" + tracked_after_mc.to_string() + " armed=" + armed_after_open.to_string() + " p1=" + base_codec::json_stringify(base_codec::json_arr(problems1)) + " p2=" + base_codec::json_stringify(base_codec::json_arr(problems2))
+    c.stop()
+    mcm_must(!tracked_after_mc, diag)
+    mcm_must(problems1.length() == 0 && armed_after_open, diag)
+    mcm_must(problems2.length() > 0 && present::cj_string(problems2[0], "key") == Some("silent"), diag)
+  }
+}
+
+test "modelCache stations: unreadable overview clears active silent timer and wake on stations view" {
+  let bad_ov = "{\"profiles\":7,\"counts\":{\"sessions\":0,\"running\":0,\"warm\":0}}"
+  let good_ov = ce_snapshot(false, "")
+  for write_path in ["sql", "sse"] {
+    for after_silent in [false, true] {
+      let label = write_path + "/after_silent=" + after_silent.to_string()
+      let at = [1000L]
+      let rt = effect::Runtime::live(fn() -> Int64 { at[0] })
+      let s = sqlite_shell::SqliteShell::new(rt)
+      let (c, _) = pow_open_on(rt, s, 1, 1)
+      let a = pow_address(1)
+      mcm_write_ov(c, a, write_path, good_ov)
+      let p0 = mcm_first_station_problems(c)
+      let d0 = label + " p0=" + base_codec::json_stringify(base_codec::json_arr(p0)) + " hostless=" + c.station_host.hostless.contains(a).to_string() + " wake=" + c.station_host.silent_wakes.contains(a).to_string()
+      mcm_must(p0.length() == 0 && c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a), "armed on readable " + d0)
+      if after_silent {
+        at[0] = 1000L + SILENT_MS + 1L
+        let p_lit = mcm_first_station_problems(c)
+        mcm_must(p_lit.length() > 0 && present::cj_string(p_lit[0], "key") == Some("silent"), "silent lit before unreadable " + label)
+      } else {
+        at[0] = 1000L + SILENT_MS - 1000L
+      }
+      mcm_write_ov(c, a, write_path, bad_ov)
+      let p_bad = mcm_first_station_problems(c)
+      let cleared = !c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a)
+      at[0] = at[0] + SILENT_MS
+      mcm_write_ov(c, a, write_path, good_ov)
+      let p_rec = mcm_first_station_problems(c)
+      let rearmed = c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a)
+      at[0] = at[0] + SILENT_MS + 1L
+      let p_sil = mcm_first_station_problems(c)
+      let diag = label + " cleared=" + cleared.to_string() + " rearmed=" + rearmed.to_string() + " p_bad=" + base_codec::json_stringify(base_codec::json_arr(p_bad)) + " p_rec=" + base_codec::json_stringify(base_codec::json_arr(p_rec)) + " p_sil=" + base_codec::json_stringify(base_codec::json_arr(p_sil))
+      c.stop()
+      mcm_must(cleared && !mcm_has_problem(p_bad, "silent"), diag)
+      mcm_must(p_rec.length() == 0 && rearmed, diag)
+      mcm_must(p_sil.length() > 0 && present::cj_string(p_sil[0], "key") == Some("silent"), diag)
+    }
+  }
+}
+
+fn mcm_station_detail_problems(c : ClientCore, a : String) -> Array[base_codec::Json] {
+  let topic = protocol::Topic::{ name: "station", params: [("scope", base_codec::json_str(OPS_WS)), ("station", base_codec::json_str(a))] }
+  match c.evaluate_station_topic(75L, topic) {
+    Some(protocol::CoreEvent::View(_, v)) =>
+    match base_codec::json_parse(core_bus::view_text(v).1) {
+      base_codec::JsonParseResult::Ok(j) => present::cj_arr(j, "problems")
+      _ => panic("modelCache memo: bad station json")
+    }
+    _ => panic("modelCache memo: station detail missing")
+  }
+}
+
+test "modelCache stations: offline while modelCache-only clears silent tracking without stale wake" {
+  let rt = effect::Runtime::new()
+  let s = sqlite_shell::SqliteShell::new(rt)
+  let (c, _) = pow_open_on(rt, s, 1, 1)
+  let a = pow_address(1)
+  mcm_write_ov(c, a, "sql", ce_snapshot(false, ""))
+  let sub_st = c.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + OPS_WS + "\"}}")
+  let sub_st_txt = match sub_st { Some((txt, _)) => txt; None => "" }
+  mcm_must(sub_st.is_some() && !sub_st_txt.contains("\"error\"") && !sub_st_txt.contains("\"waiting\""), "stations subscribe answered: " + sub_st_txt)
+  mcm_must(c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a), "armed after stations subscribe hostless=" + c.station_host.hostless.contains(a).to_string() + " wake=" + c.station_host.silent_wakes.contains(a).to_string() + " sub=" + sub_st_txt)
+  let _ = c.handle_wire("{\"id\":10,\"unsubscribe\":true}")
+  let sub_mc = c.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"modelCache\",\"scope\":\"" + OPS_WS + "\",\"span\":\"h24\"}}")
+  let sub_mc_txt = match sub_mc { Some((txt, _)) => txt; None => "" }
+  mcm_must(sub_mc.is_some() && !sub_mc_txt.contains("\"error\"") && !sub_mc_txt.contains("\"waiting\""), "modelCache subscribe answered: " + sub_mc_txt)
+  rt.advance(1000)
+  let _ = c.take_host_touched()
+  let from_off = s.ran.length()
+  c.note_station_link(a, ConnectionState::Disconnected("offline"))
+  let cleared = !c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a)
+  // Pre-existing note_station_down reads station_part("chat") once on initial online -> down to check updating.
+  let off_host_sql = mcm_has_param(s.ran_params, from_off, "memory\nhost") || mcm_has_param(s.ran_params, from_off, "overview")
+  let from_mc = s.ran.length()
+  let _ = mcm_view(c, OPS_WS, "h24")
+  let mc_bad_sql = mcm_has_overview_or_host_sql(s.ran, s.ran_params, from_mc)
+  rt.advance(15500)
+  let woke = c.take_host_touched()
+  c.note_station_link(a, ConnectionState::Connected)
+  let p_list = mcm_first_station_problems(c)
+  let p_detail = mcm_station_detail_problems(c, a)
+  let rearmed = c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a)
+  let diag = "cleared=" + cleared.to_string() + " offHostSql=" + off_host_sql.to_string() + " mcBadSql=" + mc_bad_sql.to_string() + " woke=" + woke.to_string() + " rearmed=" + rearmed.to_string() + " list=" + base_codec::json_stringify(base_codec::json_arr(p_list)) + " detail=" + base_codec::json_stringify(base_codec::json_arr(p_detail))
+  c.stop()
+  mcm_must(cleared && !off_host_sql && !mc_bad_sql && !woke, diag)
+  mcm_must(p_list.length() == 0 && p_detail.length() == 0 && rearmed, diag)
+}
+
+test "modelCache stations: StreamLink grace preserves silent timer until third miss" {
+  for mode in ["modelCache_only", "no_sub"] {
+    let rt = effect::Runtime::new()
+    let s = sqlite_shell::SqliteShell::new(rt)
+    let (c, _) = pow_open_on(rt, s, 1, 1)
+    let a = pow_address(1)
+    mcm_write_ov(c, a, "sql", ce_snapshot(false, ""))
+    let ev = match c.station_events(a) {
+      Some(e) => e
+      None => panic("modelCache memo: station_events missing for " + mode)
+    }
+    ev.link.opened()
+    c.note_station_link(a, ConnectionState::Connected)
+    let sub_st = c.handle_wire("{\"id\":10,\"subscribe\":{\"topic\":\"stations\",\"scope\":\"" + OPS_WS + "\"}}")
+    let sub_st_txt = match sub_st { Some((txt, _)) => txt; None => "" }
+    mcm_must(sub_st.is_some() && !sub_st_txt.contains("\"error\"") && !sub_st_txt.contains("\"waiting\""), "stations subscribe answered " + mode + ": " + sub_st_txt)
+    let t0 = rt.now()
+    mcm_must(c.station_host.hostless.get(a) == Some(t0) && c.station_host.silent_wakes.contains(a), "armed " + mode + " hostless=" + c.station_host.hostless.contains(a).to_string() + " wake=" + c.station_host.silent_wakes.contains(a).to_string() + " sub=" + sub_st_txt)
+    let _ = c.handle_wire("{\"id\":10,\"unsubscribe\":true}")
+    if mode == "modelCache_only" {
+      let sub_mc = c.handle_wire("{\"id\":11,\"subscribe\":{\"topic\":\"modelCache\",\"scope\":\"" + OPS_WS + "\",\"span\":\"h24\"}}")
+      let sub_mc_txt = match sub_mc { Some((txt, _)) => txt; None => "" }
+      mcm_must(sub_mc.is_some() && !sub_mc_txt.contains("\"error\"") && !sub_mc_txt.contains("\"waiting\""), "modelCache subscribe answered: " + sub_mc_txt)
+    }
+    rt.advance(1000)
+    ev.link.ended(true, false, false, None)
+    c.note_station_link(a, ConnectionState::Reconnecting(1000))
+    let kept0 = c.station_host.hostless.get(a) == Some(t0) && c.station_host.silent_wakes.contains(a)
+    rt.advance(1000)
+    ev.link.ended(false, false, false, None)
+    c.note_station_link(a, ConnectionState::Reconnecting(1000))
+    let kept1 = c.station_host.hostless.get(a) == Some(t0) && c.station_host.silent_wakes.contains(a)
+    rt.advance(1000)
+    ev.link.ended(false, false, false, None)
+    c.note_station_link(a, ConnectionState::Reconnecting(1000))
+    let kept2 = c.station_host.hostless.get(a) == Some(t0) && c.station_host.silent_wakes.contains(a)
+    rt.advance(1000)
+    let _ = c.take_host_touched()
+    let from_miss3 = s.ran.length()
+    ev.link.ended(false, false, false, None)
+    c.note_station_link(a, ConnectionState::Reconnecting(1000))
+    let cleared = !c.station_host.hostless.contains(a) && !c.station_host.silent_wakes.contains(a)
+    let miss3_bad_sql = mcm_has_overview_or_host_sql(s.ran, s.ran_params, from_miss3)
+    rt.advance(15500)
+    let woke = c.take_host_touched()
+    ev.link.opened()
+    c.note_station_link(a, ConnectionState::Connected)
+    let p_list = mcm_first_station_problems(c)
+    let p_detail = mcm_station_detail_problems(c, a)
+    let rearmed = c.station_host.hostless.contains(a) && c.station_host.silent_wakes.contains(a)
+    let diag = mode + " kept0=" + kept0.to_string() + " kept1=" + kept1.to_string() + " kept2=" + kept2.to_string() + " cleared=" + cleared.to_string() + " badSql=" + miss3_bad_sql.to_string() + " woke=" + woke.to_string() + " rearmed=" + rearmed.to_string() + " list=" + base_codec::json_stringify(base_codec::json_arr(p_list)) + " detail=" + base_codec::json_stringify(base_codec::json_arr(p_detail))
+    c.stop()
+    mcm_must(kept0 && kept1 && kept2, diag)
+    mcm_must(cleared && !miss3_bad_sql && !woke, diag)
+    mcm_must(p_list.length() == 0 && p_detail.length() == 0 && rearmed, diag)
   }
 }
 

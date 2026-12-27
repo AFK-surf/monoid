@@ -1,0 +1,351 @@
+import "codec"
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sffixture"
+import "signals"
+import "ui"
+import "view"
+
+///|
+fn pctest_reset() -> Unit {
+  me_stint.set(0)
+  ov_speed_span.set(1)
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+}
+
+///|
+fn pctest_core(src : sfbase::Source, ws : String) -> settings::Core {
+  sfbase::settings_core(src, sfbase::Workspace::{ id: ws, name: "W", emoji: "", icon: "", email: "" })
+}
+
+///|
+fn pctest_empty_cache() -> codec::Json {
+  codec::Json::Object(collections::ordered_map_from_array([("rows", codec::Json::Array([])), ("hidden", codec::Json::Number(0.0, Option::None))]))
+}
+
+///|
+fn pctest_span(params : collections::OrderedMap[String, codec::Json]) -> String {
+  match params.get("span") {
+    Some(codec::Json::String(s)) => s
+    _ => ""
+  }
+}
+
+///|
+fn pctest_setup(t_ref : signals::Ref[Option[ui::Tester]], reports : Array[sfbase::ProfilesCacheReport], enabled? : () -> Bool) -> Unit {
+  let en = match enabled { Some(f) => f, None => fn() { true } }
+  sfbase::profiles_cache_timing.v = Some(sfbase::ProfilesCacheTiming::{
+    now_ms: fn() {
+      match t_ref.v {
+        Some(t) => t.time()
+        Option::None => 0.0
+      }
+    },
+    tell: fn(r) { reports.push(r) },
+    enabled: en,
+  })
+}
+
+///|
+fn pctest_diag(reports : Array[sfbase::ProfilesCacheReport]) -> String {
+  let sb = StringBuilder::new()
+  sb.write_string("len=\{reports.length()}")
+  for i in 0..<reports.length() {
+    let r = reports[i]
+    sb.write_string(" [\{i}: via=\{r.via} warm=\{r.warm} cr=\{r.cache_ready_ms} ff=\{r.first_frame_ms} dur=\{r.duration_ms} cut=\{r.cut} cancelled=\{r.cancelled}]")
+  }
+  sb.to_string()
+}
+
+///|
+fn pctest_mount(t : ui::Tester, show : signals::Signal[Bool]) -> Unit {
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { show.set(true) })
+}
+
+///|
+test "profiles_cache_observe: cold and warm span switch before draw drops stale answered_at and measures new span" {
+  // 1) Cold: h24+d7 arrive at +20ms, switch to unanswered h6 at +24ms, draw at +28ms emits nothing, h6 arrives at +80ms, draw at +84ms reports
+  pctest_reset()
+  let show_c : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let d7_ok : signals::Signal[Bool] = signals::signal(false)
+  let h24_ok : signals::Signal[Bool] = signals::signal(false)
+  let h6_ok : signals::Signal[Bool] = signals::signal(false)
+  let h6_after : signals::Ref[Int] = signals::ref_new(0)
+  let base0 = sffixture::fixture("chat")
+  let src : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "modelCache" {
+        let sp = pctest_span(params)
+        if sp == "h6" {
+          h6_after.v += 1
+        }
+        let ok = if sp == "d7" { d7_ok.get() } else if sp == "h6" { h6_ok.get() } else { h24_ok.get() }
+        if !ok {
+          return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+        return sfbase::Topic::{ value: Some(settings::fixture_model_cache(sp)), error: Option::None, version: 1 }
+      }
+      (base0.topic_read)(name, params)
+    },
+  }
+  let reports : Array[sfbase::ProfilesCacheReport] = []
+  let t_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(t_ref, reports)
+  let core = pctest_core(src, "ws1")
+  let here = fn() { settings::here_of(core, "ws1", "W") }
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.pick_kept(fn() { show_c.get() }, fn(slot, on) {
+      if on {
+        profiles_cache_observe(slot, core, here)
+      }
+    }, at_once=true, keeps_max=1, keep_if=fn(_) { true }, pin=fn(on) { on }, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  t_ref.v = Some(t)
+  pctest_mount(t, show_c)
+  t.advance(20.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { d7_ok.set(true); h24_ok.set(true) })
+  t.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { ov_speed_span.set(0) })
+  t.advance(4.0)
+  t.draw()
+  if reports.length() != 0 {
+    sfbase::interaction_reset()
+    panic("cold span switch before draw must not emit stale h24 report: \{pctest_diag(reports)}")
+  }
+  t.advance(52.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { h6_ok.set(true) })
+  t.advance(4.0)
+  t.draw()
+  let h6_done = h6_after.v
+  // Post-completion unsubscribe: switching span back must not trigger new h6/h24 reads from observer
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { ov_speed_span.set(1) })
+  t.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { ov_speed_span.set(0) })
+  t.advance(4.0)
+  let h6_extra = h6_after.v - h6_done
+  sfbase::interaction_reset()
+  if reports.length() != 1 || reports[0].warm || reports[0].cut || reports[0].cancelled || (reports[0].cache_ready_ms - 80.0).abs() > 0.01 || (reports[0].first_frame_ms - 4.0).abs() > 0.01 {
+    panic("cold span switch mismatch: \{pctest_diag(reports)} extra_h6=\{h6_extra}")
+  }
+  if h6_extra != 0 {
+    panic("finished observer must unsubscribe from span changes: extra_h6=\{h6_extra}")
+  }
+  // 2) Warm: h24+d7 already answered at mount, switch to unanswered h6 at +4ms, draw at +8ms emits nothing, h6 arrives at +60ms, draw at +64ms reports
+  pctest_reset()
+  let show_w : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let h6_w_ok : signals::Signal[Bool] = signals::signal(false)
+  let src_w : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "modelCache" {
+        let sp = pctest_span(params)
+        if sp == "h6" && !h6_w_ok.get() {
+          return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+        return sfbase::Topic::{ value: Some(settings::fixture_model_cache(sp)), error: Option::None, version: 1 }
+      }
+      (base0.topic_read)(name, params)
+    },
+  }
+  let reports_w : Array[sfbase::ProfilesCacheReport] = []
+  let tw_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(tw_ref, reports_w)
+  let core_w = pctest_core(src_w, "ws1")
+  let here_w = fn() { settings::here_of(core_w, "ws1", "W") }
+  let tw = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.pick_kept(fn() { show_w.get() }, fn(slot, on) {
+      if on {
+        profiles_cache_observe(slot, core_w, here_w)
+      }
+    }, at_once=true, keeps_max=1, keep_if=fn(_) { true }, pin=fn(on) { on }, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  tw_ref.v = Some(tw)
+  pctest_mount(tw, show_w)
+  tw.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(tw.time(), fn() { ov_speed_span.set(0) })
+  tw.advance(4.0)
+  tw.draw()
+  if reports_w.length() != 0 {
+    sfbase::interaction_reset()
+    panic("warm span switch before draw must not emit stale h24 report: \{pctest_diag(reports_w)}")
+  }
+  tw.advance(52.0)
+  collections::opt_unwrap(ui::view_tree()).event(tw.time(), fn() { h6_w_ok.set(true) })
+  tw.advance(4.0)
+  tw.draw()
+  sfbase::interaction_reset()
+  if reports_w.length() != 1 || !reports_w[0].warm || reports_w[0].cut || reports_w[0].cancelled || (reports_w[0].cache_ready_ms - 60.0).abs() > 0.01 || (reports_w[0].first_frame_ms - 4.0).abs() > 0.01 {
+    panic("warm span switch mismatch: \{pctest_diag(reports_w)}")
+  }
+}
+
+///|
+test "profiles_cache_observe: warm 3001ms timeout cuts, workspace switch drops old answered_at, empty d7 skips h24, disabled skips all" {
+  let base0 = sffixture::fixture("chat")
+  // 1) Warm 3001ms timeout without draw -> cut=true, first_frame_ms=-1
+  pctest_reset()
+  let show_to : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let reports_to : Array[sfbase::ProfilesCacheReport] = []
+  let t1_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(t1_ref, reports_to)
+  let core1 = pctest_core(base0, "ws1")
+  let t1 = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.pick_kept(fn() { show_to.get() }, fn(slot, on) {
+      if on {
+        profiles_cache_observe(slot, core1, fn() { settings::here_of(core1, "ws1", "W") })
+      }
+    }, at_once=true, keeps_max=1, keep_if=fn(_) { true }, pin=fn(on) { on }, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  t1_ref.v = Some(t1)
+  pctest_mount(t1, show_to)
+  t1.advance(3001.0)
+  collections::opt_unwrap(ui::view_tree()).event(t1.time(), fn() { })
+  sfbase::interaction_reset()
+  if reports_to.length() != 1 || !reports_to[0].warm || !reports_to[0].cut || reports_to[0].cancelled || reports_to[0].first_frame_ms >= 0.0 || reports_to[0].duration_ms < 3000.0 {
+    panic("warm 3001ms timeout mismatch: \{pctest_diag(reports_to)}")
+  }
+  // 2) Empty d7 triggers zero h24 reads
+  pctest_reset()
+  let h24_reads : signals::Ref[Int] = signals::ref_new(0)
+  let src_empty : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "modelCache" {
+        if pctest_span(params) == "h24" {
+          h24_reads.v += 1
+        }
+        return sfbase::Topic::{ value: Some(pctest_empty_cache()), error: Option::None, version: 1 }
+      }
+      (base0.topic_read)(name, params)
+    },
+  }
+  let reports_e : Array[sfbase::ProfilesCacheReport] = []
+  let t2_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(t2_ref, reports_e)
+  let core2 = pctest_core(src_empty, "ws1")
+  let t2 = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    profiles_overview_node(root, core2, fn() { settings::here_of(core2, "ws1", "W") }, on_back=fn() { }, frame=fn() { sf::no_frame })
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  t2_ref.v = Some(t2)
+  t2.draw()
+  sfbase::interaction_reset()
+  if h24_reads.v != 0 || reports_e.length() != 1 || !reports_e[0].warm || reports_e[0].cancelled {
+    panic("empty d7 must avoid h24 reads: h24_reads=\{h24_reads.v} \{pctest_diag(reports_e)}")
+  }
+  // 3) Disabled reporting subscribes to nothing and emits nothing
+  pctest_reset()
+  let disabled_reads : signals::Ref[Int] = signals::ref_new(0)
+  let src_dis : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "modelCache" {
+        disabled_reads.v += 1
+      }
+      (base0.topic_read)(name, params)
+    },
+  }
+  let reports_d : Array[sfbase::ProfilesCacheReport] = []
+  let t3_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(t3_ref, reports_d, enabled=fn() { false })
+  let core3 = pctest_core(src_dis, "ws1")
+  let t3 = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    profiles_cache_observe(root, core3, fn() { settings::here_of(core3, "ws1", "W") })
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  t3_ref.v = Some(t3)
+  t3.draw()
+  sfbase::interaction_reset()
+  if disabled_reads.v != 0 || reports_d.length() != 0 {
+    panic("disabled reporting must not subscribe or emit: reads=\{disabled_reads.v} \{pctest_diag(reports_d)}")
+  }
+  // 4) Workspace switch before draw drops old answered_at and waits for ws2
+  pctest_reset()
+  let show_ws : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let ws_sig : signals::Signal[String] = signals::signal("ws1", same=fn(a, b) { a == b })
+  let ws2_ok : signals::Signal[Bool] = signals::signal(false)
+  let src_ws : sfbase::Source = sfbase::Source::{
+    ..base0,
+    topic_read: fn(name, params) {
+      if name == "modelCache" {
+        let sc = match params.get("scope") { Some(codec::Json::String(s)) => s, _ => "" }
+        if sc == "ws2" && !ws2_ok.get() {
+          return sfbase::Topic::{ value: Option::None, error: Option::None, version: 0 }
+        }
+        return sfbase::Topic::{ value: Some(settings::fixture_model_cache(pctest_span(params))), error: Option::None, version: 1 }
+      }
+      (base0.topic_read)(name, params)
+    },
+  }
+  let reports_ws : Array[sfbase::ProfilesCacheReport] = []
+  let t4_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(t4_ref, reports_ws)
+  let core4 = pctest_core(src_ws, "ws1")
+  let t4 = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.pick_kept(fn() { show_ws.get() }, fn(slot, on) {
+      if on {
+        profiles_cache_observe(slot, core4, fn() { settings::here_of(core4, ws_sig.get(), "W") })
+      }
+    }, at_once=true, keeps_max=1, keep_if=fn(_) { true }, pin=fn(on) { on }, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  t4_ref.v = Some(t4)
+  pctest_mount(t4, show_ws)
+  t4.advance(4.0)
+  collections::opt_unwrap(ui::view_tree()).event(t4.time(), fn() { ws_sig.set("ws2") })
+  t4.advance(4.0)
+  t4.draw()
+  if reports_ws.length() != 0 {
+    sfbase::interaction_reset()
+    panic("ws switch before draw must not emit stale ws1 report: \{pctest_diag(reports_ws)}")
+  }
+  t4.advance(42.0)
+  collections::opt_unwrap(ui::view_tree()).event(t4.time(), fn() { ws2_ok.set(true) })
+  t4.advance(4.0)
+  t4.draw()
+  sfbase::interaction_reset()
+  if reports_ws.length() != 1 || (reports_ws[0].cache_ready_ms - 50.0).abs() > 0.01 || (reports_ws[0].first_frame_ms - 4.0).abs() > 0.01 || reports_ws[0].cancelled {
+    panic("ws switch mismatch: \{pctest_diag(reports_ws)}")
+  }
+}
+
+///|
+test "profiles_cache_observe: same-ms park then wake cancels old gen and starts new gen" {
+  pctest_reset()
+  let base0 = sffixture::fixture("chat")
+  let show_ov : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
+  let reports : Array[sfbase::ProfilesCacheReport] = []
+  let t_ref : signals::Ref[Option[ui::Tester]] = signals::ref_new(Option::None)
+  pctest_setup(t_ref, reports)
+  let core = pctest_core(base0, "ws1")
+  let t = ui::Tester::new(ui::old_views_here, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.pick_kept(fn() { show_ov.get() }, fn(slot, on) {
+      if on {
+        profiles_cache_observe(slot, core, fn() { settings::here_of(core, "ws1", "W") })
+      }
+    }, at_once=true, keeps_max=1, keep_if=fn(_) { true }, pin=fn(on) { on }, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  }, w=800.0, h=600.0, loc="src/sfpages/profiles_cache_wbtest_test.pion@stillfail")
+  t_ref.v = Some(t)
+  pctest_mount(t, show_ov)
+  // Same timestamp: park (show_ov=false) and wake (show_ov=true) with zero clock advance
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { show_ov.set(false) })
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), fn() { show_ov.set(true) })
+  t.advance(6.0)
+  t.draw()
+  sfbase::interaction_reset()
+  if reports.length() != 2 || !reports[0].cancelled || reports[0].first_frame_ms >= 0.0 || reports[1].cancelled || reports[1].via != "wake" || (reports[1].first_frame_ms - 6.0).abs() > 0.01 {
+    panic("same-ms park->wake mismatch: \{pctest_diag(reports)}")
+  }
+}

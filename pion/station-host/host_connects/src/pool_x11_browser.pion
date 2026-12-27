@@ -1625,7 +1625,7 @@ fn run_pool_x11(
 ) -> Unit {
   let _ = home
   run_pool_x11_in(w, s, ask, profile, chromium, run_dir, browser, ready)
-  let _ = done.send(true)
+  done.close()
 }
 
 fn run_pool_x11_in(

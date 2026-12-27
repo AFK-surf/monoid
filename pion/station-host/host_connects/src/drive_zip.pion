@@ -9,6 +9,7 @@ extern "C" fn hc_path_private_dir(path : Ptr) -> Int
 extern "C" fn hc_euid() -> Int64
 extern "C" fn hc_zip_dos_time(ms : Int64) -> Int64
 extern "C" fn hc_path_truncate(path : Ptr, size : Int64) -> Int
+extern "C" fn hc_path_set_mtime_ms(path : Ptr, ms : Int64) -> Int
 
 // Pure-Pion 256 KiB chunked streaming PK ZIP (Deflate Method 8 via ZipDeflateStream when smaller,
 // else Store Method 0 + rolling IEEE CRC32) with symlink & protected-dir confinement.
@@ -481,7 +482,7 @@ fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveVie
   match stat_follow(full) { Ok(st) if !st.is_dir => return Err(d_err(409, "not_a_directory", "that is a file")); _ => () }
   let name = drive_base_name(full) + ".zip"
   let zips = tmp + "/stillfail-zips-" + unsafe { hc_euid() }.to_string()
-  zips_sweep(zips, now)
+  download_folders_sweep(zips, ZIPS_KEPT_MS, now)
   let plan : Array[ZipPlanEntry] = []
   plan_zip_files_safe(full, drive_base_name(full), root_real, prot, plan, data=data, allow_session_ws=anywhere && viewer.home && viewer.allow_anywhere, data_real=drive_data_real(data))?
   if !zips_private(zips) { return Err(d_err(500, "io", "the temporary files' zips folder is not this station's own")) }
@@ -491,7 +492,7 @@ fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveVie
   let total_sz = match write_zip_plan_direct(plan, dest) {
     Ok(n) => n
     Err(e) => {
-      zips_drop(dir)
+      download_folder_drop(dir)
       return Err(e)
     }
   }
@@ -503,17 +504,18 @@ fn drive_op_zip_with_prot(data : String, prot : Array[String], viewer : DriveVie
   ]))
 }
 
-// A zip's folder and what is in it, gone.
-fn zips_drop(dir : String) -> Unit {
+// A folder made for one download and what is in it, gone.
+fn download_folder_drop(dir : String) -> Unit {
   match read_dir_names(dir) { Some(names) => { for n in names { let _ = unsafe { hc_path_unlink((dir + "/" + n).as_cstr()) } } }; None => () }
   let _ = unsafe { hc_path_rmdir(dir.as_cstr()) }
 }
 
-// The zips' folders made more than an hour ago, removed (drive.ts `sweep`): only in a folder of this user's alone.
-fn zips_sweep(zips : String, now : Int64) -> Unit {
-  if (unsafe { hc_path_private_dir(zips.as_cstr()) }) != 1 { return }
-  match read_dir_names(zips) {
-    Some(names) => { for n in names { match stat_nofollow(zips + "/" + n) { Ok(st) if st.is_dir && !st.is_symlink && now - st.mtime_ms > ZIPS_KEPT_MS => zips_drop(zips + "/" + n); _ => () } } }
+// The folders in `dir`, each made for one download, gone where made more than `kept_ms` ago (drive.ts `sweep`): only in
+// a folder of this user's alone.
+fn download_folders_sweep(dir : String, kept_ms : Int64, now : Int64) -> Unit {
+  if (unsafe { hc_path_private_dir(dir.as_cstr()) }) != 1 { return }
+  match read_dir_names(dir) {
+    Some(names) => { for n in names { match stat_nofollow(dir + "/" + n) { Ok(st) if st.is_dir && !st.is_symlink && now - st.mtime_ms > kept_ms => download_folder_drop(dir + "/" + n); _ => () } } }
     None => ()
   }
 }

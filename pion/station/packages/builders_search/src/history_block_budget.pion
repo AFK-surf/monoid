@@ -1,7 +1,8 @@
-// Which filter a search asks of a transcript, and how much time it gives to reading blocks (`history_block_store.pion`).
+// Which filter a search asks of a transcript, and how much time it gives to reading format-v2 blocks and
+// on-demand chunk tables (`history_block_store.pion`).
 //
-// The time decides only whether a block is read. One not read says "may be there", so the transcript is read as if it
-// had no filter: what a search finds is the same whatever the time says.
+// The time decides only whether a block (or Level 1 chunk table) is read. Anything not read fails open to
+// "may be there" (all-1s mask), so Pass-1 handles the transcript identically to having no filter.
 //
 // Reading blocks for a filter that then does not rule its transcript out is lost time. A search may lose
 //
@@ -80,22 +81,26 @@ fn BlockFilterBudget::spent(self : BlockFilterBudget, answer : FilterAnswer, may
   }
 }
 
-/// Asks the filter of 1 MiB and more of text. `size`: of the file, a packed one's own (its text is more, so this allows
-/// less). `scan_us` and `read_bytes`: what the search's reading took so far.
-fn BlockFilterBudget::ask(
+/// Asks the format-v2 filter of 1 MiB and more of text and returns full chunk-mask metadata for optional
+/// Level 2 direct reverse collection. Pass `allow_level1_absent=false` on multi-path sessions so a single
+/// non-co-occurring path cannot suppress another path's escaped or synthesized match.
+fn BlockFilterBudget::ask_v2(
   self : BlockFilterBudget,
   path : String,
   st : HistFileStamp,
+  runtime : String,
+  words : Array[String],
   ms : ImmArray[WordMatcher],
   scan_us : Int64,
   read_bytes : Int64,
   wall_ms : Int64,
   now_us : () -> Int64,
-) -> FilterAnswer {
+  allow_level1_absent~ : Bool = true,
+) -> (BlockFilterPlan, BlockFilterAskResult) {
   let plan = match self.plan {
     Some(p) => p
     None => {
-      let p = BlockFilterPlan::of(ms)
+      let p = BlockFilterPlan::of_words(words, ms)
       self.plan = Some(p)
       p
     }
@@ -103,9 +108,9 @@ fn BlockFilterBudget::ask(
   let whole = block_filter_whole_us(st.size, scan_us, read_bytes)
   let may_read = self.may_read(scan_us, whole)
   let t0 = now_us()
-  let answer = block_filter_ask(path, st, plan, may_read, wall_ms)
-  self.spent(answer, may_read, now_us() - t0, whole)
-  answer
+  let res = block_filter_ask_v2(path, st, runtime, plan, may_read, wall_ms, allow_level1_absent=allow_level1_absent)
+  self.spent(res.answer, may_read, now_us() - t0, whole)
+  (plan, res)
 }
 
 /// `history_prefilter.pion`'s answer, and whether the entry it let go was of the transcript as it was.

@@ -596,13 +596,18 @@ fn ClientCore::station_way_shown(self : ClientCore, st : String) -> Option[base_
   }
 }
 
+/// Drop silence tracking and any pending wake for `st`.
+fn ClientCore::clear_host_silent(self : ClientCore, st : String) -> Unit {
+  self.station_host.hostless.remove(st)
+  // (a wake set as it would have gone silent has nothing left to say)
+  self.station_host.silent_wakes.remove(st)
+}
+
 /// `#stationsOf`'s silence: a station up with no reading for `SILENT_MS` (the cloud says it is up, nothing answers);
 /// one not silent yet has its page made again as it would be (`#againIn`).
 pub fn ClientCore::host_silent(self : ClientCore, st : String, online : Bool, host_none : Bool, unreadable : Bool, now : Int64) -> Bool {
   if !(online && host_none && !unreadable) {
-    self.station_host.hostless.remove(st)
-    // (a wake set as it would have gone silent has nothing left to say)
-    self.station_host.silent_wakes.remove(st)
+    self.clear_host_silent(st)
     return false
   }
   let since = match self.station_host.hostless.get(st) {

@@ -6511,26 +6511,65 @@ fn fx_adb_share() -> codec::Json {
 }
 
 ///|
-/// STILLFAIL_FIXTURE=newchat-machine: the sessions Willow's machine kept (as the core gives them: the parts of each line
-/// apart too), their list open over the new chat: two runtimes, a few folders, still.fail's own among them, one of them
-/// already going on in a chat. `many` (newchat-machine-many): a hundred instead, seventy-six of them Antigravity CLI's,
-/// each named by the words it began with, most of them several lines on a phone.
+/// STILLFAIL_FIXTURE=newchat-machine: the sessions Willow's machine kept, their list open over the new chat: of each of
+/// the three runtimes a station reads, in a few folders and in none, still.fail's own among them, two of them already
+/// going on in a chat. `many` (newchat-machine-many): a hundred instead, seventy-six of them Antigravity CLI's, each
+/// named by the words it began with, most of them several lines on a phone.
 pub fn fixture_machine_sessions(core : Core, many~ : Bool = false) -> Unit {
-  let s = fn(id : String, runtime : String, title : String, where_ : String, day : String, when : String, session : String) {
-    let label = runtime_label(runtime)
-    let parts = (where_.split("/"))
-    obj([("id", str(id)), ("runtime", str(runtime)), ("title", str(title)), ("first", str(title)), ("where", str(where_)), ("folder", str(parts[parts.length() - 1])), ("day", str(day)), ("when", str(when)), ("own", (if where_.starts_with("~/.stillfail/") { codec::Json::True } else { codec::Json::False })), ("meta", str(label + " · " + where_)), ("session", if session == "" { codec::Json::Null } else { str(session) })])
-  }
+  let s = fixture_machine_session
   let own = "~/.stillfail/sessions/chat/c-41f2/workspace"
+  let app = "~/Documents/GitHub/still.fail"
+  let ledger = "~/Documents/Codex/ledger"
   machine_sessions_asked.set("ws1/st1", true)
-  machine_sessions.put("ws1/st1", if many { fixture_machine_many(s) } else { [s("m1", "codex", "检查线程并操作应用内浏览器", "~/Documents/GitHub/still.fail", "今天", "3 分钟前", ""), s("m2", "codex", "Use your image generation tool to make the app icon", own, "今天", "20 分钟前", ""), s("m3", "codex", "[财务] 建立全自动记账系统", "~/Documents/Codex/ledger", "今天", "1 小时前", "s-c2"), s("m4", "claude", "整理构建脚本，把 Windows 的打包也接进 CI", "~/Documents/GitHub/still.fail", "今天", "3 小时前", ""), s("m5", "codex", "Create PR for airbuild integration with the release workflow", "~/Documents/GitHub/still.fail", "昨天", "22:41", ""), s("m6", "claude", "确认沉星之序大地图解密知识锁", "~/Documents/Codex/game", "昨天", "15:02", ""), s("m7", "codex", "Use your image generation tool to draw the empty state", own, "昨天", "11:20", ""), s("m8", "claude", "Review the onboarding copy", "~/Documents/GitHub/still.fail", "星期二", "18:09", ""), s("m9", "codex", "把发票 PDF 按月份归档", "~/Documents/Codex/ledger", "10月20日", "09:31", "")] })
+  machine_sessions.put("ws1/st1", if many { fixture_machine_many() } else {
+    [
+      s("m1", "codex", "检查线程并操作应用内浏览器", "看一下这个线程里还有哪些没做完，再用应用内浏览器把登录页走一遍", app, ("今天", 0, "3 分钟前"), ""),
+      s("m2", "codex", "", "Use your image generation tool to make the app icon", own, ("今天", 0, "20 分钟前"), ""),
+      s("m3", "codex", "[财务] 建立全自动记账系统", "把每个月的收据和对账单自动记到一张表里，先说说你打算怎么做", ledger, ("今天", 0, "1 小时前"), "s-c2"),
+      s("m4", "claude", "整理构建脚本，把 Windows 的打包也接进 CI", "构建脚本分散在三个地方，先理一遍，再把 Windows 的打包接进 CI", app, ("今天", 0, "3 小时前"), ""),
+      s("m5", "codex", "", "Create PR for airbuild integration with the release workflow", app, ("昨天", 1, "22:41"), ""),
+      s("m6", "claude", "确认沉星之序大地图解密知识锁", "沉星之序的大地图里，知识锁要按什么顺序解？先查资料，再写成步骤", "~/Documents/Codex/game", ("昨天", 1, "15:02"), ""),
+      s("m7", "agy", "", "把下周出差的航班、酒店和要带的东西整理成一页，按天排好，每天留出两小时的空档；改签和退订的截止时间也标出来", "", ("昨天", 1, "13:26"), ""),
+      s("m8", "claude", "", "Check the links in the guide", own, ("昨天", 1, "11:20"), ""),
+      s("m9", "claude", "Review the onboarding copy", "Read the onboarding pages in both languages and list what reads oddly", app, ("星期二", 4, "18:09"), ""),
+      s("m10", "agy", "", "比较三款降噪耳机的续航和佩戴感", "", ("星期二", 4, "10:26"), "s-c3"),
+      s("m11", "codex", "把发票 PDF 按月份归档", "把下载目录里的发票 PDF 按月份归到各自的文件夹", ledger, ("10月20日", 67, "09:31"), ""),
+    ]
+  })
   open_machine_sessions(core, "ws1/st1", "Willow")
 }
 
 ///|
-/// The hundred of newchat-machine-many, newest first, each made by `s`: of every twenty-five, nineteen Antigravity CLI's
-/// and six Codex's; the words they began with from one line to six on a phone.
-fn fixture_machine_many(s : (String, String, String, String, String, String, String) -> codec::Json) -> Array[codec::Json] {
+/// A session as the core gives it: what its station read of its runtime's own files (`read_session`, the station's
+/// machine.pion) and the parts of its line said of that (`machine_meta`, the core's cc_calls_ops_shape.pion). `named` is
+/// the title its runtime gave it, "" none; `first` what its person said first, cut past 200; `where_` its folder. An
+/// Antigravity CLI session has neither title nor folder, and no model. `at`: its day, how many days ago that is, and
+/// when as its line says it (how long ago one of today's, the clock any other). `chat`: what it goes on in here, "" none.
+pub fn fixture_machine_session(id : String, runtime : String, named : String, first : String, where_ : String, at : (String, Int, String), chat : String) -> codec::Json {
+  let (day, days, when) = at
+  let or_none = fn(s : String) { if s == "" { codec::Json::Null } else { str(s) } }
+  let folder = if where_ == "" { "" } else { let parts = where_.split("/"); parts[parts.length() - 1] }
+  obj([
+    ("runtime", str(runtime)),
+    ("id", str(id)),
+    ("cwd", str(where_.replace("~", "/Users/lin"))),
+    ("title", or_none(named)),
+    ("first", str(if utf16::len(first) > 200 { utf16::clamped_view(first, end=200) + "…" } else { first })),
+    ("model", match runtime { "claude" => str("claude-opus-5-5"); "codex" => str("gpt-6-sol"); _ => codec::Json::Null }),
+    ("session", or_none(chat)),
+    ("meta", str(sf::join_meta([runtime_label(runtime), where_, if days == 0 { when } else { "\{days} 天前" }]))),
+    ("where", str(where_)),
+    ("folder", str(folder)),
+    ("day", str(day)),
+    ("when", str(when)),
+    ("own", if where_.starts_with("~/.stillfail/") { codec::Json::True } else { codec::Json::False }),
+  ])
+}
+
+///|
+/// The hundred of newchat-machine-many, newest first: of every twenty-five, nineteen Antigravity CLI's and six Codex's,
+/// none of them given a title; one in nine already a chat; the words they began with from one line to six on a phone.
+fn fixture_machine_many() -> Array[codec::Json] {
   let began = [
     "通读滚动列表的实现，列出每一处先按估计高度排、量到实际高度后再改的地方，写清楚各自什么时候改、改完以后停在哪里；再对照文档说的行为，把不一致的逐条记下来，先不要动代码，只给结论和对应的位置",
     "Go through the release checklist, note each step that still needs a person and why, then say which of them a script could check. Read the last three release notes first. Change nothing yet, only write the list down.",
@@ -6540,13 +6579,13 @@ fn fixture_machine_many(s : (String, String, String, String, String, String, Str
     "整理发票并按月份归档",
     "Find out why the preview build is larger than last month: compare the two packages file by file, group what grew by the part it belongs to, and tell which change brought each. Keep the numbers with the report so they can be checked again.",
   ]
-  let days = ["今天", "昨天", "星期四", "星期三", "12月20日", "12月18日", "12月9日", "11月30日", "11月21日", "11月3日"]
+  let days = [("今天", 0), ("昨天", 1), ("星期四", 2), ("星期三", 3), ("星期日", 6), ("12月18日", 8), ("12月9日", 17), ("11月30日", 26), ("11月21日", 35), ("11月3日", 53)]
   let folders = ["~/Documents/GitHub/still.fail", "~/Documents/Codex/ledger", "~/Documents/GitHub/onboarding-pages"]
   collections::arr_makei(100, fn(i) {
-    let runtime = if i % 25 % 4 == 3 { "codex" } else { "agy" }
-    // (today's how long ago, a day before's when it was)
-    let when = if i < 10 { "\{i + 1} 小时前" } else { "\{22 - i % 10}:\{10 + i % 47}" }
-    s("many\{i}", runtime, "\{i + 1}. \{began[i % began.length()]}", folders[i % folders.length()], days[i / 10], when, "")
+    let codex = i % 25 % 4 == 3
+    let (day, ago) = days[i / 10]
+    let when = if ago == 0 { "\{i + 1} 小时前" } else { "\{22 - i % 10}:\{10 + i % 47}" }
+    fixture_machine_session("many\{i}", if codex { "codex" } else { "agy" }, "", "\{i + 1}. \{began[i % began.length()]}", if codex { folders[i % folders.length()] } else { "" }, (day, ago, when), if i % 9 == 1 { "s-c2" } else { "" })
   })
 }
 

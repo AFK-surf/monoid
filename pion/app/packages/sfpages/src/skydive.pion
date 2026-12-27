@@ -9,6 +9,7 @@ import "collections"
 import "comma_icons"
 import "comma_tokens"
 import "comma_ui"
+import "paint"
 import "settings"
 import "sf"
 import "sfbase"
@@ -636,9 +637,27 @@ fn sd_picker_entries(
   out
 }
 
-/// A row of the picker's height at least, and the room between two, so the grounds of a chosen and a pointed row never touch.
-let sd_picker_row_h : Double = 44.0
+/// The room between two rows, so the grounds of a chosen and a pointed one never touch.
 let sd_picker_row_gap : Double = comma_tokens::space_xxs
+
+/// How far in from the popover's sides its rows stand, an account's and an action's under them alike, the first of them
+/// from its top where no search field is, the last from its foot.
+let sd_picker_row_in : Double = sf::panel_pad + comma_tokens::space_sm
+
+/// How tall an account's row is, its title over what is said of it, in `v`'s size of words: its least, and what the list
+/// counts one at before it is laid out, so the picker opens as tall as the rows it holds (sf::panel_list_node).
+fn sd_picker_row_h(v : view::View) -> Double {
+  comma_tokens::space_xs * 2.0 +
+  sf::node_sp(v, comma_tokens::type_small.line) +
+  comma_tokens::space_xxs +
+  sf::node_sp(v, comma_tokens::type_mini.line)
+}
+
+/// The corner of a row's ground: concentric with the popover's, as far in as the rows stand; in Comma's look that
+/// corner's step of its scale.
+fn sd_picker_row_corner() -> Double {
+  sf::look_corner(paint::concentric(sf::r_menu, sd_picker_row_in))
+}
 
 /// Wide enough for a relayed address beside its windows; the list as tall as five rows and the start of the next, which
 /// leaves the button it opens from clear in a window 800 high.
@@ -674,7 +693,7 @@ fn sd_picker_action_row(
     .gap(.Is(comma_tokens::space_lg), loc="src/sfpages/skydive.pion@stillfail")
     .min_height(.Is(Some(36.0)), loc="src/sfpages/skydive.pion@stillfail")
     .padding(.Is((comma_tokens::space_lg, comma_tokens::space_sm, comma_tokens::space_lg, comma_tokens::space_sm)), loc="src/sfpages/skydive.pion@stillfail")
-    .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/skydive.pion@stillfail")
+    .radius(.Is(sd_picker_row_corner()), loc="src/sfpages/skydive.pion@stillfail")
     .focusable(.Is(true))
     .presses(.Is(true))
     .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive.pion@stillfail")
@@ -769,7 +788,8 @@ fn sd_open_account_picker(
         to = rows[i - 1]
       }
     }
-    sf::list_place_reveal(place, rows, to, sd_picker_row_h + sd_picker_row_gap, fallback_room=sd_picker_list_h)
+    let step = signals::untracked(fn() { sd_picker_row_h(anchor) }) + sd_picker_row_gap
+    sf::list_place_reveal(place, rows, to, step, fallback_room=sd_picker_list_h)
   }
   let active_key_c = signals::computed(fn(_) -> Option[String] {
     let items = filtered_c.get()
@@ -807,19 +827,27 @@ fn sd_open_account_picker(
     foot_visible=footer_visible,
     foot=fn(foot_v : view::View, close : () -> Unit) -> Unit {
       let has_above = fn() { !all_entries_c.get().is_empty() }
+      // (in line with the accounts, the last as far in from the popover's foot: a panel's foot stands in by another
+      // measure in each look. With no account over them they are at the popover's top, as far in from there: a panel
+      // leaves its own edge's room and its foot's over a foot)
+      let pad = sd_picker_row_in - sf::panel_foot_inset()
+      let alone_up = sd_picker_row_in - sf::panel_pad - ui::Space::S2.px()
+      let apart = 1.0
       foot_v.box(fn(fb : view::View) -> Unit {
         fb
         .fills_across(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
         .grow(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
         .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
-        .gap(.Is(1.0), loc="src/sfpages/skydive.pion@stillfail")
-        .padding(.Is((comma_tokens::space_sm, comma_tokens::space_xs, comma_tokens::space_sm, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
+        .gap(.Is(apart), loc="src/sfpages/skydive.pion@stillfail")
+        .padding(.Is((pad, 0.0, pad, pad)), loc="src/sfpages/skydive.pion@stillfail")
+        .margin(.By(fn() { (0.0, if has_above() { 0.0 } else { alone_up }, 0.0, 0.0) }), loc="src/sfpages/skydive.pion@stillfail")
         |> ignore
+        // (as far over the first action as the panel sets it under the accounts)
         fb.show(has_above, fn(rule_host : view::View) -> Unit {
           rule_host
           .fills_across(.Is(true), loc="src/sfpages/skydive.pion@stillfail")
           .height(.Is(Some(comma_tokens::border_width_0_5)), loc="src/sfpages/skydive.pion@stillfail")
-          .margin(.Is((0.0, 0.0, 0.0, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
+          .margin(.Is((0.0, 0.0, 0.0, comma_tokens::space_md - apart)), loc="src/sfpages/skydive.pion@stillfail")
           .points(.Is(false))
           .ground(.By(fn() { comma_ui::colors().border_primary }), loc="src/sfpages/skydive.pion@stillfail")
           |> ignore
@@ -910,8 +938,17 @@ fn sd_open_account_picker(
           sd_words(empty, fn() { sf::t("common.noMatch") }, comma_tokens::type_small, fn() { comma_ui::colors().text_quaternary }) |> ignore
         }, loc="src/sfpages/skydive.pion@stillfail")
         lh.show(fn() { !filtered_c.get().is_empty() }, fn(list_box : view::View) -> Unit {
+          // (at the popover's top where no search field is over it, at its foot where no action is under it: as far in
+          // from there as from its sides, the last row's room to the next among it)
           list_box
-          .padding(.Is((comma_tokens::space_sm, 0.0, comma_tokens::space_sm, 0.0)), loc="src/sfpages/skydive.pion@stillfail")
+          .padding(.By(fn() {
+            (
+              comma_tokens::space_sm,
+              if show_search() { 0.0 } else { comma_tokens::space_sm },
+              comma_tokens::space_sm,
+              if footer_visible() { 0.0 } else { comma_tokens::space_sm - sd_picker_row_gap },
+            )
+          }), loc="src/sfpages/skydive.pion@stillfail")
           |> ignore
           let tips = list_box.lent(sf::panel_tips_lent)
           let is_lit = list_box.selected(fn() { active_key_c.get() })
@@ -924,14 +961,16 @@ fn sd_open_account_picker(
             let first = row_keys_c.get().index_of(key) == Some(0)
             (comma_tokens::space_lg, if first { comma_tokens::space_sm } else { comma_tokens::space_xl }, comma_tokens::space_lg, comma_tokens::space_xs)
           }
+          let step = fn() { sd_picker_row_h(list_box) + sd_picker_row_gap }
           sf::panel_list_node(
             list_box,
             fn() { row_keys_c.get() },
-            est=sd_picker_row_h + sd_picker_row_gap,
+            est=signals::untracked(step),
+            est_by=step,
             est_of=fn(key) {
               if !key.starts_with("w:") { return Option::None }
               let (_, top, _, foot) = heading_pad(key)
-              Some(top + comma_tokens::type_mini.line + foot + sd_picker_row_gap)
+              Some(top + sf::node_sp(list_box, comma_tokens::type_mini.line) + foot + sd_picker_row_gap)
             },
             gap=sd_picker_row_gap,
             most=fn() { sd_picker_list_h },
@@ -972,9 +1011,9 @@ fn sd_open_account_picker(
                 .min_width(.Is(Some(0.0)), loc="src/sfpages/skydive.pion@stillfail")
                 .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive.pion@stillfail")
                 .gap(.Is(comma_tokens::space_md), loc="src/sfpages/skydive.pion@stillfail")
-                .min_height(.Is(Some(sd_picker_row_h)), loc="src/sfpages/skydive.pion@stillfail")
+                .min_height(.By(fn() { Some(sd_picker_row_h(r)) }), loc="src/sfpages/skydive.pion@stillfail")
                 .padding(.Is((comma_tokens::space_lg, comma_tokens::space_xs, comma_tokens::space_lg, comma_tokens::space_xs)), loc="src/sfpages/skydive.pion@stillfail")
-                .radius(.Is(comma_tokens::radius_md), loc="src/sfpages/skydive.pion@stillfail")
+                .radius(.Is(sd_picker_row_corner()), loc="src/sfpages/skydive.pion@stillfail")
                 .focusable(.Is(true))
                 .presses(.Is(true))
                 .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive.pion@stillfail")

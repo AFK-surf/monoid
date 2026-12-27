@@ -115,10 +115,10 @@ jobs:
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/setup
         with: { node: 'false' }
-      # (pion-ui.yml's pion-client-core-test, building the same packages, seeds the CAS)
+      # (pion-ui.yml's pion-client-core-contract, building the same core_gate, seeds the CAS)
       - if: steps.kept.outputs.cache-hit != 'true'
         uses: ./.github/actions/pion-ui
-        with: { slot: pion-scale-corpus, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: pion-scale-corpus, seed: pion-ui-cas-client-core-contract-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - if: steps.kept.outputs.cache-hit != 'true'
         name: The root's packages (its lockfile alone, the records' cryptography)
         run: pnpm install --frozen-lockfile --prefer-offline

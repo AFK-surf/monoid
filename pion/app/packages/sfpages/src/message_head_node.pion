@@ -252,7 +252,7 @@ fn message_time_node(v : view::View, tips : sf::TipLayer, time : () -> Option[sf
 fn elsewhere_route_node(v : view::View, s : () -> sfbase::Elsewhere) -> Unit {
   let place = fn() {
     match s().place {
-      Some(p) => (p.surface, p.name, p.url, p.app)
+      Some(p) => (p.surface, p.name, p.url.unwrap_or(""), p.app.unwrap_or(""))
       Option::None => ("slack", "Slack", "", "")
     }
   }

@@ -145,9 +145,9 @@ fn dec_new_row(w : Double, src : sfbase::Source, m : () -> sfbase::Message, plat
   dec_new(w, fn() { dec_view() }, platform=platform, fn(f, here) {
     sf::set_comma_look(comma.unwrap_or(false))
     message_row_frame_node(f, fn() { "m:ts8" }, fn() { row_side(w) }, fn() { 0.0 }, fn(r) {
-      message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { m().by.maker }, fn() { m().by.runtime }) |> ignore }, fn(h) {
-        message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent) }, fn() {
-          m().by.from
+      message_others_node(r, here, fn() { m().time }, fn(av) { agent_avatar_node(av, fn() { maker_id_of(m().by.maker) }, fn() { m().by.runtime.unwrap_or("") }) |> ignore }, fn(h) {
+        message_name_node(h, src, here, fn() { m().by.name }, fn() { message_agent_of(here, m().by.agent.unwrap_or("")) }, fn() {
+          m().by.from.unwrap_or("")
         })
       }, Option::None, fn(b) {
         sf::words_node(b, fn() { m().text }, fn() { dec_words }, loc="src/sfpages/message_decision_node_wbtest.mbt:191:11-191:67@stillfail") |> ignore

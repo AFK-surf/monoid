@@ -5,6 +5,7 @@
 import "fs"
 import "host_shim"
 import "ioerr"
+import "js_json"
 
 /// Headers read (and their transcripts looked at) a step.
 let BLOCK_FILTER_HEADS_A_STEP : Int = 64
@@ -147,6 +148,13 @@ fn BlockFilterLoad::take(
       head_len: h.head_len,
       salt: h.salt,
       bytes: h.bytes,
+      chunks: h.chunks,
+      mask_width: h.mask_width,
+      total_entries: h.total_entries,
+      header_flags: h.header_flags,
+      chunk_table_off: h.chunk_table_off,
+      chunk_table_len: h.chunk_table_len,
+      runtime: h.runtime,
     }
   })
   BlockFilterTaken::InUse
@@ -415,11 +423,13 @@ pub fn make_history_filter(
   path : String,
   index_dir : String,
   free : Option[Int64],
+  runtime~ : String = "",
+  parse_line~ : Option[(String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]] = None,
   wall_override~ : Option[() -> Int64] = None,
 ) -> HistoryFilterOutcome {
   make_history_filter_with(path, index_dir, free, TranscriptReads::local(wall_override), fn() -> HistPrefilterWarmOutcome {
     hist_prefilter_warm_file_prod_outcome(path, wall_override=wall_override)
-  })
+  }, runtime=runtime, parse_line=parse_line)
 }
 
 fn make_history_filter_with(
@@ -428,8 +438,10 @@ fn make_history_filter_with(
   free : Option[Int64],
   io : TranscriptReads,
   make_small : () -> HistPrefilterWarmOutcome,
+  runtime~ : String = "",
+  parse_line~ : Option[(String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]] = None,
 ) -> HistoryFilterOutcome {
-  let out = make_filter_of_its_kind(path, index_dir, free, io, make_small)
+  let out = make_filter_of_its_kind(path, index_dir, free, io, make_small, runtime=runtime, parse_line=parse_line)
   let useless = match out {
     HistoryFilterOutcome::Small(_) | HistoryFilterOutcome::NoRoom => true
     HistoryFilterOutcome::EmptyOrMissing => (io.gone)(path)
@@ -447,6 +459,8 @@ fn make_filter_of_its_kind(
   free : Option[Int64],
   io : TranscriptReads,
   make_small : () -> HistPrefilterWarmOutcome,
+  runtime~ : String = "",
+  parse_line~ : Option[(String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]] = None,
 ) -> HistoryFilterOutcome {
   let st = match (io.stamp_of)(path) {
     Some(Some(st)) => st
@@ -458,19 +472,24 @@ fn make_filter_of_its_kind(
   if !hist_stamp_is_stable(st, (io.wall_ms)()) {
     return HistoryFilterOutcome::Racy
   }
-  if block_filter_matches(path, st) {
+  if block_filter_matches(path, st, runtime=runtime) {
     return HistoryFilterOutcome::AlreadyBuilt
   }
   let hint = if st.is_zst { st.size * BLOCK_FILTER_PACKED_TIMES } else { st.size }
-  // Asked before the reading: with no room, reading would be for nothing, and again at every search. What the file really
-  // takes shows only once it is made (text that is not UTF-8 is longer read than on disk), so it is asked again then.
   let replacing = (path, block_filter_dir(index_dir) + "/" + block_filter_file_name(path))
+  // Pre-check disk budget with a v2 matrix + CRC + chunk-table folded-size estimate; the authoritative
+  // check runs after `finalize` with exact folded `file_bytes`.
   let has_room = fn(text_bytes : Int64, only_ask : Bool) -> Bool {
-    let first = block_filter_first_len(text_bytes)
-    block_filters_make_room((first + first / 64).to_int64(), free, (io.wall_ms)(), replacing=replacing, only_ask=only_ask)
+    let target = block_filter_target_chunk_bytes(text_bytes)
+    let raw_chunks = (text_bytes + target - 1L) / target
+    let chunks = if raw_chunks < 1L { 1 } else if raw_chunks > BLOCK_FILTER_MAX_CHUNKS.to_int64() { BLOCK_FILTER_MAX_CHUNKS } else { raw_chunks.to_int() }
+    let mw = block_filter_mask_width(chunks).to_int64()
+    let first = block_filter_first_len(text_bytes).to_int64()
+    let mat = if first * mw < BLOCK_FILTER_MOST_BYTES.to_int64() { first * mw } else { BLOCK_FILTER_MOST_BYTES.to_int64() }
+    let blocks = if mat < BLOCK_FILTER_BLOCK.to_int64() { 1L } else { mat / BLOCK_FILTER_BLOCK.to_int64() }
+    let est = mat + blocks * BLOCK_FILTER_CRC_BYTES.to_int64() + (chunks * BLOCK_FILTER_CHUNK_REC_BYTES).to_int64() + first / 64L
+    block_filters_make_room(est, free, (io.wall_ms)(), replacing=replacing, only_ask=only_ask)
   }
-  // A packed one lets no other go before it shows to be a long one. One so small that it is likely under 1 MiB of text
-  // is read all the same: it then gets the small kind, which takes no room here.
   if hint >= BLOCK_FILTER_MIN_TEXT && !has_room(hint, st.is_zst) {
     return HistoryFilterOutcome::NoRoom
   }
@@ -483,8 +502,7 @@ fn make_filter_of_its_kind(
     (io.close)(id)
     return HistoryFilterOutcome::Racy
   }
-  let mut block = if st.is_zst { None } else { Some(BlockFilterBuilder::new()) }
-  // How much text a packed one has shows only as it is read: until 1 MiB of it is, its parts wait here.
+  let mut block = if st.is_zst { None } else { Some(BlockFilterBuilder::new(runtime=runtime, target_chunk_bytes=block_filter_target_chunk_bytes(hint), is_zst=false, parse_line=parse_line)) }
   let mut held : Array[String] = []
   let mut held_bytes = 0L
   let mut ended = false
@@ -503,7 +521,7 @@ fn make_filter_of_its_kind(
               no_room = true
               break
             }
-            let b = BlockFilterBuilder::new()
+            let b = BlockFilterBuilder::new(runtime=runtime, target_chunk_bytes=block_filter_target_chunk_bytes(expected), is_zst=true)
             for part in held {
               b.feed(part, expected)
             }
@@ -548,11 +566,12 @@ fn make_filter_of_its_kind(
   }
   match block {
     Some(b) => {
-      let bits = block_filter_fold(b.bits)
-      if !block_filters_make_room(block_filter_file_bytes(path, bits.length()).to_int64(), free, (io.wall_ms)(), replacing=replacing) {
+      let built = b.finalize(st.is_zst, st.size)
+      let file_bytes = block_filter_file_bytes(path, runtime, built.bits.length(), built.chunk_table.length()).to_int64()
+      if !block_filters_make_room(file_bytes, free, (io.wall_ms)(), replacing=replacing) {
         return HistoryFilterOutcome::NoRoom
       }
-      match write_block_filter(index_dir, path, st, bits, (io.wall_ms)()) {
+      match write_block_filter_v2(index_dir, path, runtime, st, built, (io.wall_ms)()) {
         Some(bytes) => {
           let _ = hist_prefilter_remove(path)
           HistoryFilterOutcome::Built(bytes)

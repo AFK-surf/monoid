@@ -39,7 +39,7 @@ struct OutflowThreadsFile {
   gen : Int
   /// The last commit told as it was read (`sql_db::outflow_chats_touched_since` asks of those after).
   ring_seq : Int
-  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  /// The connection `dv` was read on (`sql_db::Db::conn_token`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
   ext_token : Option[(String, Int)]
@@ -486,13 +486,13 @@ fn outflow_threads_standing(
         }
       }
       None => {
-        let cand_tok = if f.conn == db.handle_id() { db.external_write_token() } else { None }
+        let cand_tok = if f.conn == db.conn_token() { db.external_write_token() } else { None }
         let dv0 = match db.data_version() {
           Ok(v) => v
           Err(_) => return None
         }
         dv_read = Some(dv0)
-        if f.conn == db.handle_id() && f.dv == dv0 {
+        if f.conn == db.conn_token() && f.dv == dv0 {
           match cand_tok {
             Some(tok) => {
               let _ = OUTFLOW_THREADS_TOKEN_UPGRADES.fetch_add(1)
@@ -508,7 +508,7 @@ fn outflow_threads_standing(
     None => ()
   }
   match db.external_write_token() {
-    Some(tok) => Some((outflow_threads_empty(gen0, ring0, db.handle_id(), 0L, own_ext_token_outflow(Some(tok)), now_ms), None, true, true))
+    Some(tok) => Some((outflow_threads_empty(gen0, ring0, db.conn_token(), 0L, own_ext_token_outflow(Some(tok)), now_ms), None, true, true))
     None => {
       let dv0 = match dv_read {
         Some(v) => v
@@ -518,7 +518,7 @@ fn outflow_threads_standing(
           Err(_) => return None
         }
       }
-      Some((outflow_threads_empty(gen0, ring0, db.handle_id(), dv0, None, now_ms), None, true, true))
+      Some((outflow_threads_empty(gen0, ring0, db.conn_token(), dv0, None, now_ms), None, true, true))
     }
   }
 }

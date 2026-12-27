@@ -12,7 +12,7 @@ import "view"
 // tapped in a message that is not one of still.fail's (open_link). Each page is one session (WebSession, by an id of
 // its own, of the account whose workspace the link was tapped in), found again by the address it is at now
 // (web_url_key), whichever window draws it: the app's, where its page on the stack shows it, or a window of this run of
-// its own (window.pion's one live view of each thing: open_window, window_held_node where it left, window_take_back),
+// its own (window.pion's one live view of each thing: open_window, window_held_node where it left, window_take_in),
 // handed there whole (the same web view, its page, history and scroll, never loaded again). Let go of (its view
 // closed) once neither the stack nor a window holds it (web_page_left).
 //
@@ -1184,6 +1184,8 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPage
   // held already; of the chat that one was tapped in)
   match from {
     Some(f) => {
+      // (what the app's window it goes to asks is answered before it is made, or it would be in no window's stack)
+      if window_asks_first(current_shell()) { return true }
       let at = web_page_new_at(url, owner, epoch=epoch)
       guard web_session(at) is Some(_) else { return false }
       match web_chats.get(f.id) {
@@ -1209,6 +1211,8 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPage
     }
     Option::None => ()
   }
+  // (what the app's window it goes to asks answered before, as above)
+  if window_asks_first(current_shell()) { return true }
   let at = match web_page_held_at(url, owner=owner) {
     Some(a) => a
     Option::None => web_page_new_at(url, owner, epoch=epoch)
@@ -1220,9 +1224,9 @@ pub fn open_web_page(url : String, owner : String, epoch? : Int, from? : WebPage
   }
   guard web_session(at) is Some(_) else { return false }
   // (the chat it was tapped in: where 引用到对话 puts it, web_quote)
-  match app.nav.top() {
-    .Chat(r) => web_chats.set(at.id, r)
-    _ => ()
+  match chat_asking() {
+    Some(r) => web_chats.set(at.id, r)
+    None => ()
   }
   if web_page_depth(p) >= 0 {
     web_page_up(p)

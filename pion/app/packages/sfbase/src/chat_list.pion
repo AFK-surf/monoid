@@ -379,12 +379,12 @@ pub fn answered_at(v : ChatView, still : Array[LocalSent]) -> Array[Agent] {
   }
   answered_by(v.agents, still, fn(ts) {
     match card(fn(m) { m.ts == ts }) {
-      Some(m) if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) => m.by.agent
+      Some(m) => if (match card(fn(c) { c.by.agent == m.by.agent }) { Some(c) => c.ts == ts, _ => false }) { m.by.agent.unwrap_or("") } else { "" }
       _ => ""
     }
   }, fn() {
     match collections::arr_rev_iter(v.messages).find_first(fn(m) { !m.system }) {
-      Some(m) if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false)) => m.by.agent
+      Some(m) => if m.card is Some(_) && (m.decision is Some(d) && d.resolved && !d.dismissed.unwrap_or(false)) { m.by.agent.unwrap_or("") } else { "" }
       _ => ""
     }
   })

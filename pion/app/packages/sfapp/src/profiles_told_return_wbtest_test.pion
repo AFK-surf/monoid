@@ -1,0 +1,179 @@
+import "collections"
+import "settings"
+import "sf"
+import "sfbase"
+import "sfdesk"
+import "sffixture"
+import "ui"
+
+// The fourth review of #17726 (its helpers are profiles_told_round3_wbtest_test.pion's): what is opened first after a
+// return to the accounts, and a page shown at once whose own wait is one of the interaction under way. All four fail on
+// bac198f8e7.
+
+///|
+fn r4_event(t : ui::Tester, f : () -> Unit) -> Unit {
+  collections::opt_unwrap(ui::view_tree()).event(t.time(), f)
+}
+
+///|
+test "Profiles 第四轮复审 P1：桌面离开账号页再回来，回来后第一次按的账号也有且只有一条记录" {
+  for late in [0.0, 120.0] {
+    for way in ["rail", "back"] {
+      new_run()
+      let src = r3_src("profileDetail", late)
+      let t = r3_window(src, true)
+      t.run_for(1000.0)
+      r3_places(t, src)
+      let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+      if way == "rail" {
+        r4_event(t, fn() { sfdesk::rail_go(t.ctx(), src, w, "chats") })
+        t.run_for(800.0)
+        r3_places(t, src)
+      } else {
+        r4_event(t, fn() { (sfbase::settings_core(src, w).push)(settings::Route::General) })
+        t.run_for(800.0)
+        t.back()
+        t.run_for(800.0)
+      }
+      let told : Array[sfbase::InteractionTiming] = []
+      sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+      for name in ["ChatGPT 团队", "Claude 主账号"] {
+        told.clear()
+        r3_tap_words(t, name, 330.0)
+        t.run_for(800.0)
+        if told.length() != 1 || told[0].page != "Setting Profile" || told[0].via != "sidebar" || told[0].cancelled || told[0].cut || told[0].ready_ms < late - 10.0 {
+          sfbase::interaction_timing.v = Option::None
+          panic("came back by \{way}, the page answered \{late} ms late, then \{name} pressed: \{r3_diag(told)}")
+        }
+      }
+      sfbase::interaction_timing.v = Option::None
+    }
+  }
+}
+
+///|
+test "Profiles 第四轮复审 P2：账号页还没答复就按添加 Profile 离开，账号记取消，不能记成打开成功；按压自己的记录照旧" {
+  new_run()
+  let src = r3_src("profileDetail", 60000.0)
+  let t = r3_window(src, true)
+  t.run_for(1000.0)
+  r3_places(t, src)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r3_tap_words(t, "ChatGPT 团队", 330.0)
+  t.run_for(40.0)
+  r3_tap_words(t, sf::t("web-pages.settings.profiles.add"), 330.0)
+  t.run_for(600.0)
+  sfbase::interaction_timing.v = Option::None
+  let account = collections::arr_filter(told, fn(i) { i.page == "Setting Profile" })
+  let press = collections::arr_filter(told, fn(i) { i.page == "Place profiles" && i.via.starts_with("press") })
+  if account.length() != 1 || !account[0].cancelled || press.length() != 1 || press[0].cancelled {
+    panic("the account never answered and was left 40 ms after it was pressed: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第四轮复审 P2：账号页还没答复就切工作区，切换自己的记录不能被账号的等待吞掉" {
+  new_run()
+  let src = r3_src("profileDetail", 60000.0)
+  let t = r3_window(src, true)
+  t.run_for(1000.0)
+  r3_places(t, src)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r3_tap_words(t, "ChatGPT 团队", 330.0)
+  t.run_for(40.0)
+  r4_event(t, fn() { sfbase::switch_workspace_to(src, "ws2") })
+  t.run_for(600.0)
+  sfbase::interaction_timing.v = Option::None
+  let account = collections::arr_filter(told, fn(i) { i.page == "Setting Profile" })
+  let switched = collections::arr_filter(told, fn(i) { i.page == "Place profiles" && i.via == "switch" })
+  if account.length() != 1 || !account[0].cancelled || switched.length() != 1 || switched[0].cancelled {
+    panic("the workspace switched 40 ms after an account that never answered was pressed: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "页面交互 第四轮复审 P2：平板宽度下站点页还在等，又打开用量页，后者按自己等到答复的时长上报，不记成 0 毫秒取消" {
+  new_run()
+  let src : sfbase::Source = sfbase::Source::{
+    ..sffixture::round_trip_again(sffixture::fixture("settings"), 0.0, late=fn(name, _) { if name == "usage" || name == "station" || name == "screens" { 300.0 } else { 0.0 } }),
+    reads_ahead: fn() { true },
+    gates_opens: fn() { true },
+  }
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=720.0, h=800.0, platform=0, loc="src/sfapp/profiles_told_return_wbtest_test.pion:120@stillfail")
+  t.draw()
+  t.run_for(1000.0)
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  r4_event(t, fn() { (sfbase::settings_core(src, w).push)(settings::Route::General) })
+  t.run_for(900.0)
+  r4_event(t, fn() { sfdesk::bring_page() })
+  t.run_for(900.0)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r4_event(t, fn() { sfdesk::rail_go(t.ctx(), src, w, "stations") })
+  t.run_for(80.0)
+  r4_event(t, fn() { sfbase::open_page(sfbase::Page::Setting(settings::Route::Usage)) })
+  t.run_for(1500.0)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() == 0 || told[told.length() - 1].cancelled || told[told.length() - 1].ready_ms < 290.0 {
+    panic("the stations' page waited, 用量 opened over it 80 ms later and answered 300 ms after: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第五轮防回退：宽屏侧栏冷等待时切走（route 不变），离开瞬间立即记取消" {
+  new_run()
+  let src = r3_src("profileDetail", 60000.0)
+  let t = r3_window(src, true)
+  t.run_for(1000.0)
+  r3_places(t, src)
+  let w = collections::opt_unwrap(sfbase::workspace_in_view(src).0)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r3_tap_words(t, "ChatGPT 团队", 330.0)
+  t.run_for(30.0)
+  if told.length() != 0 {
+    sfbase::interaction_timing.v = Option::None
+    panic("cold sidebar wait must still be open before leaving: \{r3_diag(told)}")
+  }
+  r4_event(t, fn() { sfdesk::rail_go(t.ctx(), src, w, "chats") })
+  t.advance(0.0)
+  sfbase::interaction_timing.v = Option::None
+  let account = collections::arr_filter(told, fn(i) { i.page == "Setting Profile" && i.via == "sidebar" })
+  if account.length() != 1 || !account[0].cancelled || account[0].cut || account[0].warm != Some(false) || account[0].first_frame_ms is Some(_) {
+    panic("leaving to chats must cancel cold sidebar wait immediately: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第五轮防回退：手机未挂起 Profiles 冷等待 1000ms 超时记 cut=true、cancelled=false" {
+  new_run()
+  let t = r3_window(r3_src("profiles", 60000.0), false)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  let (xs, y) = bar_places_at()
+  t.tap(xs[1], y)
+  t.run_for(1200.0)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].via != "stack" || told[0].warm != Some(false) || !told[0].cut || told[0].cancelled || told[0].first_frame_ms is Some(_) || told[0].ready_ms < 990.0 {
+    panic("phone unheld cold wait must cut at 1000ms: \{r3_diag(told)}")
+  }
+}
+
+///|
+test "Profiles 第五轮防回退：宽屏侧栏冷等待 3000ms 超时记 cut=true、cancelled=false" {
+  new_run()
+  let src = r3_src("profileDetail", 60000.0)
+  let t = r3_window(src, true)
+  t.run_for(1000.0)
+  r3_places(t, src)
+  let told : Array[sfbase::InteractionTiming] = []
+  sfbase::interaction_timing.v = Some(fn(i) { told.push(i) })
+  r3_tap_words(t, "ChatGPT 团队", 330.0)
+  t.run_for(3200.0)
+  sfbase::interaction_timing.v = Option::None
+  if told.length() != 1 || told[0].page != "Setting Profile" || told[0].via != "sidebar" || told[0].warm != Some(false) || !told[0].cut || told[0].cancelled || told[0].first_frame_ms is Some(_) || told[0].ready_ms < 2990.0 {
+    panic("wide sidebar cold wait must cut at 3000ms: \{r3_diag(told)}")
+  }
+}
