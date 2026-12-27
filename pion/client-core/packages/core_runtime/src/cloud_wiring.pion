@@ -364,6 +364,10 @@ fn runtime_make_refresh_host(
       })
     },
     do_refresh_http_k: fn(rtok : String, now_ms : Int64, hk : (effect::Exit[Result[sync::RefreshedTokens, sync::RefreshTokenError]]) -> Unit) -> Unit {
+      if slot_dev(sess).stopped {
+        hk(effect::Exit::Interrupted)
+        return
+      }
       sync::refresh_token_k(sess.sh, req_origin, rtok, now_ms, hk,
         trace=if is_active_account && sess.session_gen == req_session_gen { sess.core.client_refresh_trace() } else { mesh::Span::none() })
     },

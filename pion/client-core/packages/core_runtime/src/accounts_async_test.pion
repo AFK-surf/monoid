@@ -231,6 +231,7 @@ test "accounts_async: stop_runtime_session flushes in-flight post-200 CAS read-m
 
   // Stopping must flush the queued read -> write -> completion to disk before tearing down.
   stop_runtime_session(sess)
+  aa_must(sess.slots.accounts_io_waiting.length() == 0, "waiting map must be empty after stop_runtime_session")
   aa_must(aa_disk_has_token(sess.dir, a.sub, "acc-stop-rot", "ref-stop-rot"), "stop_runtime_session must flush post-200 CAS write to disk")
   aa_must(!accounts_io_drain_one(sess), "no completions left after stop_runtime_session")
 
@@ -330,6 +331,7 @@ test "accounts_async: stop_runtime_session flushes ready-but-unrun read and lock
   aa_must(sess.slots.accounts_io_waiting.length() == 0, "waiting map must be empty before stop")
 
   stop_runtime_session(sess)
+  aa_must(sess.slots.accounts_io_waiting.length() == 0, "waiting map must be empty after stop_runtime_session")
   aa_must(prof_done[0] == 1, "profile update must complete during stop flush")
   aa_must(outcomes.length() == 1 && outcomes[0] == "ok:acc-ready-rot", "lock-waiting post-200 refresh must finish during stop flush")
   aa_must(aa_disk_has_token(sess.dir, a.sub, "acc-ready-rot", "ref-ready-rot"), "rotated token must be persisted on disk")
@@ -558,5 +560,57 @@ test "accounts_async: SlotSet shares accounts_dir_sync_needed across slots, prom
   aa_must(accounts_dir_sync_needed(slot_b), "asks_host -1 failure must preserve existing accounts_dir_sync_needed mark")
 
   unsafe { pion_rt_test_accounts_write_rc(0) }
+  stop_runtime_session(slot_b)
+}
+
+test "accounts_async: auth.complete emits login_expired when initiating slot steps down while device stays online" {
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let b = sl_account("company")
+  let sess = sl_session(h, a, [a, b])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial two-account file")
+
+  open_account_slot_k(sess, b.sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+  sess.core.rt.run_ready()
+  reply_storage(h, sync::host_pending_purges_key_for_sub(b.sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key(b.sub), None)
+  sess.core.rt.run_ready()
+  let slot_b = match slot_of(sess, b.sub) {
+    Some(s) => s
+    None => {
+      aa_must(false, "expected slot_b opened")
+      return
+    }
+  }
+
+  // A starts an OAuth login and suspends on POST /v1/auth/token.
+  sess.core.login_flow.restore_oauth("st-stepdown", "ver-stepdown", "https://app.example/cb", "/")
+  send(h, sess, "{\"id\":779,\"call\":\"auth.complete\",\"params\":{\"state\":\"st-stepdown\",\"code\":\"code-stepdown\"}}")
+  let tok_req = match h.take_fetch(IT_ORIGIN + "/v1/auth/token") {
+    Some(r) => r
+    None => {
+      aa_must(false, "expected POST /v1/auth/token")
+      return
+    }
+  }
+
+  // While /v1/auth/token is in flight, A steps down (simulating 401 eviction) and B takes over as primary.
+  aa_must(sign_out_slot(sess, a.sub), "retiring A must promote B")
+  aa_must(sess.stopped && !slot_b.stopped && physical_equal(slot_dev(sess), slot_b), "A stopped while B stays online as primary")
+  unsafe { pion_rt_test_emitted_clear() }
+
+  // Release /v1/auth/token 200: original call ID must get exactly one `login_expired` error, no disk write, B stays online.
+  h.reply(
+    tok_req,
+    200,
+    "{\"subject\":\"u-stepdown\",\"email\":\"stepdown@example.com\",\"name\":\"Stepdown\",\"picture\":\"\",\"access_token\":\"acc-stepdown\",\"refresh_token\":\"ref-stepdown\",\"expires_at\":2900000000}",
+  )
+  let _ = drain_and_emit(slot_b)
+  aa_must(emitted("\"id\":779") == 1 && emitted("\"login_expired\"") == 1, "stepped-down initiator must emit login_expired once: " + emitted_text())
+  aa_must(!aa_disk_has_token(sess.dir, "u-stepdown", "acc-stepdown", "ref-stepdown"), "aborted login must not write to disk")
+  aa_must(!slot_b.stopped && physical_equal(slot_dev(sess), slot_b), "promoted primary B must remain online")
+
   stop_runtime_session(slot_b)
 }

@@ -41,12 +41,12 @@ fn finish_verified_auth_complete_k(
     Some(g) => g
     None => if physical_equal(reply_to, sess) { req_login_gen } else { reply_to.login_gen }
   }
-  if sess.stopped || reply_to.stopped || slot_dev(sess).stopped {
+  if slot_dev(reply_to).stopped {
     done()
     return
   }
-  if sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
-    emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+  if sess.stopped || reply_to.stopped || sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
+    emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
     done()
     return
   }
@@ -64,12 +64,12 @@ fn finish_verified_auth_complete_k(
             let _ = waited.succeed(opened)
           })
           waited.wait_k(fn(ex : effect::Exit[Option[RuntimeSession]]) -> Unit {
-            if sess.stopped || reply_to.stopped || slot_dev(sess).stopped {
+            if slot_dev(reply_to).stopped {
               done()
               return
             }
-            if reply_to.login_gen != orig_gen || sess.login_gen != req_login_gen {
-              emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+            if sess.stopped || reply_to.stopped || reply_to.login_gen != orig_gen || sess.login_gen != req_login_gen {
+              emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
               done()
               return
             }
@@ -98,14 +98,14 @@ fn finish_verified_auth_complete_k(
       }
       Ok(s) => s
     }
-    if sess.stopped || reply_to.stopped || slot_dev(sess).stopped {
+    if slot_dev(reply_to).stopped {
       release_staged_db(sess, staged_opt)
       done()
       return
     }
-    if sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
+    if sess.stopped || reply_to.stopped || sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
       release_staged_db(sess, staged_opt)
-      emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(sess), "core-logic.accounts.login.expired"))
+      emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
       done()
       return
     }
@@ -196,11 +196,14 @@ fn finish_verified_auth_complete_k(
       new_stored,
       session_id,
       fn(ures : Result[(Array[views::StoredAccount], Map[String, String]), String]) -> Unit {
-        if sess.stopped {
+        if slot_dev(reply_to).stopped {
           release_staged_db(sess, staged_opt)
-          if !physical_equal(reply_to, sess) && !reply_to.stopped {
-            emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
-          }
+          done()
+          return
+        }
+        if sess.stopped || reply_to.stopped {
+          release_staged_db(sess, staged_opt)
+          emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
           done()
           return
         }
@@ -312,7 +315,7 @@ fn finish_verified_auth_complete_k(
               emit_reply(reply_to, ok_ev)
               done()
             }, fn() -> Unit {
-              if !physical_equal(reply_to, sess) && !reply_to.stopped {
+              if !slot_dev(reply_to).stopped && (sess.stopped || reply_to.stopped) {
                 emit_call_err(reply_to, id, "login_expired", i18n::tr(sess_lang(reply_to), "core-logic.accounts.login.expired"))
               }
               done()
@@ -321,8 +324,8 @@ fn finish_verified_auth_complete_k(
         }
       },
       pre_write_check=Some(fn() -> Result[Unit, String] {
-        if sess.stopped || reply_to.stopped || slot_dev(sess).stopped { return Err("interrupted") }
-        if sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
+        if slot_dev(reply_to).stopped { return Err("interrupted") }
+        if sess.stopped || reply_to.stopped || sess.login_gen != req_login_gen || (!physical_equal(reply_to, sess) && reply_to.login_gen != orig_gen) {
           return Err("login_expired")
         }
         match sess.core.db_account_sub {

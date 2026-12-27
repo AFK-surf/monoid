@@ -177,10 +177,7 @@ fn accounts_io_drain_one(sess : RuntimeSession) -> Bool {
 
 fn flush_accounts_io_before_stop(sess : RuntimeSession) -> Unit {
   let _ = sess.core.rt.run_ready()
-  for _ in 0..<64 {
-    if sess.slots.accounts_io_waiting.length() == 0 {
-      return
-    }
+  while sess.slots.accounts_io_waiting.length() > 0 {
     unsafe { pion_core_accounts_async_wait_idle() }
     let mut drained = false
     while accounts_io_drain_one(sess) {
