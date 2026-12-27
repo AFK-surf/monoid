@@ -16,6 +16,57 @@ pub fn led_subchats(opened : Array[sfbase::OpenedChat]) -> Array[sfbase::OpenedC
 }
 
 ///|
+/// Position of led sub-chat `r` among its same-archived-state led siblings under its direct parent, preserving the
+/// parent's `chatSubchats` order. Returns `None` without subscribing to `chatSubchats` when `r` has no led opener,
+/// when `r` is not among the parent's led sub-chats, or when there is at most one sibling in its group.
+pub fn subchat_sibling_pos(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView]) -> Option[(Int, Array[sfbase::OpenedChat])] {
+  match view() {
+    Some(v) if v.openers.length() > 0 => {
+      let parent = v.openers[v.openers.length() - 1].chat
+      let led = led_subchats(sfbase::opened_list_now(src, parent, []))
+      match collections::arr_search_by(led, fn(o) { o.chat.station == r.station && o.chat.session == r.session }) {
+        Some(found) => {
+          let cur = led[found]
+          let siblings = collections::arr_filter(led, fn(o) { o.archived == cur.archived })
+          if siblings.length() <= 1 {
+            return Option::None
+          }
+          match collections::arr_search_by(siblings, fn(o) { o.chat.station == r.station && o.chat.session == r.session }) {
+            Some(idx) => Some((idx, siblings))
+            Option::None => Option::None
+          }
+        }
+        Option::None => Option::None
+      }
+    }
+    _ => Option::None
+  }
+}
+
+///|
+/// Steps from led sub-chat `r` to the sibling at `idx + delta`. Desktop pushes/opens the target page; mobile
+/// (`replace_nav=true`) replaces the stack top in place so Back still returns straight to the parent chat.
+pub fn subchat_sibling_step(src : sfbase::Source, r : sfbase::ChatRef, view : () -> Option[sfbase::ChatView], delta : Int, replace_nav? : Bool) -> Bool {
+  let replace_nav = replace_nav.unwrap_or(false)
+  match signals::untracked(fn() { subchat_sibling_pos(src, r, view) }) {
+    Some((idx, siblings)) => {
+      let next = idx + delta
+      if next < 0 || next >= siblings.length() {
+        return false
+      }
+      let target = siblings[next].chat
+      if replace_nav {
+        sfbase::history_act(fn() { sfbase::app.nav.replace(sfbase::Page::Chat(target)) })
+      } else {
+        sfbase::open_page(sfbase::Page::Chat(target))
+      }
+      true
+    }
+    Option::None => false
+  }
+}
+
+///|
 /// Highest-priority status tone across led sub-chats for the bar entry mark: `"fail"` > `"need"` > `"run"` >
 /// `"waiting"` > `""`, following each row's own `opened_tone` so bar marks and row marks always agree.
 pub fn opened_summary_tone(opened : Array[sfbase::OpenedChat]) -> String {
