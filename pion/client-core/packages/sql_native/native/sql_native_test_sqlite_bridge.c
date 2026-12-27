@@ -36,7 +36,11 @@ void sql_native_test_set_waiting(int i, int64_t n) { __atomic_store_n(&g_test_wa
 // (the shell itself, which these tests link none of, is told the word too)
 void bsh_set_waiting(const int64_t *word) { (void)word; }
 
-int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) { return sqlite3_open_v2(filename, db, flags, vfs); }
+int sf_sqlite3_open_v2(const char *filename, sqlite3 **db, int flags, const char *vfs) {
+    int rc = sqlite3_open_v2(filename, db, flags, vfs);
+    if (rc == SQLITE_OK) sqlite3_db_config(*db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, (int *)0);
+    return rc;
+}
 int sf_sqlite3_close_v2(sqlite3 *db) { return sqlite3_close_v2(db); }
 int sf_sqlite3_busy_timeout(sqlite3 *db, int ms) { return sqlite3_busy_timeout(db, ms); }
 int sf_sqlite3_exec(sqlite3 *db, const char *sql, int (*callback)(void *, int, char **, char **), void *arg, char **errmsg) { return sqlite3_exec(db, sql, callback, arg, errmsg); }

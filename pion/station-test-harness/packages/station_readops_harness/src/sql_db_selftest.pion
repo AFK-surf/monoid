@@ -926,6 +926,16 @@ fn lru_checks(db : sql_db::Db) -> Result[Unit, String] {
       check_cond(row.keys().length() == 2 && sql_db::row_int(row, extra) == 8, "cached SELECT has wrong column after " + ddl)?
     }
   }
+  // Clearing a kept statement's bindings after each use never has SQLite compile it again.
+  match db.exec("CREATE TABLE bound (a, b); CREATE TABLE copied (b); INSERT INTO bound VALUES (0, 0), (1, 1), (7, 7)") { Ok(_) => (); Err(e) => return Err(e.message) }
+  let bound = "INSERT INTO copied SELECT b FROM bound WHERE a = ?1 ORDER BY b LIMIT ?2"
+  for k in [7, 0, 1, 7, 7, 1] {
+    match db.run(bound, [base_codec::json_int(k), base_codec::json_int(5)]) {
+      Ok(n) => check_cond(n == 1, "bound: " + n.to_string() + " rows copied for " + k.to_string())?
+      Err(e) => return Err(e.message)
+    }
+  }
+  check_cond(db.recompiles(bound) == 0, "bound: compiled again " + db.recompiles(bound).to_string() + " times")?
   // The order: of A, B, C kept in 3, A used again, D lets B go (used least recently) and nothing else.
   db.set_kept_most(3)
   for q in ["SELECT 'A'", "SELECT 'B'", "SELECT 'C'", "SELECT 'A'", "SELECT 'D'"] {

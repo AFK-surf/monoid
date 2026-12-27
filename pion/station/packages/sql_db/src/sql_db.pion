@@ -1019,6 +1019,9 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
       }
     }
   }
+  // Without the planner's stability guarantee, clearing a kept statement's bindings (`reset_stmt`) has SQLite compile it
+  // again at its next use: one with `LIMIT ?`, and from 3.54 on one that joins or sorts and says a column equals a parameter.
+  let _ = raw.set_qpsg(true)
   let norm_path = if file_stamp_eligible_path(path) { normalize_db_path(path) } else { "" }
   let path_needle = file_stamp_path_needle(norm_path)
   if kept is None {
@@ -1990,6 +1993,15 @@ pub fn Db::kept_len(self : Db) -> Int {
 /// How many statements this connection prepared since it opened: each one a miss of its statement cache.
 pub fn Db::prepares(self : Db) -> Int {
   self.prepares
+}
+
+/// How many times SQLite compiled the kept statement of `sql` again, -1 where it is not kept. A read's names look at this
+/// too and start it over, a write's never do.
+pub fn Db::recompiles(self : Db, sql : String) -> Int {
+  match self.kept.by_sql.get(sql) {
+    Some(kept) => kept.stmt.status(sqlite_ffi::SQLITE_STMTSTATUS_REPREPARE, false)
+    None => -1
+  }
 }
 
 pub fn Db::autocommit(self : Db) -> Bool {
