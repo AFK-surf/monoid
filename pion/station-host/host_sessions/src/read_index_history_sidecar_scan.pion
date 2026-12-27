@@ -1,0 +1,458 @@
+// Scan, cleanup, path, and zero-PII logging helpers for `read_index_history_sidecar.pion`.
+// Split to keep each host_sessions source file well under the 800-line limit.
+//
+// Invariants:
+// - Transcript profile home resolution and `locate::Finder` use `"/"` to stay byte-for-byte
+//   identical to `search.pion`'s history search path resolution.
+// - Strictly deletes only `history-v1-*` artifacts (never touches entries, jobs, or Bloom files).
+// - All build log fields are bounded zero-PII status codes and numeric counters.
+
+import "base_codec"
+import "builders_core"
+import "builders_search"
+import "host_upkeep"
+import "locate"
+import "nodepath"
+import "sql_db"
+import "station_sys"
+
+let KEY_HISTORY_SIDECAR : String = "\u{0}history_sidecar"
+let HISTORY_SIDECAR_MIN_FREE_BYTES : Int64 = 268435456L
+let HISTORY_SIDECAR_RETRY_BASE_MS : Int64 = 30000L
+let HISTORY_SIDECAR_MAX_RETRIES : Int = 3
+let HISTORY_SIDECAR_RACY_RETRY_MS : Int64 = 3000L
+let HISTORY_SIDECAR_RACY_RETRY_CAP : Int = 64
+let HISTORY_SIDECAR_SEAL_BUSY_ERR : String = "__history_seal_busy__"
+
+fn history_sidecar_data_dir(db_path : String) -> String {
+  if db_path == "" || db_path == ":memory:" {
+    return ""
+  }
+  nodepath::dirname(path_sep(station_sys::os_name()), db_path)
+}
+
+fn emit_history_sidecar_build_log(
+  w_opt : Option[World],
+  log_fn : Option[(String) -> Unit],
+  outcome : String,
+  reason : String,
+  gen : Int64,
+  indexed : Int,
+  delta : Int,
+  rebuilt : Int,
+  skipped_racy : Int,
+  pruned : Int,
+  blocks : Int64,
+  ms : Int64,
+) -> Unit {
+  let reason_code = builders_search::history_sidecar_reason_code(reason)
+  match w_opt {
+    Some(w) => {
+      host_upkeep::station_log_info(w, "sessions", "history sidecar build", [
+        ("outcome", base_codec::json_str(outcome)),
+        ("reason", base_codec::json_str(reason_code)),
+        ("gen", base_codec::json_int64(gen)),
+        ("indexed", base_codec::json_int(indexed)),
+        ("delta", base_codec::json_int(delta)),
+        ("rebuilt", base_codec::json_int(rebuilt)),
+        ("skippedRacy", base_codec::json_int(skipped_racy)),
+        ("pruned", base_codec::json_int(pruned)),
+        ("blocks", base_codec::json_int64(blocks)),
+        ("ms", base_codec::json_int64(ms)),
+      ])
+    }
+    None => ()
+  }
+  match log_fn {
+    Some(f) => {
+      f(
+        "history sidecar build outcome=" + outcome +
+        " reason=" + reason_code +
+        " gen=" + gen.to_string() +
+        " indexed=" + indexed.to_string() +
+        " delta=" + delta.to_string() +
+        " rebuilt=" + rebuilt.to_string() +
+        " skippedRacy=" + skipped_racy.to_string() +
+        " pruned=" + pruned.to_string() +
+        " blocks=" + blocks.to_string() +
+        " ms=" + ms.to_string(),
+      )
+    }
+    None => ()
+  }
+}
+
+fn list_history_sidecar_max_gen(dir : String, db_only~ : Bool = false) -> Int64 {
+  let mut max_gen = 0L
+  match station_sys::read_dir_strict(dir) {
+    Ok(Some(names)) => {
+      for name in names {
+        let parsed = if db_only {
+          builders_search::parse_history_sidecar_gen_filename(name)
+        } else {
+          builders_search::parse_history_sidecar_gen_artifact(name)
+        }
+        match parsed {
+          Some(g) if g > max_gen => max_gen = g
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+  max_gen
+}
+
+fn remove_history_sidecar_gen_files(dir : String, gen : Int64) -> Unit {
+  if gen <= 0L { return }
+  let base = builders_search::history_sidecar_gen_filename(gen)
+  let _ = station_sys::unlink(dir + "/" + base)
+  let _ = station_sys::unlink(dir + "/" + base + "-wal")
+  let _ = station_sys::unlink(dir + "/" + base + "-shm")
+  let _ = station_sys::unlink(dir + "/" + builders_search::history_sidecar_seal_filename(gen))
+}
+
+/// Strictly deletes only `history-v1-*` artifacts for generations other than `keep_gen`.
+/// Never touches entries sidecar (`v1-*`, `current`), jobs sidecar (`jobs-v1-*`, `jobs-current`),
+/// or Bloom filters (`history-bloom-v1.db`).
+fn cleanup_old_history_sidecar_gens(dir : String, keep_gen : Int64) -> Unit {
+  match station_sys::read_dir_strict(dir) {
+    Ok(Some(names)) => {
+      for name in names {
+        match builders_search::parse_history_sidecar_gen_artifact(name) {
+          Some(g) if g != keep_gen => {
+            let _ = station_sys::unlink(dir + "/" + name)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+/// Deletes unreferenced orphan `history-v1-*` artifacts whose generation is neither
+/// `cur_gen` (currently published) nor `keep_gen` (actively building / resuming).
+fn cleanup_orphan_history_sidecar_gens(dir : String, cur_gen : Int64, keep_gen : Int64) -> Unit {
+  match station_sys::read_dir_strict(dir) {
+    Ok(Some(names)) => {
+      for name in names {
+        match builders_search::parse_history_sidecar_gen_artifact(name) {
+          Some(g) if g != cur_gen && g != keep_gen => {
+            let _ = station_sys::unlink(dir + "/" + name)
+          }
+          _ => ()
+        }
+      }
+    }
+    _ => ()
+  }
+}
+
+fn is_history_seal_busy_msg(err : String) -> Bool {
+  err == "seal_checkpoint_busy" ||
+  err == "seal_wal_not_empty" ||
+  err == "seal_file_changed" ||
+  err == HISTORY_SIDECAR_SEAL_BUSY_ERR ||
+  is_busy_msg(err)
+}
+
+fn history_sidecar_needs_rotate(err : String) -> Bool {
+  err.starts_with("rebuild:") ||
+  err == "format_version_changed" ||
+  err == "parser_tag_changed" ||
+  err == "sidecar_corrupt" ||
+  err == "foreign_database" ||
+  err.starts_with("corrupt_") ||
+  err.starts_with("SQLITE_CORRUPT") ||
+  err.starts_with("SQLITE_NOTADB")
+}
+
+/// Uses `"/"` separator to match `search.pion`'s history search path resolution byte-for-byte.
+fn history_resolve_profile_home(data : String, home : String) -> String {
+  if nodepath::is_absolute("/", home) {
+    home
+  } else {
+    nodepath::join("/", [data, home])
+  }
+}
+
+fn load_history_scan_profiles(data : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let cfg_path = data + "/config.json"
+  let raw = match station_sys::read_file_strict_capped(cfg_path, 1048576L) {
+    Ok(bytes) => bytes.to_string()
+    Err(_) => return out
+  }
+  let parsed = match base_codec::json_parse(raw) {
+    Ok(v) => v
+    Err(_) => return out
+  }
+  match base_codec::json_get(parsed, "profiles") {
+    Some(base_codec::Json::Arr(arr)) => {
+      for p in arr {
+        let id = match base_codec::json_get(p, "id") {
+          Some(base_codec::Json::Str(s)) if s != "" => s
+          _ => continue
+        }
+        let home = match base_codec::json_get(p, "home") {
+          Some(base_codec::Json::Str(s)) if s != "" => s
+          _ => continue
+        }
+        out.push((id, history_resolve_profile_home(data, home)))
+      }
+    }
+    _ => ()
+  }
+  out
+}
+
+fn load_hot_sessions_ro(main_db : sql_db::Db) -> Result[Array[(String, String, String)], String] {
+  match main_db.has_schema("table", "sessions") {
+    Ok(false) => return Ok([])
+    Err(e) => return Err(e.message)
+    Ok(true) => ()
+  }
+  main_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Array[(String, String, String)], String] {
+      let out : Array[(String, String, String)] = []
+      match main_db.each_row_args(
+        "SELECT key, workspace, COALESCE(cwd, '') FROM sessions ORDER BY last_active_at DESC, rowid DESC",
+        [],
+        fn(cur : sql_db::RowCursor) -> Unit {
+          let key = cur.opt_str(0).unwrap_or("")
+          if key != "" {
+            out.push((key, cur.opt_str(1).unwrap_or(""), cur.opt_str(2).unwrap_or("")))
+          }
+        },
+      ) {
+        Ok(_) => Ok(out)
+        Err(e) => Err(e.message)
+      }
+    },
+  )
+}
+
+fn resolve_session_transcripts_ro(
+  main_db : sql_db::Db,
+  data : String,
+  profiles : Array[(String, String)],
+  finder : locate::Finder,
+  sess_key : String,
+  workspace : String,
+  cwd : String,
+) -> Result[Array[(String, String)], String] {
+  let sources : Array[locate::Source] = []
+  let snap_res = main_db.read_snapshot_err(
+    fn(e : sql_db::SqlError) -> String { e.message },
+    fn() -> Result[Unit, String] {
+      let rs = match locate::HistoryRuntimeSources::open(main_db, base_codec::json_str(sess_key)) {
+        Ok(r) => r
+        Err(e) => return Err(e.message)
+      }
+      while !rs.is_done() {
+        match rs.next_page() {
+          Ok(page) => {
+            for item in page {
+              match item {
+                Some(s) => sources.push(s)
+                None => ()
+              }
+            }
+          }
+          Err(e) => {
+            rs.close()
+            return Err(e.message)
+          }
+        }
+      }
+      rs.close()
+      Ok(())
+    },
+  )
+  match snap_res {
+    Ok(()) => ()
+    Err(e) => return Err(e)
+  }
+  if sources.length() == 0 {
+    return Ok([])
+  }
+  let places = if cwd != "" && cwd != workspace { [cwd, workspace] } else { [workspace] }
+  let out : Array[(String, String)] = []
+  for s in sources {
+    let (found, _) = finder.sources(data, profiles, [s], places, anywhere=true)
+    for pair in found {
+      out.push(pair)
+    }
+  }
+  Ok(out)
+}
+
+fn make_history_scan_finder() -> locate::Finder {
+  let client = builders_core::ShellClient::new()
+  locate::Finder::new(client, "/", cache_dirs=true)
+}
+
+struct HistorySidecarWorkerState {
+  mut writer : Option[builders_search::HistorySidecarWriter]
+  mut active_gen : Int64
+  mut active_gen_path : String
+  mut active_is_new : Bool
+  mut opened_resumed : Bool
+  mut opened_had_seal : Bool
+  mut dirty : Bool
+  mut need_prune_on_open : Bool
+  mut force_new_gen : Bool
+  mut next_gen_hint : Int64
+  mut rebuild_fid : String
+  mut logged_empty_fid : Option[String]
+  mut empty_main_dv : Int64
+  mut empty_main_tc : Int64
+  mut logged_backoff_until : Int64
+  mut consecutive_rebuilds : Int
+  mut backoff_until_ms : Int64
+  // Cached hot-session scan cursor (strictly read-only against `stillfail.db`).
+  mut scan_initialized : Bool
+  mut scan_done : Bool
+  mut scan_sessions : Array[(String, String, String)]
+  mut scan_sess_idx : Int
+  mut scan_paths : Array[(String, String)]
+  mut scan_path_idx : Int
+  mut scan_profiles : Array[(String, String)]
+  mut scan_profiles_loaded : Bool
+  mut scan_finder : Option[locate::Finder]
+  scan_seen_paths : Map[String, Bool]
+  // Bounded delayed retry queue for racy / mid-index changing transcript files.
+  racy_retry : Array[(String, String, Int64)]
+  // Zero-PII numeric metrics for `history sidecar build`.
+  mut build_start_us : Int64
+  mut cnt_indexed : Int
+  mut cnt_delta : Int
+  mut cnt_rebuilt : Int
+  mut cnt_skipped_racy : Int
+  mut cnt_pruned : Int
+  mut cnt_blocks : Int64
+  mut seal_count : Int
+  mut skip_seal_count : Int
+  mut open_writer_count : Int
+  mut last_log_outcome : String
+}
+
+fn HistorySidecarWorkerState::new() -> HistorySidecarWorkerState {
+  HistorySidecarWorkerState::{
+    writer: None,
+    active_gen: 0L,
+    active_gen_path: "",
+    active_is_new: false,
+    opened_resumed: false,
+    opened_had_seal: false,
+    dirty: false,
+    need_prune_on_open: false,
+    force_new_gen: false,
+    next_gen_hint: 0L,
+    rebuild_fid: "",
+    logged_empty_fid: None,
+    empty_main_dv: -1L,
+    empty_main_tc: -1L,
+    logged_backoff_until: 0L,
+    consecutive_rebuilds: 0,
+    backoff_until_ms: 0L,
+    scan_initialized: false,
+    scan_done: false,
+    scan_sessions: [],
+    scan_sess_idx: 0,
+    scan_paths: [],
+    scan_path_idx: 0,
+    scan_profiles: [],
+    scan_profiles_loaded: false,
+    scan_finder: None,
+    scan_seen_paths: Map::new(),
+    racy_retry: [],
+    build_start_us: 0L,
+    cnt_indexed: 0,
+    cnt_delta: 0,
+    cnt_rebuilt: 0,
+    cnt_skipped_racy: 0,
+    cnt_pruned: 0,
+    cnt_blocks: 0L,
+    seal_count: 0,
+    skip_seal_count: 0,
+    open_writer_count: 0,
+    last_log_outcome: "",
+  }
+}
+
+fn HistorySidecarWorkerState::reset_counters(self : HistorySidecarWorkerState) -> Unit {
+  self.build_start_us = 0L
+  self.cnt_indexed = 0
+  self.cnt_delta = 0
+  self.cnt_rebuilt = 0
+  self.cnt_skipped_racy = 0
+  self.cnt_pruned = 0
+  self.cnt_blocks = 0L
+}
+
+fn HistorySidecarWorkerState::reset_scan(self : HistorySidecarWorkerState) -> Unit {
+  self.scan_initialized = false
+  self.scan_done = false
+  self.scan_sessions = []
+  self.scan_sess_idx = 0
+  self.scan_paths = []
+  self.scan_path_idx = 0
+  self.scan_profiles = []
+  self.scan_profiles_loaded = false
+  self.scan_finder = None
+  self.scan_seen_paths.clear()
+}
+
+fn HistorySidecarWorkerState::enqueue_racy_retry(self : HistorySidecarWorkerState, fpath : String, rt : String, now : Int64) -> Unit {
+  if fpath == "" || rt == "" { return }
+  let due = now + HISTORY_SIDECAR_RACY_RETRY_MS
+  for i in 0..<self.racy_retry.length() {
+    if self.racy_retry[i].0 == fpath {
+      self.racy_retry[i] = (fpath, rt, due)
+      return
+    }
+  }
+  if self.racy_retry.length() >= HISTORY_SIDECAR_RACY_RETRY_CAP {
+    let _ = self.racy_retry.remove(0)
+  }
+  self.racy_retry.push((fpath, rt, due))
+}
+
+fn HistorySidecarWorkerState::pop_due_racy_retry(self : HistorySidecarWorkerState, now : Int64) -> Option[(String, String)] {
+  for i in 0..<self.racy_retry.length() {
+    if self.racy_retry[i].2 <= now {
+      let item = self.racy_retry.remove(i)
+      return Some((item.0, item.1))
+    }
+  }
+  None
+}
+
+fn HistorySidecarWorkerState::needs_main_db(self : HistorySidecarWorkerState) -> Bool {
+  if self.scan_done && builders_search::history_sidecar_urgent_pending() > 0 {
+    return false
+  }
+  !self.scan_done && self.scan_path_idx >= self.scan_paths.length()
+}
+
+fn HistorySidecarWorkerState::clear_active(self : HistorySidecarWorkerState) -> Unit {
+  self.active_gen = 0L
+  self.active_gen_path = ""
+  self.active_is_new = false
+  self.opened_resumed = false
+  self.opened_had_seal = false
+  self.dirty = false
+  self.need_prune_on_open = false
+}
+
+fn HistorySidecarWorkerState::close_writer_discard(self : HistorySidecarWorkerState) -> Unit {
+  match self.writer {
+    Some(wr) => wr.close()
+    None => ()
+  }
+  self.writer = None
+  self.clear_active()
+}

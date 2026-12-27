@@ -984,7 +984,7 @@ test "history_sidecar_p0: v6 checkpoint, trusted commits, cancel, truncate recov
   }
   let orig_fid = sql_db::file_id_of(rec_db)
   hssc_assert(orig_fid.is_some(), "rec_db has file_id")
-  hssc_sh(["-c", "truncate -s 0 \"$1\" && rm -f \"$1-wal\" \"$1-shm\" \"$2\"", "_", rec_db, builders_search::sidecar_seal_path_for_db(rec_db)], "truncate rec_db in place")
+  hssc_sh(["-c", ": > \"$1\" && rm -f \"$1-wal\" \"$1-shm\" \"$2\"", "_", rec_db, builders_search::sidecar_seal_path_for_db(rec_db)], "truncate rec_db in place")
   hssc_assert(sql_db::file_id_of(rec_db) == orig_fid, "in-place truncate kept same inode")
   let rw_ok = hssc_ok_str(builders_search::HistorySidecarWriter::open(rec_db, main_db), "reopen truncated rec_db")
   let _ = hssc_ok_str(rw_ok.index_file(f1, "claude", world=Some(w), wall_ms=f1_w), "reindex rec_db")

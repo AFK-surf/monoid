@@ -304,13 +304,16 @@ fn UpkeepRoutes::dispatch(
       let want_job = asked.length() == 0 || asked.contains("job")
       let words = builders_search::terms(parsed_ask.query)
       let file_backed = search_is_file_backed(db.path())
+      let want_hist = asked.length() == 0 || asked.contains("history")
       let mut sidecar_db : Option[sql_db::Db] = None
       let mut jobs_sidecar_db : Option[sql_db::Db] = None
+      let mut history_sidecar_reader : Option[builders_search::HistorySidecarReader] = None
       let mut expected_main_file_id : Option[String] = None
       let mut acq_needs_build = false
       let mut acq_jobs_needs_build = false
+      let mut acq_hist_needs_build = false
       match read_conn {
-        Some(rc) if (want_msg || want_job) && words.length() > 0 && file_backed && rc.is_verified() => {
+        Some(rc) if (want_msg || want_job || want_hist) && words.length() > 0 && file_backed && rc.is_verified() => {
           let cur_fid = sqlite_ffi::file_id(db.path())
           let ef = rc.verified_file_id()
           let fid_ok = match (cur_fid, ef) {
@@ -327,6 +330,10 @@ fn UpkeepRoutes::dispatch(
               jobs_sidecar_db = rc.acquire_jobs_sidecar(data)
               acq_jobs_needs_build = rc.jobs_sidecar_needs_build()
             }
+            if want_hist {
+              history_sidecar_reader = rc.acquire_history_sidecar(data)
+              acq_hist_needs_build = rc.history_sidecar_needs_build()
+            }
           }
         }
         _ => ()
@@ -341,6 +348,8 @@ fn UpkeepRoutes::dispatch(
         until_ms=until_ms,
         sidecar_db=sidecar_db,
         jobs_sidecar_db=jobs_sidecar_db,
+        history_sidecar_reader=history_sidecar_reader,
+        world=Some(w),
         expected_main_file_id=expected_main_file_id,
       )?
       let (_, _, _, _, t_needs_build, t_invalidate) = sidecar_telem
@@ -357,9 +366,18 @@ fn UpkeepRoutes::dispatch(
           None => ()
         }
       }
+      let (hist_t_idx_status, hist_t_needs_build, hist_t_invalidate) = q_obs.history_sidecar_telem
+      if hist_t_invalidate {
+        let evict = hist_t_idx_status != "fallback:format_version_changed" && hist_t_idx_status != "fallback:parser_tag_changed"
+        match read_conn {
+          Some(rc) => rc.invalidate_history_sidecar(evict_verified=evict)
+          None => ()
+        }
+      }
+      let hist_sidecar_pending = hist_t_needs_build || acq_hist_needs_build || builders_search::history_sidecar_urgent_pending() > 0
       let hist_pf_pending = q_obs.hist_stats.is_some() && builders_search::history_filter_work_pending()
-      if t_needs_build || acq_needs_build || jobs_t_needs_build || acq_jobs_needs_build || hist_pf_pending {
-        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), jobs_sidecar_pending=(jobs_t_needs_build || acq_jobs_needs_build), history_prefilter_pending=hist_pf_pending, now_ms=host_shim::now_ms())
+      if t_needs_build || acq_needs_build || jobs_t_needs_build || acq_jobs_needs_build || hist_sidecar_pending || hist_pf_pending {
+        let _ = try_enqueue_search_index(db, false, false, sidecar_pending=(t_needs_build || acq_needs_build), jobs_sidecar_pending=(jobs_t_needs_build || acq_jobs_needs_build), history_sidecar_pending=hist_sidecar_pending, history_prefilter_pending=hist_pf_pending, now_ms=host_shim::now_ms())
       }
       Ok(res.to_json())
     }
