@@ -28,7 +28,7 @@ let OUTFLOW_CHATS_CACHE_MAX_BYTES : Int = 16777216
 let CHATS_CACHE_NON_CHAT_TTL_MS : Int64 = 15000L
 
 struct ChatsKept {
-  // The store's file and the connection `version` was read on (`sql_db::Db::handle_id`).
+  // The store's file and the connection `version` was read on (`sql_db::Db::conn_token`).
   path : String
   conn_id : Int64
   chat_gen : Int
@@ -135,7 +135,7 @@ fn own_chats_kept(k : ChatsKept) -> ChatsKept {
 fn chats_kept_stands(k : ChatsKept, db : sql_db::Db, dv : Option[Int64]) -> Bool {
   match k.ext_token {
     Some((fk, eg)) => db.external_unchanged(fk, eg)
-    None => match dv { Some(v) => k.conn_id == db.handle_id() && k.version == v; None => false }
+    None => match dv { Some(v) => k.conn_id == db.conn_token() && k.version == v; None => false }
   }
 }
 
@@ -173,7 +173,7 @@ fn chats_prune(cache : Mutex[ChatsCache], now_ms : Int64, reads : Option[sql_db:
   for t in tokens { if db.external_unchanged(t.0, t.1) { unchanged.push(t) } }
   let ok_tokens = unchanged.take_imm()
   let dv = if any_versioned { usage_data_version(db) } else { None }
-  let conn_id = db.handle_id()
+  let conn_id = db.conn_token()
   // (a chat written meanwhile lets go of what was kept before it too)
   let gen1 = sql_db::outflow_chats_write_gen()
   cache.with_lock(fn(c : ChatsCache) -> Unit {
@@ -250,7 +250,7 @@ fn chats_answer(
   // process is being committed, which moves the generation only once it is in)
   if db.is_closed() || !db.autocommit() || sql_db::outflow_chats_committing() { return fill_only() }
   let path = db.path()
-  let conn_id = db.handle_id()
+  let conn_id = db.conn_token()
   let aux = match usage_aux_sig(data) { Some(a) => a; None => return fill_only() }
   let gen0 = sql_db::outflow_chats_write_gen()
   if sql_db::outflow_chats_committing() { return fill_only() }

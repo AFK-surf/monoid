@@ -93,7 +93,11 @@
   `opened_view_write_gen`, every entry at once (`All`), except whitelisted writes through `Db::run_opened_view_child`,
   `Db::run_opened_view_parent`, `Db::run_opened_view_link`, `Db::run_opened_view_session`,
   `Db::all_opened_view_sessions`, and plain `INSERT INTO sessions` via `Db::run_usage_session` (which record per-key
-  touches and whether `waiting_led_all` is affected). Name only the key(s) the statement writes; another process's
+  touches and whether `waiting_led_all` is affected). Untagged `opened_chats` writes emit `OpenedViewTouch::AllOpened`
+  (invalidating `opened_view_cache` without touching `dropped_sessions` or `opened_view_sessions_touched_since`), and
+  plain `UPDATE opened_chats` statements modifying only `owed` notify nothing. Because of this split, search caches
+  (`search_chats_cache`, `search_window_cache`) must never read `opened_chats`, and any new `opened_chats` column read
+  by `opened_view` must be added to `OPENED_VIEW_OPENED_CHATS_COLUMNS`. Name only the key(s) the statement writes; another process's
   writes are told by `data_version` alone. A write moving a row's `child_station` or `parent_station` names its parent
   (`run_opened_view_link`): a row a parent's list leaves out may become one it shows, unknown to a child's touch.
 - What is kept of the live projects and tags (`projects_live_touched_since`) is told every write that moves

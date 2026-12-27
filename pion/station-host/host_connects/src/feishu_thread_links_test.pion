@@ -181,7 +181,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Ok(v) => v
       Err(FeishuBeginBeforePost(e)) => panic("reg_begin before: " + e)
       Err(FeishuBeginUnknown(e)) => panic("reg_begin unknown: " + e)
-      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("reg_begin after: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, _, e)) => panic("reg_begin after: " + e)
     }
     fbm_check(reg_begin.thread_ts == "om_reg_extra", "regular thread_ts stays message_id")
     fbm_check(reg_begin.open_thread_id == "omt_reg_extra", "regular open_thread_id captured")
@@ -192,7 +192,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Ok(v) => v
       Err(FeishuBeginBeforePost(e)) => panic("flat_g_begin before: " + e)
       Err(FeishuBeginUnknown(e)) => panic("flat_g_begin unknown: " + e)
-      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("flat_g_begin after: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, _, e)) => panic("flat_g_begin after: " + e)
     }
     fbm_check(flat_g_begin.open_thread_id == "", "flat group begin must drop open_thread_id: " + flat_g_begin.open_thread_id)
     fbm_check(flat_g_begin.message_position == "", "flat group begin must drop message_position: " + flat_g_begin.message_position)
@@ -200,7 +200,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Ok(v) => v
       Err(FeishuBeginBeforePost(e)) => panic("flat_dm_begin before: " + e)
       Err(FeishuBeginUnknown(e)) => panic("flat_dm_begin unknown: " + e)
-      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("flat_dm_begin after: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, _, e)) => panic("flat_dm_begin after: " + e)
     }
     fbm_check(flat_dm_begin.open_thread_id == "", "flat DM begin must drop open_thread_id: " + flat_dm_begin.open_thread_id)
     fbm_check(flat_dm_begin.message_position == "", "flat DM begin must drop message_position: " + flat_dm_begin.message_position)
@@ -213,7 +213,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Ok(v) => v
       Err(FeishuBeginBeforePost(e)) => panic("split_begin before: " + e)
       Err(FeishuBeginUnknown(e)) => panic("split_begin unknown: " + e)
-      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("split_begin after: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, _, e)) => panic("split_begin after: " + e)
     }
     fbm_check(split_begin.thread_ts == "om_b1", "split begin thread_ts stays message_id")
     fbm_check(split_begin.open_thread_id == "omt_b2", "split begin open_thread_id from follow-up reply: " + split_begin.open_thread_id)
@@ -224,7 +224,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Ok(v) => v
       Err(FeishuBeginBeforePost(e)) => panic("pair_begin before: " + e)
       Err(FeishuBeginUnknown(e)) => panic("pair_begin unknown: " + e)
-      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("pair_begin after: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, _, e)) => panic("pair_begin after: " + e)
     }
     fbm_check(pair_begin.open_thread_id == "omt_hp2", "pair begin open_thread_id from follow-up reply: " + pair_begin.open_thread_id)
     fbm_check(pair_begin.message_position == "", "pair begin must clear stale chunk-0 pos: " + pair_begin.message_position)
@@ -234,7 +234,7 @@ test "FB-254: feishu_heard, feishu_post_message_meta, and feishu_begin_message_c
       Ok(v) => v
       Err(FeishuBeginBeforePost(e)) => panic("rb_begin before: " + e)
       Err(FeishuBeginUnknown(e)) => panic("rb_begin unknown: " + e)
-      Err(FeishuBeginAfterPost(_, _, _, e)) => panic("rb_begin after: " + e)
+      Err(FeishuBeginAfterPost(_, _, _, _, e)) => panic("rb_begin after: " + e)
     }
     fbm_check(rb_begin.thread_ts == "omt_rb_pos", "readback thread_ts")
     fbm_check(rb_begin.open_thread_id == "omt_rb_pos", "readback open_thread_id")

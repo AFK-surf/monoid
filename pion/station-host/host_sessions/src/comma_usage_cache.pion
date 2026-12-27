@@ -42,7 +42,7 @@ struct CacheTold {
 
 struct UsageKept {
   key : String
-  // The store's file and the connection `version` was read on (`sql_db::Db::handle_id`): another's counts on its own.
+  // The store's file and the connection `version` was read on (`sql_db::Db::conn_token`): another's counts on its own.
   path : String
   conn_id : Int64
   version : Int64
@@ -247,7 +247,7 @@ fn usage_answer(
   let to_i64 = to.to_int64()
   let key = ws + "\u{0}" + (if home { "1" } else { "0" }) + "\u{0}" + from.to_int64().to_string() + "\u{0}" + tz.to_int64().to_string()
   let path = db.path()
-  let conn_id = db.handle_id()
+  let conn_id = db.conn_token()
   let version = match usage_data_version(db) { Some(v) => v; None => return fill_only() }
   let cat_fp = match catalog_file_fingerprint(data) { Some(f) => f; None => return fill_only() }
   let base_aux = match usage_aux_sig(data) { Some(a) => a; None => return fill_only() }

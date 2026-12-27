@@ -124,7 +124,7 @@ pub fn schema_object_state(typ : String, tbl_name : String, name : String, raw_s
     return Some(if ddl_has_all(raw_sql, ENTRY_PERSON_CURRENT) { "match" } else { "drift" })
   }
   if name == "entry_edit" {
-    return Some(if ddl_has_all(raw_sql, ENTRY_EDIT_CURRENT) { "match" } else { "drift" })
+    return Some(if typ == "index" && tbl_name == "entry" && sql_entry_edit_current(raw_sql) { "match" } else { "drift" })
   }
   if name == "said_drop" {
     return Some(if ddl_has_all(raw_sql, SAID_DROP_CURRENT) { "match" } else { "drift" })

@@ -14,7 +14,7 @@ test "an unrelated patch leaves clean accounts asleep and keeps earlier dirty wo
   pcs_must(core.db.row_caches.contains("station_software"), "the subscription read the software page")
   core.db.row_caches.remove("station_software")
   let before = s.ran.length()
-  let slice = "SELECT CASE WHEN json_valid(s.json) AND json_type(s.json) = 'object'"
+  let slice = "WITH ov_mesh AS MATERIALIZED (SELECT CASE WHEN json_type(json,'$.reached') IS NOT NULL"
   or_patch(core, [("counts", base_codec::json_obj([("running", base_codec::json_int(2))]))])
   pcs_must(pcs_asked(s, before, s.ran.length(), "DELETE FROM pc_dirty WHERE address = ?") == 1, "the patch cancelled its own mark")
   pcs_must(pcs_int(core, "SELECT count(*) FROM pc_dirty") == 0, "no dirty row")

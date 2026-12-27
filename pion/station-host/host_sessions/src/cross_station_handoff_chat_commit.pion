@@ -204,9 +204,11 @@ fn handoff_chat_commit_source_db_deltas(
 /// Fence 4 source-side DB finalization after B confirms `activate`: hides S_A as `handed:<ws>` and marks deliveries.
 fn handoff_chat_finalize_source_db(db : sql_db::Db, key : String, ws : String, now_ms : Int64) -> Result[Unit, String] {
   db.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
-    match t.run(
+    match t.run_opened_view_session(
       "UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')",
       [base_codec::json_str("handed:" + ws), base_codec::json_str(key)],
+      key,
+      false,
     ) {
       Ok(_) => ()
       Err(e) => return Err(e.message)

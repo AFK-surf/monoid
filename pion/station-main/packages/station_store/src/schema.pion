@@ -1049,6 +1049,8 @@ pub fn rename_own_chats(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
 }
 
 fn run_v13_migrations(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
+  // Add `opened_chats.owed` before `core_schema_ddl()` creates the partial index on legacy stores.
+  ensure_opener_owed(db)?
   match db.exec(core_schema_ddl()) { Ok(_) => (), Err(e) => return Err(e) }
   match add_archive_columns(db) { Ok(_) => (), Err(e) => return Err(e) }
   match add_runtime_session_runtime(db) { Ok(_) => (), Err(e) => return Err(e) }

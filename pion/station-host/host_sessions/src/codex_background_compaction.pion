@@ -14,7 +14,7 @@ let CODEX_BACKGROUND_COMPACTION : String = "0.179.0"
 // Always the plain `true` any feature takes: a Codex without this one passes over it, but a table (a threshold of our
 // own) it cannot read fails every opening, and a thread that cannot be resumed goes on in a new conversation.
 fn codex_compact_in_background(params : Array[(String, base_codec::Json)], version : String) -> Unit {
-  if version == "" || host_upkeep::compare_versions(version, CODEX_BACKGROUND_COMPACTION) < 0 { return }
+  if !codex_is_from(version, CODEX_BACKGROUND_COMPACTION) { return }
   let config : Array[(String, base_codec::Json)] = []
   match base_codec::json_get(base_codec::json_obj(params), "config") {
     Some(Obj(fields)) => { for kv in fields { config.push(kv) } }
@@ -23,3 +23,6 @@ fn codex_compact_in_background(params : Array[(String, base_codec::Json)], versi
   base_codec::json_obj_set(config, "features.async_compaction", base_codec::json_bool(true))
   base_codec::json_obj_set(params, "config", base_codec::json_obj(config))
 }
+
+// Whether an app-server of `version` ("": not said) is `first` or later.
+fn codex_is_from(version : String, first : String) -> Bool { version != "" && host_upkeep::compare_versions(version, first) >= 0 }

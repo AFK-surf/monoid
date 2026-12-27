@@ -192,7 +192,7 @@ test "overview work: commit and roll back invalidations and account digests" {
   or_patch(core, [("sharing", base_codec::json_bool(true))])
   pcs_turns(rt)
   pcs_must(core.pc.station_gens.contains(DL_ST) && !core.pc.station_slices.contains(DL_ST), "next patch restored the warm path")
-  pcs_must(pcs_asked(s, start, s.ran.length(), "SELECT CASE WHEN json_valid(s.json)") == 0, "no cold slice after patch")
+  pcs_must(pcs_asked(s, start, s.ran.length(), "WITH ov_mesh AS MATERIALIZED (SELECT CASE WHEN json_type(json,'$.reached') IS NOT NULL") == 0, "no cold slice after patch")
   core.pc.forget_parsed(OPS_WS)
   core.choose.drop_workspace(OPS_WS,[DL_ST])
   pcs_must(!core.pc.station_gens.contains(DL_ST) && !core.pc.profile_sums.contains(DL_ST) && !core.choose.checked_scanned.contains(DL_ST),"workspace dropped")

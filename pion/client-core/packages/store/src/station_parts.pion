@@ -733,8 +733,17 @@ pub fn station_view_part_text(db : sql::Sql, station : String, column : String, 
 /// The overview fields `fm_ultra_entries` reads (`updates[].id` as `{ id }`, and `ultraRuntimes`), read alone in one
 /// query: as much whatever else the overview holds.
 pub fn station_ultra_overview(db : sql::Sql, station : String) -> base_codec::Json {
-  let source = if has_overview_fields(db) { field_row("st", ["updates"], "?1 AND s.kind='overview'") } else { "station AS st" }
-  let q = "SELECT json_object('updates', CASE WHEN json_type(st.json, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(st.json, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, 'ultraRuntimes', CASE WHEN json_type(st.json, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(st.json, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM " + source + " WHERE st.address = ?1 AND st.kind = 'overview' AND json_valid(st.json)"
+  let raw_head = "WITH raw AS MATERIALIZED (SELECT address, CASE WHEN json_valid(json) THEN jsonb(json) END AS jb FROM station WHERE address = ?1 AND kind = 'overview')"
+  let q = if has_overview_fields(db) {
+    let at = " FROM station_overview_field WHERE address=raw.address AND field='updates'"
+    let ov = "CASE WHEN json_type(raw.jb)='object' AND EXISTS(SELECT 1" + at + " AND (present=0 OR (present=1 AND json_valid(json)))) THEN (SELECT CASE WHEN present=1 THEN jsonb(json) ELSE jsonb_remove(raw.jb,'$.updates') -> '$.updates' END" + at + ") ELSE raw.jb -> '$.updates' END"
+    raw_head + ", upd AS MATERIALIZED (SELECT raw.jb, " + ov + " AS u FROM raw WHERE raw.jb IS NOT NULL) " +
+    "SELECT json_object('updates', CASE WHEN json_type(upd.u) = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(upd.u) AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
+    "'ultraRuntimes', CASE WHEN json_type(upd.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(upd.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM upd"
+  } else {
+    raw_head + " SELECT json_object('updates', CASE WHEN json_type(raw.jb, '$.updates') = 'array' THEN json((SELECT json_group_array(json_object('id', u.value -> '$.id')) FROM json_each(raw.jb, '$.updates') AS u WHERE u.type = 'object' AND json_type(u.value, '$.id') = 'text')) ELSE json_array() END, " +
+    "'ultraRuntimes', CASE WHEN json_type(raw.jb, '$.ultraRuntimes') = 'array' THEN json((SELECT json_group_array(r.value) FROM json_each(raw.jb, '$.ultraRuntimes') AS r WHERE r.type = 'text')) ELSE json_array() END) FROM raw WHERE raw.jb IS NOT NULL"
+  }
   match row_typed(db, q, [sql::SqlParam::Text(station)], fn(r : sql::SqlRow) -> String { r.col_text(0) }) {
     sql::SqlResult::Ok(Some(text)) =>
     match base_codec::json_parse(text) {

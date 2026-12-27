@@ -36,6 +36,10 @@ let EXT_MISMATCH_WAVE : Int = 3
 let EXT_MISMATCH_TRUNC : Int = 4
 let EXT_MISMATCH_VERIFY : Int = 5
 
+let MWAVE_CAUSE_NONE : Int = 0
+let MWAVE_CAUSE_DMS : Int = 1
+let MWAVE_CAUSE_PRE : Int = 2
+
 /// Process-wide counters incremented only when `ext_gen` actually advances (zero hot-path cost).
 pub struct ExtGenBumpCounts {
   pub forget : Int
@@ -46,6 +50,10 @@ pub struct ExtGenBumpCounts {
   pub mismatch_token : Int
   pub mismatch_check : Int
   pub mismatch_wave : Int
+  pub mismatch_wave_dms : Int
+  pub mismatch_wave_pre : Int
+  /// Wave-end mismatches not attributed to `DMS` or `PRE` (for example, post-wave step or salt mismatches).
+  pub mismatch_wave_step : Int
   pub mismatch_trunc : Int
   pub mismatch_verify : Int
 }
@@ -56,14 +64,19 @@ let EXT_GEN_FAILED : AtomicInt = AtomicInt::new(0)
 let EXT_GEN_CAP : AtomicInt = AtomicInt::new(0)
 let EXT_GEN_MISMATCH_TOKEN : AtomicInt = AtomicInt::new(0)
 let EXT_GEN_MISMATCH_CHECK : AtomicInt = AtomicInt::new(0)
-let EXT_GEN_MISMATCH_WAVE : AtomicInt = AtomicInt::new(0)
+let EXT_GEN_MISMATCH_WAVE_DMS : AtomicInt = AtomicInt::new(0)
+let EXT_GEN_MISMATCH_WAVE_PRE : AtomicInt = AtomicInt::new(0)
+let EXT_GEN_MISMATCH_WAVE_STEP : AtomicInt = AtomicInt::new(0)
 let EXT_GEN_MISMATCH_TRUNC : AtomicInt = AtomicInt::new(0)
 let EXT_GEN_MISMATCH_VERIFY : AtomicInt = AtomicInt::new(0)
 
 pub fn ext_gen_bump_counts() -> ExtGenBumpCounts {
   let mt = EXT_GEN_MISMATCH_TOKEN.load()
   let mc = EXT_GEN_MISMATCH_CHECK.load()
-  let mw = EXT_GEN_MISMATCH_WAVE.load()
+  let mwd = EXT_GEN_MISMATCH_WAVE_DMS.load()
+  let mwp = EXT_GEN_MISMATCH_WAVE_PRE.load()
+  let mws = EXT_GEN_MISMATCH_WAVE_STEP.load()
+  let mw = mwd + mwp + mws
   let mr = EXT_GEN_MISMATCH_TRUNC.load()
   let mv = EXT_GEN_MISMATCH_VERIFY.load()
   ExtGenBumpCounts::{
@@ -75,12 +88,15 @@ pub fn ext_gen_bump_counts() -> ExtGenBumpCounts {
     mismatch_token: mt,
     mismatch_check: mc,
     mismatch_wave: mw,
+    mismatch_wave_dms: mwd,
+    mismatch_wave_pre: mwp,
+    mismatch_wave_step: mws,
     mismatch_trunc: mr,
     mismatch_verify: mv,
   }
 }
 
-fn record_ext_gen_mismatch(src : Int) -> Unit {
+fn record_ext_gen_mismatch(src : Int, wave_cause~ : Int = MWAVE_CAUSE_NONE) -> Unit {
   if src == EXT_MISMATCH_TOKEN {
     let _ = EXT_GEN_MISMATCH_TOKEN.fetch_add(1)
   } else if src == EXT_MISMATCH_CHECK {
@@ -90,11 +106,17 @@ fn record_ext_gen_mismatch(src : Int) -> Unit {
   } else if src == EXT_MISMATCH_VERIFY {
     let _ = EXT_GEN_MISMATCH_VERIFY.fetch_add(1)
   } else {
-    let _ = EXT_GEN_MISMATCH_WAVE.fetch_add(1)
+    if wave_cause == MWAVE_CAUSE_DMS {
+      let _ = EXT_GEN_MISMATCH_WAVE_DMS.fetch_add(1)
+    } else if wave_cause == MWAVE_CAUSE_PRE {
+      let _ = EXT_GEN_MISMATCH_WAVE_PRE.fetch_add(1)
+    } else {
+      let _ = EXT_GEN_MISMATCH_WAVE_STEP.fetch_add(1)
+    }
   }
 }
 
-fn record_ext_gen_bump(reason : Int, mismatch_src~ : Int = EXT_MISMATCH_WAVE) -> Unit {
+fn record_ext_gen_bump(reason : Int, mismatch_src~ : Int = EXT_MISMATCH_WAVE, wave_cause~ : Int = MWAVE_CAUSE_NONE) -> Unit {
   if reason == EXT_REASON_UNTRACKED {
     let _ = EXT_GEN_UNTRACKED.fetch_add(1)
   } else if reason == EXT_REASON_FAILED {
@@ -102,7 +124,7 @@ fn record_ext_gen_bump(reason : Int, mismatch_src~ : Int = EXT_MISMATCH_WAVE) ->
   } else if reason == EXT_REASON_CAP {
     let _ = EXT_GEN_CAP.fetch_add(1)
   } else {
-    record_ext_gen_mismatch(mismatch_src)
+    record_ext_gen_mismatch(mismatch_src, wave_cause=wave_cause)
   }
 }
 
@@ -117,6 +139,7 @@ struct FileStampState {
   in_flight : Int
   wave_has_pre : Bool
   wave_pre : FileStamp
+  wave_pre_cause : Int
   wave_expected_steps : Int
   wave_dirty : Bool
   wave_dirty_reason : Int
@@ -318,7 +341,7 @@ fn file_stamp_forget_path(path : String) -> Unit {
               ..st,
               seq: FILE_STAMPS_SEQ.fetch_add(1),
               ext_gen: next_file_stamp_ext_gen(),
-              has_stamp: false, wave_has_pre: false, wave_dirty: st.in_flight > 0, wave_dirty_reason: EXT_REASON_NONE,
+              has_stamp: false, wave_has_pre: false, wave_pre_cause: MWAVE_CAUSE_NONE, wave_dirty: st.in_flight > 0, wave_dirty_reason: EXT_REASON_NONE,
               post_truncate_salt_fresh: false,
               verify_pre_on_next_wave: true,
             },
@@ -365,6 +388,7 @@ fn file_open_conns_begin_close(key : String, no_ckpt_on_close~ : Bool = false) -
             verify_pre_on_next_wave: true,
             wal_dms_lost: st.wal_dms_lost || lost_dms,
             wave_dirty: st.wave_dirty || (lost_dms && st.in_flight > 0),
+            wave_pre_cause: if lost_dms && st.in_flight > 0 && st.wave_pre_cause == MWAVE_CAUSE_NONE { MWAVE_CAUSE_DMS } else { st.wave_pre_cause },
           },
         )
       }
@@ -397,6 +421,7 @@ fn file_open_conns_end_close(key : String, lost_dms : Bool) -> Unit {
             verify_pre_on_next_wave: true,
             wal_dms_lost: st.wal_dms_lost || risk,
             wave_dirty: st.wave_dirty || (risk && st.in_flight > 0),
+            wave_pre_cause: if risk && st.in_flight > 0 && st.wave_pre_cause == MWAVE_CAUSE_NONE { MWAVE_CAUSE_DMS } else { st.wave_pre_cause },
           },
         )
       }
@@ -440,6 +465,7 @@ fn file_stamp_keep_wal_noop_or_forget(path : String, pre : Option[FileStamp], po
                 ext_gen: next_file_stamp_ext_gen(),
                 has_stamp: false,
                 wave_has_pre: false,
+                wave_pre_cause: MWAVE_CAUSE_NONE,
                 wave_dirty: false,
                 wave_dirty_reason: EXT_REASON_NONE,
                 post_truncate_salt_fresh: false,
@@ -515,6 +541,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
             in_flight: 0,
             wave_has_pre: false,
             wave_pre: file_stamp_zero(),
+            wave_pre_cause: MWAVE_CAUSE_NONE,
             wave_expected_steps: 0,
             wave_dirty: false,
             wave_dirty_reason: EXT_REASON_NONE,
@@ -572,6 +599,7 @@ pub fn Db::external_write_token(self : Db) -> Option[(String, Int)] {
             in_flight: 0,
             wave_has_pre: false,
             wave_pre: file_stamp_zero(),
+            wave_pre_cause: MWAVE_CAUSE_NONE,
             wave_expected_steps: 0,
             wave_dirty: false,
             wave_dirty_reason: EXT_REASON_NONE,
@@ -699,7 +727,7 @@ fn stamp_finished(
     ext_gen: if keep { st.ext_gen } else { next_file_stamp_ext_gen() },
     has_stamp: cur is Some(_),
     w0: v.w0, w1: v.w1, w2: v.w2, w3: v.w3,
-    in_flight: 0, wave_has_pre: false, wave_pre: file_stamp_zero(),
+    in_flight: 0, wave_has_pre: false, wave_pre: file_stamp_zero(), wave_pre_cause: MWAVE_CAUSE_NONE,
     wave_expected_steps: 0, wave_dirty: false, wave_dirty_reason: EXT_REASON_NONE, wave_had_overlap: false, wave_had_truncate: false, wave_hard_fail: false, wave_untracked: false,
     post_truncate_salt_fresh,
     verify_pre_on_next_wave,
@@ -767,10 +795,12 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
         hit = true
         let next = if st.in_flight == 0 {
           let mut pre_stale = false
+          let mut pre_cause = MWAVE_CAUSE_NONE
           let mut next_fresh = st.post_truncate_salt_fresh
           let mut next_verify = st.verify_pre_on_next_wave
           if st.closing_conns > 0 || (st.has_stamp && file_stamp_is_wal(file_stamp_from_state(st)) && st.wal_dms_lost) {
             pre_stale = true
+            pre_cause = MWAVE_CAUSE_DMS
             next_fresh = false
             next_verify = false
           } else if st.has_stamp && (st.post_truncate_salt_fresh || st.verify_pre_on_next_wave) {
@@ -779,11 +809,13 @@ fn Db::begin_file_commit(self : Db, before_tc : Int64, before_cw : Int64, untrac
               None => true
             }
             if pre_stale {
+              pre_cause = MWAVE_CAUSE_PRE
               next_fresh = false
             }
             next_verify = false
           }
           FileStampState::{ ..st, in_flight: 1, wave_has_pre: st.has_stamp, wave_pre: file_stamp_from_state(st),
+            wave_pre_cause: pre_cause,
             wave_expected_steps: 0, wave_dirty: pre_stale, wave_dirty_reason: EXT_REASON_NONE,
             wave_had_overlap: false, wave_had_truncate: false, wave_hard_fail: false, wave_untracked: false,
             post_truncate_salt_fresh: next_fresh, verify_pre_on_next_wave: next_verify }
@@ -908,7 +940,7 @@ fn Db::end_file_commit(self : Db, succeeded : Bool, err_code~ : Int = 0) -> Unit
       st, steps, dirty, reason, hard_fail, untracked, observed, fn() -> Option[FileStamp] { file_stamp_read(path) },
     )
     if !keep && (st.has_stamp || st.wave_has_pre) {
-      record_ext_gen_bump(bump_reason, mismatch_src=EXT_MISMATCH_WAVE)
+      record_ext_gen_bump(bump_reason, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=st.wave_pre_cause)
     }
     let next_fresh = keep && steps == 0 && st.closing_conns == 0 && st.post_truncate_salt_fresh
     let next_verify = st.closing_conns > 0 || (keep && steps == 0 && st.verify_pre_on_next_wave)
@@ -977,16 +1009,26 @@ pub fn with_tracked_wal_truncate[T](path : String, body : () -> T) -> T {
         entered = true
         let next = if st.in_flight == 0 {
           let pre = file_stamp_from_state(st)
-          let pre_stale = st.closing_conns > 0 || st.wal_dms_lost || (st.has_stamp &&
-            match file_stamp_read(path) {
+          let mut pre_stale = false
+          let mut pre_cause = MWAVE_CAUSE_NONE
+          if st.closing_conns > 0 || st.wal_dms_lost {
+            pre_stale = true
+            pre_cause = MWAVE_CAUSE_DMS
+          } else if st.has_stamp {
+            pre_stale = match file_stamp_read(path) {
               Some(cur) => !stamp_eq(cur, pre)
               None => true
-          })
+            }
+            if pre_stale {
+              pre_cause = MWAVE_CAUSE_PRE
+            }
+          }
           FileStampState::{
             ..st,
             in_flight: 1,
             wave_has_pre: st.has_stamp,
             wave_pre: pre,
+            wave_pre_cause: pre_cause,
             wave_expected_steps: 0,
             wave_dirty: pre_stale,
             wave_dirty_reason: EXT_REASON_NONE,
