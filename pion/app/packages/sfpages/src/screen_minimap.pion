@@ -130,7 +130,9 @@ fn minimap_avoid_end(s : ScreenSess, u : ScreenUi, under : Double, currently_sta
   let side = ui::Space::S4.px()
   let enter_halo = ui::Space::S3.px()
   let leave_halo = enter_halo + ui::Space::S2.px()
-  guard bw > 2.0 * (side + mw) + leave_halo && bh > 0.0 else { return false }
+  // Require a strict non-overlapping gap between the leading corner's enter box and the trailing corner's leave box
+  // (`side + mw + enter_halo < bw - side - mw - leave_halo`) so minor jitter near center never ping-pongs corners.
+  guard bw > 2.0 * (side + mw) + enter_halo + leave_halo && bh > 0.0 else { return false }
   u.zoom.told()
   let tray = u.tray_over()
   match focus_anchor(s, u) {

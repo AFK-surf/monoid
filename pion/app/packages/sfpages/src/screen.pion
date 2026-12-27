@@ -105,6 +105,7 @@ struct ScreenSess {
   mut pointer_layer : Option[PointerLayer]
   mut cursor_pos : Option[(Double, Double)]
   mut cursor_rev : Int
+  mut cursor_hook : (Int, () -> Unit)
   mut cursor_shape_now : String
   mut cursor_apart : Bool
   mut cursor_drawn : Bool
@@ -282,6 +283,7 @@ fn screen_sess(src : sfbase::Source, station : String, screen : String) -> Scree
         pointer_layer: Option::None,
         cursor_pos: Option::None,
         cursor_rev: 0,
+        cursor_hook: (0, fn() { }),
         cursor_shape_now: "default",
         cursor_apart: false,
         cursor_drawn: true,
@@ -798,11 +800,15 @@ fn cursor_of(c : Option[codec::Json]) -> (Option[(Double, Double)], String) {
 /// The station's pointer as word `c` says it (ScreenSess::cursor, pointer_shape read it).
 fn ScreenSess::cursor_is(self : ScreenSess, c : Option[codec::Json]) -> Unit {
   let (at, shape) = cursor_of(c)
-  if at is Some(_) && at != self.cursor_pos {
+  let moved = at is Some(_) && at != self.cursor_pos
+  if moved {
     self.cursor_rev += 1
   }
   self.cursor_pos = at
   self.cursor_shape_now = shape
+  if moved {
+    (self.cursor_hook.1)()
+  }
 }
 
 ///|

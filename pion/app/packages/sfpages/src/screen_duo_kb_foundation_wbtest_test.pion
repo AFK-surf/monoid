@@ -599,3 +599,128 @@ test "17984: R2 P2 Back clears deferred input_deck request while soft keyboard i
   }
   screen_done(r.t)
 }
+
+///|
+test "17984: R3 P1 H.264 layered quiet cursor moves flip minimap corner avoidance on both corners without bumping cursor_said" {
+  for fps in [60.0, 120.0] {
+    let r = screen_rig(w=951.0, h=669.0, touch="direct", h264=true, os="macOS 26.6.2", comma=true)
+    r.t.set_frame_period(1000.0 / fps)
+    sf::native_bars.on.set(true)
+    sf::native_bars.side.set(84.0)
+    let _ = r.layered(control=true)
+    r.t.run_for(ui::move_most_ms)
+    let s = r.sess()
+    if s.pointer_layer is Option::None { panic("expected H.264 pointer_layer at \{fps} fps") }
+    // Tap top-left area, then open full keyboard deck (minimap starts in bottom-right)
+    r.tap_at(0.40, 0.10)
+    r.t.run_for(screen_double_tap_ms)
+    deck_up(r)
+    let (mx_init, my_init, mw_init, mh_init) = r.map_rect()
+    let u = r.ui()
+    let (sx, sy) = u.stage_xy()
+    if !(mx_init > sx + u.box_w.get() / 2.0) {
+      panic("expected minimap initially on trailing side at \{fps} fps: \{mx_init}")
+    }
+    // Compute normalized picture coord right inside the bottom-right minimap footprint
+    let shown = u.shown_at(r.t.time())
+    let right_px = (mx_init - sx + mw_init / 2.0 - shown.x) / shown.w
+    let right_py = (my_init - sy + mh_init / 2.0 - shown.y) / shown.h
+    // Move remote cursor via quiet H.264 standalone cursor packet (same shape -> must NOT bump cursor_said)
+    let said_before = s.cursor_said.untracked()
+    let (on_value, _) = r.views[r.views.length() - 1]
+    on_value(cursor_word(right_px, right_py), Option::None)
+    r.t.draw()
+    if s.cursor_said.untracked() != said_before {
+      panic("H.264 quiet cursor move unexpectedly bumped cursor_said at \{fps} fps")
+    }
+    let (mx_tucked, _, _, _) = r.map_rect()
+    if !(mx_tucked < sx + u.box_w.get() / 2.0) {
+      panic("minimap did not tuck to leading corner on H.264 cursor move at \{fps} fps: \{mx_tucked}")
+    }
+    // Direct tap at that exact right-corner spot must reach the remote screen (not swallowed by minimap)
+    let from = r.inputs().length()
+    r.tap_at(right_px, right_py)
+    r.t.run_for(screen_double_tap_ms)
+    let ps = r.places_since(from)
+    if !(ps.length() >= 2 && ps[0].0 == "down" && ps[1].0 == "up") {
+      panic("right-corner tap swallowed after H.264 move at \{fps} fps: got \{ps.length()} events")
+    }
+    // Now move remote cursor via quiet H.264 packet into the leading-corner minimap footprint
+    let (mx_left, my_left, mw_left, mh_left) = r.map_rect()
+    let left_px = (mx_left - sx + mw_left / 2.0 - shown.x) / shown.w
+    let left_py = (my_left - sy + mh_left / 2.0 - shown.y) / shown.h
+    let said_before_left = s.cursor_said.untracked()
+    on_value(cursor_word(left_px, left_py), Option::None)
+    r.t.draw()
+    if s.cursor_said.untracked() != said_before_left {
+      panic("H.264 quiet left-corner cursor move unexpectedly bumped cursor_said at \{fps} fps")
+    }
+    let (mx_back, _, _, _) = r.map_rect()
+    if !(mx_back > sx + u.box_w.get() / 2.0) {
+      panic("minimap did not return to trailing corner on H.264 left-corner move at \{fps} fps: \{mx_back}")
+    }
+    let from2 = r.inputs().length()
+    r.tap_at(left_px, left_py)
+    r.t.run_for(screen_double_tap_ms)
+    let ps2 = r.places_since(from2)
+    if !(ps2.length() >= 2 && ps2[0].0 == "down" && ps2[1].0 == "up") {
+      panic("left-corner tap swallowed after H.264 move at \{fps} fps: got \{ps2.length()} events")
+    }
+    sf::native_bars.on.set(false)
+    sf::native_bars.side.set(0.0)
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984: R3 P2-1 narrow 260pt stage refuses corner avoidance overlap so 2pt jitter never ping-pongs minimap" {
+  let r = screen_rig(w=260.0, h=600.0, touch="direct", os="macOS 26.6.2", comma=true)
+  desktop_live(r)
+  let u = r.ui()
+  let s = r.sess()
+  deck_up(r)
+  let shown = u.shown_at(r.t.time())
+  let py = (u.box_h.get() - u.tray_over() - ui::Space::S4.px() - 30.0 - shown.y) / shown.h
+  for ax in [129.0, 131.0, 129.0, 131.0] {
+    let px = (ax - shown.x) / shown.w
+    note_tap_anchor(s, u, (px, py))
+    if minimap_avoid_end(s, u, ui::Space::S4.px(), false) || minimap_avoid_end(s, u, ui::Space::S4.px(), true) {
+      panic("narrow 260pt stage allowed overlapping minimap corner avoidance at x=\{ax}")
+    }
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: R3 P2-2 synchronous OS flush on modifier lift eliminates same-frame rapid-tap race" {
+  let (w, h, kb) = (600.0, 678.0, 266.0)
+  let os_sig = signals::signal("Windows 11 Pro")
+  let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+  desktop_live(r)
+  r.tap_label(tr("android-misc.screen.keyboard"))
+  r.t.set_ime_inset(kb)
+  r.t.resize(w, h - kb)
+  r.t.run_for(ui::move_most_ms)
+  let ctrl = collections::opt_unwrap(r.labelled(tr("android-misc.screen.key.control")))
+  // Press down on Windows Ctrl (slot 0), switch OS to macOS mid-press, then release
+  r.t.touch(0, ctrl.0, ctrl.1)
+  r.t.draw()
+  os_sig.set("macOS 26.6.2")
+  r.t.draw()
+  r.t.touch(2, ctrl.0, ctrl.1)
+  // Without waiting for another frame/tick, slot 0 must already be flushed to macOS Command (mod_meta)
+  if !r.ui().held.holds(mod_ctrl) {
+    panic("first tap did not toggle pre-switch mod_ctrl")
+  }
+  r.t.draw()
+  if r.t.find("⌘") is Option::None {
+    panic("os_mac was not flushed synchronously on modifier lift")
+  }
+  // Immediate rapid tap on Command activates mod_meta (not stale Windows Ctrl)
+  r.ui().held.clear()
+  r.press_key(tr("android-misc.screen.key.command"))
+  if r.ui().held.held_now() != mod_meta {
+    panic("rapid follow-up tap after lift hit stale OS modifier: \{r.ui().held.held_now()}")
+  }
+  screen_done(r.t)
+}

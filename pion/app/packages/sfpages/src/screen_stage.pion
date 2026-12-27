@@ -957,13 +957,32 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
         // (the screen's map at the foot's end, under what is said there, while the keys row is not over it; tucked to
         // the leading corner when the active focus anchor falls inside its bottom-right footprint, frozen during drag)
         let map_start = signals::signal(false, same=fn(a, b) { a == b })
+        let sync_map_start = fn() {
+          if !u.minimap_dragging.untracked() && !u.keys_over.untracked() {
+            let cur = map_start.untracked()
+            let want = signals::untracked(fn() { minimap_avoid_end(s, u, ui::Space::S4.px(), cur) })
+            if want != cur {
+              map_start.set(want)
+            }
+          }
+        }
+        // Lightweight non-rebuilding hook for H.264 layered quiet cursor moves (which skip cursor_said by design):
+        // evaluates corner avoidance in untracked mode and only writes `map_start` when the corner actually flips.
+        let hook_id = s.cursor_hook.0 + 1
+        s.cursor_hook = (hook_id, sync_map_start)
+        c.owns(fn() {
+          if s.cursor_hook.0 == hook_id {
+            s.cursor_hook = (hook_id, fn() { })
+          }
+        })
+        |> ignore
         c.reacts(fn() {
           let dragging = u.minimap_dragging.get()
           let cur = map_start.untracked()
           (dragging, minimap_avoid_end(s, u, ui::Space::S4.px(), cur))
         }, fn(now) {
           let (dragging, want) = now
-          if !dragging {
+          if !dragging && want != map_start.untracked() {
             map_start.set(want)
           }
         })

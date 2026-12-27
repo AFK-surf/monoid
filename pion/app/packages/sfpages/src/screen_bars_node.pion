@@ -1240,7 +1240,14 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   parent.box(fn(host) {
     host.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     // Defer in-place OS label/width switches while any pointer/finger press is active so hit targets never shrink out
-    // from under a held finger; on lift/cancel, apply right after the synchronous tap handler finishes.
+    // from under a held finger; flush synchronously right after a key tap completes (closing any same-frame rapid-tap
+    // race) and on lift/cancel if no tap handler ran.
+    let flush_os = fn() {
+      let mac = signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) })
+      if mac != os_mac.untracked() {
+        os_mac.set(mac)
+      }
+    }
     let was_held = signals::ref_new(false)
     host.reacts(fn() { (combos_mac(screen_os(s.src, s.station)), host.window_held()) }, fn(now) {
       let (mac, held) = now
@@ -1250,7 +1257,7 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
         if lifted {
           host.at_moment(host.cause_at(), fn() {
             if !signals::untracked(fn() { host.window_held() }) {
-              os_mac.set(signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) }))
+              flush_os()
             }
           }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           |> ignore
@@ -1271,13 +1278,13 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
           mod_idx += 1
           row.box(fn(slot) {
             slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-            row_mod_key_node(slot, u, idx, os_mac)
+            row_mod_key_node(slot, u, idx, os_mac, flush_os)
           }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           |> ignore
         } else if k.button == 0 || mouse {
           row.box(fn(slot) {
             slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-            row_key_node(slot, s, u, k)
+            row_key_node(slot, s, u, k, flush_os)
           }, loc="src/sfpages/screen_bars_node.pion@stillfail")
           |> ignore
         }
@@ -1290,15 +1297,18 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
 
 ///|
 /// Reactive modifier slot `idx` (0..3) of the keys row in `slot`: updates caption, accessible name, and modifier bit in
-/// place from `os_mac` (deferred while a press is active) so neither hit boxes nor in-flight presses shift or drop on
-/// a dynamic remote OS change.
-fn row_mod_key_node(slot : view::View, u : ScreenUi, idx : Int, os_mac : signals::Signal[Bool]) -> Unit {
+/// place from `os_mac` (deferred while a press is active, flushed synchronously right after tap dispatch via
+/// `flush_os`) so neither hit boxes nor in-flight/rapid presses shift or race on a dynamic remote OS change.
+fn row_mod_key_node(slot : view::View, u : ScreenUi, idx : Int, os_mac : signals::Signal[Bool], flush_os : () -> Unit) -> Unit {
   let key_now = fn() { screen_row_mod(os_mac.get(), idx) }
   sf::key_cap_node(
     slot,
     "",
     fn() { key_now().name },
-    fn() { u.held.press(signals::untracked(fn() { key_now().mod_ })) },
+    fn() {
+      u.held.press(signals::untracked(fn() { key_now().mod_ }))
+      flush_os()
+    },
     cap_by=fn() { key_now().label },
     held=fn() { u.held.holds(key_now().mod_) },
     locked=fn() { u.held.is_locked(key_now().mod_) },
@@ -1311,7 +1321,7 @@ fn row_mod_key_node(slot : view::View, u : ScreenUi, idx : Int, os_mac : signals
 ///|
 /// Key `k` of the keys row in `slot`: pressed, a modifier held or let go, a mouse button clicked where the pointer is
 /// (左键 held past screen_hold_ms locks it for dragging on non-simulators), or the key sent with what is held.
-fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> Unit {
+fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey, flush_os : () -> Unit) -> Unit {
   // (a modifier: solid while held for the next key or locked; 左键 too: while held down from it)
   let held : Option[() -> Bool] = if k.mod_ != 0 {
     Some(fn() { u.held.holds(k.mod_) })
@@ -1336,6 +1346,7 @@ fn row_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, k : RowKey) -> 
     } else {
       stroke(fn(j) { s.input(s.src, j) }, k.key, k.code, u.held.consume_once())
     }
+    flush_os()
   }, icon=k.icon, held?=held, locked?=locked, steals_focus=false, felt?=button_felt(k.button), loc="src/sfpages/screen_bars_node.pion@stillfail")
   // (左键 held down holds it for a finger to drag with; an arrow held goes on as a keyboard's does)
   if k.button == btn_primary {
