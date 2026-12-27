@@ -80,13 +80,13 @@ fn sched_chat_with_prefer(request : base_codec::Json, rows : Array[base_codec::J
   }
 }
 
-fn sched_chat_remote_model(rows : Array[base_codec::Json], station : String, fallback_runtime : String, fallback_model : String) -> (String, String) {
+fn sched_chat_remote_model(rows : Array[base_codec::Json], station : String, fallback_runtime : String, fallback_model : String, speed~ : String = "") -> (String, String) {
   let frt = fallback_runtime.trim()
   let fmod = fallback_model.trim()
   if station == "" || frt == "" || fmod == "" { return ("", "") }
   for row in rows {
     if field(row, "id") != station { continue }
-    return match station_account_fit(row, frt, fmod) {
+    return match station_account_fit(row, frt, fmod, speed~) {
       StationAccountFit::Available => (frt, fmod)
       _ => ("", "")
     }

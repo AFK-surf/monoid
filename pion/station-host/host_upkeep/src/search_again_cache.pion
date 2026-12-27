@@ -443,6 +443,12 @@ fn search_summary_fields(
           ("collectBytes", base_codec::json_int64(hs.collect_bytes)),
           ("collectFastLines", base_codec::json_int(hs.collect_fast_lines)),
           ("collectFallbackLines", base_codec::json_int(hs.collect_fallback_lines)),
+          ("dcHandled", base_codec::json_int(hs.dc_handled)),
+          ("dcDefer", base_codec::json_int(hs.dc_defer)),
+          ("dcFallbackZst", base_codec::json_int(hs.dc_fallback_zst)),
+          ("dcFallbackHdr", base_codec::json_int(hs.dc_fallback_hdr)),
+          ("dcFallbackOther", base_codec::json_int(hs.dc_fallback_other)),
+          ("dcNoGrams", base_codec::json_int(hs.dc_no_grams)),
         ]),
       ))
     }

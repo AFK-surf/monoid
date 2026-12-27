@@ -74,6 +74,8 @@ struct BridgeProcess {
   io : AgentIo
   scanner : BoundedLineScanner
   mut opened : Bool
+  // Whether it was taken up from the process before, so it may be older than this one's own.
+  taken : Bool
   mut session : String
   mut seq : Int
   // Whether a turn is opening its session, its prompt not written yet: no next process could follow it.
@@ -85,7 +87,7 @@ struct BridgeProcess {
 }
 
 fn BridgeProcess::new(io : AgentIo, opened : Bool) -> BridgeProcess {
-  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
+  BridgeProcess::{ io: io, scanner: BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), opened: opened, taken: opened, session: "", opening: false, pending: [], busy: false, seq: if opened { (clock_monotonic_us() / 1000L % 1000000000L).to_int() } else { 0 } }
 }
 
 // Node's snapshot of the process on runner `runner` as it is left for the next station (cursor.ts, copilot.ts, pi.ts

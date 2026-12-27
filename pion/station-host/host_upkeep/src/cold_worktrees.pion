@@ -1,0 +1,779 @@
+// Safe daily reclaim of unarchived >14d clean pushed linked worktrees under `<data>/sessions`
+// and 14-day TTL cleanup for `<data>/backups/pre-*-cutover` snapshots.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "nodepath"
+import "sql_db"
+import "station_common"
+import "station_jobs"
+import "station_sys"
+
+let CUTOVER_BACKUP_TTL_MS : Int64 = 14L * station_jobs::DAY_MS
+let CUTOVER_BACKUP_MAX_DEPTH : Int = 8
+let CUTOVER_BACKUP_MAX_ENTRIES : Int = 4096
+
+let COLD_WORKTREES_EVERY_MS : Int64 = station_jobs::DAY_MS
+let COLD_WORKTREES_RETRY_MS : Int64 = station_jobs::HOUR_MS
+let COLD_WORKTREE_IDLE_MS : Int64 = 14L * station_jobs::DAY_MS
+let COLD_WORKTREE_WALK_MAX_MS : Int64 = 10000L
+let COLD_WORKTREE_MAX_REMOVE : Int = 16
+let COLD_WORKTREE_MTIME_CAP : Int = 50000
+let COLD_WORKTREE_MTIME_DEPTH : Int = 32
+let COLD_CMDLINE_MAX_BYTES : Int64 = 65536L
+let COLD_MAX_FDS : Int = 131072
+
+struct ColdWorktreeInner {
+  mut last_at : Option[Int64]
+  mut cursor : String
+}
+
+pub struct ColdWorktreeState {
+  inner : Mutex[ColdWorktreeInner]
+}
+
+pub fn ColdWorktreeState::new() -> ColdWorktreeState {
+  ColdWorktreeState::{ inner: Mutex::new(ColdWorktreeInner::{ last_at: None, cursor: "" }) }
+}
+
+fn ColdWorktreeState::merge(self : ColdWorktreeState, disk_val : Option[Int64]) -> Option[Int64] {
+  self.inner.with_lock(fn(f) {
+    f.last_at = merge_newer_ts(disk_val, f.last_at)
+    f.last_at
+  })
+}
+
+fn ColdWorktreeState::get(self : ColdWorktreeState) -> Option[Int64] {
+  self.inner.with_lock(fn(f) { f.last_at })
+}
+
+fn ColdWorktreeState::set(self : ColdWorktreeState, at : Int64) -> Unit {
+  self.inner.with_lock(fn(f) { f.last_at = merge_newer_ts(Some(at), f.last_at) })
+}
+
+fn ColdWorktreeState::get_cursor(self : ColdWorktreeState) -> String {
+  self.inner.with_lock(fn(f) { f.cursor })
+}
+
+fn ColdWorktreeState::set_cursor(self : ColdWorktreeState, c : String) -> Unit {
+  self.inner.with_lock(fn(f) { f.cursor = c })
+}
+
+/// Injectable OS/process ports for deterministic unit tests of cold worktree reclaim.
+pub struct ColdWorktreePorts {
+  pub os_name : () -> String
+  pub self_pid : () -> Int
+  pub current_uid : () -> Int
+  pub proc_dir : String
+  pub list_dir : (String) -> Option[Array[String]]
+  pub readlink : (String) -> Option[String]
+  pub read_bytes_capped : (String, Int64) -> Result[Bytes, station_sys::StrictReadErr]
+  pub lstat_raw : (String) -> Option[String]
+  pub lstat_raw_err : (String) -> Result[String, Int]
+  pub realpath : (String) -> Option[String]
+  pub mono_now : () -> Int64
+}
+
+pub fn ColdWorktreePorts::system() -> ColdWorktreePorts {
+  ColdWorktreePorts::{
+    os_name: fn() -> String { station_sys::os_name() },
+    self_pid: fn() -> Int { host_shim::pid() },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    proc_dir: "/proc",
+    list_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
+    readlink: fn(p : String) -> Option[String] { station_sys::readlink(p) },
+    read_bytes_capped: fn(p : String, limit : Int64) -> Result[Bytes, station_sys::StrictReadErr] {
+      station_sys::read_file_strict_capped(p, limit)
+    },
+    lstat_raw: fn(p : String) -> Option[String] { station_sys::lstat_raw(p) },
+    lstat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::lstat_raw_err(p) },
+    realpath: fn(p : String) -> Option[String] { station_sys::realpath(p) },
+    mono_now: fn() -> Int64 { clock_monotonic_us() / 1000L },
+  }
+}
+
+enum BoundedWalk {
+  Ok(Int64)
+  Limited(String)
+  Failed
+}
+
+fn bounded_newest_mtime(
+  t : host_runtime::CancelToken,
+  root_path : String,
+  max_depth : Int,
+  max_entries : Int,
+  deadline : Int64,
+  ports : ColdWorktreePorts,
+) -> BoundedWalk {
+  let root_st = match (ports.lstat_raw)(root_path) {
+    Some(raw) => match parse_lstat_any(raw) { Some(s) => s; None => return BoundedWalk::Failed }
+    None => return BoundedWalk::Failed
+  }
+  if root_st.kind == "other" { return BoundedWalk::Failed }
+  let mut newest = root_st.mtime_ms
+  if root_st.kind == "file" || root_st.kind == "link" { return BoundedWalk::Ok(newest) }
+  if root_st.kind != "dir" { return BoundedWalk::Failed }
+  let stack : Array[(String, Int)] = [(root_path, 0)]
+  let mut seen = 0
+  while stack.length() > 0 {
+    if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline { return BoundedWalk::Limited("deadline") }
+    let (cur, depth) = match stack.pop() { Some(v) => v; None => break }
+    let names = match (ports.list_dir)(cur) { Some(xs) => xs; None => return BoundedWalk::Failed }
+    for name in names {
+      seen += 1
+      if seen > max_entries { return BoundedWalk::Limited("entry cap") }
+      if seen % 64 == 0 && (host_runtime::cancelled(t) || (ports.mono_now)() >= deadline) {
+        return BoundedWalk::Limited("deadline")
+      }
+      if !safe_entry_name(name) { return BoundedWalk::Failed }
+      let p = cur + "/" + name
+      let st = match (ports.lstat_raw)(p) {
+        Some(raw) => match parse_lstat_any(raw) { Some(s) => s; None => return BoundedWalk::Failed }
+        None => return BoundedWalk::Failed
+      }
+      if st.kind == "other" { return BoundedWalk::Failed }
+      if st.mtime_ms > newest { newest = st.mtime_ms }
+      if st.kind == "dir" {
+        if depth >= max_depth { return BoundedWalk::Limited("depth cap") }
+        stack.push((p, depth + 1))
+      }
+    }
+  }
+  BoundedWalk::Ok(newest)
+}
+
+/// Remove `<data>/backups/pre-*-cutover` entries older than 14 days (POSIX and Windows).
+fn clean_expired_cutover_backups(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  now : Int64,
+  ports : ColdWorktreePorts = ColdWorktreePorts::system(),
+  on_error : Option[(String) -> Unit] = None,
+) -> Int {
+  if host_runtime::cancelled(t) { return 0 }
+  let real_data = match (ports.realpath)(data) { Some(p) => p; None => return 0 }
+  let data_st = match (ports.lstat_raw)(real_data) {
+    Some(raw) => match parse_lstat_any(raw) { Some(s) if s.kind == "dir" => s; _ => return 0 }
+    None => return 0
+  }
+  let raw_backups = data + "/backups"
+  let expected = real_data + "/backups"
+  match (ports.lstat_raw)(raw_backups) {
+    Some(raw) => match parse_lstat_any(raw) { Some(s) if s.kind == "dir" && s.dev == data_st.dev => (); _ => return 0 }
+    None => return 0
+  }
+  if (ports.realpath)(raw_backups) != Some(expected) || !within(expected, real_data) { return 0 }
+  let entries = match (ports.list_dir)(expected) { Some(xs) => xs; None => return 0 }
+  let deadline = (ports.mono_now)() + COLD_WORKTREE_WALK_MAX_MS
+  let mut removed = 0
+  for name in entries {
+    if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline { break }
+    if !safe_entry_name(name) || !name.starts_with("pre-") || !name.ends_with("-cutover") { continue }
+    let entry = expected + "/" + name
+    let est = match (ports.lstat_raw)(entry) {
+      Some(raw) => match parse_lstat_any(raw) {
+        Some(s) if (s.kind == "dir" || s.kind == "file") && s.dev == data_st.dev => s
+        _ => continue
+      }
+      None => continue
+    }
+    let newest = match bounded_newest_mtime(t, entry, CUTOVER_BACKUP_MAX_DEPTH, CUTOVER_BACKUP_MAX_ENTRIES, deadline, ports) {
+      BoundedWalk::Ok(m) => m
+      BoundedWalk::Limited(why) => {
+        match on_error {
+          Some(f) => f("upkeep: cutover backup " + name + " skipped (" + why + ")")
+          None => io_eprintln(w, "upkeep: cutover backup " + name + " skipped (" + why + ")")
+        }
+        continue
+      }
+      BoundedWalk::Failed => continue
+    }
+    if now - newest < CUTOVER_BACKUP_TTL_MS || host_runtime::cancelled(t) { continue }
+    let ok = if est.kind == "dir" {
+      remove_tree_under_root_cancellable(w, t, real_data, entry, 60000).is_ok()
+    } else {
+      station_sys::unlink(entry)
+    }
+    if ok { removed += 1 }
+  }
+  removed
+}
+
+fn handover_out_busy(w : World, real_data : String) -> Bool {
+  let dir = real_data + "/replica/handover/out"
+  if stat(dir).kind == 0 { return false }
+  if stat(dir).kind != 1 || real(dir) != Some(dir) { return true }
+  for name in fs_list_dir(w, dir) {
+    if !name.ends_with(".json") { continue }
+    match fs_read(w, dir + "/" + name) {
+      Err(_) => return true
+      Ok(text) => match base_codec::json_parse(text) {
+        Ok(v) => {
+          let step = station_common::json_str_field(v, "step").unwrap_or("")
+          if step == "held" || step == "files" || step == "deciding" { return true }
+        }
+        _ => return true
+      }
+    }
+  }
+  false
+}
+
+fn is_path_word_char(c : Int) -> Bool {
+  (c >= 48 && c <= 57) || (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || c == 45 || c == 46 || c == 95
+}
+
+fn path_mentioned_in_text(text : String, target : String) -> Bool {
+  let tlen = target.length()
+  if tlen == 0 || text.length() < tlen { return false }
+  let mut pos = 0
+  while pos + tlen <= text.length() {
+    let idx = text.slice(pos, text.length()).index_of(target)
+    if idx < 0 { return false }
+    let at = pos + idx
+    let after = at + tlen
+    let prev_ok = at == 0 || ({ let pc = text.code_unit_at(at - 1); pc != 47 && !is_path_word_char(pc) })
+    let next_ok = after >= text.length() || ({ let nc = text.code_unit_at(after); nc == 47 || !is_path_word_char(nc) })
+    if prev_ok && next_ok { return true }
+    pos = at + 1
+  }
+  false
+}
+
+struct LiveProcSnapshot {
+  cwds : Array[String]
+  cmdlines : Array[String]
+  open_fds : Array[String]
+}
+
+fn strip_deleted_suffix(s : String) -> String {
+  if s.ends_with(" (deleted)") { s.slice(0, s.length() - 10) } else { s }
+}
+
+fn scan_live_procs_for_sessions(
+  t : host_runtime::CancelToken,
+  sessions_a : String,
+  sessions_b : String,
+  ports : ColdWorktreePorts,
+) -> Option[LiveProcSnapshot] {
+  let pids = (ports.list_dir)(ports.proc_dir)?
+  let self_str = (ports.self_pid)().to_string()
+  let my_uid = (ports.current_uid)().to_int64()
+  let cwds : Array[String] = []
+  let cmdlines : Array[String] = []
+  let open_fds : Array[String] = []
+  let mut seen = 0
+  let mut fd_seen = 0
+  for pid in pids {
+    if seen % 64 == 0 && host_runtime::cancelled(t) { return None }
+    seen += 1
+    if !is_ascii_digits(pid) { continue }
+    let pdir = ports.proc_dir + "/" + pid
+    let pid_st = match (ports.lstat_raw_err)(pdir) {
+      Ok(raw) => match parse_posix_lstat(raw) { Some(s) => s; None => return None }
+      Err(-2) => continue
+      Err(_) => return None
+    }
+    match (ports.readlink)(pdir + "/cwd") {
+      Some(cwd) => {
+        let clean = strip_deleted_suffix(cwd)
+        if clean != "" { cwds.push(clean) }
+      }
+      None => match (ports.lstat_raw_err)(pdir + "/cwd") {
+        Err(-2) => ()
+        _ => { if pid_st.uid == my_uid { return None } }
+      }
+    }
+    if pid != self_str {
+      match (ports.read_bytes_capped)(pdir + "/cmdline", COLD_CMDLINE_MAX_BYTES) {
+        Ok(bytes) => {
+          let joined = split_nul_bytes(bytes).join(" ")
+          if joined.contains(sessions_a) || joined.contains(sessions_b) { cmdlines.push(joined) }
+        }
+        Err(station_sys::StrictReadErr::NotFound) => ()
+        Err(station_sys::StrictReadErr::TooLarge) => return None
+        Err(_) => { if pid_st.uid == my_uid { return None } }
+      }
+    }
+    // Scan readable fds for all PIDs (including self and other UIDs); only fail closed on own-UID unreadable fd dir.
+    let fd_dir = pdir + "/fd"
+    let fds = match (ports.list_dir)(fd_dir) {
+      Some(xs) => xs
+      None => match (ports.lstat_raw_err)(fd_dir) {
+        Err(-2) => continue
+        _ => {
+          if pid_st.uid == my_uid { return None }
+          continue
+        }
+      }
+    }
+    for fd in fds {
+      fd_seen += 1
+      if fd_seen > COLD_MAX_FDS { return None }
+      let fd_path = fd_dir + "/" + fd
+      let target = match (ports.readlink)(fd_path) {
+        Some(v) => strip_deleted_suffix(v)
+        None => match (ports.lstat_raw_err)(fd_path) {
+          Err(-2) => continue
+          _ => return None
+        }
+      }
+      if target.contains(sessions_a) || target.contains(sessions_b) { open_fds.push(target) }
+    }
+  }
+  Some(LiveProcSnapshot::{ cwds, cmdlines, open_fds })
+}
+
+fn path_hit_in_procs(path : String, procs : LiveProcSnapshot) -> Bool {
+  for c in procs.cwds { if within(c, path) { return true } }
+  for f in procs.open_fds { if within(f, path) { return true } }
+  for cmd in procs.cmdlines { if path_mentioned_in_text(cmd, path) { return true } }
+  false
+}
+
+struct ColdSessionCand {
+  key : String
+  ws_path : String
+  room_path : String
+  last_active_at : Int64
+}
+
+fn sort_cold_sessions(xs : Array[ColdSessionCand]) -> Unit {
+  let n = xs.length()
+  for i in 1..<n {
+    let cur = xs[i]
+    let mut j = i
+    while j > 0 && xs[j - 1].key > cur.key {
+      xs[j] = xs[j - 1]
+      j -= 1
+    }
+    xs[j] = cur
+  }
+}
+
+struct ColdDbPlan {
+  eligible : Array[ColdSessionCand]
+  busy_paths : Array[String]
+}
+
+fn collect_cold_db_plan(db : sql_db::Db, data : String, now : Int64) -> Result[ColdDbPlan, String] {
+  let room_counts : Map[String, Int] = Map::new()
+  let busy_paths : Array[String] = []
+  let raw_cands : Array[ColdSessionCand] = []
+  let add_busy = fn(p : String) -> Unit {
+    if p == "" { return }
+    busy_paths.push(p)
+    match real(p) { Some(r) if r != p => busy_paths.push(r); _ => () }
+  }
+  let cutoff = now - COLD_WORKTREE_IDLE_MS
+  let mut cursor = ""
+  while true {
+    let rows = match db.all(
+      "SELECT key, workspace, cwd, running, archived_at, last_active_at FROM sessions WHERE key>? ORDER BY key LIMIT 256",
+      [base_codec::json_str(cursor)],
+    ) {
+      Ok(rs) => rs
+      Err(e) => return Err(e.message)
+    }
+    for row in rows {
+      let key = match row.get("key") { Some(Str(k)) => k; _ => return Err("invalid session key") }
+      cursor = key
+      let ws_raw = match row.get("workspace") { Some(Str(s)) => s; _ => "" }
+      let cwd_raw = match row.get("cwd") { Some(Str(s)) => s; _ => "" }
+      let running = match row.get("running") { Some(Num(n, _)) => n.to_int64() != 0L; _ => true }
+      let archived = match row.get("archived_at") { Some(Null) | None => false; _ => true }
+      let last_active = match row.get("last_active_at") { Some(Num(n, _)) => n.to_int64(); _ => now }
+      let ws_abs = if ws_raw != "" { archive_path(data, ws_raw) } else { "" }
+      let room_opt = if ws_abs != "" { room_for(data, ws_abs) } else { None }
+      if let Some(rm) = room_opt { room_counts.set(rm, room_counts.get(rm).unwrap_or(0) + 1) }
+      if running || (!archived && last_active > cutoff) {
+        add_busy(ws_abs)
+        if cwd_raw != "" { add_busy(archive_path(data, cwd_raw)) }
+      } else if !archived && !running && last_active <= cutoff {
+        if let Some(rm) = room_opt {
+          raw_cands.push(ColdSessionCand::{ key, ws_path: rm + "/workspace", room_path: rm, last_active_at: last_active })
+        }
+      }
+    }
+    if rows.length() < 256 { break }
+  }
+  match db.all("SELECT cwd FROM jobs WHERE state IN ('running', 'starting', 'queued') OR (state = 'exited' AND port IS NOT NULL)", []) {
+    Ok(rows) => { for row in rows { match row.get("cwd") { Some(Str(p)) => add_busy(archive_path(data, p)); _ => () } } }
+    Err(e) => return Err(e.message)
+  }
+  let eligible : Array[ColdSessionCand] = []
+  for c in raw_cands {
+    if room_counts.get(c.room_path).unwrap_or(0) != 1 { continue }
+    let mut busy = false
+    for p in busy_paths {
+      if within(p, c.room_path) || within(c.room_path, p) { busy = true; break }
+    }
+    if !busy { eligible.push(c) }
+  }
+  sort_cold_sessions(eligible)
+  Ok(ColdDbPlan::{ eligible, busy_paths })
+}
+
+fn path_hit_busy(room_path : String, wt_path : String, busy_paths : Array[String]) -> Bool {
+  for p in busy_paths {
+    if within(p, wt_path) || within(wt_path, p) || within(p, room_path) || within(room_path, p) { return true }
+  }
+  false
+}
+
+fn resolve_relative_posix(base_dir : String, rel : String) -> Option[String] {
+  let raw = if nodepath::is_absolute("/", rel) { rel } else { base_dir + "/" + rel }
+  let parts : Array[String] = []
+  for seg in raw.split("/") {
+    if seg == "" || seg == "." { continue }
+    if seg == ".." {
+      if parts.length() == 0 { return None }
+      let _ = parts.pop()
+      continue
+    }
+    parts.push(seg)
+  }
+  let out = "/" + parts.join("/")
+  if safe_absolute(out) { Some(out) } else { None }
+}
+
+fn parse_gitdir_file(bytes : Bytes) -> Option[String] {
+  let first = bytes.to_string().split("\n")[0].trim()
+  if !first.starts_with("gitdir:") { return None }
+  let target = first.slice(7, first.length()).trim()
+  if target == "" { None } else { Some(target) }
+}
+
+fn is_valid_git_sha(s : String) -> Bool {
+  let len = s.length()
+  if len != 40 && len != 64 { return false }
+  for i in 0..<len { if !is_hex(s.code_unit_at(i)) { return false } }
+  true
+}
+
+struct ColdWtCandidate {
+  sess : ColdSessionCand
+  wt_path : String
+  wt_id : String
+  admin : String
+  repo_root : String
+}
+
+fn verified_repos_root(real_data : String, ports : ColdWorktreePorts) -> Option[String] {
+  let repos = real_data + "/repos"
+  let st = parse_posix_lstat((ports.lstat_raw)(repos)?)?
+  if st.kind != "dir" || (ports.realpath)(repos) != Some(repos) { return None }
+  Some(repos)
+}
+
+fn inspect_linked_worktree(
+  wt_path : String,
+  sess : ColdSessionCand,
+  real_repos : String,
+  ports : ColdWorktreePorts,
+) -> Option[ColdWtCandidate] {
+  let wt_st = parse_posix_lstat((ports.lstat_raw)(wt_path)?)?
+  if wt_st.kind != "dir" || (ports.realpath)(wt_path) != Some(wt_path) { return None }
+  let git_file = wt_path + "/.git"
+  let git_st = parse_posix_lstat((ports.lstat_raw)(git_file)?)?
+  if git_st.kind != "file" { return None }
+  let raw_target = match (ports.read_bytes_capped)(git_file, 4096L) {
+    Ok(b) => parse_gitdir_file(b)?
+    Err(_) => return None
+  }
+  let abs_admin = resolve_relative_posix(wt_path, raw_target)?
+  let admin_st = parse_posix_lstat((ports.lstat_raw)(abs_admin)?)?
+  if admin_st.kind != "dir" { return None }
+  let admin = (ports.realpath)(abs_admin)?
+  if admin != abs_admin || (ports.lstat_raw)(admin + "/locked").is_some() { return None }
+  let common_raw = match (ports.read_bytes_capped)(admin + "/commondir", 4096L) {
+    Ok(b) => b.to_string().trim()
+    Err(_) => return None
+  }
+  let abs_common = resolve_relative_posix(admin, common_raw)?
+  let common = (ports.realpath)(abs_common)?
+  if !common.ends_with("/.git") { return None }
+  let repo_root = common.slice(0, common.length() - 5)
+  if (ports.realpath)(repo_root) != Some(repo_root) || repo_root == real_repos || !within(repo_root, real_repos) { return None }
+  if !within(admin, common + "/worktrees") { return None }
+  Some(ColdWtCandidate::{ sess, wt_path, wt_id: wt_st.dev + ":" + wt_st.ino, admin, repo_root })
+}
+
+// `depth` starts at 1 for immediate children of `workspace/` and stops at depth 2 (`workspace/a/b`).
+fn discover_cold_worktrees_in_ws(
+  t : host_runtime::CancelToken,
+  dir : String,
+  depth : Int,
+  sess : ColdSessionCand,
+  real_repos : String,
+  deadline : Int64,
+  ports : ColdWorktreePorts,
+  out : Array[ColdWtCandidate],
+) -> Bool {
+  if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline { return false }
+  let entries = match (ports.list_dir)(dir) { Some(xs) => xs; None => return true }
+  for name in entries {
+    if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline { return false }
+    if !safe_entry_name(name) || name == ".git" || name == "node_modules" || name == "target" { continue }
+    let p = dir + "/" + name
+    match (ports.lstat_raw)(p) {
+      Some(raw) => match parse_posix_lstat(raw) { Some(s) if s.kind == "dir" => (); _ => continue }
+      None => continue
+    }
+    if (ports.realpath)(p) != Some(p) { continue }
+    match (ports.lstat_raw)(p + "/.git") {
+      Some(raw) => match parse_posix_lstat(raw) {
+        Some(gs) if gs.kind == "file" => {
+          if let Some(c) = inspect_linked_worktree(p, sess, real_repos, ports) { out.push(c) }
+          continue
+        }
+        _ => continue
+      }
+      None => {
+        if depth < 2 && !discover_cold_worktrees_in_ws(t, p, depth + 1, sess, real_repos, deadline, ports, out) {
+          return false
+        }
+      }
+    }
+  }
+  true
+}
+
+fn git_cherry_all_applied(out : String) -> Bool {
+  let mut minus = 0
+  for raw in out.split("\n") {
+    let l = raw.trim()
+    if l == "" { continue }
+    if !l.starts_with("- ") { return false }
+    let sha = l.slice(2, l.length()).trim()
+    if !is_valid_git_sha(sha) { return false }
+    minus += 1
+  }
+  minus >= 1
+}
+
+fn wt_head_is_pushed_or_applied(w : World, t : host_runtime::CancelToken, wt_path : String, sha : String) -> Bool {
+  match command(w, t, repo_git_argv(wt_path, ["for-each-ref", "--format=%(refname)", "--contains", sha, "refs/remotes"]), 15000) {
+    Ok(out) if out.trim() != "" => return true
+    _ => ()
+  }
+  let mut base = ""
+  match command(w, t, repo_git_argv(wt_path, ["symbolic-ref", "-q", "--short", "refs/remotes/origin/HEAD"]), 15000) {
+    Ok(s) if s.trim() != "" => base = s.trim()
+    _ => {
+      if command(w, t, repo_git_argv(wt_path, ["rev-parse", "--verify", "-q", "refs/remotes/origin/main"]), 15000).is_ok() {
+        base = "origin/main"
+      } else if command(w, t, repo_git_argv(wt_path, ["rev-parse", "--verify", "-q", "refs/remotes/origin/master"]), 15000).is_ok() {
+        base = "origin/master"
+      }
+    }
+  }
+  if base == "" { return false }
+  match command(w, t, repo_git_argv(wt_path, ["rev-list", "--merges", "--count", base + ".." + sha]), 15000) {
+    Ok(cnt) if cnt.trim() == "0" => ()
+    _ => return false
+  }
+  match command(w, t, repo_git_argv(wt_path, ["cherry", base, sha]), 15000) {
+    Ok(out) => git_cherry_all_applied(out)
+    Err(_) => false
+  }
+}
+
+fn wt_is_strictly_clean(w : World, t : host_runtime::CancelToken, wt_path : String) -> Bool {
+  match command(w, t, repo_git_argv(wt_path, ["status", "--porcelain", "--untracked-files=normal", "--ignored=matching"]), 15000) {
+    Ok(out) => out.trim() == ""
+    Err(_) => false
+  }
+}
+
+fn lstat_is_dir(raw_opt : Option[String]) -> Bool {
+  match raw_opt {
+    Some(raw) => match parse_posix_lstat(raw) { Some(s) => s.kind == "dir"; None => false }
+    None => false
+  }
+}
+
+fn try_reclaim_one_cold_wt(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  real_data : String,
+  real_sessions : String,
+  raw_sessions : String,
+  real_repos : String,
+  busy_paths : Array[String],
+  procs : LiveProcSnapshot,
+  c : ColdWtCandidate,
+  now : Int64,
+  deadline : Int64,
+  with_idle : (sql_db::Db, String, Int64, () -> Result[Unit, String]) -> Result[Bool, String],
+  ports : ColdWorktreePorts,
+  before_recheck : Option[(String) -> Unit],
+) -> Int {
+  // Returns: 1 = removed, 0 = skipped, -1 = stop pass (deadline/cancelled/handover).
+  if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline { return -1 }
+  if handover_in(w, real_data) || handover_out_busy(w, real_data) { return -1 }
+  if path_hit_busy(c.sess.room_path, c.wt_path, busy_paths) { return 0 }
+  if path_hit_in_procs(c.wt_path, procs) { return 0 }
+  let newest = match bounded_newest_mtime(t, c.wt_path, COLD_WORKTREE_MTIME_DEPTH, COLD_WORKTREE_MTIME_CAP, deadline, ports) {
+    BoundedWalk::Ok(m) => m
+    BoundedWalk::Limited("deadline") => return -1
+    _ => return 0
+  }
+  if now - newest < COLD_WORKTREE_IDLE_MS { return 0 }
+  if !wt_is_strictly_clean(w, t, c.wt_path) { return 0 }
+  let sha = match command(w, t, repo_git_argv(c.wt_path, ["rev-parse", "--verify", "HEAD"]), 15000) {
+    Ok(out) => out.trim()
+    Err(_) => return 0
+  }
+  if !is_valid_git_sha(sha) || !wt_head_is_pushed_or_applied(w, t, c.wt_path, sha) { return 0 }
+  if let Some(hook) = before_recheck { hook(c.wt_path) }
+  let did_remove = [false]
+  let lease_res = with_idle(db, c.sess.key, c.sess.last_active_at, fn() -> Result[Unit, String] {
+    if host_runtime::cancelled(t) || handover_in(w, real_data) || handover_out_busy(w, real_data) { return Ok(()) }
+    let fresh_repos = match verified_repos_root(real_data, ports) { Some(p) => p; None => return Ok(()) }
+    if fresh_repos != real_repos { return Ok(()) }
+    let fresh = match inspect_linked_worktree(c.wt_path, c.sess, fresh_repos, ports) { Some(f) => f; None => return Ok(()) }
+    if fresh.wt_id != c.wt_id || fresh.admin != c.admin || fresh.repo_root != c.repo_root { return Ok(()) }
+    match bounded_newest_mtime(t, c.wt_path, COLD_WORKTREE_MTIME_DEPTH, COLD_WORKTREE_MTIME_CAP, deadline, ports) {
+      BoundedWalk::Ok(m) if now - m >= COLD_WORKTREE_IDLE_MS => ()
+      _ => return Ok(())
+    }
+    match scan_live_procs_for_sessions(t, real_sessions, raw_sessions, ports) {
+      Some(fp) => {
+        if path_hit_in_procs(c.sess.room_path, fp) || path_hit_in_procs(c.wt_path, fp) { return Ok(()) }
+      }
+      None => return Ok(())
+    }
+    if !wt_is_strictly_clean(w, t, c.wt_path) { return Ok(()) }
+    let fresh_sha = match command(w, t, repo_git_argv(c.wt_path, ["rev-parse", "--verify", "HEAD"]), 15000) {
+      Ok(out) => out.trim()
+      Err(_) => return Ok(())
+    }
+    if fresh_sha != sha { return Ok(()) }
+    if command(w, t, repo_git_argv(c.repo_root, ["worktree", "remove", c.wt_path]), 60000).is_ok() {
+      did_remove[0] = true
+    }
+    Ok(())
+  })
+  match lease_res {
+    Ok(true) if did_remove[0] => 1
+    _ => 0
+  }
+}
+
+/// Processes cold sessions in sorted `key` order after `start_cursor`, reclaiming per session
+/// so discovery timeouts never starve later rooms. Returns `(removed, completed, next_cursor)`.
+fn reclaim_cold_worktrees_now(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  now : Int64,
+  with_idle : (sql_db::Db, String, Int64, () -> Result[Unit, String]) -> Result[Bool, String],
+  ports : ColdWorktreePorts = ColdWorktreePorts::system(),
+  before_recheck : Option[(String) -> Unit] = None,
+  start_cursor : String = "",
+) -> (Array[String], Bool, String) {
+  if host_runtime::cancelled(t) || (ports.os_name)() != "linux" { return ([], false, start_cursor) }
+  let (real_data, real_sessions) = match validated_sessions_root(data) {
+    Ok(Some(pair)) => pair
+    _ => return ([], false, start_cursor)
+  }
+  if handover_in(w, real_data) || handover_out_busy(w, real_data) { return ([], false, start_cursor) }
+  let real_repos = match verified_repos_root(real_data, ports) {
+    Some(p) => p
+    None => return ([], true, "")
+  }
+  let plan = match collect_cold_db_plan(db, data, now) {
+    Ok(p) => p
+    Err(_) => return ([], false, start_cursor)
+  }
+  let raw_sessions = data + "/sessions"
+  let procs = match scan_live_procs_for_sessions(t, real_sessions, raw_sessions, ports) {
+    Some(p) => p
+    None => return ([], false, start_cursor)
+  }
+  let deadline = (ports.mono_now)() + COLD_WORKTREE_WALK_MAX_MS
+  let removed : Array[String] = []
+  let mut next_cursor = start_cursor
+  for sess in plan.eligible {
+    if sess.key <= start_cursor { continue }
+    if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline || removed.length() >= COLD_WORKTREE_MAX_REMOVE {
+      return (removed, false, next_cursor)
+    }
+    if handover_in(w, real_data) || handover_out_busy(w, real_data) { return (removed, false, next_cursor) }
+    if path_hit_in_procs(sess.room_path, procs) || !lstat_is_dir((ports.lstat_raw)(sess.ws_path)) {
+      next_cursor = sess.key
+      continue
+    }
+    if (ports.realpath)(sess.ws_path) != Some(sess.ws_path) || !within(sess.ws_path, sess.room_path) {
+      next_cursor = sess.key
+      continue
+    }
+    let sess_cands : Array[ColdWtCandidate] = []
+    if !discover_cold_worktrees_in_ws(t, sess.ws_path, 1, sess, real_repos, deadline, ports, sess_cands) {
+      return (removed, false, next_cursor)
+    }
+    for c in sess_cands {
+      if removed.length() >= COLD_WORKTREE_MAX_REMOVE { return (removed, false, next_cursor) }
+      let rc = try_reclaim_one_cold_wt(
+        w, t, db, real_data, real_sessions, raw_sessions, real_repos,
+        plan.busy_paths, procs, c, now, deadline, with_idle, ports, before_recheck,
+      )
+      if rc < 0 { return (removed, false, next_cursor) }
+      if rc > 0 { removed.push(c.wt_path) }
+    }
+    next_cursor = sess.key
+  }
+  (removed, true, "")
+}
+
+fn run_cold_worktrees_step(
+  w : World,
+  t : host_runtime::CancelToken,
+  db : sql_db::Db,
+  data : String,
+  now : Int64,
+  lock : Mutex[Int],
+  state : ColdWorktreeState,
+  sessions : Option[PatrolSessions],
+  on_error : (String) -> Unit,
+) -> Result[Unit, String] {
+  if host_runtime::cancelled(t) || station_sys::os_name() != "linux" { return Ok(()) }
+  let ss = match sessions { Some(s) => s; None => return Ok(()) }
+  let _ = lock.lock()
+  let fields_res = state_fields_at(data)
+  lock.unlock()
+  let last_at = match fields_res {
+    Ok(fs) => state.merge(station_common::json_int64_field(base_codec::json_obj(fs), "lastColdWorktreesAt"))
+    Err(e) => {
+      on_error("upkeep: " + e)
+      state.get()
+    }
+  }
+  if !due_ts(last_at, now, COLD_WORKTREES_EVERY_MS) { return Ok(()) }
+  let (_, completed, next_cursor) = reclaim_cold_worktrees_now(
+    w, t, db, data, now, ss.maintenance.with_idle, start_cursor=state.get_cursor(),
+  )
+  state.set_cursor(next_cursor)
+  if !completed {
+    // Back off in memory for 1h and keep `next_cursor` so the retry makes forward progress.
+    state.set(now - COLD_WORKTREES_EVERY_MS + COLD_WORKTREES_RETRY_MS)
+    return Ok(())
+  }
+  state.set(now)
+  if !host_runtime::cancelled(t) {
+    let _ = lock.lock()
+    let saved = save_field(w, data, "lastColdWorktreesAt", base_codec::json_int64(now))
+    lock.unlock()
+    match saved {
+      Ok(_) => ()
+      Err(e) => on_error("upkeep: cold worktrees state not saved: " + e)
+    }
+  }
+  Ok(())
+}

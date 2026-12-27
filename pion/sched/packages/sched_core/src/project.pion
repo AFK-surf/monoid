@@ -413,6 +413,9 @@ pub fn project_summary_account(station : String, index : Int, b : form::Json) ->
   if ultrafast.length() > 0 {
     fields.push(("ultrafastModels", str_list_json(ultrafast)))
   }
+  if jbool(b, "marFast", false) {
+    fields.push(("marFast", form::Json::Bool(true)))
+  }
   match jget(b, "labels") {
     Some(form::Json::Obj(e)) => fields.push(("labels", form::Json::Obj(e)))
     _ => ()

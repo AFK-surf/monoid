@@ -93,6 +93,10 @@ export function fatalText(event: Event): string | null {
 /// Where a `client.error` goes: the core's worker running now, or null for none yet.
 export type ErrorPost = ((source: string, summary: string) => void) | null;
 
+// Check both the worker message and storage. Neither can supply free text to client.error.
+const splitKey = "stillfail:wasm-split";
+const splitCode = /^(app|core)\.(hot\.demand|cold\.(idle|demand))\.(network|http|digest|compile|link|slot)$/;
+
 /// The page's errors on their way to its core's `client.error`: each through the gate while a worker runs. An app
 /// ending before a worker runs (the first frame not drawn, or between two workers) is kept, the latest alone, and sent
 /// as soon as one runs (`flush`); any other error with no worker to hear it is let go of.
@@ -112,6 +116,28 @@ export class ClientErrors {
     }
     const summary = this.#gate.pass(source, message, this.#now());
     if (summary !== null) post(source, summary);
+  }
+
+  split(post: ErrorPost, code: string): void {
+    if (typeof code !== "string" || !splitCode.test(code)) return;
+    try {
+      if (code.includes(".idle.")) {
+        this.report(post, "wasm_split", code);
+      } else {
+        // The current worker is about to stop. Keep only the last category in this tab.
+        sessionStorage.setItem(splitKey, code);
+      }
+    } catch { console.warn("still.fail Wasm:", code); }
+  }
+
+  flushSplit(post: ErrorPost): void {
+    if (!post) return;
+    try {
+      const code = sessionStorage.getItem(splitKey);
+      if (code === null) return;
+      sessionStorage.removeItem(splitKey);
+      if (splitCode.test(code) && code.includes(".demand.")) this.report(post, "wasm_split", code);
+    } catch { /* Storage can be disabled. Never delay a healthy start. */ }
   }
 
   /// The fatal kept while no worker ran, sent now there is one.

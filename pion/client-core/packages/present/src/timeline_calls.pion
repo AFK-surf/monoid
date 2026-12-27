@@ -7,25 +7,25 @@ import "base_codec"
 
 struct PendingCall {
   at : Int
-  post : Bool
+  id : String
   mut done : Bool
 }
 
 struct TurnCalls {
   by_id : Map[String, PendingCall]
   mut last : Option[PendingCall]
+  posts : Array[PendingCall]
   important : Array[PendingCall]
   ordinary : Array[PendingCall]
   loading : Array[PendingCall]
   mut head : Int
-  mut posts : Int
   mut fallback : Bool
 }
 
 fn TurnCalls::new() -> TurnCalls {
   TurnCalls::{
-    by_id: Map::new(), last: None, important: [], ordinary: [], loading: [],
-    head: 0, posts: 0, fallback: false,
+    by_id: Map::new(), last: None, posts: [], important: [], ordinary: [], loading: [],
+    head: 0, fallback: false,
   }
 }
 
@@ -37,6 +37,7 @@ fn TimelineActivity::start(self : TimelineActivity, entry : base_codec::Json, at
   let text = hw_s(entry, "text")
   let own = !hw_is(entry, "subagent", true)
   if own { self.has_call = true }
+  if key.length() > 0 { self.waits.set(key, at) }
 
   // hist_pair groups consecutive *calls*, even across a user or a result.
   // A bare exec alone has no fold. Only a matching child can transfer
@@ -55,75 +56,71 @@ fn TimelineActivity::start(self : TimelineActivity, entry : base_codec::Json, at
     calls.fallback = true
     return
   }
-  let (name, _) = call_args(tool, text)
   let done = id.is_some() && self.answers.contains(key)
-  let call = PendingCall::{ at, post: own && name == "chat_post", done }
+  let call = PendingCall::{ at, id: key, done }
   if id.is_some() { calls.by_id.set(key, call) }
   // Even an ignored or already paired call blocks an anonymous result
   // from reaching the one before it.
   calls.last = Some(call)
-  if !own || done || name == "chat_state" { return }
-  if call.post {
-    calls.posts += 1
-  } else if name == "ToolSearch" || name == "search_tool" {
-    calls.loading.push(call)
-  } else if important_call(tool, text) {
-    calls.important.push(call)
-  } else {
-    calls.ordinary.push(call)
+  if !own || done { return }
+  match call_class(tool, text) {
+    CallClass::Post => calls.posts.push(call)
+    CallClass::State => ()
+    CallClass::Load => calls.loading.push(call)
+    CallClass::Important => calls.important.push(call)
+    CallClass::Other => calls.ordinary.push(call)
   }
 }
 
-fn TimelineActivity::finish(self : TimelineActivity, entry : base_codec::Json) -> Unit {
+fn TimelineActivity::finish(self : TimelineActivity, entry : base_codec::Json, at : Int) -> Unit {
   let calls = self.calls
   let target = match hw_str(entry, "callId") {
     Some(id) => {
       // Results can precede their call, even across a user boundary.
-      self.answers.set(id, true)
+      self.answers.set(id, at)
+      let _ = self.waits.remove(id)
       calls.by_id.get(id)
     }
     None => calls.last
   }
   match target {
-    Some(call) if !call.done => {
-      call.done = true
-      if call.post { calls.posts -= 1 }
-    }
-    _ => ()
+    Some(call) => call.done = true
+    None => ()
   }
 }
 
-fn last_pending(stack : Array[PendingCall]) -> Option[PendingCall] {
-  while stack.length() > 0 {
-    let call = stack[stack.length() - 1]
-    if !call.done { return Some(call) }
-    let _ = stack.pop()
+/// The last of `stack` the transcript says is under way.
+fn TimelineActivity::last_pending(self : TimelineActivity, stack : Array[PendingCall], entries : Array[base_codec::Json], from : Int) -> Option[ChosenCall] {
+  while stack.length() > 0 && stack[stack.length() - 1].done { let _ = stack.pop() }
+  let mut i = stack.length() - 1
+  while i >= 0 && from + stack[i].at >= self.live.passed {
+    let call = stack[i]
+    if !call.done && self.live.leaves(call.id, from + call.at) { return Some(recorded_call(entries[call.at], call.at)) }
+    i -= 1
   }
   None
 }
 
-fn TimelineActivity::choose(self : TimelineActivity, entries : Array[base_codec::Json]) -> ActivitySelection {
+/// `from`: where `entries` begins in the transcript.
+fn TimelineActivity::choose(self : TimelineActivity, entries : Array[base_codec::Json], from : Int) -> ActivitySelection {
   let calls = self.calls
-  if calls.fallback { return select_activity(entries, self.turn, self.has_call) }
-  let replying = calls.posts > 0
-  let mut picked = last_pending(calls.important)
-  let important = picked.is_some()
-  if !important && !replying {
-    picked = last_pending(calls.ordinary)
-    // Unlike other calls, a second load never displaces an earlier one.
-    if picked.is_none() {
-      while calls.head < calls.loading.length() && calls.loading[calls.head].done { calls.head += 1 }
-      if calls.head < calls.loading.length() { picked = Some(calls.loading[calls.head]) }
+  if calls.fallback { return select_activity(entries, self.turn, self.has_call, from, self.live) }
+  let going = CallsGoing::new()
+  going.posting = self.last_pending(calls.posts, entries, from).is_some()
+  going.important = self.last_pending(calls.important, entries, from)
+  going.other = self.last_pending(calls.ordinary, entries, from)
+  // Unlike other calls, a second load never displaces an earlier one.
+  while calls.head < calls.loading.length() && calls.loading[calls.head].done { calls.head += 1 }
+  for i in calls.head..<calls.loading.length() {
+    let call = calls.loading[i]
+    if !call.done && self.live.leaves(call.id, from + call.at) {
+      going.load = Some(recorded_call(entries[call.at], call.at))
+      break
     }
   }
-  let chosen = match picked {
-    Some(call) => {
-      let e = entries[call.at]
-      let id = hw_s(e, "callId")
-      let key = if id.length() > 0 { id } else { "call:" + call.at.to_string() }
-      Some((key, e, important))
-    }
-    None => None
+  for call in self.live.open {
+    let answered = match self.answers.get(call.id) { Some(at) => from + at >= call.from; None => false }
+    if !answered { going.put_live(call, match self.waits.get(call.id) { Some(at) => Some(entries[at]); None => None }) }
   }
-  ActivitySelection::{ chosen, replying }
+  going.selection()
 }

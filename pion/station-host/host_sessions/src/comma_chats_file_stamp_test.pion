@@ -183,7 +183,7 @@ test "comma-chats-file-stamp: T4 a store with no stamp keeps to data_version" (w
   debug_assert(ccb_kept(c).length() == 0, "another version past it: let go")
   // (a version of another connection, or another version, is never one that stands)
   let dv = usage_data_version(reads)
-  let k = ChatsKept::{ path: "", conn_id: reads.handle_id(), chat_gen: 0, at_ms: 0L, key: "x", version: dv.unwrap_or(0L), ext_token: None, aux: "", answer: "a", size: 1 }
+  let k = ChatsKept::{ path: "", conn_id: reads.conn_token(), chat_gen: 0, at_ms: 0L, key: "x", version: dv.unwrap_or(0L), ext_token: None, aux: "", answer: "a", size: 1 }
   debug_assert(chats_kept_stands(k, reads, dv), "the same")
   debug_assert(!chats_kept_stands(ChatsKept::{ ..k, version: k.version + 1L }, reads, dv), "another version")
   debug_assert(!chats_kept_stands(ChatsKept::{ ..k, conn_id: k.conn_id + 1L }, reads, dv), "another connection")

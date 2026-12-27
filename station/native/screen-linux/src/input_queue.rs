@@ -1,5 +1,5 @@
 // Cancellable input queue (coalescing only absolute mouse moves, preserving relative moves and FIFO order
-// for clicks/wheel/keys/text, releasing held keys/buttons on close) + 16-slot LRU X11 Unicode keycode pool.
+// for clicks/wheel/keys/text, releasing held keys/buttons on close) + LRU X11 Unicode keycode pool.
 
 use serde_json::Value;
 use std::collections::{HashSet, VecDeque};
@@ -234,8 +234,18 @@ impl InputQueue {
     }
 }
 
-/// 16-slot LRU pool of spare X11 keycodes for Unicode character injection.
-pub const SPARE_POOL_SIZE: usize = 16;
+/// Maximum number of spare X11 keycodes leased per view for non-keymap Unicode injection.
+pub const SPARE_POOL_SIZE: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AcquireResult {
+    /// Keycode is already mapped to this keysym; no remap needed.
+    Reuse(u8),
+    /// Assigned a fresh unused keycode that has not been mapped by this pool before.
+    Assign(u8),
+    /// Evicted the least-recently-used keycode previously mapped to another keysym.
+    Evict(u8),
+}
 
 struct PoolSlot {
     keycode: u8,
@@ -267,41 +277,45 @@ impl SpareKeyPool {
         self.slots.len()
     }
 
-    /// Acquire a keycode for `keysym`.
-    /// Returns `Some((keycode, needs_remap))`, or `None` if the pool has no spare keycodes.
-    pub fn acquire(&mut self, keysym: u32) -> Option<(u8, bool)> {
+    /// Select a keycode for `keysym`, distinguishing cache hits (`Reuse`), first-time slot
+    /// assignment (`Assign`), and LRU eviction of a previously mapped keycode (`Evict`).
+    ///
+    /// For `Assign` and `Evict`, the slot is NOT mutated until the caller confirms the X11 remap
+    /// succeeded via [`SpareKeyPool::commit`], so cancellation or remap failure never pollutes the pool.
+    pub fn acquire(&mut self, keysym: u32) -> Option<AcquireResult> {
         if self.slots.is_empty() {
             return None;
         }
-        self.tick += 1;
-        let now = self.tick;
 
         // 1. Hit existing mapping.
         if let Some(slot) = self.slots.iter_mut().find(|s| s.keysym == Some(keysym)) {
-            slot.last_used = now;
-            return Some((slot.keycode, false));
+            self.tick += 1;
+            slot.last_used = self.tick;
+            return Some(AcquireResult::Reuse(slot.keycode));
         }
 
-        // 2. Assign at most 16 keycodes, then evict the least-recently-used one.
+        // 2. Select up to SPARE_POOL_SIZE fresh keycodes before evicting the LRU slot.
         let assigned = self.slots.iter().filter(|s| s.keysym.is_some()).count();
-        let idx = if assigned < SPARE_POOL_SIZE {
-            self.slots.iter().position(|s| s.keysym.is_none())
-        } else {
-            None
+        if assigned < SPARE_POOL_SIZE
+            && let Some(slot) = self.slots.iter().find(|s| s.keysym.is_none())
+        {
+            return Some(AcquireResult::Assign(slot.keycode));
         }
-        .or_else(|| {
-            self.slots
-                .iter()
-                .enumerate()
-                .filter(|(_, s)| s.keysym.is_some())
-                .min_by_key(|(_, s)| s.last_used)
-                .map(|(i, _)| i)
-        })?;
 
-        let slot = &mut self.slots[idx];
-        slot.keysym = Some(keysym);
-        slot.last_used = now;
-        Some((slot.keycode, true))
+        self.slots
+            .iter()
+            .filter(|s| s.keysym.is_some())
+            .min_by_key(|s| s.last_used)
+            .map(|slot| AcquireResult::Evict(slot.keycode))
+    }
+
+    /// Record that `keycode` has been remapped to `keysym` on the X server.
+    pub fn commit(&mut self, keycode: u8, keysym: u32) {
+        if let Some(slot) = self.slots.iter_mut().find(|s| s.keycode == keycode) {
+            self.tick += 1;
+            slot.keysym = Some(keysym);
+            slot.last_used = self.tick;
+        }
     }
 
     /// A different X11 client claimed this candidate before us.
@@ -405,32 +419,66 @@ mod tests {
 
     #[test]
     fn spare_key_pool_lru() {
-        let codes: Vec<u8> = (200..220).collect();
+        let codes: Vec<u8> = (180..250).collect();
         let mut pool = SpareKeyPool::new(&codes);
         assert_eq!(pool.len(), codes.len());
 
-        // Fill 16 slots.
-        for i in 0..16u32 {
-            let (kc, remap) = pool.acquire(0x0100_4e00 + i).unwrap();
-            assert_eq!(kc, 200 + i as u8);
-            assert!(remap);
+        // Fill SPARE_POOL_SIZE slots with Assign + commit (not Evict).
+        for i in 0..SPARE_POOL_SIZE as u32 {
+            let ks = 0x0100_4e00 + i;
+            let expected_kc = 180 + i as u8;
+            assert_eq!(pool.acquire(ks), Some(AcquireResult::Assign(expected_kc)));
+            pool.commit(expected_kc, ks);
         }
         // Hit slot 0 so slot 1 becomes LRU.
-        assert_eq!(pool.acquire(0x0100_4e00), Some((200, false)));
-        // Next new keysym evicts slot 1 (keycode 201).
-        assert_eq!(pool.acquire(0x0100_9999), Some((201, true)));
+        assert_eq!(
+            pool.acquire(0x0100_4e00),
+            Some(AcquireResult::Reuse(180))
+        );
+        // Next new keysym evicts slot 1 (keycode 181).
+        assert_eq!(
+            pool.acquire(0x0100_9999),
+            Some(AcquireResult::Evict(181))
+        );
+        pool.commit(181, 0x0100_9999);
+        assert_eq!(
+            pool.acquire(0x0100_9999),
+            Some(AcquireResult::Reuse(181))
+        );
+    }
+
+    #[test]
+    fn spare_key_pool_uncommitted_acquire_does_not_overwrite_slot() {
+        let mut pool = SpareKeyPool::new(&[200, 201]);
+        // Uncommitted Assign leaves slot 200 unassigned.
+        assert_eq!(pool.acquire(0x0100_4e00), Some(AcquireResult::Assign(200)));
+        assert_eq!(pool.acquire(0x0100_4e00), Some(AcquireResult::Assign(200)));
+
+        // Commit both slots.
+        pool.commit(200, 0x0100_4e00);
+        assert_eq!(pool.acquire(0x0100_4e01), Some(AcquireResult::Assign(201)));
+        pool.commit(201, 0x0100_4e01);
+
+        // Select slot 200 for eviction, then abort before commit (simulating cancel or remap error).
+        assert_eq!(pool.acquire(0x0100_9999), Some(AcquireResult::Evict(200)));
+        // Original mapping on 200 must remain intact; uncommitted keysym must not Reuse.
+        assert_eq!(pool.acquire(0x0100_4e00), Some(AcquireResult::Reuse(200)));
+        assert_eq!(pool.acquire(0x0100_9999), Some(AcquireResult::Evict(201)));
     }
 
     #[test]
     fn spare_key_pool_skips_a_keycode_claimed_by_another_view() {
-        let mut pool = SpareKeyPool::new(&(200..220).collect::<Vec<_>>());
-        assert_eq!(pool.acquire(0x61), Some((200, true)));
+        let mut pool = SpareKeyPool::new(&(200..204).collect::<Vec<_>>());
+        assert_eq!(pool.acquire(0x61), Some(AcquireResult::Assign(200)));
         pool.retire(200);
-        assert_eq!(pool.acquire(0x61), Some((201, true)));
-        for i in 0..15u32 {
-            pool.acquire(0x100 + i).unwrap();
-        }
-        assert_eq!(pool.acquire(0x200), Some((201, true)));
+        assert_eq!(pool.acquire(0x61), Some(AcquireResult::Assign(201)));
+        pool.commit(201, 0x61);
+        assert_eq!(pool.acquire(0x100), Some(AcquireResult::Assign(202)));
+        pool.commit(202, 0x100);
+        assert_eq!(pool.acquire(0x101), Some(AcquireResult::Assign(203)));
+        pool.commit(203, 0x101);
+        // All 3 remaining slots are now assigned; next new keysym evicts LRU (201).
+        assert_eq!(pool.acquire(0x200), Some(AcquireResult::Evict(201)));
     }
 
     #[test]

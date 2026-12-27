@@ -199,6 +199,7 @@ test "acp_agy_terminal_error classifies network issue as TurnFailKind::Network a
     read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let make_proc = fn(last_said : String) -> AcpProcess {
     AcpProcess::{

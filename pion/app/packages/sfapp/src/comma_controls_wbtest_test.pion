@@ -240,6 +240,38 @@ fn comma_words_at(t : ui::Tester, w : String) -> Option[(Double, Double)] {
 }
 
 ///|
+test "Comma clearing an account filter expands the table into the space under the controls" {
+  let src = fixture_app("profiles-manage")
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=1024.0, h=680.0, platform=0,
+    scale=3.0, env=[("STILLFAIL_LOOK", "comma"), ("STILLFAIL_LOCALE", "zh")])
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let height = fn() { t.get(.Table).rect.3 }
+  let full = height()
+  t.click(.Button, label="筛选")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItem, label="服务商")
+  t.run_for(ui::move_most_ms)
+  t.click(.MenuItemCheckbox, label="ChatGPT 订阅")
+  t.run_for(ui::move_most_ms)
+  let start = height()
+  t.click(.Button, label="重置")
+  // The full table scrolls. It must grow toward the viewport, never toward the height of all rows.
+  let mut last = start
+  let mut between = false
+  for _ in 0..<36 {
+    t.run_for(1000.0 / 60.0)
+    let now = height()
+    if now < last - 0.1 { panic("account table shrank from \{last} to \{now} while expanding to \{full}") }
+    if start < now && now < full { between = true }
+    last = now
+  }
+  if !between || last != full { panic("account table did not expand smoothly from \{start} to \{full}, ended at \{last}") }
+  t.dispose()
+  sf::set_comma_look(false)
+}
+
+///|
 test "Comma's accounts: every row's mark on one line and a usable one's name in the words' own ink" {
   for dark in [false, true] {
     // (the accounts: every row's name on one line, a usable one in the words' ink)

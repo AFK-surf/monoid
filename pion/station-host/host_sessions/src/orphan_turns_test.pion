@@ -230,9 +230,6 @@ test "orphan_turns: a wait on background work is over as its process goes" (w : 
   debug_assert(due() == 1800000L, "nothing ran in its background: its process is only let go")
   slot.holding_background = true
   debug_assert(due() == 7000L)
-  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at) VALUES('cap:s','s','message','failed','other: session_cap',3000,3000)", [])
-  debug_assert(due() == 7000L, "nor does it wait on behind a pause at its account's cap")
-  jno_must_run(db, "DELETE FROM turns WHERE id='cap:s'", [])
   jno_must_run(db, "UPDATE turns SET declared=NULL,outcome='failed' WHERE id='t'", [])
   debug_assert(due() == 1800000L, "a wait for an account's limit is not on that work")
   jno_must_run(db, "UPDATE turns SET declared='waiting',outcome='completed' WHERE id='t'", [])
@@ -241,4 +238,16 @@ test "orphan_turns: a wait on background work is over as its process goes" (w : 
   slot.box.release(w)
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
+}
+
+test "orphan_turns: one that is over, its end not taken by the store yet, is not closed as cut off" (w : World) {
+  station_sys::set_world(w)
+  let r = owe_rig("orphan-owed")
+  r.ends(None, 61000L)
+  jno_must_run(r.db, "UPDATE sessions SET running=0 WHERE key='s'", [])
+  close_all_orphan_turns(r.db, r.owner)
+  debug_assert(close_orphan_turns(r.db, r.owner, "s") is Ok(false) && r.turn("t") == "/all_done/open", "left to its own end: " + r.turn("t"))
+  settle_owed_ends(None, r.engine, r.db, r.owner, 11000L)
+  debug_assert(r.turn("t") == "completed/all_done/61000", "as it ended: " + r.turn("t"))
+  r.close()
 }

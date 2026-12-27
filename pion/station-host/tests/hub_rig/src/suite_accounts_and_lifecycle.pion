@@ -168,6 +168,8 @@ fn suite_context_compact(w : World) -> Unit {
       context: Some(250000.0),
       window: Some(1000000.0),
       gen_ms: 0.0,
+      unattributed_tokens: 0.0,
+      breakdown_known: true,
     }
     let ufor = builders_usage::For::{
       turn: base_codec::json_null(),

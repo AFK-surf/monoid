@@ -74,6 +74,11 @@ fn fix_plugins_of(mode : String) -> Array[FixPlugin] {
     let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
     collections::arr_insert(all, 0, FixPlugin::{ id: "monoid.example.chat-relay", name: w("中继房间", "Relay Room"), version: "0.1.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("让一个对话加入中继房间，和房间里的其他人互发消息。", "Joins a chat to a relay room, to talk with the others there."), why: "", grants: [("chat", [], "Tier2Networked"), ("net.ws", ["wss://relay.example.com/v1/rooms"], "Tier2Networked")], traps: 0, views: [] })
   }
+  // (settings-plugin-runtime: a `provider.runtime` HTTP + SSE plugin, `fix_plugin_runtime`)
+  if mode == "settings-plugin-runtime" {
+    let w = fn(zh : String, en : String) { if sf::language() == "en" { en } else { zh } }
+    collections::arr_insert(all, 0, FixPlugin::{ id: "dev.example.http-runtime", name: w("示例 SSE 运行时", "Example SSE Runtime"), version: "0.2.0", tier: "Tier2Networked", enabled: true, state: "ready", summary: w("通过 HTTP + SSE 接入远程运行时，无需启动本地子进程。", "Connects to a remote runtime over HTTP + SSE with no local subprocess."), why: "", grants: [("provider", ["runtime"], "Tier2Networked"), ("net.http", ["https://runtime.example.com/*"], "Tier2Networked"), ("secret.inject", ["my_api_key", w("运行时 API 密钥", "Runtime API key"), "runtime.example.com"], "Tier2Networked")], traps: 0, views: [] })
+  }
   if mode.starts_with("settings-ws-plugins-many") {
     for i in 1..=65 {
       let n = if i < 10 { "0" + i.to_string() } else { i.to_string() }
@@ -96,6 +101,16 @@ fn fix_plugin_stt(id : String) -> Option[codec::Json] {
     Some(settings::obj([("mode", settings::str("stream")), ("formats", codec::Json::Array([settings::str("pcm_s16le")])), ("maxDurationSec", fix_num(600))]))
   } else if id == "monoid.example.stt-batch" {
     Some(settings::obj([("mode", settings::str("batch")), ("formats", codec::Json::Array([settings::str("wav")])), ("maxDurationSec", fix_num(300))]))
+  } else {
+    Option::None
+  }
+}
+
+///|
+/// A `provider.runtime` provider's `runtime` (`PluginRuntime`), where plugin `id` is one.
+fn fix_plugin_runtime(id : String) -> Option[codec::Json] {
+  if id == "dev.example.http-runtime" {
+    Some(settings::obj([("label", settings::str("Example SSE")), ("transports", codec::Json::Array([settings::str("http_sse")])), ("framing", settings::str("sse")), ("capabilities", codec::Json::Array([settings::str("cancel"), settings::str("usage"), settings::str("tools")]))]))
   } else {
     Option::None
   }
@@ -292,6 +307,10 @@ pub fn fixture_plugins_topic(mode : String, params : collections::OrderedMap[Str
         Some(st) => r.push(("stt", st))
         Option::None => ()
       }
+      match fix_plugin_runtime(x.id) {
+        Some(rt) => r.push(("runtime", rt))
+        Option::None => ()
+      }
       rows.push(settings::obj(r))
     }
   }
@@ -342,6 +361,10 @@ pub fn fixture_plugin_topic(mode : String, params : collections::OrderedMap[Stri
       }
       match fix_plugin_stt(x.id) {
         Some(st) => o.push(("stt", st))
+        Option::None => ()
+      }
+      match fix_plugin_runtime(x.id) {
+        Some(rt) => o.push(("runtime", rt))
         Option::None => ()
       }
       o.extend(fix_plugin_viewer(mode))

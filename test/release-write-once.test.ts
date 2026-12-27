@@ -28,6 +28,10 @@ test("release-put.sh writes once exactly the names the cloud serves as never cha
     "tui/monoid-tui-0.1.5-0123456789abcdef-linux-x64.tar.gz", "node/node-v24.1.0-linux-x64.tar.gz",
     "web-deltas/stillfail_web-0123456789abcdef-to-fedcba9876543210.delta",
     "web-deltas/core-0123456789abcdef-to-fedcba9876543210.delta",
+    "web-deltas/core.hot-0123456789abcdef-to-fedcba9876543210.delta",
+    "web-deltas/stillfail_web.cold-0123456789abcdef-to-fedcba9876543210.delta",
+    "web-deltas/coreXhot-0123456789abcdef-to-fedcba9876543210.delta",
+    "web-deltas/stillfail_web.warm-0123456789abcdef-to-fedcba9876543210.delta",
     // the feeds, the station's packages named the same each time, signatures: put again each release
     "web-deltas/bases.json",
     "win/latest.json", "win-arm64/beta/latest.json", "station.json", "desktop/stillfail.yml", "desktop/monoid-0.1.13817-x64-win.exe.sig",
@@ -88,6 +92,20 @@ fi
   const puts = () => (existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : []);
   return { stage, put, object, puts, bucket };
 }
+
+test("releasing a split web delta again cannot replace its bytes", (t) => {
+  const b = fakeBucket(t);
+  const name = "web-deltas/core.cold-0123456789abcdef-to-fedcba9876543210.delta";
+  b.stage({ [name]: "first" });
+  const first = b.put();
+  assert.equal(first.status, 0, first.stderr);
+  b.stage({ [name]: "changed" });
+  const again = b.put();
+  assert.notEqual(again.status, 0);
+  assert.match(again.stderr, /in the bucket already with other bytes/);
+  assert.equal(b.object(name), "first");
+  assert.deepEqual(b.puts(), [name]);
+});
 
 const EXE = "desktop/monoid-0.1.13817-x64-win.exe";
 const FEED = "win/latest.json";

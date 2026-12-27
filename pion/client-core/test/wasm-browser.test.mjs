@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
 import { chromium } from "playwright-core";
+import { coreWords } from "../../app/scripts/web-words.mjs";
 
 const dir = process.env.PION_CORE_WASM_DIR;
 assert.ok(dir, "Set PION_CORE_WASM_DIR to the pinned runtime and the two core_runtime builds");
@@ -24,6 +25,7 @@ const opfs = execFileSync(process.env.ESBUILD_BINARY_PATH ?? "esbuild", [
 ], { maxBuffer: 48 * 1024 * 1024 });
 const js = "text/javascript";
 const files = new Map([
+  ...[...coreWords(join(import.meta.dirname, "../../app"))].map(([name, data]) => ["/" + name, ["text/plain", data]]),
   ["/", ["text/html", "<!doctype html><link rel=icon href='data:,'><title>Worker test</title>"]],
   ["/echo.mjs", [js, 'postMessage("ready"); onmessage = e => postMessage(e.data)']],
   ["/worker.mjs", [js, `

@@ -429,9 +429,9 @@ test "switch_station: batch slots ignore stale tokens, release on matching token
   debug_assert(owner.failover.handoff_in_flight.get("chat:r1") == Some(tok_r1), "stale activate-done preserves handoff_in_flight")
   debug_assert(owner.failover.handoff_active_jobs.get("chat:r1") == Some(true), "stale activate-done preserves handoff_active_jobs")
   debug_assert(owner.failover.handoff_batch_active.get("chat:r1") == Some(tok_r1), "stale activate-done preserves handoff_batch_active")
-  let handed_rows = match db.all("SELECT COUNT(*) AS n FROM handed_over WHERE session='chat:r1'", []) { Ok(r) => r; Err(e) => panic(e) }
+  let handed_rows = match db.all("SELECT COUNT(*) AS n FROM handed_over WHERE session='chat:r1'", []) { Ok(r) => r; Err(e) => panic(e.message) }
   debug_assert(handed_rows.length() == 1 && int_column(handed_rows[0], "n") == 0L, "stale activate-done does not mark session handed over")
-  let ws_rows = match db.all("SELECT ws FROM sessions WHERE key='chat:r1'", []) { Ok(r) => r; Err(e) => panic(e) }
+  let ws_rows = match db.all("SELECT ws FROM sessions WHERE key='chat:r1'", []) { Ok(r) => r; Err(e) => panic(e.message) }
   debug_assert(ws_rows.length() == 1 && text_column(ws_rows[0], "ws") == "ws-1", "stale activate-done leaves sessions.ws intact")
   // 2. Direct stale token release check is also ignored.
   handoff_batch_finished(Some(w), db, owner, "chat:r1", token=Some(999999L))

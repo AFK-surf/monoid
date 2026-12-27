@@ -178,7 +178,15 @@ fn ClientCore::call_inbox_dismiss(self : ClientCore, id : Int64, params : base_c
       sql::SqlResult::Ok(cur_p) => {
         let fg_patch = base_codec::json_obj([("failsGone", base_codec::json_obj([(ws, base_codec::json_arr([base_codec::json_str(legacy)]))]))])
         match store::apply_prefs_patch(cur_p, fg_patch, false, self.rt.now()) {
-          Ok(next_p) => { let _ = self.commit_prefs_doc(next_p) }
+          Ok(next_p) => {
+            // Trimming can leave the inbox unchanged even when the mirrored preference changes a chat.
+            match self.commit_prefs_doc(next_p) {
+              Ok(saved) => {
+                self.refresh_chat_prefs(cur_p, saved, patch=Some(fg_patch), defer_push=self.inbox_memo.defer_marks_push)
+              }
+              Err(_) => ()
+            }
+          }
           Err(_) => ()
         }
       }

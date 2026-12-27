@@ -58,6 +58,10 @@ The account's SQLite: what is read of it, what is kept beside a record, and what
   and edits with text), never of `entry_thing`, whose rows are mostly messages with a link alone; read missing targets for attachments
   and restore the text history for card comparisons. Its triggers stand beside `entry_thing`'s, which stay as the TypeScript
   core made them.
+- People's messages (`people_outline`, `person_said_after_many`) are read of `entry_person_row` once whole
+  (`ENTRY_PERSON_READY`: untyped `at`, `author`, `from_bot`), avoiding SQLite's eager `NotFound 0` probe back into `entry`
+  on the `WITHOUT ROWID` expression covering index `entry_person`. Its triggers stand beside `entry_person`, which stays as
+  the TypeScript core made it.
 
 ## What is made of a record is kept beside it
 

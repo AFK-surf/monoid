@@ -96,7 +96,7 @@ fn chat_subchats_pop_node(host : view::View, src : sfbase::Source, r : sfbase::C
     }, src=src, chat=r, close=fn() { own_.subchats_open.set(false) }, in_panel=fn() {
       own_.subchats_open.set(false)
       side_tab_open(src, r, "subchats")
-    }, scroll_most=fn() { sf::dmax(120.0, room - 104.0) })
+    }, scroll_most=fn() { sf::dmax(120.0, room - 104.0) }, in_place=true)
   })
 }
 

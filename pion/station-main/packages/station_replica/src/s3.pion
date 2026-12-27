@@ -618,6 +618,9 @@ pub struct S3Client {
   multipart_threshold : Int
   multipart_part_size : Int
   pace : Option[S3Pace]
+  retry_max : Int
+  retry_sleep : Option[(Int) -> Bool]
+  can_retry : Option[() -> Bool]
 }
 
 pub fn S3Client::new(
@@ -629,6 +632,9 @@ pub fn S3Client::new(
   pace~ : Option[S3Pace] = None,
   abort_send~ : Option[(String, String, Map[String, String], Bytes) -> Result[S3HttpResponse, String]] = None,
   conditions_checked~ : Option[Map[String, Bool]] = None,
+  retry_max~ : Int = S3_IDEMPOTENT_RETRIES,
+  retry_sleep~ : Option[(Int) -> Bool] = None,
+  can_retry~ : Option[() -> Bool] = None,
 ) -> S3Client {
   S3Client::{
     target: target,
@@ -639,6 +645,9 @@ pub fn S3Client::new(
     multipart_threshold: multipart_threshold,
     multipart_part_size: multipart_part_size,
     pace: pace,
+    retry_max: retry_max,
+    retry_sleep: retry_sleep,
+    can_retry: can_retry,
   }
 }
 
@@ -740,16 +749,7 @@ fn S3Client::request(
     hdrs.set("content-length", body.length().to_string())
   }
   self.pace_body(method_name, body.length(), wait=wait)?
-  let signed = sign_s3_request(self.target, method_name, key, query, body, hdrs, (self.now_ms)())
-  // A local transport option. The host takes it out before it builds the HTTP headers.
-  if limit > 0 { signed.headers.set(":response-limit", limit.to_string()) }
-  match (self.send)(method_name, signed.url, signed.headers, body) {
-    Ok(res) => {
-      if res.status >= 200 && res.status < 300 { check_version_headers(res.headers)? }
-      Ok(res)
-    }
-    Err(msg) => if msg == "S3 request cancelled" { Err(S3ErrorKind::Cancelled) } else { Err(S3ErrorKind::Offline) }
-  }
+  self.send_with_retry(method_name, key, query, body, hdrs, limit)
 }
 
 fn S3Client::abort_multipart(self : S3Client, key : String, upload_id : String) -> Unit {

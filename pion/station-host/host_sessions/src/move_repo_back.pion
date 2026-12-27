@@ -1,0 +1,48 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+
+// Only say which commits this station can still reach. An unreadable local clone gives
+// the peer no permission to delete. Bound the list below the mesh message limit (1 MiB,
+// up to 64 hex digits per id). An omitted commit can only make the peer keep more.
+fn repo_commits_here(w : World, dir : String, stop : host_runtime::CancelToken) -> base_codec::Json {
+  if dir == "" { return base_codec::json_null() }
+  let ids = match host_upkeep::repo_git(w, dir, ["rev-list", "--max-count=8192", "--all"], stop=stop, inspect=true) {
+    Ok(s) => s
+    Err(_) => return base_codec::json_null()
+  }
+  let out : Array[base_codec::Json] = []
+  for id in ids.split("\n") { if id != "" { out.push(base_codec::json_str(id)) } }
+  base_codec::json_arr(out)
+}
+
+// An older station deletes unconditionally. Check on every ask, including a retry
+// after a restart. With no guard there, release only the record on this station.
+fn MoveHandle::back_single_repo(
+  self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox,
+  from : String, ws : String, item : String, dir : String,
+) -> Result[Unit, String] {
+  let lang = host_upkeep::config_lang(w, data)
+  let url = repo_url(item)
+  if url == "" { return Err("repository " + item + " is not a valid repo item") }
+  let told = "repodrop:" + host_upkeep::random_hex(6)
+  let leave = self.told_to_leave()
+  let req = base_codec::json_obj([
+    ("method", base_codec::json_str("move.repo.drop")),
+    ("workspace", base_codec::json_str(ws)),
+    ("url", base_codec::json_str(url)),
+    ("told", base_codec::json_str(told)),
+    ("has", repo_commits_here(w, dir, leave)),
+  ])
+  let send = fn(turn : host_mesh::PlaneInbox, stop : host_runtime::CancelToken) -> Result[base_codec::Json, (String, Bool)] {
+    if let Err(e) = self.going(lang) { return Err((e, false)) }
+    let open = match ask_open(lang, turn, ws, from, stop=stop) { Ok(o) => o; Err(e) => return Err((e, false)) }
+    if let Err(e) = self.going(lang) { return Err((e, false)) }
+    if !(prop(open, "guardedRepoDrop") is Bool(true)) { return Ok(items_ok()) }
+    // Do not let the mesh retry the drop across a peer restart without another open.
+    ask_station_said(lang, turn.out_of_turn(), ws, from, req, stop=stop)
+  }
+  let _ = self.ask_step(lang, plane, ws, from, req, told, stop=leave, file=Some(send))?
+  host_upkeep::move_repos_moved_set(data, ws, from, item, false)
+}

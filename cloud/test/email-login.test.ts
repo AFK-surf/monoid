@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { ulid } from "ulid";
 import { digest, randomSecret, type Tokens } from "../src/auth.ts";
 import { harness } from "./harness.ts";
 
@@ -693,4 +694,90 @@ test("device login chooser retry after returning from email code reopens the cho
   });
   assert.equal(tokens.status, 200);
   assert.equal(((await tokens.json()) as Tokens).email, "deviceretryuser@sso.example.test");
+});
+
+async function completeRegularEmailDevice(h: Awaited<ReturnType<typeof harness>>, email: string, ip: string) {
+  const id = randomSecret(),
+    verifier = randomSecret();
+  const started = await h.fetch("/v1/auth/device", {
+    method: "POST",
+    headers: { "content-type": "application/json", "cf-connecting-ip": ip },
+    body: JSON.stringify({ id, code_challenge: await digest(verifier), name: "build-box" }),
+  });
+  assert.equal(started.status, 200);
+  const { verification_uri } = (await started.json()) as { verification_uri: string };
+  const page = await h.fetch(new URL(verification_uri).pathname, { headers: { "cf-connecting-ip": ip } });
+  const cookie = page.headers.get("set-cookie")!.split(";")[0]!;
+  const postForm = (fields: Record<string, string>) =>
+    h.fetch(`/v1/auth/login/${id}`, {
+      method: "POST",
+      redirect: "manual",
+      headers: { "content-type": "application/x-www-form-urlencoded", origin: h.origin, cookie, "cf-connecting-ip": ip },
+      body: new URLSearchParams({ csrf: cookie.split("=")[1]!, ...fields }).toString(),
+    });
+  await postForm({ via: "email", email });
+  const done = await postForm({ via: "code", code: codeFor(h, email) });
+  assert.equal(done.status, 302);
+  const polled = await h.fetch("/v1/auth/device/token", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ id, code_verifier: verifier }),
+  });
+  assert.equal(polled.status, 200);
+  const tokens = (await polled.json()) as Tokens;
+  const cancel = () =>
+    h.fetch("/v1/auth/device/cancel", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ id, code_verifier: verifier }),
+    });
+  const refresh = () =>
+    h.fetch("/v1/auth/refresh", {
+      method: "POST",
+      headers: { authorization: `Bearer ${tokens.refresh_token}`, "content-type": "application/json" },
+      body: JSON.stringify({ request_id: ulid() }),
+    });
+  return { id, verifier, tokens, cancel, refresh };
+}
+
+test("device cancel rejects expired regular device login at +60s without revoking active session", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const d60 = await completeRegularEmailDevice(h, "cancel60@example.test", "10.5.0.21");
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 60 }) })).status, 200);
+    const c60 = await d60.cancel();
+    assert.equal(c60.status, 401);
+    assert.deepEqual(await c60.json(), { error: "invalid_grant" });
+    assert.equal((await d60.refresh()).status, 200, "active session must survive expired cancel at +60s");
+  } finally {
+    await h.close();
+  }
+});
+
+test("device cancel rejects expired regular device login at +120s without throwing 500 JWTExpired", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const d120 = await completeRegularEmailDevice(h, "cancel120@example.test", "10.5.0.22");
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 120 }) })).status, 200);
+    const c120 = await d120.cancel();
+    assert.equal(c120.status, 401);
+    assert.deepEqual(await c120.json(), { error: "invalid_grant" });
+    assert.equal((await d120.refresh()).status, 200, "active session must survive expired cancel at +120s");
+  } finally {
+    await h.close();
+  }
+});
+
+test("device cancel within 60s window still revokes the just-issued regular device session", async () => {
+  const h = await harness({ mail: true });
+  try {
+    const dOk = await completeRegularEmailDevice(h, "cancelok@example.test", "10.5.0.23");
+    assert.equal((await h.fetch("/__test/later", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ seconds: 59 }) })).status, 200);
+    const cOk = await dOk.cancel();
+    assert.equal(cOk.status, 200);
+    assert.deepEqual(await cOk.json(), { cancelled: true });
+    assert.equal((await dOk.refresh()).status, 401, "in-window cancel still revokes the issued session");
+  } finally {
+    await h.close();
+  }
 });

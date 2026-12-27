@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-plugin-registry-git-v1-${{ hashFiles('pion/plugin_registry/pion.lock') }}
+          key: pion-plugin-registry-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/plugin_registry/pion.lock') }}
           restore-keys: |
             pion-plugin-registry-git-v1-
             pion-plugin-sdk-git-v1-
@@ -86,7 +86,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-plugin-registry-git-v1-${{ hashFiles('pion/plugin_registry/pion.lock') }}
+          key: pion-plugin-registry-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/plugin_registry/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

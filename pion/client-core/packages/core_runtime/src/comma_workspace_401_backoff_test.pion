@@ -1,0 +1,646 @@
+import "base_codec"
+import "effect"
+import "shell"
+import "sync"
+
+fn cw401_must(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("comma workspace 401 backoff: " + msg) }
+}
+
+fn cw401_rig(stream_status : Array[Int], opens : Array[Int], closes : Array[Int]) -> CommaRig {
+  unsafe { pion_rt_test_emitted_clear() }
+  let h = Harness::new()
+  let disk : Map[String, Bytes] = Map::new()
+  let lease : Array[Option[String]] = [Some("sess-1")]
+  let read_next : Array[((effect::Exit[Option[Bytes]]) -> Unit)] = []
+  let db = match open_and_migrate_account_db(h.sh, ":memory:") { Ok(d) => d; Err(e) => panic(e) }
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.membership.set_unauthenticated(true)
+  let sess = new_runtime_session("", 0L, h.sh, db, core, [], Map::new(), None, "", 1L, false)
+  wire_core_session_hooks(sess)
+  wire_asks_host(core, h.sh, false)
+  let mode = CommaSession::Transport(CommaTransport::{
+    fetch_k: fn(method : String, url : String, headers : Array[(String, String)], body : Option[Bytes], k : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
+      h.sh.fetch_k(method, url, headers, body, k)
+    },
+    open_k: fn(_url : String, _headers : Array[(String, String)], k : (effect::Exit[CommaStream]) -> Unit) -> Unit {
+      opens[0] += 1
+      let st = stream_status[0]
+      k(effect::Exit::Succeeded(CommaStream::{
+        status: st,
+        next_k: fn(next : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { read_next.push(next) },
+        close: fn() -> Unit { closes[0] += 1; read_next.clear() },
+      }))
+    },
+  })
+  let r = CommaRig::{ h: h, sess: sess, disk: disk, faults: [], lease: lease, read_next: read_next, closes: closes }
+  let provider = CommaProvider::new(CommaOptions::{ origin: TEST_COMMA_ORIGIN + "/", session: mode })
+  sess.comma = Some(provider)
+  core.changelog_start()
+  start_comma_session(sess, provider)
+  r.storage()
+  r
+}
+
+test "comma workspace 401 backoff: repeated /stations 401 after 200 /me backs off exponentially and resets on 200" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1: /me 200, first /stations 401 triggers immediate /me recheck.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "first /stations 401 must recheck /me immediately")
+
+  // Round 2: /me 200 again, second /stations 401 must back off by cloud_ws_backoff_ms(0).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "second /stations 401 must not recheck /me immediately")
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before first backoff elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when first backoff elapses")
+
+  // Round 3: /me 200 again, third /stations 401 must back off by cloud_ws_backoff_ms(1).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "third /stations 401 must back off")
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  cw401_must(w1 > w0, "backoff strictly increases")
+  r.h.rt.advance(w1 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before second backoff elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when second backoff elapses")
+
+  // Round 4: /me 200 and /stations 200 resets the streak so a later 401 rechecks /me immediately.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  r.event("event: stations\ndata: {}\n\n")
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "200 /stations resets 401 streak for immediate next recheck")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: repeated SSE 401 after 200 /me backs off exponentially and resets on 200" {
+  let stream_status = [401]
+  let opens = [0]
+  let closes = [0]
+  let r = cw401_rig(stream_status, opens, closes)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1: /me 200, SSE opens 401 -> closed, triggers immediate /me without arming an extra retry timer.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens[0] == 1 && closes[0] == 1, "first SSE 401 opened and closed once")
+  cw401_must(r.h.fetches_of(me_url) == 1, "first SSE 401 rechecks /me immediately")
+
+  // Round 2: /me 200 again, SSE opens 401 -> backs off by cloud_ws_backoff_ms(0).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens[0] == 2 && closes[0] == 2, "second SSE 401 opened and closed once")
+  cw401_must(r.h.fetches_of(me_url) == 0, "second SSE 401 must not recheck /me immediately")
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before SSE backoff 0 elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when SSE backoff 0 elapses")
+
+  // Round 3: /me 200 again, SSE opens 401 -> backs off by cloud_ws_backoff_ms(1).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(r.h.fetches_of(me_url) == 0, "third SSE 401 must back off")
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  r.h.rt.advance(w1 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no /me before SSE backoff 1 elapses")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "/me fires when SSE backoff 1 elapses")
+
+  // Round 4: SSE recovers with 200 -> clears events_401 streak.
+  stream_status[0] = 200
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens[0] == 4 && r.read_next.length() == 1, "SSE 200 establishes stream")
+  cw401_must(r.h.fetches_of(me_url) == 0, "no stray /me after SSE 200 recovery")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: concurrent /stations and SSE 401 coalesce into one /me and preserve backoff steps" {
+  let stream_status = [401]
+  let opens = [0]
+  let closes = [0]
+  let r = cw401_rig(stream_status, opens, closes)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1: /me 200 -> SSE immediately returns 401 (starting /me #2), then /stations also returns 401 while /me #2 is in flight.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(r.h.fetches_of(me_url) == 1, "SSE 401 starts single /me recheck")
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "concurrent /stations 401 coalesces without starting extra /me")
+
+  // /me #2 returns 200 and MUST NOT be discarded by identify_again.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(opens[0] == 2, "/me #2 200 was accepted and reopened workspace")
+  cw401_must(r.h.fetches_of(me_url) == 0, "Round 2 SSE 401 backs off instead of immediate /me")
+  // Round 2 /stations also returns 401 while Round 2 backoff timer is already armed; must not skip backoff tier.
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "Round 2 /stations 401 keeps backoff timer")
+
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "Round 2 backoff timer fires /me #3 at w0")
+
+  // Round 3: both 401 again -> must wait w1 (not w2).
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  r.h.rt.advance(w1 - 1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "Round 3 waits w1")
+  r.h.rt.advance(1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "Round 3 fires exactly at w1 (not skipped to w2)")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: refresh_comma_runtime resets 401 backoff for immediate recheck" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "backed off after repeated /stations 401")
+
+  // Host session refresh clears backoff and immediately re-identifies; a subsequent first 401 rechecks /me immediately.
+  set_current_session(Some(r.sess))
+  refresh_comma_runtime()
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "refresh_comma_runtime starts /me immediately")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 1, "first 401 after host refresh rechecks /me immediately")
+
+  set_current_session(None)
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: local sign-out cancels pending 401 backoff timer without resurrecting account" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, "{\"error\":\"unauthorized\"}", status=401)
+  cw401_must(r.h.fetches_of(me_url) == 0, "backoff timer armed after second 401")
+
+  // Start local sign-out while holding storage writes pending; advance past the backoff deadline mid-signout.
+  send(r.h, r.sess, "{\"id\":81,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0)
+  r.storage()
+  cw401_must(r.sess.core.db_account_sub.is_none() && r.sess.accounts.length() == 0, "signed-out account remains unmounted")
+  cw401_must(r.h.fetches_of(me_url) == 0, "backoff timer firing during sign-out must not resurrect account with /me")
+  r.h.rt.advance(60000)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "no delayed /me after sign-out completed")
+  stop_runtime_session(r.sess)
+
+  // Negative control: explicit host refresh_comma_runtime during sign-out persistence still runs /me after sign-out.
+  let r2 = CommaRig::new(transport=true)
+  let _ = r2.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r2.answer(st_path, TEST_COMMA_STATIONS)
+  set_current_session(Some(r2.sess))
+  send(r2.h, r2.sess, "{\"id\":82,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  refresh_comma_runtime()
+  r2.storage()
+  cw401_must(r2.h.fetches_of(me_url) == 1, "explicit host refresh during sign-out still triggers /me after sign-out")
+  set_current_session(None)
+  stop_runtime_session(r2.sess)
+}
+
+test "comma workspace 401 backoff: SSE 401 followed by invalid /me or account write failure schedules reconnect" {
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+  let w0 = sync::cloud_ws_backoff_ms(0)
+
+  // Sub-case A: SSE 401 -> /me returns invalid 200 "{}" -> schedules retry and reopens stream once /me recovers.
+  let st_a = [401]
+  let opens_a = [0]
+  let closes_a = [0]
+  let ra = cw401_rig(st_a, opens_a, closes_a)
+  let _ = ra.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = ra.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(ra.h.fetches_of(me_url) == 1, "sub-case A: first SSE 401 triggers /me")
+  let _ = ra.answer("/v1/comma/stations/me", "{}")
+  cw401_must(ra.sess.core.db_account_sub == Some("usr_1") && ra.read_next.length() == 0, "sub-case A: mounted with no stream after invalid /me")
+  ra.h.rt.advance(w0)
+  ra.storage()
+  cw401_must(ra.h.fetches_of(me_url) == 1, "sub-case A: retry /me fires after invalid /me instead of wedging")
+  st_a[0] = 200
+  let _ = ra.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = ra.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(ra.read_next.length() == 1, "sub-case A: SSE stream reopened after recovery")
+  stop_runtime_session(ra.sess)
+
+  // Sub-case B: SSE 401 -> /me returns updated profile whose account write fails -> schedules retry and reopens stream.
+  let st_b = [401]
+  let opens_b = [0]
+  let closes_b = [0]
+  let rb = cw401_rig(st_b, opens_b, closes_b)
+  let _ = rb.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = rb.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(rb.h.fetches_of(me_url) == 1, "sub-case B: first SSE 401 triggers /me")
+  rb.faults.push(("storage.set", COMMA_ACCOUNT_KEY))
+  let updated_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada 2\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"Team\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  let _ = rb.answer("/v1/comma/stations/me", updated_me)
+  cw401_must(rb.sess.core.db_account_sub == Some("usr_1") && rb.read_next.length() == 0, "sub-case B: mounted with no stream after write failure")
+  rb.faults.clear()
+  rb.h.rt.advance(w0)
+  rb.storage()
+  cw401_must(rb.h.fetches_of(me_url) == 1, "sub-case B: retry /me fires after account write failure instead of wedging")
+  st_b[0] = 200
+  let _ = rb.answer("/v1/comma/stations/me", updated_me)
+  let _ = rb.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(rb.read_next.length() == 1, "sub-case B: SSE stream reopened after storage recovery")
+  stop_runtime_session(rb.sess)
+}
+
+test "comma workspace 401 backoff: stale /stations responses from an earlier round do not mutate newer me_seq streak" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+
+  // Round 1 (me_seq=1): keep req1 in flight; trigger a second read req1b that returns 401 -> starts /me #2.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let req1 = r.fetch(st_path)
+  r.event("event: stations\ndata: {}\n\n")
+  let req1b = r.fetch(st_path)
+  r.h.reply(req1b, 401, "{\"error\":\"unauthorized\"}")
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "first 401 triggers /me #2")
+
+  // Round 2 (me_seq=2): /me #2 succeeds, starting req2. Before req2 completes, stale req1 from me_seq=1 returns 200.
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let req2 = r.fetch(st_path)
+  r.h.reply(req1, 200, TEST_COMMA_STATIONS)
+  r.storage()
+  // Stale req1 MUST NOT clear ws1's stations_401 streak, so req2 returning 401 still backs off.
+  r.h.reply(req2, 401, "{\"error\":\"unauthorized\"}")
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "stale 200 from earlier round must not reset streak before Round 2 401")
+
+  // Also verify a stale 401 from an earlier me_seq does not mutate a newer round's streak.
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0)
+  r.storage()
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  // Streak is now cleared; start req_old in this round (me_seq=3) and leave it pending.
+  r.event("event: stations\ndata: {}\n\n")
+  let req_old = r.fetch(st_path)
+  // Trigger a fresh round (me_seq=4) via host refresh, then resolve stale req_old as 401.
+  set_current_session(Some(r.sess))
+  refresh_comma_runtime()
+  set_current_session(None)
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let req_cur = r.fetch(st_path)
+  r.h.reply(req_old, 401, "{\"error\":\"unauthorized\"}")
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 0, "stale 401 from earlier me_seq must not trigger /me or mutate new round")
+  // Now req_cur (from current me_seq=4) returns 401 -> must still be treated as first 401 (immediate /me).
+  r.h.reply(req_cur, 401, "{\"error\":\"unauthorized\"}")
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "first real 401 in new round still triggers immediate /me")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: long 401 backoff on one workspace does not delay normal EOF reconnect on a healthy workspace" {
+  unsafe { pion_rt_test_emitted_clear() }
+  let h = Harness::new()
+  let disk : Map[String, Bytes] = Map::new()
+  let lease : Array[Option[String]] = [Some("sess-1")]
+  let read_next : Array[((effect::Exit[Option[Bytes]]) -> Unit)] = []
+  let closes = [0]
+  let ws2_opens = [0]
+  let db = match open_and_migrate_account_db(h.sh, ":memory:") { Ok(d) => d; Err(e) => panic(e) }
+  let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+  core.membership.set_unauthenticated(true)
+  let sess = new_runtime_session("", 0L, h.sh, db, core, [], Map::new(), None, "", 1L, false)
+  wire_core_session_hooks(sess)
+  wire_asks_host(core, h.sh, false)
+  let mode = CommaSession::Transport(CommaTransport::{
+    fetch_k: fn(method : String, url : String, headers : Array[(String, String)], body : Option[Bytes], k : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
+      h.sh.fetch_k(method, url, headers, body, k)
+    },
+    open_k: fn(url : String, _headers : Array[(String, String)], k : (effect::Exit[CommaStream]) -> Unit) -> Unit {
+      if url.contains("/ws1/") {
+        k(effect::Exit::Succeeded(CommaStream::{
+          status: 401,
+          next_k: fn(_next : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {},
+          close: fn() -> Unit { closes[0] += 1 },
+        }))
+      } else {
+        ws2_opens[0] += 1
+        k(effect::Exit::Succeeded(CommaStream::{
+          status: 200,
+          next_k: fn(next : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { read_next.push(next) },
+          close: fn() -> Unit { closes[0] += 1 },
+        }))
+      }
+    },
+  })
+  let r = CommaRig::{ h: h, sess: sess, disk: disk, faults: [], lease: lease, read_next: read_next, closes: closes }
+  let provider = CommaProvider::new(CommaOptions::{ origin: TEST_COMMA_ORIGIN + "/", session: mode })
+  sess.comma = Some(provider)
+  core.changelog_start()
+  start_comma_session(sess, provider)
+  r.storage()
+
+  let two_ws_me = "{\"user\":{\"id\":\"usr_1\",\"email\":\"ada@example.com\",\"name\":\"Ada\"},\"workspaces\":[{\"id\":\"ws1\",\"name\":\"One\",\"role\":\"owner\"},{\"id\":\"ws2\",\"name\":\"Two\",\"role\":\"owner\"}],\"relay_urls\":[\"https://relay.comma.test\"]}"
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st1 = "/v1/comma/workspaces/ws1/stations"
+  let st2 = "/v1/comma/workspaces/ws2/stations"
+
+  // Round 1: ws1 SSE 401 immediate /me, ws2 SSE 200.
+  let _ = r.answer("/v1/comma/stations/me", two_ws_me)
+  let _ = r.answer(st1, TEST_COMMA_STATIONS)
+  let _ = r.answer(st2, TEST_COMMA_STATIONS)
+  cw401_must(ws2_opens[0] == 1 && r.h.fetches_of(me_url) == 1, "round 1 opened ws2 and rechecked /me on ws1 401")
+
+  // Round 2: ws1 SSE 401 -> w0 backoff.
+  let _ = r.answer("/v1/comma/stations/me", two_ws_me)
+  let _ = r.answer(st1, TEST_COMMA_STATIONS)
+  let _ = r.answer(st2, TEST_COMMA_STATIONS)
+  let w0 = sync::cloud_ws_backoff_ms(0)
+  r.h.rt.advance(w0)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "round 2 fires at w0")
+
+  // Round 3: ws1 SSE 401 -> w1 backoff.
+  let _ = r.answer("/v1/comma/stations/me", two_ws_me)
+  let _ = r.answer(st1, TEST_COMMA_STATIONS)
+  let _ = r.answer(st2, TEST_COMMA_STATIONS)
+  let w1 = sync::cloud_ws_backoff_ms(1)
+  r.h.rt.advance(w1)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "round 3 fires at w1")
+
+  // Round 4: ws1 SSE 401 -> w2 backoff (4s > w0=1s). Now healthy ws2 hits EOF and needs w0 reconnect!
+  let _ = r.answer("/v1/comma/stations/me", two_ws_me)
+  let _ = r.answer(st1, TEST_COMMA_STATIONS)
+  let _ = r.answer(st2, TEST_COMMA_STATIONS)
+  let w2 = sync::cloud_ws_backoff_ms(2)
+  cw401_must(w2 > w0, "ws1 backoff w2 strictly exceeds healthy ws2 retry w0")
+  cw401_must(r.read_next.length() > 0, "ws2 stream is reading")
+  (r.read_next[r.read_next.length() - 1])(effect::Exit::Succeeded(None))
+  r.storage()
+  r.h.rt.advance(w0)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "healthy ws2 EOF reconnect fires at w0 without being blocked by ws1's w2 backoff")
+  let _ = r.answer("/v1/comma/stations/me", two_ws_me)
+  let _ = r.answer(st1, TEST_COMMA_STATIONS)
+  let _ = r.answer(st2, TEST_COMMA_STATIONS)
+  cw401_must(ws2_opens[0] == 2, "ws2 reopened after EOF reconnect")
+
+  stop_runtime_session(r.sess)
+}
+
+test "comma workspace 401 backoff: failed local sign-out restores cancelled or suppressed reconnect while still mounted" {
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+  let w0 = sync::cloud_ws_backoff_ms(0)
+
+  // Sub-case A: Stream hits EOF before sign-out (reread timer cancelled by sign-out); sign-out marker write fails -> reconnect restored.
+  let ra = CommaRig::new(transport=true)
+  let _ = ra.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = ra.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(ra.read_next.length() == 1, "sub-case A: stream open")
+  // Stream hits EOF -> schedules w0 retry timer.
+  (ra.read_next[0])(effect::Exit::Succeeded(None))
+  ra.storage()
+  // Inject pending-signout write failure and request local sign-out (cancels reread timer).
+  ra.faults.push(("storage.set", COMMA_PENDING_SIGNOUT_KEY))
+  send(ra.h, ra.sess, "{\"id\":91,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  ra.storage()
+  cw401_must(emitted("\"id\":91,\"error\":{\"code\":\"storage_error\"") == 1, "sub-case A: sign-out fails with storage_error")
+  cw401_must(ra.sess.core.db_account_sub == Some("usr_1"), "sub-case A: account remains mounted after failed sign-out")
+  // Clear storage fault and advance past backoff -> reconnect must fire and reopen the stream.
+  ra.faults.clear()
+  ra.h.rt.advance(sync::cloud_ws_backoff_ms(1))
+  ra.storage()
+  cw401_must(ra.h.fetches_of(me_url) == 1, "sub-case A: failed sign-out restored reconnect /me instead of staying disconnected")
+  let _ = ra.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = ra.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(ra.closes[0] == 1 && ra.read_next.length() == 1, "sub-case A: SSE stream reopened after failed sign-out recovery")
+  stop_runtime_session(ra.sess)
+
+  // Sub-case B: Stream hits EOF during sign-out (comma_retry suppressed by signing_out=true); sign-out fails -> reconnect restored.
+  let rb = CommaRig::new(transport=true)
+  let _ = rb.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = rb.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(rb.read_next.length() == 1, "sub-case B: stream open")
+  rb.faults.push(("storage.set", COMMA_PENDING_SIGNOUT_KEY))
+  send(rb.h, rb.sess, "{\"id\":92,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  // While sign-out's storage write is still pending (signing_out=true), stream hits EOF -> suppressed.
+  (rb.read_next[0])(effect::Exit::Succeeded(None))
+  rb.storage()
+  cw401_must(emitted("\"id\":92,\"error\":{\"code\":\"storage_error\"") == 1, "sub-case B: sign-out fails with storage_error")
+  cw401_must(rb.sess.core.db_account_sub == Some("usr_1"), "sub-case B: account stays mounted")
+  rb.faults.clear()
+  rb.h.rt.advance(w0)
+  rb.storage()
+  cw401_must(rb.h.fetches_of(me_url) == 1, "sub-case B: suppressed EOF reconnect restored after failed sign-out")
+  let _ = rb.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = rb.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(rb.closes[0] == 1 && rb.read_next.length() == 1, "sub-case B: SSE stream reopened")
+  stop_runtime_session(rb.sess)
+
+  // Sub-case C: Successful sign-out after stream EOF must NOT restore reconnect or resurrect account.
+  let rc = CommaRig::new(transport=true)
+  let _ = rc.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = rc.answer(st_path, TEST_COMMA_STATIONS)
+  (rc.read_next[0])(effect::Exit::Succeeded(None))
+  rc.storage()
+  send(rc.h, rc.sess, "{\"id\":93,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  rc.storage()
+  cw401_must(emitted("\"id\":93,\"ok\":null") == 1, "sub-case C: sign-out succeeds")
+  cw401_must(rc.sess.core.db_account_sub == None, "sub-case C: unmounted")
+  rc.h.rt.advance(300000)
+  rc.storage()
+  cw401_must(rc.h.fetches_of(me_url) == 0 && rc.sess.core.db_account_sub == None, "sub-case C: successful sign-out stays unmounted with zero /me")
+  stop_runtime_session(rc.sess)
+
+  // Sub-case D: Sign-out that already unmounted before DB delete fails must NOT restore reconnect.
+  let rd = CommaRig::new(transport=true)
+  let _ = rd.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = rd.answer(st_path, TEST_COMMA_STATIONS)
+  (rd.read_next[0])(effect::Exit::Succeeded(None))
+  rd.storage()
+  rd.h.fail_delete.push(encode_account_db_name("usr_1"))
+  send(rd.h, rd.sess, "{\"id\":94,\"call\":\"auth.signOut\",\"params\":{\"account\":\"usr_1\"}}")
+  rd.storage()
+  cw401_must(emitted("\"id\":94,\"error\":{\"code\":\"storage_error\"") == 1, "sub-case D: post-unmount DB delete failure returns storage_error")
+  cw401_must(rd.sess.core.db_account_sub == None, "sub-case D: account already unmounted")
+  rd.h.rt.advance(300000)
+  rd.storage()
+  cw401_must(rd.h.fetches_of(me_url) == 0 && rd.sess.core.db_account_sub == None, "sub-case D: unmounted failed delete must not schedule /me")
+  stop_runtime_session(rd.sess)
+}
+
+test "comma workspace 401 backoff: stale SSE 401 while /me is in flight does not arm retry or discard slow /me reply" {
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+  let w0 = sync::cloud_ws_backoff_ms(0)
+
+  // Helper building a CommaRig where SSE open callbacks are captured manually so stale opens can resolve late.
+  let make_manual_open_rig = fn() -> (CommaRig, Array[((effect::Exit[CommaStream]) -> Unit)]) {
+    unsafe { pion_rt_test_emitted_clear() }
+    let h = Harness::new()
+    let disk : Map[String, Bytes] = Map::new()
+    let lease : Array[Option[String]] = [Some("sess-1")]
+    let read_next : Array[((effect::Exit[Option[Bytes]]) -> Unit)] = []
+    let closes = [0]
+    let pending_opens : Array[((effect::Exit[CommaStream]) -> Unit)] = []
+    let db = match open_and_migrate_account_db(h.sh, ":memory:") { Ok(d) => d; Err(e) => panic(e) }
+    let core = sync::ClientCore::new("", "", h.rt, db, offline_transport(), fn() -> Unit {}, conn_seq=Some(1L))
+    core.membership.set_unauthenticated(true)
+    let sess = new_runtime_session("", 0L, h.sh, db, core, [], Map::new(), None, "", 1L, false)
+    wire_core_session_hooks(sess)
+    wire_asks_host(core, h.sh, false)
+    let mode = CommaSession::Transport(CommaTransport::{
+      fetch_k: fn(method : String, url : String, headers : Array[(String, String)], body : Option[Bytes], k : (effect::Exit[shell::FetchResponse]) -> Unit) -> Unit {
+        h.sh.fetch_k(method, url, headers, body, k)
+      },
+      open_k: fn(_url : String, _headers : Array[(String, String)], k : (effect::Exit[CommaStream]) -> Unit) -> Unit {
+        pending_opens.push(k)
+      },
+    })
+    let rig = CommaRig::{ h: h, sess: sess, disk: disk, faults: [], lease: lease, read_next: read_next, closes: closes }
+    let provider = CommaProvider::new(CommaOptions::{ origin: TEST_COMMA_ORIGIN + "/", session: mode })
+    sess.comma = Some(provider)
+    core.changelog_start()
+    start_comma_session(sess, provider)
+    rig.storage()
+    (rig, pending_opens)
+  }
+
+  // Sub-case A: Slow 1.1s /me returning 401 must NOT be discarded by a stale SSE 401 arming a 1s retry timer.
+  let (ra, opens_a) = make_manual_open_rig()
+  // Round 1 (me_seq=1): SSE open #1 stays pending; /stations returns 401 -> starts /me #2.
+  let _ = ra.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(opens_a.length() == 1, "sub-case A: SSE open #1 pending")
+  let st1 = ra.fetch(st_path)
+  ra.h.reply(st1, 401, "{\"error\":\"unauthorized\"}")
+  ra.storage()
+  // Round 2 (me_seq=2): /me #2 succeeds; /stations #2 returns 401 -> triggers /me #3 (back off? No, wait: advance w0 so /me #3 is in flight).
+  let _ = ra.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let st2 = ra.fetch(st_path)
+  ra.h.reply(st2, 401, "{\"error\":\"unauthorized\"}")
+  ra.storage()
+  ra.h.rt.advance(w0)
+  ra.storage()
+  // /me #3 is now in flight (reading_me=true, me_seq=2 while open #1 captured req_me_seq=1).
+  let slow_me = ra.fetch("/v1/comma/stations/me")
+  // Stale SSE open #1 (from me_seq=1) now resolves 401 while /me #3 is in flight!
+  (opens_a[0])(effect::Exit::Succeeded(CommaStream::{
+    status: 401,
+    next_k: fn(_ : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {},
+    close: fn() -> Unit {},
+  }))
+  ra.storage()
+  // Slow /me #3 takes 1.1s (> w0=1s). Advance 1100ms BEFORE replying to /me #3.
+  ra.h.rt.advance(w0 + 100)
+  ra.storage()
+  cw401_must(ra.h.fetches_of(me_url) == 0, "sub-case A: stale SSE 401 must not fire extra /me while slow /me is in flight")
+  // Now slow /me #3 replies 401 -> must NOT be discarded; account must unmount immediately.
+  ra.h.reply(slow_me, 401, "{\"error\":\"unauthorized\"}")
+  ra.storage()
+  cw401_must(ra.sess.core.db_account_sub == None, "sub-case A: slow /me 401 must unmount account instead of being discarded")
+  cw401_must(ra.h.fetches_of(me_url) == 0, "sub-case A: no extra /me scheduled after unmount")
+  stop_runtime_session(ra.sess)
+
+  // Sub-case B: Fast 100ms /me returning 200 after stale SSE 401 must NOT trigger an extra /me.
+  let (rb, opens_b) = make_manual_open_rig()
+  let _ = rb.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(opens_b.length() == 1, "sub-case B: SSE open #1 pending")
+  let stb1 = rb.fetch(st_path)
+  rb.h.reply(stb1, 401, "{\"error\":\"unauthorized\"}")
+  rb.storage()
+  let _ = rb.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let stb2 = rb.fetch(st_path)
+  rb.h.reply(stb2, 401, "{\"error\":\"unauthorized\"}")
+  rb.storage()
+  rb.h.rt.advance(w0)
+  rb.storage()
+  let fast_me = rb.fetch("/v1/comma/stations/me")
+  // Stale SSE open #1 resolves 401 while fast /me is in flight.
+  (opens_b[0])(effect::Exit::Succeeded(CommaStream::{
+    status: 401,
+    next_k: fn(_ : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit {},
+    close: fn() -> Unit {},
+  }))
+  rb.storage()
+  rb.h.rt.advance(100)
+  rb.h.reply(fast_me, 200, TEST_COMMA_ME)
+  rb.storage()
+  let _ = rb.answer(st_path, TEST_COMMA_STATIONS)
+  cw401_must(opens_b.length() == 2, "sub-case B: fresh SSE open #2 started")
+  let _ = rb.h.rt.fork_quiet_named("test:open2", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (opens_b[1])(effect::Exit::Succeeded(CommaStream::{
+      status: 200,
+      next_k: fn(next : (effect::Exit[Option[Bytes]]) -> Unit) -> Unit { rb.read_next.push(next) },
+      close: fn() -> Unit {},
+    }))
+    fk(effect::Exit::Succeeded(()))
+  })
+  rb.storage()
+  // Advance past w0 -> must NOT trigger an extra duplicate /me!
+  rb.h.rt.advance(w0 + 500)
+  rb.storage()
+  cw401_must(rb.h.fetches_of(me_url) == 0, "sub-case B: stale SSE 401 must not trigger extra /me after fast /me 200")
+  stop_runtime_session(rb.sess)
+}
+
+test "comma workspace 401 backoff: /stations 401 with healthy SSE and invalid /me backs off and retries instead of wedging" {
+  let r = CommaRig::new(transport=true)
+  let me_url = TEST_COMMA_ORIGIN + "/v1/comma/stations/me"
+  let st_path = "/v1/comma/workspaces/ws1/stations"
+  let w0 = sync::cloud_ws_backoff_ms(0)
+
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  cw401_must(r.read_next.length() == 1, "SSE stream healthy and open")
+  let st1 = r.fetch(st_path)
+  r.h.reply(st1, 401, "{\"error\":\"unauthorized\"}")
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "first /stations 401 triggers /me")
+  // /me returns invalid {} while SSE stays healthy (comma_missing_stream == false).
+  let _ = r.answer("/v1/comma/stations/me", "{}")
+  cw401_must(r.read_next.length() == 1, "SSE still open")
+  // Advance w0 -> must schedule retry /me instead of staying wedged on seen == me_seq.
+  r.h.rt.advance(w0)
+  r.storage()
+  cw401_must(r.h.fetches_of(me_url) == 1, "incomplete /stations 401 round retries at w0 even when SSE stayed healthy")
+  let _ = r.answer("/v1/comma/stations/me", TEST_COMMA_ME)
+  let _ = r.answer(st_path, TEST_COMMA_STATIONS)
+  stop_runtime_session(r.sess)
+}

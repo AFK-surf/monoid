@@ -8,14 +8,62 @@ import "protocol"
 import "sql"
 import "present"
 
+/// The preference base a bound preset `pm` inherits an omitted runtime from on station `id` of `scope_ws`:
+/// station's kept choice for the SAME `pm.model` first, falling back to the workspace's auto choice for the same
+/// model; never inheriting a remembered runtime from a different model.
+fn ClientCore::choose_bound_base_choice(self : ClientCore, scope_ws : String, id : String, pm : base_codec::Json) -> base_codec::Json {
+  let st_kept = if id.length() > 0 { self.choose_kept_choice(scope_ws, id) } else { base_codec::json_obj([]) }
+  if present::cj_text(pm, "runtime").is_some() {
+    return st_kept
+  }
+  let pm_model = present::cj_at(pm, "model")
+  if present::cj_eq(present::cj_at(st_kept, "model"), pm_model) && present::cj_text(st_kept, "runtime").is_some() {
+    return st_kept
+  }
+  match self.choose_record(choose_auto_choice_key(scope_ws)) {
+    Some(ak) if present::cj_eq(present::cj_at(ak, "model"), pm_model) && present::cj_text(ak, "runtime").is_some() => ak
+    _ => present::cj_without(st_kept, "runtime")
+  }
+}
+
+/// Shared bound-preset choice resolution for both fixed-station (`choose_bound_choice`) and auto-pool
+/// (`choose_bound_pool_choice`): when `pm` omits `runtime` and names bound accounts, filter candidates by those
+/// accounts first (independent of whether MAR is in the catalog) so ineligible history or catalogs never redirect it.
+fn ClientCore::choose_bound_choice_with_base(self : ClientCore, scope_ws : String, id : String, pm : base_codec::Json, base : base_codec::Json) -> base_codec::Json {
+  if present::cj_text(pm, "runtime").is_none() && present::choice_accounts(pm).0.length() > 0 && id.length() > 0 {
+    let addr = choose_address(scope_ws, id)
+    let ov = self.choose_model_overview_or_null(addr)
+    if !present::cj_none(ov) {
+      let joined = match self.choose_kept_workspace(scope_ws) {
+        Some(k) => k.station_joined(id) == Some(true)
+        None => false
+      }
+      let opts = self.choose_models_of(addr, ov, scope_ws, Some(joined))
+      match present::option_of(opts, present::cj_text(pm, "model"), self.lang) {
+        Some(o) =>
+        return match present::bound_resolved_runtime(o, pm, base) {
+          Some(rt) => present::bound_choice(present::cj_with(pm, "runtime", base_codec::json_str(rt)), base)
+          None => present::bound_choice(pm, present::cj_without(base, "runtime"))
+        }
+        None => ()
+      }
+    }
+  }
+  present::bound_choice(pm, base)
+}
+
+fn ClientCore::choose_bound_choice(self : ClientCore, scope_ws : String, id : String, pm : base_codec::Json) -> base_codec::Json {
+  self.choose_bound_choice_with_base(scope_ws, id, pm, self.choose_bound_base_choice(scope_ws, id, pm))
+}
+
 /// `#choice`: what station `id` of `scope` runs a new chat on, as kept (the preset picked's model where it names one),
 /// its mode the pending chat's or the device's default where the station runs Claude Code's terminal.
 fn ClientCore::choose_choice(self : ClientCore, scope_ws : String, id : String) -> base_codec::Json {
-  let kept = self.choose_kept_choice(scope_ws, id)
   match self.choose_bound(scope_ws) {
-    Some((_, Some(pm), _)) => return present::bound_choice(pm, kept)
+    Some((_, Some(pm), _)) => return self.choose_bound_choice(scope_ws, id, pm)
     _ => ()
   }
+  let kept = self.choose_kept_choice(scope_ws, id)
   let station = choose_address(scope_ws, id)
   // (Claude's terminal mode once its overview is read: every station talked to runs it)
   let supported = !present::cj_none(self.choose_model_overview_or_null(station))
@@ -73,6 +121,42 @@ fn ClientCore::choose_runs_bound(self : ClientCore, addr : String, pm : base_cod
   bound
 }
 
+/// Resolve the effective bound preset `pm` on `addr`: when `pm` omits `runtime` and asks for Fast, determine the
+/// runtime `addr` actually resolves to (accounting for any kept station or workspace choice for the same model), and
+/// pin `"runtime": "mar"` when that resolution lands on MAR so MAR Fast and account checks apply consistently.
+fn ClientCore::choose_bound_effective_pm(
+  self : ClientCore,
+  addr : String,
+  overview : base_codec::Json,
+  pm : base_codec::Json,
+  scope_ws : String,
+  joined : Bool,
+) -> base_codec::Json {
+  if present::cj_text(pm, "runtime").is_some() ||
+  (present::chosen_speed(pm) != Some("fast") && present::chosen_speed(pm) != Some("standard") && present::context_of(present::cj_get(pm, "context")).is_none() && present::choice_accounts(pm).0.length() == 0) {
+    return pm
+  }
+  let sid = present::choose_station_id(addr)
+  let base = self.choose_bound_base_choice(scope_ws, sid, pm)
+  let options = self.choose_models_of(addr, overview, scope_ws, Some(joined))
+  if present::choice_accounts(pm).0.length() > 0 {
+    match present::option_of(options, present::cj_text(pm, "model"), self.lang) {
+      Some(o) =>
+      return match present::bound_resolved_runtime(o, pm, base) {
+        Some(rt) => present::cj_with(pm, "runtime", base_codec::json_str(rt))
+        None => pm
+      }
+      None => ()
+    }
+  }
+  let r = present::resolve_choice(options, present::bound_choice(pm, base), self.lang, subsets=true)
+  if r.runtime == Some("mar") {
+    present::cj_with(pm, "runtime", base_codec::json_str("mar"))
+  } else {
+    pm
+  }
+}
+
 /// Whether `addr` runs `pm`, and whether that was decided of an overview read.
 fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : base_codec::Json) -> (Bool, Bool) {
   self.choose.runs_bound_runs += 1
@@ -86,6 +170,7 @@ fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : bas
     Some(k) => k.station_joined(present::choose_station_id(addr)) == Some(true)
     None => false
   }
+  let effective_pm = self.choose_bound_effective_pm(addr, overview, pm, scope_ws, joined)
   let edits_empty = self.profile_models.edits.length() == 0 && !self.profile_puts_shown()
   // Only reuse a decision on the exact raw object (or its stamped ModelKept overlay with no edits), after access and overlays have been checked.
   let held = if edits_empty {
@@ -107,7 +192,7 @@ fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : bas
   } else {
     None
   }
-  let binding = if held.is_some() { base_codec::json_stringify(pm) } else { "" }
+  let binding = if held.is_some() { base_codec::json_stringify(effective_pm) } else { "" }
   match held {
     Some(m) => match m.bound {
       Some((bound_ov, key, lang, was_joined, result)) if physical_equal(bound_ov, overview) && key == binding && lang == self.lang && was_joined == joined => return (result, true)
@@ -115,7 +200,7 @@ fn ClientCore::choose_runs_bound_made(self : ClientCore, addr : String, pm : bas
     }
     None => ()
   }
-  let bound = present::station_runs_bound(overview, pm, scope_ws, joined, self.lang)
+  let bound = present::station_runs_bound(overview, effective_pm, scope_ws, joined, self.lang)
   match held {
     Some(m) if binding.length() <= 1024 => m.bound = Some((overview, binding, self.lang, joined, bound))
     _ => ()
@@ -171,7 +256,8 @@ fn ClientCore::choose_bound_state(self : ClientCore, addr : String, pm : base_co
     Some(k) => k.station_joined(present::choose_station_id(addr)) == Some(true)
     None => false
   }
-  present::station_bound_state(overview, pm, scope_ws, joined, self.choose_now(), self.lang)
+  let effective_pm = self.choose_bound_effective_pm(addr, overview, pm, scope_ws, joined)
+  present::station_bound_state(overview, effective_pm, scope_ws, joined, self.choose_now(), self.lang)
 }
 
 /// When the first account of `pool` that runs `pm` is back, where every station of it that runs `pm` is used up.
@@ -555,7 +641,16 @@ fn ClientCore::choose_face(self : ClientCore, station : String, options : Array[
       let rt = r.runtime.unwrap_or("")
       match r.speed {
         Some("ultrafast") => if a.offers(mid, rt, "ultrafast", self.lang, effort=r.effort, context=r.context) { Some("Ultrafast") } else { None }
-        _ => if r.fast == Some(true) && a.offers(mid, rt, "fast", self.lang, effort=r.effort, context=r.context) { Some("Fast") } else { None }
+        Some("standard") => None
+        _ => if r.fast == Some(false) {
+          None
+        } else if r.fast == Some(true) {
+          if a.offers(mid, rt, "fast", self.lang, effort=r.effort, context=r.context) { Some("Fast") } else { None }
+        } else if rt == "mar" && a.plan_fast(mid, rt, self.lang, effort=r.effort, context=r.context) == Some(true) {
+          Some("Fast")
+        } else {
+          None
+        }
       }
     }
     None => present::speed_mark_text(value, base_codec::Json::Null, fn(id : String) -> base_codec::Json { present::overview_profile(overview, id) }, accounts=r.accounts)
@@ -584,6 +679,39 @@ fn row_text(s : base_codec::Json, k : String) -> String {
     Some(x) => x
     None => ""
   }
+}
+
+/// When automatic assignment has online pool stations (`pool`) but a preset's bound MAR Fast model matches none of
+/// them (while at least one station in `pool` runs the model without Fast), return a targeted problem message naming
+/// Fast and the preset's account restriction instead of the misleading `auto_empty` message.
+fn ClientCore::choose_mar_fast_preset_problem(self : ClientCore, pool : Array[base_codec::Json], binds_model : Option[base_codec::Json]) -> Option[String] {
+  guard pool.length() > 0 else { return None }
+  guard binds_model is Some(pm) else { return None }
+  let rt = present::cj_text(pm, "runtime")
+  if rt.is_some() && rt != Some("mar") {
+    return None
+  }
+  match present::context_of(present::cj_get(pm, "context")) {
+    Some(cv) => {
+      let without_ctx = present::cj_without(pm, "context")
+      for row in pool {
+        if self.choose_runs_bound(row_text(row, "station"), without_ctx) {
+          return Some(i18n::tr(self.lang, "core-logic.choose.problem.mar_context_preset", args=[("context", present::compact_number(cv))]))
+        }
+      }
+    }
+    None => ()
+  }
+  if present::chosen_speed(pm) != Some("fast") {
+    return None
+  }
+  let plain = auto_clean_choice(present::cj_without(present::cj_without(present::cj_without(pm, "speed"), "fast"), "context"))
+  for row in pool {
+    if self.choose_runs_bound(row_text(row, "station"), plain) {
+      return Some(i18n::tr(self.lang, "core-logic.choose.problem.mar_fast_preset"))
+    }
+  }
+  None
 }
 
 /// `#newChat`: a new chat's page (`NewChatView`, before it is shaped), each station decided once whether it runs the
@@ -695,7 +823,8 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
     None => {
       if auto_mode && online.length() > 0 {
         set("blocked", base_codec::json_str("auto_empty"))
-        set("problem", base_codec::json_str(i18n::tr(lang, "core-logic.choose.problem.auto_empty")))
+        let msg = self.choose_mar_fast_preset_problem(auto_pool, binds_model).unwrap_or(i18n::tr(lang, "core-logic.choose.problem.auto_empty"))
+        set("problem", base_codec::json_str(msg))
       }
       preset_fields()
       return base_codec::json_obj(view)
@@ -853,15 +982,17 @@ fn ClientCore::choose_new_chat_made(self : ClientCore, scope_ws : String) -> bas
   // Under automatic assignment the words speak of the pool, back with its first account. A bound model goes by the
   // accounts the preset allows, any other by its own: those on the runtime, terminal and speed shown, whichever
   // account it is kept to (another station's has another id).
+  let mar_fast_selected = r.runtime == Some("mar") && (r.speed == Some("fast") || (r.speed.is_none() && r.fast == Some(true)))
   let pool_pm = if !auto_mode {
     None
   } else if binds_model.is_some() {
     binds_model
-  } else if present::cj_is_obj(entry_spent) {
+  } else if present::cj_is_obj(entry_spent) || mar_fast_selected {
     let pm : Array[(String, base_codec::Json)] = [("model", present::cj_at(entry, "model"))]
     match r.runtime { Some(rt) => pm.push(("runtime", base_codec::json_str(rt))); None => () }
     if r.tui { pm.push(("tui", base_codec::json_bool(true))) }
     match r.speed { Some(s) => pm.push(("speed", base_codec::json_str(s))); None => () }
+    match r.fast { Some(b) => pm.push(("fast", base_codec::json_bool(b))); None => () }
     Some(base_codec::json_obj(pm))
   } else {
     None

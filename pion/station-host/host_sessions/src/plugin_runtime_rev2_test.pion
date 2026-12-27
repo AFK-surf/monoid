@@ -71,7 +71,8 @@ fn pr2_caps_wasm() -> Bytes {
   let done = "{\"status\":\"done\"}"
   let open_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"m-cap\"}}],\"state\":\"\"}"
   let turn_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"timer\",\"delayMs\":100}],\"state\":\"\"}"
-  let steer_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"text_delta\",\"text\":\"STEERED\"}}],\"state\":\"\"}"
+  let steer_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"text_delta\",\"text\":\"STEERED\"}}],\"state\":\"st\"}"
+  let steer_done_j = "{\"status\":\"done\",\"data\":{\"accepted\":true,\"inputId\":\"t1:7\",\"status\":\"accepted\"}}"
   let compact_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"timer\",\"delayMs\":60}],\"state\":\"\"}"
   let timer_turn_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"text_delta\",\"text\":\"TIMER-FIRED\"}},{\"id\":2,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"turn.ended\",\"turnId\":\"t1\",\"stopReason\":\"end_turn\"}}],\"state\":\"\"}"
   let timer_cmp_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"text_delta\",\"text\":\"COMPACTED\"}},{\"id\":2,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"turn.ended\",\"turnId\":\"tc-compact\",\"stopReason\":\"end_turn\"}}],\"state\":\"\"}"
@@ -83,6 +84,7 @@ fn pr2_caps_wasm() -> Bytes {
     (5120, compact_j),
     (6144, timer_turn_j),
     (7168, timer_cmp_j),
+    (7680, steer_done_j),
   ]
   let out = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
   pr2_section(out, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
@@ -117,10 +119,13 @@ fn pr2_caps_wasm() -> Bytes {
   push_all([0x05])
   push_all(pr2_ans(6144, timer_turn_j))
   push_all([0x0B])
+  // else if op == 0x00FF (OP_ASYNC_COMPLETE)
+  push_all([0x05, 0x20, 0x00, 0x41, 0xFF, 0x01, 0x46, 0x04, 0x7E])
+  push_all(pr2_ans(7680, steer_done_j))
   // else done
   push_all([0x05])
   push_all(pr2_ans(1024, done))
-  push_all([0x0B, 0x0B, 0x0B, 0x0B, 0x0B])
+  push_all([0x0B, 0x0B, 0x0B, 0x0B, 0x0B, 0x0B])
   let code : Array[Int] = []
   pr2_leb(code, 5)
   pr2_body(code, [0x41, 0x80, 0xC0, 0x00]) // alloc -> 8192
@@ -228,6 +233,8 @@ fn pr2_script(mode : String, log_path : String) -> String {
   "      return;\n" +
   "    }\n" +
   "    send({ jsonrpc: \"2.0\", id: msg.id, result: { sessionId: mode === \"resume-lost\" ? \"fresh-acp-2\" : \"pr2-acp-1\" } });\n" +
+  "  } else if (msg.method === \"session/set_model\") {\n" +
+  "    send({ jsonrpc: \"2.0\", id: msg.id, result: {} });\n" +
   "  } else if (msg.method === \"session/prompt\") {\n" +
   "    turn += 1;\n" +
   "    if (mode === \"silent\") {\n" +
@@ -387,6 +394,7 @@ test "plugin_runtime rev2: P1-3 leave handover, A2 slot stop, P1-4 stall, P1-5/P
     read: io2.read,
     consumed: io2.consumed,
     pid: io2.pid,
+    has_pending: io2.has_pending,
   }
   let s2 = pr_open_session(tools, pol, st2, w2, ss2)
   let fk2 = [TurnFailKind::Other]
@@ -422,6 +430,7 @@ test "plugin_runtime rev2: P1-3 leave handover, A2 slot stop, P1-4 stall, P1-5/P
     },
     consumed: io3.consumed,
     pid: io3.pid,
+    has_pending: io3.has_pending,
   }
   let s3 = pr_open_session(tools, pol, st3, w3, ss3)
   let (bi3, _, _) = rdl_make_input(home, "p-rt", "t3", "demo-model", "", "", "", false, us3)

@@ -1305,3 +1305,44 @@ test "debug_lines_node clears timeline when parked and preserves chained after-a
   if !(log_calls.length() == 2) { panic("assert_eq failed at screen_debug_node_wbtest.mbt:659: debug_lines_node should resume chained polling once d.asking clears") }
   ui::run_let_go()
 }
+
+///|
+test "日志: a notification of two lines, pasted or by Shift+Enter, is sent to the app picked with its line break, its field a line taller" {
+  for by_key in [false, true] {
+    let r = screen_rig(w=1280.0, h=800.0, platform=0)
+    simulator_live(r)
+    r.answer.v = fn(name, _) {
+      if name != "screen.apps" { return Option::None }
+      Some(Ok(settings::obj([("apps", codec::Json::Array([settings::obj([("id", settings::str("app.Other")), ("name", settings::str("Other"))])]))])))
+    }
+    r.ui().logs.tab.set(0)
+    r.ui().asked_panel.set("logs")
+    r.t.draw()
+    logs_rest(r)
+    let hint = tr("web-pages.screen.debug.pushHint")
+    let go = sf::t("web-pages.screen.debug.pushGo")
+    let row_y = fn() { collections::opt_unwrap(r.t.rect_of(go)).1 }
+    let high = r.t.get(.TextField, label=hint).rect.3
+    let under = row_y()
+    r.t.tap_text(hint)
+    if by_key {
+      r.t.type_text("第一条")
+      r.t.key(ui::key_enter, mods=ui::mod_shift_key)
+      r.t.type_text("第二条")
+    } else {
+      r.t.paste("第一条\n第二条")
+    }
+    logs_rest(r)
+    // (the row under it goes down with it, never under its words)
+    let grown = r.t.get(.TextField, label=hint).rect.3 - high
+    if (grown - high).abs() > 0.5 || (row_y() - under - grown).abs() > 0.5 { panic("grown by \{grown}, the row under it by \{row_y() - under}") }
+    r.t.tap_text(go)
+    logs_rest(r)
+    r.t.tap_text("Other")
+    logs_rest(r)
+    let calls = r.told("screen.push")
+    if calls.length() != 1 { panic("sent \{calls.length()} times") }
+    if settings::text(Some(calls[0]), "text") != "第一条\n第二条" || settings::text(Some(calls[0]), "app") != "app.Other" { panic("sent otherwise: " + calls[0].stringify()) }
+    screen_done(r.t)
+  }
+}

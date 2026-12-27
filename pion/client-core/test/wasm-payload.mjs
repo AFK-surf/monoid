@@ -39,7 +39,7 @@ export async function probeSend() {
     const core = await load(receiver(), () => ({
       imports: { pion_rt: api }, bindExports(exp) { memory = exp.memory },
     }), unused, view => ({
-      bsh_wait: unused, pion_core_accounts_sync_dir: unused, pion_core_accounts_read: unused,
+      bsh_wait: unused, pion_core_words: unused, pion_core_accounts_sync_dir: unused, pion_core_accounts_read: unused,
       pion_core_accounts_write_atomic: unused, pion_core_accounts_remove_atomic: unused,
       bsh_ask(j, jl, p, n) {
         function read() {

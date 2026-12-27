@@ -71,6 +71,7 @@ fn seal_refresh_snapshot(stager : SealStagedPass, arch : CloudArchive) -> Result
   let res = with_catalog_write_lock(stager.t, stager.ws, stager.origin, fn() { arch.is_stopping() || waited() }, fn() {
     let fresh = arch.catalog(stager.db, stager.t, stager.ws, stager.origin)?
     fresh.loaded_limit = SEAL_LOADED_LIMIT
+    fresh.ensure_warm_loaded_capacity()
     Ok((fresh, catalog_mod_seq(stager.t, stager.ws, stager.origin)))
   }, try_only=try_only, on_wait=arch.cfg.yield_asks, op="seal_batch_refresh")
   match res {
@@ -116,14 +117,18 @@ fn seal_adopt_cas(
   broken_priors : Map[String, SealBrokenPrior],
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
+  defer_sweep_head : Bool = false,
+  round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if cat.previous.contains(c.path) {
     carry.drop_cas(c.stored)
     return Ok(false)
   }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
-    if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
-      carry.drop_cas(c.stored)
+    if !seal_sweep_check_or_defer(cat, c.path, c.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(c.path) { carry.drop_cas(c.stored) }
       return Ok(false)
     }
   }
@@ -279,6 +284,12 @@ fn seal_cleanup_stale_prewritten(
       stale_paths.push(path)
     }
   }
+  if let Some(pr) = stager.prewritten_root {
+    if pr.path != "" && !stale_set.contains(pr.path) {
+      stale_set.set(pr.path, true)
+      stale_paths.push(pr.path)
+    }
+  }
   if stale_paths.length() == 0 { return }
   if !seal_delete_paths_best_effort(arch, db, t, ws, last_cat, stale_paths) { return }
   let kept : Array[String] = []
@@ -302,14 +313,18 @@ fn seal_adopt_bundle(
   broken_priors : Map[String, SealBrokenPrior],
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
+  defer_sweep_head : Bool = false,
+  round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if cat.previous.contains(b.path) {
     seal_drop_carry_bundle(carry, b)
     return Ok(false)
   }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
-    if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
-      seal_drop_carry_bundle(carry, b)
+    if !seal_sweep_check_or_defer(cat, b.path, b.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(b.path) { seal_drop_carry_bundle(carry, b) }
       return Ok(false)
     }
   }
@@ -389,14 +404,18 @@ fn seal_adopt_chat(
   now_ms : Int64,
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
+  defer_sweep_head : Bool = false,
+  round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if cat.previous.contains(ch.path) {
     carry.drop_chat(ch.anchor)
     return Ok(false)
   }
   if contended || swept || now_ms - ch.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < ch.uploaded_at_ms {
-    if !live_sweep_check_object(cat, ch.path, ch.uploaded_at_ms, swept, now_ms)? {
-      carry.drop_chat(ch.anchor)
+    if !seal_sweep_check_or_defer(cat, ch.path, ch.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(ch.path) { carry.drop_chat(ch.anchor) }
       return Ok(false)
     }
   }
@@ -426,13 +445,19 @@ fn seal_commit_pass(
 ) -> Result[SealCommitOutcome, String] {
   if arch.is_stopping() { return Err("Archive cancelled") }
   let contended = catalog_mod_seq(t, ws, arch.cfg.origin) != plan.mod_seq
-  let swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
+  let round_swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
+  let swept = round_swept || carry.swept
+  if round_swept { carry.swept = true }
   if let Some(flag) = contended_out { flag[0] = contended }
   let cat = if contended {
     let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
     fresh.loaded_limit = SEAL_LOADED_LIMIT
+    fresh.ensure_warm_loaded_capacity()
     fresh
   } else { plan.cat }
+  cat.last_stats.leaf_gets = 0
+  cat.last_stats.head_gets = 0
+  cat.last_stats.write_puts = 0
   if let Some(slot) = stats_cat { slot[0] = Some(cat) }
   if contended && allow_contended_retry &&
   (stager.prewrite_aborted || catalog_stale_prewritten_count(cat, stager.prewritten_leaves) >= CATALOG_STALE_PREWRITE_RETRY_MIN) {
@@ -452,17 +477,20 @@ fn seal_commit_pass(
   let now_ms = cat.client.catalog_time()
   let adopted_paths : Map[String, Bool] = Map::new()
   for c in stager.cas_order {
-    if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths)? {
+    if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
   for b in stager.bundles {
-    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths)? {
+    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
   for ch in stager.chats {
-    if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths)? {
+    if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths,
+      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
@@ -503,7 +531,8 @@ fn seal_commit_pass(
     }
     Ok(())
   }
-  let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=swept)
+  let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept)
+  let valid_pw_root = catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=round_swept)
   let mut kept = false
   let done = cat.commit(
     [],
@@ -520,6 +549,7 @@ fn seal_commit_pass(
     prewritten=Some(valid_prewritten),
     on_adopt_prewritten=fn(path : String) -> Unit { adopted_paths.set(path, true) },
     defer_delete=true,
+    prewritten_root=valid_pw_root,
   )
   let collect_unused = fn() -> Array[String] {
     let out : Array[String] = []
@@ -617,26 +647,25 @@ fn CloudArchive::seal_batch_taking(
   let mut retries = 0
   let mut out : Result[(Array[station_store::CloudReceipt], Int, Array[String]), String] = Err("Archive cancelled")
   while true {
-    // Phase 1A: short lock to open catalog snapshot and record per-fence epochs.
+    // Phase 1A: unlocked remote open (fence.read + C1 GET), then short pure-local lock verification.
     let until_1a = match wait_ms { Some(ms) => Some(clock_monotonic_us() + ms * 1000L); None => None }
     let waited_1a = fn() { match until_1a { Some(at) => clock_monotonic_us() >= at; None => false } }
-    let plan_res = with_catalog_write_lock(t, ws, self.cfg.origin, fn() { self.is_stopping() || waited_1a() }, fn() {
-      let cat = self.catalog(db, t, ws, self.cfg.origin)?
-      cat.loaded_limit = SEAL_LOADED_LIMIT
-      Ok(SealPlan::{
-        cat: cat,
-        mod_seq: catalog_mod_seq(t, ws, self.cfg.origin),
-        sweep_seq: catalog_sweep_seq(t, ws, self.cfg.origin),
-      })
-    }, try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan")
+    let sink_1a = match self.sink_of(t) { Ok(s) => s; Err(e) => { out = Err(e); break } }
+    let plan_res = catalog_open_plan_unlocked(
+      self.client_of(t), Some(sink_1a), db, t, ws, self.cfg.origin, self.cfg.origin, (self.cfg.formerly)(), self.cfg.backup,
+      fn() { self.is_stopping() }, fn() { self.is_stopping() || waited_1a() },
+      fn() { self.catalog(db, t, ws, self.cfg.origin) },
+      try_only=try_only, on_wait=self.cfg.yield_asks, op="seal_batch_plan", claim_op="seal_batch_claim",
+      max_retries=SEAL_MAX_SNAPSHOT_REFRESHES, loaded_limit=SEAL_LOADED_LIMIT,
+      stopped_err="Archive cancelled", wait_cancelled_err=catalog_busy,
+      retries_exhausted_err="S3 catalog changed repeatedly during seal",
+    )
     let plan = match plan_res {
-      Ok(p) => p
-      Err(e) => {
-        out = Err(if e == catalog_wait_cancelled && !self.is_stopping() { catalog_busy } else { e })
-        break
-      }
+      Ok((cat, mod_seq, sweep_seq)) => SealPlan::{ cat: cat, mod_seq: mod_seq, sweep_seq: sweep_seq }
+      Err(e) => { out = Err(e); break }
     }
     last_cat[0] = Some(plan.cat)
+    if !self.is_stopping() { plan.cat.drain_unconfirmed_previous_unlocked() }
     // Phase 1B: completely unlocked reads, sealing, bundling, and immutable S3 PUTs.
     let stager = match seal_run_stage(self, plan, db, t, ws, anchors, carry, wait_ms, last_cat) {
       Ok(s) => s

@@ -21,7 +21,7 @@ fn vsr_apply_change(st : lock::LockState, alice_seed : Bytes, alice_pub : String
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(st.ws)), ("seq", form::Json::Num(seq)),
     ("prev", form::Json::Str(st.head)), ("at", form::Json::Num(1001.0)), ("kind", form::Json::Str(kind)), ("body", body),
   ])
-  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(e) }
+  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let e = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(st.ws)), ("seq", form::Json::Num(seq)),
     ("prev", form::Json::Str(st.head)), ("at", form::Json::Num(1001.0)), ("kind", form::Json::Str(kind)), ("body", body),
@@ -216,13 +216,13 @@ test "parity(vault-save): GET /vault/requests checks member.remove, device.remov
       ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)),
       ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")), ("body", g_body),
     ])
-    let g_h = match station_rules_bridge::entry_hash(g_u) { Ok(v) => v; Err(e) => panic(e) }
+    let g_h = match station_rules_bridge::entry_hash(g_u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
     let g_e = form::Json::Obj([
       ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)),
       ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")), ("body", g_body),
       ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(cg_lock_sig_hex(alice_seed, g_h)))])),
     ])
-    let st_with_exp = match station_rules_bridge::genesis(g_e) { Ok(s) => s; Err(e) => panic(e) }
+    let st_with_exp = match station_rules_bridge::genesis(g_e) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
     let bob_exp = Member::{ sub: "bob", email: "bob@x.com", workspace: ws, role: "member", device: exp_dev, lock_base: None, lock_proof: None }
     let mut current : Option[lock::LockState] = Some(st_with_exp)
     let mut clock_ms = 1002000L

@@ -98,7 +98,8 @@ jobs:
         with: { token: "${{ secrets.PION_TOKEN }}" }
       - uses: ./.github/actions/natives
       # (the locks', rigs' and move's devices are still.fail's Pion core, e2e/pion-core-driver.ts: its stdio driver built
-      # with pionc at pion/app/TOOLCHAIN by scripts/e2e-local.sh, once a part)
+      # with pionc at pion/app/TOOLCHAIN by scripts/e2e-local.sh, once a part; seeded from the scheduled x86_64
+      # pion-client-core-test CAS)
       - if: startsWith(matrix.part, 'locks') || startsWith(matrix.part, 'rigs') || matrix.part == 'pair' || matrix.part == 'move'
         uses: ./.github/actions/pion-ui
         with: { slot: side-pion-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
@@ -106,12 +107,14 @@ jobs:
         run: pnpm --dir station install --frozen-lockfile
       - if: matrix.part == 'cloud'
         run: cd cloud && pnpm install --frozen-lockfile
-      # (E2E_MOVE_ONLY: the move drill's parts that fit this job's minutes and move no chat. Those that move one expect its
-      # login to be lent as it goes, which a station refuses until a person shares it (`station.move.why.accountNeedsShare`):
-      # they fail until they share it first, and are run by hand, `sh scripts/side.sh move`. E2E_MOVE_LIMIT: past it the
-      # drill fails saying what it waited for, and what it kept is uploaded; a job cut at its own limit leaves neither)
+      # (E2E_MOVE_ONLY: the move drill's parts that fit this job's minutes. 2 moves a chat with its worktree there and back:
+      # refused while its login is shared with nobody (`station.move.why.accountNeedsShare`), gone once that login is
+      # shared as a person shares it, or, one that cannot be shared, moved first. The other parts that move a chat still
+      # expect its login to be lent as it goes: they fail until they share it first, and are run by hand,
+      # `sh scripts/side.sh move`. E2E_MOVE_LIMIT: past it the drill fails saying what it waited for, and what it kept is
+      # uploaded; a job cut at its own limit leaves neither)
       - name: side (${{ matrix.part }})
-        env: { E2E_MOVE_ONLY: "1 7", E2E_MOVE_LIMIT: "420" }
+        env: { E2E_MOVE_ONLY: "1 2 7", E2E_MOVE_LIMIT: "420" }
         run: sh scripts/side.sh ${{ matrix.part }}
       # (what a failed locks, rigs or move kept before its down, scripts/e2e-local.sh `kept`: the cloud's, the relay's and
       # each station's logs apart, each device's record of its links, the stations' locks; run 42815367472's device E was

@@ -259,6 +259,36 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
   })
 }
 
+/// Resolve a preset's bound model snapshot `pm` against `there`'s options and attach `picked`.
+fn ClientCore::choose_bound_carry(
+  self : ClientCore,
+  there : String,
+  pm : base_codec::Json,
+  preview : base_codec::Json,
+  picked : base_codec::Json,
+) -> Option[base_codec::Json] {
+  // (a runtime the preset leaves open is the one shown, where that station has it, else its own)
+  let options = self.choose_station_options(there, self.choose_model_overview_or_null(there))
+  let r = present::resolve_choice(options, present::bound_choice(pm, preview), self.lang)
+  if r.entry.is_none() || r.runtime.is_none() { return None }
+  let (asked_ids, _) = present::choice_accounts(pm)
+  let base_carried = if asked_ids.length() > 0 {
+    let (bp, bps) = kept_accounts_in(asked_ids, r.accounts)
+    with_kept_accounts(present::picked_value(r), bp, bps)
+  } else {
+    present::picked_value(r)
+  }
+  let carried = if r.runtime == Some("mar") {
+    match present::context_of(present::cj_get(pm, "context")) {
+      Some(want_ctx) if r.context != Some(want_ctx) => j_set_field(base_carried, "context", present::cj_opt_num(Some(want_ctx)))
+      _ => base_carried
+    }
+  } else {
+    base_carried
+  }
+  Some(j_set_field(carried, "picked", picked))
+}
+
 /// Where a new chat of a preset binding model `pm` goes with no policy in force, if not to `station`: where `station`
 /// runs it but has no account that can now, to a station of the pool that has one. One that does not run it at all is
 /// left to say so where the chat is created. It carries what it runs on there, resolved by the preset itself: the pool's
@@ -266,16 +296,24 @@ fn ClientCore::choose_place_here(self : ClientCore, station : String, key : Stri
 /// the scheduler was asked: the preset picked meanwhile is never read.
 fn ClientCore::choose_place_bound(self : ClientCore, scope_ws : String, station : String, pm : base_codec::Json, preview : base_codec::Json, picked : base_codec::Json, gen : Int) -> Option[ChoosePlacement] {
   guard self.choose_auto_pool_active(scope_ws, station, allow_any=true, allow_bound=true) is Some(pool) else { return None }
-  let ready = fn(st : String) -> Bool { match self.choose_bound_state(st, pm) { present::BoundState::Ready => true; _ => false } }
-  if !self.choose_runs_bound(station, pm) || ready(station) { return None }
-  guard self.choose_pick_best(pool, scope_ws, Some(pm)) is Some(target) else { return None }
+  let pm_eff = if present::cj_text(pm, "runtime").is_none() && present::cj_text(preview, "runtime") == Some("mar") &&
+  (present::chosen_speed(pm) == Some("fast") || present::chosen_speed(pm) == Some("standard") || present::context_of(present::cj_get(pm, "context")).is_some() || present::choice_accounts(pm).0.length() > 0) {
+    present::cj_with(pm, "runtime", base_codec::json_str("mar"))
+  } else {
+    pm
+  }
+  let is_mar_fast = present::cj_text(pm_eff, "runtime") == Some("mar") && present::chosen_speed(pm_eff) == Some("fast")
+  let ready = fn(st : String) -> Bool { match self.choose_bound_state(st, pm_eff) { present::BoundState::Ready => true; _ => false } }
+  if is_mar_fast {
+    if ready(station) { return None }
+  } else if !self.choose_runs_bound(station, pm_eff) || ready(station) {
+    return None
+  }
+  guard self.choose_pick_best(pool, scope_ws, Some(pm_eff)) is Some(target) else { return None }
   let there = row_text(target, "station")
   if there == station || !ready(there) { return None }
-  // (a runtime the preset leaves open is the one shown, where that station has it, else its own)
-  let options = self.choose_station_options(there, self.choose_model_overview_or_null(there))
-  let r = present::resolve_choice(options, present::bound_choice(pm, preview), self.lang)
-  if r.entry.is_none() || r.runtime.is_none() { return None }
-  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(j_set_field(present::picked_value(r), "picked", picked)) })
+  guard self.choose_bound_carry(there, pm_eff, preview, picked) is Some(carry) else { return None }
+  Some(ChoosePlacement::{ station: there, policy: false, gen, carry: Some(carry) })
 }
 
 /// `decide`: `POST /scheduling/place` asked of the station shown, else of any of the workspace's up (an empty
@@ -285,10 +323,22 @@ fn ClientCore::choose_place_decide(self : ClientCore, scope_ws : String, station
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
   let asked = self.choose_place_candidate(scope_ws, shown)
   let at = match asked { Some(s) => cj_string(s, "station").unwrap_or(""); None => "" }
-  let read_on = match shown { Some(s) => cj_string(s, "station").unwrap_or(at); None => at }
-  let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
   let picked = self.choose_picked_json(scope_ws)
   let bound_model = match choose_picked_of(picked) { Some((p, _)) => present::preset_binds(p).0; None => None }
+  let read_on = match shown {
+    Some(s) => cj_string(s, "station").unwrap_or(at)
+    None => match bound_model {
+      Some(pm) => match self.choose_online(scope_ws) {
+        Ok((up, _)) => match self.choose_pick_best(self.choose_auto_pool(up, choose_allowlisted(up)), scope_ws, Some(pm), remember=false, sticky=false) {
+          Some(best) => cj_string(best, "station").unwrap_or(at)
+          None => at
+        }
+        Err(_) => at
+      }
+      None => at
+    }
+  }
+  let preview = match self.choose_ask_on(read_on, of_name, None, preview=true) { Ok(a) => a; Err(_) => base_codec::Json::Null }
   let sticky = self.choose.auto_shown.get(scope_ws)
   let avoid = self.choose_last_recent(scope_ws)
   let station_order = self.choose_station_order(scope_ws)
@@ -311,6 +361,48 @@ fn ClientCore::choose_place_candidate(self : ClientCore, scope_ws : String, show
   }
 }
 
+/// Whether station row `s` advertises an explicit boolean `marFast` (`true` or `false`) on any readable profile,
+/// indicating it understands explicit MAR speeds on `/scheduling/place` (independent of whether `s` itself runs Fast).
+fn ClientCore::choose_station_knows_mar_speed(self : ClientCore, s : base_codec::Json) -> Bool {
+  guard cj_string(s, "station") is Some(at) && at.length() > 0 else { return false }
+  match self.choose_readable_profiles(at) {
+    Some(ps) => {
+      for p in ps {
+        if present::cj_bool(p, "marFast").is_some() { return true }
+      }
+      false
+    }
+    None => false
+  }
+}
+
+/// Coordinator for the single `/scheduling/place` ask: when `preview` explicitly requests MAR `fast` or `standard`
+/// (not `ahead`) and the default candidate is enforcing but lacks explicit boolean `marFast`, prefer another online
+/// readable chat station in `scope_ws` that is also enforcing and advertises `marFast`. Never bypasses a sole legacy
+/// enforcing station with a non-enforcing station or alters non-MAR / unset / ahead behavior.
+fn ClientCore::choose_place_coordinator(
+  self : ClientCore,
+  scope_ws : String,
+  shown : Option[base_codec::Json],
+  preview : base_codec::Json,
+  ahead : Bool,
+) -> Option[base_codec::Json] {
+  guard self.choose_place_candidate(scope_ws, shown) is Some(base) else { return None }
+  let wants_mar_speed = !ahead && present::cj_text(preview, "runtime") == Some("mar") &&
+  (match present::chosen_speed(preview) { Some("fast") | Some("standard") => true; _ => false })
+  if !wants_mar_speed || !self.choose_enforcing(base) || self.choose_station_knows_mar_speed(base) {
+    return Some(base)
+  }
+  if self.choose_online(scope_ws) is Ok((up, _)) {
+    for s in up {
+      if choose_chat_station(s) && self.choose_enforcing(s) && self.choose_station_knows_mar_speed(s) {
+        return Some(s)
+      }
+    }
+  }
+  Some(base)
+}
+
 fn ClientCore::choose_place_decide_with_snapshot(
   self : ClientCore,
   scope_ws : String,
@@ -331,7 +423,7 @@ fn ClientCore::choose_place_decide_with_snapshot(
   // (asked of the station shown where it says the policy is in force, else of one up that says so, else of the one
   // shown, else of any up; what is picked read as on the station shown)
   let shown = if station.length() == 0 { None } else { self.choose_up_in(scope_ws, Some(present::choose_station_id(station))) }
-  let asked = match self.choose_place_candidate(scope_ws, shown) {
+  let asked = match self.choose_place_coordinator(scope_ws, shown, preview, ahead) {
     Some(s) => s
     None => {
       k(Err((invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")), true, None)))
@@ -353,8 +445,17 @@ fn ClientCore::choose_place_decide_with_snapshot(
   if key.length() > 0 {
     fields.push(("key", base_codec::json_str(key)))
   }
-  for f in ["runtime", "model", "effort", "speed"] {
-    match present::cj_text(preview, f) { Some(v) => fields.push((f, base_codec::json_str(v))); None => () }
+  let on_mar = present::cj_text(preview, "runtime") == Some("mar")
+  for f in ["runtime", "model", "effort"] {
+    match present::cj_text(preview, f) {
+      Some(v) => fields.push((f, base_codec::json_str(v)))
+      None => ()
+    }
+  }
+  let place_speed = if on_mar { present::chosen_speed(preview) } else { present::cj_text(preview, "speed") }
+  match place_speed {
+    Some(v) => fields.push(("speed", base_codec::json_str(v)))
+    None => ()
   }
   let preset = match present::cj_text(preview, "preset") {
     Some(p) => Some(p)
@@ -403,9 +504,29 @@ fn ClientCore::choose_place_decide_with_snapshot(
       }
     }
     if station.length() > 0 {
-      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry: None })
+      let bound_carry = if of_name == "new" {
+        match bound_model {
+          Some(pm) if self.choose_runs_bound(station, pm) => self.choose_bound_carry(station, pm, preview, picked)
+          _ => None
+        }
+      } else {
+        None
+      }
+      let carry = match bound_carry {
+        Some(c) => Some(c)
+        None => if of_name == "new" && present::cj_text(preview, "runtime") == Some("mar") && present::chosen_speed(preview) == Some("fast") {
+          Some(j_set_field(preview, "picked", picked))
+        } else {
+          None
+        }
+      }
+      Ok(ChoosePlacement::{ station: station, policy: false, gen: gen, carry })
     } else {
-      Err(invalid_params(i18n::tr(lang, "core-logic.choose.error.auto_empty")))
+      let msg = match self.choose_online(scope_ws) {
+        Ok((up, _)) => self.choose_mar_fast_preset_problem(self.choose_auto_pool(up, choose_allowlisted(up)), bound_model)
+        Err(_) => None
+      }
+      Err(invalid_params(msg.unwrap_or(i18n::tr(lang, "core-logic.choose.error.auto_empty"))))
     }
   }
   let lift = fn(r : Result[ChoosePlacement, protocol::CoreError]) -> Result[ChoosePlacement, (protocol::CoreError, Bool, Option[base_codec::Json])] {
@@ -497,10 +618,62 @@ fn ClientCore::choose_placed(
   for f in CHOOSE_CARRIED {
     match present::cj_get(preview, f) { Some(base_codec::Json::Null) | None => (); Some(v) => carry.push((f, v)) }
   }
-  // (the account the policy chose, where it is the station's own; else the station picks by the same policy)
-  match present::cj_text(selected, "accountId") {
-    Some(a) => if self.choose_has_profile(there, a) { carry.push(("profile", base_codec::json_str(a))) }
-    None => ()
+  let bound_mar = match choose_picked_of(picked) {
+    Some((p, _)) => match present::preset_binds(p).0 {
+      Some(pm) if present::cj_text(pm, "runtime") == Some("mar") || present::cj_text(pm, "runtime").is_none() => Some((present::cj_text(p, "name").unwrap_or(""), pm))
+      _ => None
+    }
+    None => None
+  }
+  // (the account the policy chose, where it is the station's own; else the station picks by the same policy.
+  // For any bound MAR preset carrying an account restriction in `picked` — regardless of speed — intersect the
+  // scheduler's local account with the preset's list: refuse an empty intersection, keep an in-list local account,
+  // and keep the preset's resolved profile/profiles when accountId is absent or non-local)
+  let selected_local = match present::cj_text(selected, "accountId") {
+    Some(a) if self.choose_has_profile(there, a) => Some(a)
+    _ => None
+  }
+  match bound_mar {
+    Some((pname, pm)) => {
+      let (asked_accounts, _) = present::choice_accounts(pm)
+      if asked_accounts.length() > 0 {
+        match selected_local {
+          Some(a) => if present::ch_has(asked_accounts, a) {
+            carry.push(("profile", base_codec::json_str(a)))
+          } else if present::chosen_speed(pm) == Some("fast") {
+            let name = self.choose_place_name(scope_ws, there).unwrap_or(there)
+            return Err(invalid_params(i18n::tr(self.lang, "core-logic.choose.error.mar_fast_unavailable", args=[("name", name)])))
+          } else {
+            return Err(choose_bound_model_error(pname, pm, self.lang))
+          }
+          None => match self.choose_bound_carry(there, pm, preview, picked) {
+            Some(resolved) => match present::cj_text(resolved, "profile") {
+              Some(p) => carry.push(("profile", base_codec::json_str(p)))
+              None => match present::cj_get(resolved, "profiles") {
+                Some(base_codec::Json::Arr(xs)) if xs.length() > 0 => carry.push(("profiles", base_codec::json_arr(xs)))
+                _ => ()
+              }
+            }
+            None => if self.choose_overview(there).is_none() {
+              if asked_accounts.length() == 1 {
+                carry.push(("profile", base_codec::json_str(asked_accounts[0])))
+              } else {
+                carry.push(("profiles", present::ch_str_arr(asked_accounts)))
+              }
+            }
+          }
+        }
+      } else {
+        match selected_local {
+          Some(a) => carry.push(("profile", base_codec::json_str(a)))
+          None => ()
+        }
+      }
+    }
+    None => match selected_local {
+      Some(a) => carry.push(("profile", base_codec::json_str(a)))
+      None => ()
+    }
   }
   // (the tier it went on to, which that station, seeing no other's accounts, cannot judge itself)
   match present::cj_text(selected, "tier") {
@@ -837,7 +1010,13 @@ fn ClientCore::place_pending_chat(self : ClientCore, op : PendingChatOp, pa : ba
     }
     let carry = match placement.carry {
       Some(c) => Some(c)
-      None => Some(choose_carry_from_preview(preview, picked))
+      None => match bound_model {
+        Some(pm) if self.choose_runs_bound(there, pm) => match self.choose_bound_carry(there, pm, preview, picked) {
+          Some(c) => Some(c)
+          None => Some(choose_carry_from_preview(preview, picked))
+        }
+        _ => Some(choose_carry_from_preview(preview, picked))
+      }
     }
     let picked_ask = match self.choose_ask_on(there, of_name, carry) {
       Ok(a) => a

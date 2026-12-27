@@ -577,7 +577,7 @@ test "live_publish completes 514 batches with continuous newer head without live
   rig.close()
 }
 
-test "S3Backup::sync caps consecutive step yields at S3_STEP_YIELD_LIMIT and resets after commit" (w : World) {
+test "S3Backup::sync yields past S3_STEP_YIELD_LIMIT while making upload progress and resets after commit" (w : World) {
   station_sys::set_world(w)
   let rig = W8hRig::new("w8h2-yield-cap")
   let cfg = base_codec::json_obj([("backup", base_codec::json_obj([("s3", base_codec::json_arr([test_target_json()]))]))])
@@ -586,15 +586,16 @@ test "S3Backup::sync caps consecutive step yields at S3_STEP_YIELD_LIMIT and res
   let s3 = handle.s3
   let state = s3_keeping_new(s3.retry_gate, "w1", rig.target, "id-w8h2-cap", clock_now_ms(w), clock_monotonic_us() / 1000L)
   let batches : Array[String] = []
-  for i in 0..<6 {
+  for i in 0..<7 {
     batches.push(rig.write_batch((i + 1).to_int64(), (i + 1).to_int64(), "cap-" + i.to_string(), 128))
   }
-  let h1 = test_head(6L, batches, Map::new())
-  let h2 = test_head(7L, batches, Map::new())
+  let h1 = test_head(7L, batches, Map::new())
+  let h2 = test_head(8L, batches, Map::new())
   let stamp = rig.stamp()
   let h2_stamps = base_codec::json_obj([("w1\ntest", base_codec::json_str(stamp))])
+  let mut push_newer = true
   rig.on_put = fn(clean, _) {
-    if clean.contains("/objects/log/") {
+    if push_newer && clean.contains("/objects/log/") {
       s3.heads(base_codec::json_obj([("w1", station_replica::head_to_json(h2))]), stamps=h2_stamps)
     }
   }
@@ -615,7 +616,8 @@ test "S3Backup::sync caps consecutive step yields at S3_STEP_YIELD_LIMIT and res
   }
   let traces : Array[base_codec::Json] = []
   let mut yielded = false
-  for i in 0..<S3_STEP_YIELD_LIMIT {
+  // With real upload progress each round, yielding continues past S3_STEP_YIELD_LIMIT (4) without clinging to stale h1.
+  for i in 0..<(S3_STEP_YIELD_LIMIT + 2) {
     yielded = false
     traces.clear()
     s3.sync(
@@ -624,11 +626,12 @@ test "S3Backup::sync caps consecutive step yields at S3_STEP_YIELD_LIMIT and res
       on_trace=Some(fn(p) { traces.push(p) }), on_yield=fn() { yielded = true },
       step_ms=0L, step_staged=16777216L,
     )
-    debug_assert(yielded, "yield #" + (i + 1).to_string())
-    debug_assert(state.step_yields == i + 1, "step_yields incremented to " + (i + 1).to_string())
+    debug_assert(yielded, "progress yield #" + (i + 1).to_string() + " continues past S3_STEP_YIELD_LIMIT")
+    debug_assert(state.step_yields == i + 1 && state.zero_progress_yields == 0, "zero_progress_yields stays 0 on progress")
     debug_assert(traces.length() == 0 && rig.head_puts.length() == 0, "yield emits no trace or head PUT")
     debug_assert(state.retained_logs.length() == i + 1 && rig.total_log_puts == i + 1, "one new log retained per yield")
   }
+  push_newer = false
   yielded = false
   traces.clear()
   s3.sync(
@@ -637,12 +640,21 @@ test "S3Backup::sync caps consecutive step yields at S3_STEP_YIELD_LIMIT and res
     on_trace=Some(fn(p) { traces.push(p) }), on_yield=fn() { yielded = true },
     step_ms=0L, step_staged=16777216L,
   )
-  debug_assert(!yielded, "5th call must commit instead of yielding past S3_STEP_YIELD_LIMIT")
-  debug_assert(state.step_yields == 0, "step_yields reset to 0 after commit")
+  debug_assert(!yielded, "commits cleanly once no newer head arrives")
+  debug_assert(state.step_yields == 0 && state.zero_progress_yields == 0, "yield counters reset to 0 after commit")
   debug_assert(state.retained_logs.length() == 0, "retained_logs cleared on commit")
   debug_assert(state.done == head_said(h1), "done tracks committed h1")
-  debug_assert(rig.total_log_puts == 6 && rig.head_puts.length() == 1, "6 total log PUTs (0 duplicates) and 1 head PUT")
+  debug_assert(rig.total_log_puts == 7 && rig.head_puts.length() == 1, "7 total log PUTs (0 duplicates) and 1 head PUT")
   debug_assert(traces.length() == 1 && !jtrue(traces[0], "failed"), "single ok trace on commit")
+  // Zero-progress yields are strictly capped at S3_STEP_YIELD_LIMIT.
+  let no_prog = S3StepStats::new()
+  for i in 0..<S3_STEP_YIELD_LIMIT {
+    s3_finish_stepped(s3, state, fn(_) {}, rig.target.id, 1L, no_prog, fn() {})
+    debug_assert(state.zero_progress_yields == i + 1, "zero-progress count " + (i + 1).to_string())
+  }
+  debug_assert(!(state.zero_progress_yields < S3_STEP_YIELD_LIMIT), "zero-progress yield cap reached")
+  s3_reset_step_state(state)
+  debug_assert(state.step_yields == 0 && state.zero_progress_yields == 0, "reset clears both yield counters")
   rig.close()
 }
 

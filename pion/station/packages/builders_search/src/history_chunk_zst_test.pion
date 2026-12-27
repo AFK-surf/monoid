@@ -1,0 +1,587 @@
+// Pure-Pion unit and adversarial tests for seekable `.jsonl.zst` Level 2 direct reverse collection,
+// `BLOCK_FILTER_HDR_ZST_V2` targeted retirement, single-frame cache reuse, cross-frame chunk stitching,
+// seek-table safety bounds, TOCTOU protection, and whole-chunk raw-byte BMH pre-screening.
+
+import "base_codec"
+import "fs"
+import "js_json"
+
+fn hz_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_chunk_zst_test: " + msg)
+  }
+}
+
+fn hz_put_u32_le(b : Bytes, off : Int, v : Int64) -> Unit {
+  b[off] = ((v & 0xFFL).to_int() as Byte)
+  b[off + 1] = (((v >> 8L) & 0xFFL).to_int() as Byte)
+  b[off + 2] = (((v >> 16L) & 0xFFL).to_int() as Byte)
+  b[off + 3] = (((v >> 24L) & 0xFFL).to_int() as Byte)
+}
+
+/// Build a fake seekable `.zst` payload whose frame payloads are raw uncompressed bytes (decoded by the
+/// test's injected `zstd_unpack`) plus a valid standard Zstd seek table footer.
+fn hz_make_fake_seekable(frame_texts : Array[String]) -> (Bytes, Array[(Int, Int, String)]) {
+  let meta : Array[(Int, Int, String)] = []
+  let mut data_len = 0
+  for t in frame_texts {
+    let tb = t.to_bytes()
+    meta.push((data_len, tb.length(), t))
+    data_len = data_len + tb.length()
+  }
+  let n = frame_texts.length()
+  let tbl_len = 8 + n * 8 + 9
+  let out = Bytes::new(data_len + tbl_len)
+  for m in meta {
+    let (at, _, t) = m
+    let tb = t.to_bytes()
+    tb.blit_to(out, 0, at, tb.length())
+  }
+  let toff = data_len
+  hz_put_u32_le(out, toff, 0x184D2A5EL)
+  hz_put_u32_le(out, toff + 4, (tbl_len - 8).to_int64())
+  for i in 0..<n {
+    let sz = meta[i].1.to_int64()
+    hz_put_u32_le(out, toff + 8 + i * 8, sz)
+    hz_put_u32_le(out, toff + 12 + i * 8, sz)
+  }
+  let foff = toff + 8 + n * 8
+  hz_put_u32_le(out, foff, n.to_int64())
+  out[foff + 4] = 0 as Byte
+  hz_put_u32_le(out, foff + 5, 0x8F92EAB1L)
+  (out, meta)
+}
+
+/// Build a seekable archive header with arbitrary `(packed, raw)` tuples for limit/bounds tests.
+fn hz_make_seek_table_only(pairs : Array[(Int64, Int64)]) -> Bytes {
+  let mut body = 0L
+  for p in pairs {
+    body = body + p.0
+  }
+  let n = pairs.length()
+  let tbl_len = 8 + n * 8 + 9
+  let payload = Bytes::new(tbl_len + (if body > 0L && body <= 64L { body.to_int() } else { 0 }))
+  let toff = payload.length() - tbl_len
+  hz_put_u32_le(payload, toff, 0x184D2A5EL)
+  hz_put_u32_le(payload, toff + 4, (tbl_len - 8).to_int64())
+  for i in 0..<n {
+    hz_put_u32_le(payload, toff + 8 + i * 8, pairs[i].0)
+    hz_put_u32_le(payload, toff + 12 + i * 8, pairs[i].1)
+  }
+  let foff = toff + 8 + n * 8
+  hz_put_u32_le(payload, foff, n.to_int64())
+  payload[foff + 4] = 0 as Byte
+  hz_put_u32_le(payload, foff + 5, 0x8F92EAB1L)
+  payload
+}
+
+fn hz_stat_logical(w : World, fpath : String) -> Option[HistFileStamp] {
+  match fs::stat(w, fpath) {
+    Ok(m) if m.kind == fs::FileKind::File =>
+    Some(HistFileStamp::{
+      is_zst: false,
+      size: m.size,
+      ino: m.ino,
+      mtime_ms: m.mtime_ms,
+      mtime_nsec: m.mtime_nsec,
+      ctime_ms: m.ctime_ms,
+      ctime_nsec: m.ctime_nsec,
+    })
+    _ =>
+    match fs::stat(w, fpath + ".zst") {
+      Ok(m) if m.kind == fs::FileKind::File =>
+      Some(HistFileStamp::{
+        is_zst: true,
+        size: m.size,
+        ino: m.ino,
+        mtime_ms: m.mtime_ms,
+        mtime_nsec: m.mtime_nsec,
+        ctime_ms: m.ctime_ms,
+        ctime_nsec: m.ctime_nsec,
+      })
+      _ => None
+    }
+  }
+}
+
+fn hz_write_zst_filter(
+  w : World,
+  logical_path : String,
+  frames : Array[String],
+  idx_dir : String,
+  rt : String,
+  wall : Int64,
+  target_chunk_bytes~ : Int64 = 0L,
+  exact_valid_utf8~ : Bool = true,
+  parse_fn~ : Option[(String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]] = Some(hc_mock_parse_line),
+) -> (HistFileStamp, String, Array[(Int, Int, String)]) {
+  let (archive, meta) = hz_make_fake_seekable(frames)
+  bf_write(w, logical_path + ".zst", archive)
+  let st = match hz_stat_logical(w, logical_path) {
+    Some(s) if s.is_zst => s
+    _ => panic("stat zst failed for " + logical_path)
+  }
+  let full_sb = StringBuilder::new()
+  for t in frames {
+    full_sb.write_string(t)
+  }
+  let full = full_sb.to_string()
+  let b = BlockFilterBuilder::new(runtime=rt, target_chunk_bytes=target_chunk_bytes, is_zst=true, parse_line=parse_fn)
+  b.feed(full, full.length().to_int64())
+  let built = b.finalize(true, st.size, exact_valid_utf8~)
+  hz_expect(write_block_filter_v2(idx_dir, logical_path, rt, st, built, wall).is_some(), "write zst v3 hbf")
+  (st, full, meta)
+}
+
+fn hz_make_driver(
+  w : World,
+  paths : Array[(String, String)],
+  plain_texts : Map[String, String],
+  wall : Int64,
+  unpack_calls : Array[Int],
+  unpack_maxes : Array[Int64],
+  unpack_override~ : Option[(Bytes, Int64) -> Result[Bytes, String]] = None,
+) -> HistDriver {
+  let open_bufs : Map[Int64, (ImmBytes, Int, Int, Bool)] = Map::new()
+  let next_hid = [1L]
+  let unpack_fn = match unpack_override {
+    Some(f) => f
+    None => fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+      unpack_calls.push(raw.length())
+      unpack_maxes.push(max_bytes)
+      if raw.length().to_int64() > max_bytes {
+        return Err("more than max bytes")
+      }
+      let out = Bytes::new(raw.length())
+      raw.blit_to(out, 0, 0, raw.length())
+      Ok(out)
+    }
+  }
+  HistDriver::{
+    now_ms: fn() -> Int64 { wall },
+    now_us: fn() -> Int64 { 0L },
+    init_sessions: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([make_mock_session_row("s-hz")]) },
+    next_sessions_page: fn() -> Result[Array[Map[String, base_codec::Json]], String] { Ok([]) },
+    close_snapshot: fn() -> Unit { () },
+    load_profiles: fn() -> Array[(String, String)] { [] },
+    check_visible: fn(_k : base_codec::Json) -> Result[Unit, String] { Ok(()) },
+    recheck_hits: fn(_hs : Array[base_codec::Json]) -> Result[Unit, String] { Ok(()) },
+    history_sources: fn(_k : base_codec::Json) -> Result[Array[Option[(String, String, Option[String])]], String] {
+      Ok([Some(("rs-hz", "claude", None))])
+    },
+    next_sources_page: fn() -> Result[Array[Option[(String, String, Option[String])]], String] { Ok([]) },
+    close_sources: fn() -> Unit { () },
+    find_sources: fn(_d : String, _p : Array[(String, String)], _s : (String, String, Option[String]), _pl : Array[String]) -> Array[(String, String)] {
+      paths
+    },
+    text_open: fn(fpath : String, lines : Bool) -> Result[Option[base_codec::Json], String] {
+      match plain_texts.get(fpath) {
+        Some(txt) => {
+          let raw = ImmBytes::from_string(txt)
+          let usable = if lines {
+            let mut lf = raw.length() - 1
+            while lf >= 0 && raw[lf].to_int() != 0x0A {
+              lf = lf - 1
+            }
+            if lf >= 0 { lf + 1 } else { 0 }
+          } else {
+            raw.length()
+          }
+          let hid = next_hid[0]
+          next_hid[0] = hid + 1L
+          open_bufs.set(hid, (raw, 0, usable, lines))
+          Ok(Some(base_codec::json_int64(hid)))
+        }
+        None => Ok(None)
+      }
+    },
+    text_next: fn(hid : base_codec::Json) -> Result[Option[String], String] {
+      match hid {
+        base_codec::Json::Num(n, _) => {
+          let k = n.to_int64()
+          match open_bufs.get(k) {
+            Some((raw, off, usable, lines)) => {
+              if off >= usable {
+                return Ok(None)
+              }
+              let max_end = if off + 262144 < usable { off + 262144 } else { usable }
+              let mut end = max_end
+              if end < usable {
+                if lines {
+                  let mut lf = end - 1
+                  while lf >= off && raw[lf].to_int() != 0x0A {
+                    lf = lf - 1
+                  }
+                  if lf >= off {
+                    end = lf + 1
+                  } else {
+                    let mut fwd = max_end
+                    while fwd < usable && raw[fwd].to_int() != 0x0A {
+                      fwd = fwd + 1
+                    }
+                    end = if fwd < usable { fwd + 1 } else { usable }
+                  }
+                } else {
+                  while end > off && (raw[end].to_int() & 0xC0) == 0x80 {
+                    end = end - 1
+                  }
+                }
+              }
+              if end <= off {
+                end = max_end
+              }
+              open_bufs.set(k, (raw, end, usable, lines))
+              Ok(Some(raw.view(off, end).to_string()))
+            }
+            None => Ok(None)
+          }
+        }
+        _ => Err("bad id")
+      }
+    },
+    text_close: fn(hid : base_codec::Json) -> Unit {
+      match hid {
+        base_codec::Json::Num(n, _) => { let _ = open_bufs.remove(n.to_int64()) }
+        _ => ()
+      }
+    },
+    text_stat: Some(fn(fpath : String) -> Option[HistFileStamp] { hz_stat_logical(w, fpath) }),
+    wall_ms: Some(fn() -> Int64 { wall }),
+    zstd_unpack: Some(unpack_fn),
+    thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
+    parse_line: hc_mock_parse_line,
+    standard_parse_line: true,
+    format_hit: mock_pure_format_hit,
+    double_to_json: fn(d : Double) -> base_codec::Json { base_codec::json_num(d) },
+    key_stringify: fn(k : base_codec::Json) -> String { base_codec::json_stringify(k) },
+  }
+}
+
+fn hz_run(driver : HistDriver, words : Array[String], limit : Int, wall : Int64) -> (Option[String], HistStats) {
+  let stp = HistoriesStepper::new("/d", "/", words, Asker::{ workspace: "W1", home: true, scopes: [] }, limit, 0, wall)
+  stp.open_read_us = 20000L
+  stp.bytes = 2000000L
+  while true {
+    match stp.step_with(driver, false) {
+      HistStepResult::Yielded => ()
+      HistStepResult::Finished(res) => return (res, stp.stats())
+      HistStepResult::Failed(e) => panic("hz_run failed: " + e)
+    }
+  }
+  (None, stp.stats())
+}
+
+fn hz_run_pair(
+  w : World,
+  paths : Array[(String, String)],
+  plain_texts : Map[String, String],
+  words : Array[String],
+  limit : Int,
+  wall : Int64,
+) -> (Option[String], HistStats, Int) {
+  let calls : Array[Int] = []
+  let maxes : Array[Int64] = []
+  let d_on = hz_make_driver(w, paths, plain_texts, wall, calls, maxes)
+  let (got, hs) = hz_run(d_on, words, limit, wall)
+  let d_off = HistDriver::{ ..d_on, text_stat: None, standard_parse_line: false, zstd_unpack: None }
+  let (want, _) = hz_run(d_off, words, limit, wall)
+  hz_expect(
+    got == want,
+    "parity mismatch for " + words.join(" ") + "\n  got=" + got.unwrap_or("None") + "\n  want=" + want.unwrap_or("None"),
+  )
+  (got, hs, calls.length())
+}
+
+test "zst direct: single frame hit, multi-frame early stop, cache reuse, cross-frame stitch, mixed zero-unpack" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+  let filler = hc_claude_line("shared_tok pad_" + hc_repeat("x", 90))
+  // 1. Single-frame hit.
+  let p1 = dir + "/single.jsonl"
+  let single_body = hc_repeat(filler, 8500) + hc_claude_line("solo_needle_alpha") + hc_repeat(filler, 1000)
+  let (_, full1, _) = hz_write_zst_filter(w, p1, [single_body], dir, "claude", wall)
+  let m1 : Map[String, String] = Map::new()
+  m1.set(p1, full1)
+  let (g1, hs1, u1) = hz_run_pair(w, [(p1, "claude")], m1, ["solo_needle_alpha"], 9, wall)
+  hz_expect(g1.is_some() && hs1.dc_handled == 1 && hs1.dc_fallback_zst == 0 && u1 == 1, "single frame hit u=" + u1.to_string())
+
+  // 2. Multi-frame reverse early stop (last frame only) + single-frame cache reuse across 3+ chunks in same frame.
+  let p2 = dir + "/multi.jsonl"
+  let f0 = hc_repeat(filler, 3200) + hc_claude_line("early_only_tok") + hc_claude_line("spill_cross_tok")
+  let f1 = hc_repeat(filler, 3200)
+  let f2 = hc_repeat(filler, 3200) + hc_claude_line("last_frame_rare_tok")
+  let (_, full2, _) = hz_write_zst_filter(w, p2, [f0, f1, f2], dir, "claude", wall, target_chunk_bytes=65536L)
+  let m2 : Map[String, String] = Map::new()
+  m2.set(p2, full2)
+  let (g2, hs2, u2) = hz_run_pair(w, [(p2, "claude")], m2, ["last_frame_rare_tok"], 9, wall)
+  hz_expect(g2.is_some() && hs2.dc_handled == 1 && hs2.dc_fallback_zst == 0 && u2 == 1, "multi-frame rare hit decodes only last frame, u=" + u2.to_string())
+  // Common word present in every chunk of frame 2: limit=9 stops inside frame 2 with at most 1 unpack even across multiple chunks.
+  let (g2c, hs2c, u2c) = hz_run_pair(w, [(p2, "claude")], m2, ["shared_tok"], 9, wall)
+  hz_expect(g2c.is_some() && hs2c.dc_handled == 1 && u2c == 1, "same-frame multi-chunk reuses cache, u=" + u2c.to_string())
+  // Whole-chunk raw-byte BMH skips all false-positive candidate chunks with zero line parsing.
+  let p2_fp = dir + "/multi_fp.jsonl"
+  let fp_line = hc_claude_line("aaaa_bbbb bbbb_cccc " + hc_repeat("y", 70))
+  let fp_frame = hc_repeat(fp_line, 2500)
+  let (_, full_fp, _) = hz_write_zst_filter(w, p2_fp, [fp_frame, fp_frame, fp_frame], dir, "claude", wall, target_chunk_bytes=131072L)
+  let m_fp : Map[String, String] = Map::new()
+  m_fp.set(p2_fp, full_fp)
+  let (g_fp, hs_fp, u_fp) = hz_run_pair(w, [(p2_fp, "claude")], m_fp, ["aaaa_bbbb"], 1, wall)
+  hz_expect(g_fp.is_some() && hs_fp.dc_handled == 1 && u_fp == 1, "fp frame hit")
+  // Every 4-gram of "aaaa_bbbb_cccc" exists in every chunk, while the literal word does not -> BMH skips 100% of chunks!
+  let (g_miss, hs_miss, u_miss) = hz_run_pair(w, [(p2_fp, "claude")], m_fp, ["aaaa_bbbb_cccc"], 9, wall)
+  hz_expect(
+    g_miss.is_none() && hs_miss.dc_handled == 1 && hs_miss.dc_defer == 0 && hs_miss.collect_fast_lines == 0 &&
+    hs_miss.collect_fallback_lines == 0 && hs_miss.collect_bytes > 0L && u_miss == 3,
+    "whole-chunk BMH skips zst false-positive chunks with zero line parse: handled=" + hs_miss.dc_handled.to_string() +
+    " defer=" + hs_miss.dc_defer.to_string() + " fast=" + hs_miss.collect_fast_lines.to_string() +
+    " fb=" + hs_miss.collect_fallback_lines.to_string() + " bytes=" + hs_miss.collect_bytes.to_string() + " u=" + u_miss.to_string(),
+  )
+
+  // 3. Cross-frame boundary chunk exact stitching and reverse cache efficiency.
+  let p3 = dir + "/cross.jsonl"
+  let head_chunk_pad = hc_repeat(filler, 3000)
+  let split_line = hc_claude_line("cross_boundary_needle_xyz " + hc_repeat("k", 240))
+  let cut = split_line.length() / 2
+  let c0 = head_chunk_pad + split_line.slice(0, cut)
+  let c1 = split_line.slice(cut, split_line.length()) + hc_repeat(filler, 3000)
+  let (_, full3, _) = hz_write_zst_filter(w, p3, [c0, c1], dir, "claude", wall, target_chunk_bytes=1048576L)
+  let m3 : Map[String, String] = Map::new()
+  m3.set(p3, full3)
+  let (g3, hs3, u3) = hz_run_pair(w, [(p3, "claude")], m3, ["cross_boundary_needle_xyz"], 9, wall)
+  hz_expect(g3.is_some() && hs3.dc_handled == 1 && hs3.dc_fallback_zst == 0 && u3 == 2, "cross-frame stitch hit u=" + u3.to_string())
+
+  // 4. Mixed [old.jsonl.zst, newest.jsonl]: hit in newest.jsonl decompresses ZERO frames of old.jsonl.zst,
+  //    and when newest.jsonl yields fewer hits than limit, reverse collect spills into old.jsonl.zst with exact parity.
+  let p_new = dir + "/newest.jsonl"
+  let new_body = hc_repeat(filler, 9000) + hc_claude_line("spill_cross_tok") + hc_claude_line("newest_only_hit_tok")
+  let _ = hc_write_v2_file(w, p_new, new_body, dir, "claude", wall, exact_valid_utf8=true)
+  let m_mix : Map[String, String] = Map::new()
+  m_mix.set(p2, full2)
+  m_mix.set(p_new, new_body)
+  let (g_mix, hs_mix, u_mix) = hz_run_pair(w, [(p2, "claude"), (p_new, "claude")], m_mix, ["newest_only_hit_tok"], 9, wall)
+  hz_expect(g_mix.is_some() && hs_mix.dc_handled == 1 && hs_mix.dc_fallback_zst == 0 && u_mix == 0, "mixed zero zst unpack u=" + u_mix.to_string())
+  let (g_spill, hs_spill, u_spill) = hz_run_pair(w, [(p2, "claude"), (p_new, "claude")], m_mix, ["spill_cross_tok"], 9, wall)
+  hz_expect(
+    g_spill.is_some() && hs_spill.dc_handled == 1 && hs_spill.dc_fallback_zst == 0 && u_spill >= 1,
+    "mixed spill into old zst parity u=" + u_spill.to_string(),
+  )
+
+  // 5. Literal U+FFFD (with exact_valid_utf8=true) and HTML punctuation escapes preserve zero recall loss on .zst.
+  //    Place a literal decoy in chunk 0 so 4-gram prefilter & Pass-1 accept the word while the middle chunk
+  //    holds only `\u003c`/`\u003e`/`\u0026` escapes (requiring CHUNK_FLAG_U_HTML_PUNCT to preserve recall).
+  let p_esc = dir + "/esc_zst.jsonl"
+  let esc_body = hc_claude_line("decoy <workspace> a&b") +
+  hc_repeat(filler, 4500) +
+  hc_claude_line("fffd_lit \u{FFFD} pair_esc \\u003cworkspace\\u003e a\\u0026b") +
+  hc_repeat(filler, 4500)
+  let (_, full_esc, _) = hz_write_zst_filter(w, p_esc, [esc_body.slice(0, esc_body.length() / 2), esc_body.slice(esc_body.length() / 2, esc_body.length())], dir, "claude", wall, exact_valid_utf8=true)
+  let m_esc : Map[String, String] = Map::new()
+  m_esc.set(p_esc, full_esc)
+  for qs in [["fffd_lit"], ["<workspace>", "pair_esc"], ["a&b", "pair_esc"]] {
+    let (ge, hse, _) = hz_run_pair(w, [(p_esc, "claude")], m_esc, qs, 9, wall)
+    hz_expect(
+      ge.is_some() && hse.dc_handled == 1 && hse.dc_fallback_zst == 0,
+      "zst escape parity: " + qs.join(" ") + " ge=" + ge.is_some().to_string() + " handled=" + hse.dc_handled.to_string() +
+      " defer=" + hse.dc_defer.to_string() + " fb_zst=" + hse.dc_fallback_zst.to_string() +
+      " fb_hdr=" + hse.dc_fallback_hdr.to_string() + " fb_other=" + hse.dc_fallback_other.to_string(),
+    )
+  }
+
+  bf_done(w, dir)
+}
+
+test "zst direct: targeted retirement, parse_error ZST_V2 persistence, and header flag validation" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+  let filler = hc_claude_line("retire_row " + hc_repeat("r", 80))
+  let body = hc_repeat(filler, 9000)
+
+  // Write plain format=3 .hbf (kept), old .zst format=3 without ZST_V2 (dropped), and parse-error .zst with ZST_V2 (kept).
+  let p_plain = dir + "/keep_plain.jsonl"
+  let st_plain = hc_write_v2_file(w, p_plain, body, dir, "claude", wall, exact_valid_utf8=true)
+
+  let p_old_zst = dir + "/old_zst.jsonl"
+  bf_write(w, p_old_zst + ".zst", body.to_bytes())
+  let st_old_zst = match hz_stat_logical(w, p_old_zst) { Some(s) => s; None => panic("stat old zst") }
+  let b_old = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=None)
+  b_old.feed(body, body.length().to_int64())
+  let built_old = b_old.finalize(true, st_old_zst.size)
+  // Strip ZST_V2 bit to simulate a pre-ZST_V2 format=3 .zst .hbf on disk.
+  let old_built = BlockFilterBuilt::{ ..built_old, header_flags: built_old.header_flags & (0xFFFFFFFFL ^ BLOCK_FILTER_HDR_ZST_V2) }
+  hz_expect((old_built.header_flags & BLOCK_FILTER_HDR_ZST_V2) == 0L, "old zst lacks ZST_V2")
+  let old_hbf_file = block_filter_dir(dir) + "/" + block_filter_file_name(p_old_zst)
+  hz_expect(write_block_filter_v2(dir, p_old_zst, "claude", st_old_zst, old_built, wall).is_some(), "write old zst hbf")
+
+  let p_err_zst = dir + "/err_zst.jsonl"
+  let err_body = body + "{\"type\":\"assistant\",\"time\":1e30}\n"
+  let (st_err_zst, _, _) = hz_write_zst_filter(w, p_err_zst, [err_body], dir, "agy", wall)
+  let err_flags = BLOCK_FILTERS.with_lock(fn(x : BlockFilterIndex) -> Int64 {
+    match x.meta.get(p_err_zst) { Some(m) => m.place.header_flags; None => -1L }
+  })
+  hz_expect((err_flags & BLOCK_FILTER_HDR_ZST_V2) != 0L && (err_flags & BLOCK_FILTER_HDR_HAS_PARSE_ERROR) != 0L && (err_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) == 0L, "parse-error zst keeps ZST_V2")
+
+  // Reload all three: plain and parse-error ZST_V2 kept; old zst without ZST_V2 removed.
+  clear_block_filters()
+  let stamps : Map[String, HistFileStamp] = Map::new()
+  stamps.set(p_plain, st_plain)
+  stamps.set(p_old_zst, st_old_zst)
+  stamps.set(p_err_zst, st_err_zst)
+  let (loaded, dropped) = bf_load(dir, stamps, wall_ms=wall)
+  hz_expect(loaded == 2 && dropped == 1, "loaded=" + loaded.to_string() + " dropped=" + dropped.to_string())
+  hz_expect(block_filter_has(p_plain) && block_filter_has(p_err_zst) && !block_filter_has(p_old_zst), "targeted retirement")
+  hz_expect(bf_exists(w, block_filter_dir(dir) + "/" + block_filter_file_name(p_plain)), "plain hbf preserved on disk")
+  hz_expect(!bf_exists(w, old_hbf_file), "old zst hbf deleted")
+
+  // Parse-error ZST_V2 hits dcFallbackHdr == 1 (not dcFallbackZst).
+  let calls : Array[Int] = []
+  let maxes : Array[Int64] = []
+  let d_err = hz_make_driver(w, [(p_err_zst, "agy")], Map::new(), wall, calls, maxes)
+  let (_, hs_err) = hz_run(d_err, ["retire_row"], 9, wall)
+  hz_expect(hs_err.dc_fallback_hdr == 1 && hs_err.dc_fallback_zst == 0 && calls.length() == 0, "parse-error zst reports dcFallbackHdr==1")
+
+  // Header validation rejects ZST_V2 on plain file and unknown flag bit 16.
+  let plain_hbf = bf_read(w, block_filter_dir(dir) + "/" + block_filter_file_name(p_plain))
+  let bad_head = Bytes::new(plain_hbf.length())
+  plain_hbf.blit_to(bad_head, 0, 0, plain_hbf.length())
+  let h_end = 144 + (bad_head.read_i64_le(128).to_int() + bad_head.read_i64_le(136).to_int() + 7) / 8 * 8
+  for bad_flag in [BLOCK_FILTER_HDR_ZST_V2, 16L] {
+    bad_head.write_i64_le(104, bad_flag)
+    bad_head.write_i64_le(h_end, block_crc(0L, 0, bad_head, h_end))
+    let read_res = block_filter_head_of(
+      fn() -> Option[(Int64, Int64)] { Some((bad_head.length().to_int64(), wall)) },
+      fn(dst : Bytes) -> Option[Int] {
+        let m = if dst.length() < bad_head.length() { dst.length() } else { bad_head.length() }
+        bad_head.blit_to(dst, 0, 0, m)
+        Some(m)
+      },
+      Bytes::new(1024),
+    )
+    hz_expect(read_res is BlockFilterHeadRead::Wrong, "header rejects invalid flag " + bad_flag.to_string())
+  }
+
+  bf_done(w, dir)
+}
+
+test "zst direct: no seek table, >32 MiB cap, uncomp mismatch, unpack error, and TOCTOU fallbacks" (w : World) {
+  let dir = bf_dir(w)
+  let wall = 9000000000000L
+  let filler = hc_claude_line("fb_row " + hc_repeat("f", 80))
+  let body = hc_repeat(filler, 9000) + hc_claude_line("fb_tail_needle")
+
+  // 1. No seek table -> dcFallbackZst == 1.
+  let p_noseek = dir + "/noseek.jsonl"
+  bf_write(w, p_noseek + ".zst", body.to_bytes())
+  let st_ns = match hz_stat_logical(w, p_noseek) { Some(s) => s; None => panic("stat ns") }
+  let b_ns = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
+  b_ns.feed(body, body.length().to_int64())
+  hz_expect(write_block_filter_v2(dir, p_noseek, "claude", st_ns, b_ns.finalize(true, st_ns.size, exact_valid_utf8=true), wall).is_some(), "write ns")
+  let calls_ns : Array[Int] = []
+  let maxes_ns : Array[Int64] = []
+  let d_ns = hz_make_driver(w, [(p_noseek, "claude")], Map::new(), wall, calls_ns, maxes_ns)
+  let (_, hs_ns) = hz_run(d_ns, ["fb_tail_needle"], 9, wall)
+  hz_expect(hs_ns.dc_fallback_zst == 1 && hs_ns.dc_handled == 0 && calls_ns.length() == 0, "no seek table -> dcFallbackZst==1")
+
+  // 2. Frame exceeding 32 MiB uncompressed cap -> dcFallbackZst == 1 without invoking unpack.
+  let p_big = dir + "/bigframe.jsonl"
+  let big_tbl = hz_make_seek_table_only([(16L, ZST_DIRECT_MAX_FRAME_UNCOMP + 1L)])
+  bf_write(w, p_big + ".zst", big_tbl)
+  let st_big = match hz_stat_logical(w, p_big) { Some(s) => s; None => panic("stat big") }
+  let b_big = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
+  b_big.feed(body, body.length().to_int64())
+  hz_expect(write_block_filter_v2(dir, p_big, "claude", st_big, b_big.finalize(true, st_big.size, exact_valid_utf8=true), wall).is_some(), "write big")
+  let calls_big : Array[Int] = []
+  let maxes_big : Array[Int64] = []
+  let d_big = hz_make_driver(w, [(p_big, "claude")], Map::new(), wall, calls_big, maxes_big)
+  let (_, hs_big) = hz_run(d_big, ["fb_tail_needle"], 9, wall)
+  hz_expect(hs_big.dc_fallback_zst == 1 && hs_big.dc_handled == 0 && calls_big.length() == 0, "32 MiB limit -> dcFallbackZst==1")
+
+  // 3. uncomp_total != last_cm_end -> dcFallbackOther == 1 while keeping the filter (avoid delete/rebuild loop).
+  let p_mis = dir + "/mismatch.jsonl"
+  let (fake_mis, _) = hz_make_fake_seekable([body.slice(0, body.length() - 10)])
+  bf_write(w, p_mis + ".zst", fake_mis)
+  let st_mis = match hz_stat_logical(w, p_mis) { Some(s) => s; None => panic("stat mis") }
+  let b_mis = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
+  b_mis.feed(body, body.length().to_int64())
+  hz_expect(write_block_filter_v2(dir, p_mis, "claude", st_mis, b_mis.finalize(true, st_mis.size, exact_valid_utf8=true), wall).is_some(), "write mis")
+  let m_mis : Map[String, String] = Map::new()
+  m_mis.set(p_mis, body)
+  let calls_mis : Array[Int] = []
+  let maxes_mis : Array[Int64] = []
+  let d_mis = hz_make_driver(w, [(p_mis, "claude")], m_mis, wall, calls_mis, maxes_mis)
+  let (got_mis, hs_mis) = hz_run(d_mis, ["fb_tail_needle"], 9, wall)
+  hz_expect(got_mis.is_some() && hs_mis.dc_fallback_other == 1 && hs_mis.dc_handled == 0 && block_filter_has(p_mis), "uncomp mismatch falls back and retains filter")
+
+  // 3b. Valid chunk > ZST_DIRECT_MAX_CHUNK_BYTES (64 MiB) across valid <= 32 MiB frames -> dcFallbackZst == 1,
+  //     zero unpack calls, zero oversized allocation, and filter retained.
+  let p_ccap = dir + "/bigchunk.jsonl"
+  let ccap_raw = 25165824L // 24 MiB per frame x 3 = 72 MiB (> 64 MiB chunk cap, each frame <= 32 MiB)
+  let ccap_tbl = hz_make_seek_table_only([(16L, ccap_raw), (16L, ccap_raw), (16L, ccap_raw)])
+  bf_write(w, p_ccap + ".zst", ccap_tbl)
+  let st_ccap = match hz_stat_logical(w, p_ccap) { Some(s) => s; None => panic("stat ccap") }
+  let b_ccap = BlockFilterBuilder::new(runtime="claude", target_chunk_bytes=2000000L, is_zst=true, parse_line=Some(hc_mock_parse_line))
+  b_ccap.feed(body, body.length().to_int64())
+  let built_ccap0 = b_ccap.finalize(true, st_ccap.size, exact_valid_utf8=true)
+  hz_expect(built_ccap0.chunks == 1, "bigchunk fixture has 1 chunk")
+  bf_write_u32_le(built_ccap0.chunk_table, 8, ccap_raw * 3L)
+  hz_expect(write_block_filter_v2(dir, p_ccap, "claude", st_ccap, built_ccap0, wall).is_some(), "write ccap")
+  let calls_ccap : Array[Int] = []
+  let maxes_ccap : Array[Int64] = []
+  let d_ccap = hz_make_driver(w, [(p_ccap, "claude")], Map::new(), wall, calls_ccap, maxes_ccap)
+  let (_, hs_ccap) = hz_run(d_ccap, ["fb_tail_needle"], 9, wall)
+  hz_expect(
+    hs_ccap.dc_fallback_zst == 1 && hs_ccap.dc_handled == 0 && calls_ccap.length() == 0 && block_filter_has(p_ccap),
+    "64 MiB chunk cap -> dcFallbackZst==1 and filter retained",
+  )
+
+  // 4. unpack error / wrong decoded length -> dcFallbackOther == 1 (never Handled(None)).
+  let p_uerr = dir + "/uerr.jsonl"
+  let (_, full_uerr, _) = hz_write_zst_filter(w, p_uerr, [body], dir, "claude", wall)
+  let m_uerr : Map[String, String] = Map::new()
+  m_uerr.set(p_uerr, full_uerr)
+  let calls_ue : Array[Int] = []
+  let maxes_ue : Array[Int64] = []
+  let d_ue = hz_make_driver(w, [(p_uerr, "claude")], m_uerr, wall, calls_ue, maxes_ue, unpack_override=Some(fn(_b : Bytes, _m : Int64) -> Result[Bytes, String] { Err("boom") }))
+  let (got_ue, hs_ue) = hz_run(d_ue, ["fb_tail_needle"], 9, wall)
+  hz_expect(got_ue.is_some() && hs_ue.dc_fallback_other == 1 && hs_ue.dc_handled == 0, "unpack Err falls back")
+  let d_len = hz_make_driver(w, [(p_uerr, "claude")], m_uerr, wall, calls_ue, maxes_ue, unpack_override=Some(fn(_b : Bytes, _m : Int64) -> Result[Bytes, String] { Ok(Bytes::new(5)) }))
+  let (got_len, hs_len) = hz_run(d_len, ["fb_tail_needle"], 9, wall)
+  hz_expect(got_len.is_some() && hs_len.dc_fallback_other == 1 && hs_len.dc_handled == 0, "unpack wrong len falls back")
+
+  // 5. TOCTOU mutation on .zst before frame read_at -> post_ok fails -> dcFallbackOther == 1 and fallback sees new content.
+  //    Seed overlapping 4-grams so Level 1 returns Maybe and Step 4 actually runs before the mutation fires.
+  let p_toc = dir + "/toctou.jsonl"
+  let toc_filler = hc_claude_line("zst_toctou_f tou_fresh_tok " + hc_repeat("t", 60))
+  let (stale_toc, full_toc, _) = hz_write_zst_filter(w, p_toc, [hc_repeat(toc_filler, 9000)], dir, "claude", wall)
+  let m_toc : Map[String, String] = Map::new()
+  m_toc.set(p_toc, full_toc + hc_claude_line("zst_toctou_fresh_tok"))
+  let wall_n = [0]
+  let mutated = [false]
+  let calls_t : Array[Int] = []
+  let maxes_t : Array[Int64] = []
+  let d_t0 = hz_make_driver(w, [(p_toc, "claude")], m_toc, wall, calls_t, maxes_t)
+  let d_t = HistDriver::{
+    ..d_t0,
+    text_stat: Some(fn(_fp : String) -> Option[HistFileStamp] { Some(stale_toc) }),
+    wall_ms: Some(fn() -> Int64 {
+      wall_n[0] = wall_n[0] + 1
+      wall
+    }),
+    now_ms: fn() -> Int64 {
+      if wall_n[0] >= 2 && !mutated[0] {
+        mutated[0] = true
+        let (next_arch, _) = hz_make_fake_seekable([full_toc + hc_claude_line("zst_toctou_fresh_tok")])
+        bf_write(w, p_toc + ".zst", next_arch)
+      }
+      wall
+    },
+  }
+  let (got_t, hs_t) = hz_run(d_t, ["zst_toctou_fresh_tok"], 9, wall)
+  hz_expect(
+    mutated[0] && hs_t.dc_handled == 0 && hs_t.dc_fallback_other == 1 && got_t.is_some(),
+    "zst TOCTOU mutated=" + mutated[0].to_string() + " handled=" + hs_t.dc_handled.to_string() +
+    " fb_zst=" + hs_t.dc_fallback_zst.to_string() + " fb_hdr=" + hs_t.dc_fallback_hdr.to_string() +
+    " fb_other=" + hs_t.dc_fallback_other.to_string() + " got=" + got_t.is_some().to_string(),
+  )
+
+  bf_done(w, dir)
+}

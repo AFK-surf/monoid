@@ -219,6 +219,7 @@ function evalWorkflowJob(workflow: string, name: string, results: Record<string,
   const all: Record<string, string> = Object.fromEntries(needs.map((n) => [n, "success"]));
   Object.assign(all, results);
   const lookup = (path: string) => {
+    if (path === "github.workflow") return workflow.match(/^name: (.+)$/m)?.[1];
     if (path === "github.ref") return opts.ref ?? "refs/heads/main";
     if (path === "github.event_name") return opts.event ?? "schedule";
     if (path === "github.repository_owner") return "AFK-surf";
@@ -2517,6 +2518,86 @@ test("check-station-pr runs only on pull_request when station_tests_pr=true and 
   assert.equal(evalJob("check-station-pr", { "natives-build-linux": "cancelled" }, { ...pr, outputs: { station_tests_pr: "true" } }), false, "cancelled natives skips check-station-pr");
 });
 
+test("stable uses only validated previous web hashes and leaves beta's history alone", t => {
+  const jobs = docs[".github/workflows/stable.yml"]!.jobs!;
+  const web = jobs.web!.steps!;
+  const record = web.find(step => step.id === "prev-web")!;
+  const make = jobs["deltas-web"]!.steps!.find(step => step.name === "Web WASM deltas")!;
+  assert.ok(web.indexOf(record) < web.findIndex(step => step.uses?.startsWith("actions/checkout")));
+  assert.ok(jobBlock(stable, "web").includes("prev_wasm_bases: ${{ steps.prev-web.outputs.bases }}"));
+  assert.equal(make.env?.PREV_WASM_BASES, "${{ needs.web.outputs.prev_wasm_bases }}");
+  const dir = mkdtempSync(join(tmpdir(), "stable-bases-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "app"));
+  writeFileSync(join(dir, "app/core.wasm"), "");
+  const output = join(dir, "output");
+  const args = (build: string) => {
+    writeFileSync(output, "");
+    execFileSync("bash", ["-ec", 'curl() { printf "%s" "$BUILD"; }\n' + record.run], {
+      cwd: dir, env: { ...process.env, BUILD: build, GITHUB_OUTPUT: output },
+    });
+    const bases = readFileSync(output, "utf8").trim().replace(/^bases=/, "");
+    return execFileSync("bash", ["-ec", 'node() { printf "%s\\n" "$@"; }\n' + make.run], {
+      cwd: dir, env: { ...process.env, PREV_WASM_BASES: bases, RUNNER_TEMP: dir }, encoding: "utf8",
+    }).trimEnd().split("\n");
+  };
+  const fixed = ["scripts/web-deltas.ts", join(dir, "app"), "--deadline", "180", "--no-manifest-write"];
+  const names = ["stillfail_web.hot", "core.hot", "stillfail_web", "core", "stillfail_web.cold", "core.cold"];
+  const hashes = Object.fromEntries(names.map((name, i) => [name + ".wasm", String(i).repeat(64)]));
+  assert.deepEqual(args(JSON.stringify({ wasmHashes: hashes })), [...fixed,
+    ...names.flatMap((n, i) => ["--extra-base", `${n}:${String(i).repeat(16)}`])]);
+  assert.deepEqual(args(JSON.stringify({ wasmHashes: {
+    "core.wasm": "3".repeat(16), "core.hot.wasm": "a".repeat(15), "core.cold.wasm": ["b".repeat(64)],
+    "stillfail_web.hot.wasm": "a".repeat(17), "stillfail_web.cold.wasm": "b".repeat(65),
+    "stillfail_web.wasm": "c".repeat(16) + "\nother=value", "stillfail_webXhot.wasm": "d".repeat(64),
+  } })), [...fixed, "--extra-base", "core:" + "3".repeat(16)]);
+  for (const unavailable of ["", "{}", "invalid"]) assert.deepEqual(args(unavailable), fixed);
+});
+
+test("web builds share a checked wasm-split cache with the VM's wasm-opt", t => {
+  const dir = mkdtempSync(join(tmpdir(), "web-tools-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const tools = join(dir, ".cache/pion-web-tools");
+  mkdirSync(tools, { recursive: true });
+  const key = "pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2";
+  const installs = new Set<string>();
+  for (const [workflow, job, caches] of [
+    ["pion-ui", "pion-app-web-build", 2], ["pipeline", "app-web", 2], ["stable", "app-web", 1], ["pion-wasm-vm", "wasm-vm", 1],
+  ] as const) {
+    const steps = docs[`.github/workflows/${workflow}.yml`]!.jobs![job]!.steps!;
+    const keys = steps.filter(s => s.with?.path === "~/.cache/pion-web-tools").map(s => s.with!.key);
+    assert.deepEqual(keys, Array(caches).fill(key), workflow);
+    if (workflow === "pion-wasm-vm") continue;
+    const source = steps.find(s => s.run?.includes('T="$HOME/.cache/pion-web-tools"'))!.run!;
+    installs.add(source.slice(0, source.indexOf('} >> "$GITHUB_ENV"') + '} >> "$GITHUB_ENV"'.length));
+  }
+  assert.equal(installs.size, 1);
+  const script = [...installs][0]!;
+  assert.match(script, /binaryen\.tar\.gz" \| sha256sum -c -\n\s+tar .*bin\/wasm-opt .*bin\/wasm-split/);
+  const output = join(dir, "env");
+  const run = () => spawnSync("bash", ["-ec", 'curl() { exit 42; }\n' + script], {
+    env: { ...process.env, HOME: dir, RUNNER_TEMP: dir, GITHUB_ENV: output }, cwd: dir, encoding: "utf8",
+  });
+  const put = (tool: string, version: string) => writeFileSync(join(tools, tool), `#!/bin/sh\necho "${version}"\n`, { mode: 0o755 });
+  put("wasm-opt", "wasm-opt version 134");
+  put("esbuild", "0.24.2");
+  assert.equal(run().status, 42, "missing split triggers a download");
+  put("wasm-split", "wasm-split version 123");
+  assert.equal(run().status, 42, "wrong split triggers a download");
+  put("wasm-split", "wasm-split version 134");
+  for (const [tool, expected] of [["wasm-opt", "wasm-opt version 134"], ["esbuild", "0.24.2"]] as const) {
+    put(tool, "wrong");
+    assert.equal(run().status, 42, `wrong ${tool} triggers a download`);
+    put(tool, expected);
+  }
+  const hit = run();
+  assert.equal(hit.status, 0, hit.stderr);
+  const env = readFileSync(output, "utf8").split("\n");
+  for (const pair of [`WASM_SPLIT=${tools}/wasm-split`, `PION_WASM_OPT=${tools}/wasm-opt`, `ESBUILD=${tools}/esbuild`]) {
+    assert.ok(env.includes(pair));
+  }
+});
+
 test("deltas-web runs on main when web_beta=true and app-web succeeded, and never blocks done or static", () => {
   const block = jobBlock(pipeline, "deltas-web");
   assert.deepEqual(needsOf(block), ["plan", "app-web", "static"]);
@@ -2964,7 +3045,9 @@ test("sparse checkouts include local actions and the modules their jobs run", t 
     // Runtime imports (including side effects), re-exports and scripts located relative to import.meta.url.
     const refs = /^\s*(?:import|export)\s+(?!type\b)(?:(?:[\w$]+,?\s*)?(?:\{[^}]*\}|\*[^'"\n]*)?\s*from\s*)?["'](\.\.?\/[^"']+)["']/gm;
     for (const m of source.matchAll(refs)) {
-      paths.push(posix.join(posix.dirname(file), m[1]!));
+      const path = posix.join(posix.dirname(file), m[1]!);
+      // The web build adds some imported modules to the bundle from other repositories.
+      if (trackedFiles.has(path)) paths.push(path);
     }
     if (file.startsWith("station/")) {
       for (const m of source.matchAll(/\bimport\(\s*["'](\.\.?\/[^"']+)["']/g)) {
@@ -3710,7 +3793,7 @@ exit 1
   assert.equal(r2Fail.githubOut, "need_build=pion-reader:linux-x64 launcher:win32-x64");
 });
 
-test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, feeds all 6 ui_suites jobs, and keeps sfreplay_flows 100% covered", () => {
+test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, feeds smoke and all UI suites", () => {
   const planJob = jobBlock(pionUi, "plan");
   assert.match(planJob, /cold_ui_pin:\s*\$\{\{\s*steps\.cold-pin\.outputs\.cold_ui_pin\s*\}\}/);
   assert.match(planJob, /lookup-only:\s*true/);
@@ -3724,6 +3807,7 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(coldCas, /name:\s*pion-ui-cold-cas\b/);
 
   const uiSuiteJobs = [
+    "pion-app-sfapp-smoke",
     "pion-app-sfpages",
     "pion-app-pages-test",
     "pion-app-ui-motion",
@@ -3772,12 +3856,106 @@ test("pion-ui: cold-pin CAS prewarm probes cache-matched-key, uses 1d artifact, 
   assert.match(gate, /- pion-ui-cold-cas\b/);
   assert.match(gate, /RES_COLD_CAS:\s*\$\{\{\s*needs\.pion-ui-cold-cas\.result\s*\}\}/);
   assert.match(gate, /"pion-ui-cold-cas:\$RES_COLD_CAS"/);
+});
 
-  // sfreplay_flows full coverage: 1,2,3,4/4 + 1/2 on replay-flows, 2/2 on realsize, none on pages-test or pages-motion.
-  assert.match(jobBlock(pionUi, "pion-app-replay-flows"), /ci_run_replay_motion\.sh --fused 1,2,3,4\/4 1\/2/);
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-test"), /sfreplay_flows/);
-  assert.match(jobBlock(pionUi, "pion-app-realsize"), /ci_run_replay_motion\.sh 2\/2/);
-  assert.doesNotMatch(jobBlock(pionUi, "pion-app-pages-motion"), /sfreplay_flows/);
+test("pion-ui: only a verified git miss replaces the consumer's checkouts, and the CAS always arrives", () => {
+  const jobs = docs[".github/workflows/pion-ui.yml"]!.jobs!;
+  const cold = jobs["pion-ui-cold-cas"]!.steps!;
+  const pack = cold.find(s => s.name === "Pack and archive prewarmed cold Pion CAS")!;
+  const check = jobs["pion-ui-check"]!.steps!;
+  const unpack = check.find(s => s.name === "Unpack prewarmed cold Pion CAS")!;
+  const save = check.find(s => s.name?.startsWith("Save Pion git checkouts"))!;
+  assert.equal(pack.env!.GIT_CACHE_HIT, "${{ steps.git-cache.outputs.cache-hit }}");
+  assert.equal(cold.find(s => s.id === "git-cache")!.with!.key, save.with!.key);
+  assert.match(save.if!, /github.ref == 'refs\/heads\/main'.*steps.git-cache.outputs.cache-hit != 'true' && steps.git-prune.outputs.ok == 'true'/);
+  assert.match(check.find(s => s.id === "git-prune")!.run!, /prune_pion_git_cache.py .*pion\/ui\/pion.lock pion\/app\/pion.lock/);
+
+  for (const [hit, complete, share] of [["true", true, false], ["false", true, true], ["", true, true], ["", false, false]] as const) {
+    const dir = mkdtempSync(join(tmpdir(), "cold-cas-"));
+    const stale = join(dir, "consumer/.cache/pion/git/sparse/stale");
+    try {
+      const write = (path: string, content = "") => {
+        mkdirSync(dirname(join(dir, path)), { recursive: true });
+        writeFileSync(join(dir, path), content);
+      };
+      const git = ".cache/pion/git";
+      const app = "a".repeat(40), ui = "b".repeat(40);
+      for (const [name, rev] of [["app", app], ["ui", ui]]) {
+        write("pion/" + name + "/pion.lock", '[[package]]\nrev = "' + rev + '"\n');
+        if (complete || name === "app") write("producer/" + git + "/sparse/" + rev + "/pion.toml");
+      }
+      const prune = "pion/app/scripts/prune_pion_git_cache.py";
+      cpSync(prune, join(dir, prune));
+      write("producer/.cache/pion/cas/object");
+      write("producer/" + git + "/repos-v2/mirror");
+      write("consumer/" + git + "/sparse/stale/pion.toml");
+      chmodSync(stale, 0o555);
+      const env = { PATH: process.env.PATH, RUNNER_TEMP: dir, GIT_CACHE_HIT: hit, PIONC: "true", PION_CACHE_MAX_MB: "1", JOB_START_EPOCH: "0" };
+      const run = (home: string, script: string) => execFileSync("bash", ["-ec", script], {
+        cwd: dir, env: { ...env, HOME: join(dir, home) }, encoding: "utf8", stdio: "pipe",
+      });
+      assert.equal(run("producer", pack.run!).includes("::warning::"), !complete);
+      run("consumer", 'mkdir cold-cas && mv pion-ui-cold-cas.tar.zst cold-cas/\n' + unpack.run!);
+      const cache = join(dir, "consumer/.cache/pion");
+      assert.ok(existsSync(join(cache, "cas/object")));
+      assert.equal(existsSync(join(cache, "git/sparse/stale/pion.toml")), !share);
+      for (const rev of [app, ui]) assert.equal(existsSync(join(cache, "git/sparse", rev, "pion.toml")), share);
+      assert.ok(!existsSync(join(cache, "git/repos-v2")));
+      assert.ok(!existsSync(join(cache, "git-fresh")));
+    } finally {
+      if (existsSync(stale)) chmodSync(stale, 0o755);
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("pion-ui: smoke runs with the prewarm or without the suites, and stops on a failed prewarm", () => {
+  const opts = { event: "pull_request", outputs: { ui_smoke: "true", cold_ui_pin: "true", ui_suites: "false" } };
+  assert.equal(evalWorkflowJob(pionUi, "pion-ui-cold-cas", {}, opts), false);
+  const smoke = (result: string) => evalWorkflowJob(pionUi, "pion-app-sfapp-smoke", { "pion-ui-cold-cas": result }, opts);
+  assert.equal(smoke("skipped"), true);
+  opts.outputs.ui_suites = "true";
+  assert.equal(evalWorkflowJob(pionUi, "pion-ui-cold-cas", {}, opts), true);
+  assert.equal(smoke("success"), true);
+  assert.equal(smoke("failure"), false);
+  assert.equal(smoke("cancelled"), false);
+});
+
+test("pion-ui: replay and realsize cover the motion shards once and keep the smaller runs intact", () => {
+  for (const name of ["pion-app-pages-test", "pion-app-pages-motion", "pion-app-ui-motion"]) {
+    assert.doesNotMatch(jobBlock(pionUi, name), /sfreplay_flows|ci_run_replay_motion/);
+  }
+  const replay = jobBlock(pionUi, "pion-app-replay-flows");
+  const fused = [...replay.matchAll(/ci_run_replay_motion\.sh --fused 1,2,3,4\/4 (\S+) \$BUILD_ONLY/g)];
+  assert.equal(fused.length, 2);
+  const steps = docs[".github/workflows/pion-ui.yml"]!.jobs!["pion-app-realsize"]!.steps!;
+  const save = steps.findIndex(s => s.uses?.startsWith("actions/cache/save@"));
+  const motion = steps.findIndex(s => s.run?.includes("ci_run_replay_motion.sh "));
+  assert.ok(save >= 0 && motion > save);
+  const step = steps[motion]!;
+  assert.equal(step.if, "github.event_name != 'schedule'");
+  assert.match(step.run!, /ci_run_replay_motion\.sh "\$MOTION_SHARD"$/);
+  const assigned = (event: string, ui_suites: string, ui_realsize = "") => {
+    const outputs = { ui_suites, ui_realsize };
+    const runs = (name: string) => evalWorkflowJob(pionUi, name, { "pion-ui-cold-cas": "skipped" }, { event, outputs });
+    const shards: string[] = [];
+    if (runs("pion-app-replay-flows")) shards.push(fused[event === "schedule" ? 0 : 1]![1]!);
+    if (runs("pion-app-realsize") && event !== "schedule") {
+      const lookup = (path: string) => {
+        if (path === "needs.plan.outputs.ui_suites") return ui_suites;
+        assert.equal(path, "needs.plan.outputs.ui_realsize");
+        return ui_realsize;
+      };
+      shards.push(String(evaluate(step.env!.MOTION_SHARD!, { lookup, cancelled: false, needs: [] }).value));
+    }
+    return shards;
+  };
+  const full = ["1/4", "2,3,4/4"];
+  assert.deepEqual(assigned("pull_request", "true", "true"), full);
+  assert.deepEqual(assigned("pull_request", "false", "true"), ["2/2"]);
+  assert.deepEqual(assigned("pull_request", "false", "false"), []);
+  for (const event of ["merge_group", "push", "workflow_dispatch"]) assert.deepEqual(assigned(event, "true"), full);
+  assert.deepEqual(assigned("schedule", "true"), ["1/2"]);
 });
 
 test("pion-ui-check: with no CAS of its own for the pin it takes pion-app-host-build's, and a run on main then saves its own", () => {
@@ -3863,7 +4041,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   );
   assert.match(
     planJob,
-    /id:\s*core-cas-probe\n[\s\S]*?lookup-only:\s*true[\s\S]*?key:\s*pion-ui-cas-client-core-linux-x64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-probe[\s\S]*?restore-keys:\s*\|\n\s*pion-ui-cas-client-core-linux-x64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-/,
+    /id:\s*core-cas-probe\n[\s\S]*?lookup-only:\s*true[\s\S]*?key:\s*pion-ui-cas-client-core-linux-arm64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-probe[\s\S]*?restore-keys:\s*\|\n\s*pion-ui-cas-client-core-linux-arm64-v2-\$\{\{\s*steps\.pin\.outputs\.pion_sha\s*\}\}-/,
   );
   assert.match(planJob, /steps\.core-cas-probe\.outputs\.cache-matched-key/);
 
@@ -3881,6 +4059,8 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
   assert.match(coreCold, /if-no-files-found:\s*error\b/);
   assert.doesNotMatch(coreCold, /uses:\s*actions\/cache\/save@/);
   assert.match(coreCold, /name:\s*pion-client-core-cold-cas\b/);
+  // It hands on the git checkouts its pionc made: main's entry is still the pionc's before, which the tests would make again.
+  assert.match(coreCold, /tar --zstd -cf [^\n]+ \\\n\s*--anchored --exclude='git\/repos\*' --exclude=git\/trash cas git\n/);
 
   const coreTest = jobBlock(pionUi, "pion-client-core-test");
   assert.match(coreTest, /needs:\s*\[plan,\s*pion-client-core-cold-cas\]/);
@@ -3889,6 +4069,7 @@ test("pion-ui: merge_group cold-pin client-core CAS prewarm probes v2 prefix, wr
     /\(needs\.pion-client-core-cold-cas\.result == 'success' \|\| needs\.pion-client-core-cold-cas\.result == 'skipped'\)/,
   );
   assert.match(coreTest, /id:\s*cas-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
+  assert.match(coreTest, /id:\s*git-cache\n\s*if:\s*needs\.pion-client-core-cold-cas\.result != 'success'/);
   assert.match(
     coreTest,
     /if:\s*needs\.pion-client-core-cold-cas\.result == 'success'[\s\S]*uses:\s*actions\/download-artifact@v8[\s\S]*name:\s*pion-client-core-cold-cas/,
@@ -3976,6 +4157,12 @@ test("pion-ui: merge_group cold-pin Windows CAS prewarm probes REST on main, avo
     assert.match(gate, new RegExp(`${gateEnv}:\\s*\\$\\{\\{\\s*needs\\.${coldJob}\\.result\\s*\\}\\}`), coldJob);
     assert.match(gate, new RegExp(`"${coldJob}:\\$${gateEnv}"`), coldJob);
   }
+});
+
+test("pion-app-host-build gives the build and its trailing uploads the same five-minute budget", () => {
+  const host = jobBlock(pionUi, "pion-app-host-build");
+  assert.match(host, /^    timeout-minutes: 5$/m);
+  assert.ok(host.includes('echo "JOB_END=$((now + 295))" >> "$GITHUB_ENV"'));
 });
 
 test("pion-ui: test_check_android_java whole-lane path gate fails closed and keeps full input list", () => {
@@ -4822,7 +5009,7 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
     }
   }
 
-  // All 15 Linux x86_64 link jobs use ./.github/actions/linux-linker and check out the action.
+  // All 15 Linux link jobs, x86_64 and arm64, use ./.github/actions/linux-linker and check out the action.
   const linkerJobs = [
     "pion-ui-check",
     "pion-ui-cold-cas",
@@ -4852,12 +5039,99 @@ test("pion-ui: linux-linker action, py_plan/py_sharded/py_git_mq fail-closed gat
   const linkerAction = readFileSync(".github/actions/linux-linker/action.yml", "utf8");
   assert.match(linkerAction, /uses: actions\/cache\/restore@v6/);
   assert.match(linkerAction, /uses: actions\/cache\/save@v6/);
-  assert.match(linkerAction, /key: pion-linux-linker-x64-v1-mold-2\.42\.1/);
+  assert.deepEqual([...linkerAction.matchAll(/^\s+key: (.+)$/gm)].map((m) => m[1]), Array(2).fill(
+    "pion-linux-linker-${{ runner.arch == 'ARM64' && 'arm64' || 'x64' }}-v1-mold-2.42.1"), "each machine's mold restored and saved by its own name");
   assert.match(linkerAction, /github\.ref == 'refs\/heads\/main'/);
   const linkerScript = readFileSync(".github/actions/linux-linker/setup-linux-linker.sh", "utf8");
-  assert.match(linkerScript, /6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855/);
-  assert.match(linkerScript, /x86_64/);
   assert.match(linkerScript, /Using fast linker:/);
+  // Each machine is given its own mold, held to that archive's sum: another's is never installed.
+  const dir = mkdtempSync(join(tmpdir(), "linux-linker-"));
+  try {
+    writeFileSync(join(dir, "curl"), '#!/bin/sh\nfor to in "$@"; do [ "$last" != -o ] || out="$to"; last="$to"; done\necho "ASKED $to"\necho x > "$out"\n', { mode: 0o755 });
+    writeFileSync(join(dir, "sha256sum"), '#!/bin/sh\necho "0000  $1"\n', { mode: 0o755 });
+    for (const [machine, sum] of [
+      ["x86_64", "6ff270c9bf07d2bec5c98aa324eb7c4daf6a1a4d815c05ff1708049616047855"],
+      ["aarch64", "16b025652d3d7456689e6025a77e1903bb2a15e7630877c26cc133f5df95b9c6"],
+      ["riscv64", ""],
+    ] as const) {
+      const r = spawnSync("bash", [".github/actions/linux-linker/setup-linux-linker.sh"], { encoding: "utf8",
+        env: { PATH: `${dir}:${process.env.PATH}`, HOME: dir, RUNNER_TEMP: dir, RUNNER_OS: "Linux", LINK_ARCH: machine } });
+      assert.equal(r.status, 0, r.stderr);
+      assert.deepEqual([...r.stdout.matchAll(/^ASKED (.+)$/gm)].map((m) => m[1]),
+        sum ? [`https://github.com/rui314/mold/releases/download/v2.42.1/mold-2.42.1-${machine}-linux.tar.gz`] : [], machine);
+      assert.equal(r.stdout.includes(`SHA-256 mismatch (got 0000, expected ${sum})`), sum !== "", r.stdout);
+      assert.ok(!existsSync(join(dir, ".cache/pion-linux-linker/mold-v2.42.1/bin")), machine);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// pionc checks pion.lock's git dependencies out in ~/.cache/pion/git, and a new pionc can make again what an older one
+// checked out (its rules for the files a package needs move on). Keyed by the lockfiles alone, the old checkouts are an
+// exact hit that main never saves over, so every job makes them again on every run until a lockfile changes: 3-8 s on
+// Linux, 21-31 s on Windows.
+test("a cache of pionc's git checkouts is keyed by its pionc's pin beside the lockfiles", () => {
+  // Beside them ~/.cache/pion holds the CAS and the web's core, keyed by their own pin, and Invar's whole commits, which
+  // every pionc takes as they are.
+  const others = new Set(["~/.cache/pion/cas", "~/.cache/pion/web-core", "~/.cache/pion/win-invar.tar"]);
+  // Keys that a script makes, which test/g3-gate-plan.test.ts and pion/app/scripts/test_pion_git_checkouts.py hold.
+  const made: Record<string, string> = {
+    "${{ steps.key.outputs.git_key }}": "hash.mjs",
+    "${{ env.PION_CAS_GIT_KEY }}": "hash.mjs",
+    "${{ steps.keys.outputs.git_key }}": "hash.mjs",
+    "pion-ui-git-win-deps-v2-${{ steps.pin.outputs.deps }}": "win_git_cache.py keys",
+  };
+  const listed = (key: string) => [...key.matchAll(/'([^']+)'/g)].map((m) => m[1]!);
+  const written = new Map<string, { at: string; files: string; saved: boolean; newest: boolean }[]>();
+  let seen = 0;
+  for (const [file, doc] of Object.entries(docs)) {
+    const jobs: Record<string, { steps?: Step[] }> = doc.jobs ?? { action: doc.runs ?? {} };
+    for (const [name, job] of Object.entries(jobs)) {
+      const steps = job.steps ?? [];
+      const runs = (text: string) => steps.some((step) => step.run?.includes(text));
+      for (const step of steps) {
+        if (!step.uses?.startsWith("actions/cache")) continue;
+        const paths = String(step.with?.path ?? "").split("\n").map((path) => path.trim());
+        if (!paths.some((path) => /\.cache\/pion(\/|$)/.test(path) && !others.has(path))) continue;
+        seen++;
+        const key = String(step.with?.key);
+        const at = `${file}::${name}: ${key}`;
+        if (made[key]) {
+          assert.ok(runs(made[key]), `${at} is made by ${made[key]}`);
+          continue;
+        }
+        // (a job that reads no pin itself takes the station's, through its scripts)
+        const pin = runs("pion/app/TOOLCHAIN") ? "pion/app/TOOLCHAIN" : "pion/station/TOOLCHAIN";
+        assert.match(key, /^[a-z0-9-]+-v\d+-\$\{\{ hashFiles\((?:'[^']+'(?:, )?)+\) \}\}$/, at);
+        const [first, ...locks] = listed(key);
+        assert.equal(first, pin, `${at}: name the pin of the pionc that reads these checkouts, then their lockfiles`);
+        assert.ok(locks.length > 0 && locks.every((lock) => lock.endsWith("/pion.lock")), at);
+        const prefix = key.slice(0, key.indexOf("${{"));
+        written.set(prefix, [...written.get(prefix) ?? [], { at, files: listed(key).join(" "),
+          saved: !step.uses.startsWith("actions/cache/restore@"), newest: step.with?.["restore-keys"] !== undefined }]);
+        if (step.uses.startsWith("actions/cache/save@")) {
+          assert.ok(
+            steps.some((other) => other.uses?.startsWith("actions/cache/restore@") && other.with?.key === key),
+            `${at} is saved under the key it is restored by`,
+          );
+        }
+      }
+    }
+  }
+  assert.ok(seen >= 40, `expected at least 40 caches of git checkouts, saw ${seen}`);
+  // A cache is found by the very files it was saved by. A job that lists others takes the newest there is, or finds none.
+  for (const [prefix, caches] of written) {
+    const saved = new Set(caches.filter((cache) => cache.saved).map((cache) => cache.files));
+    assert.ok(saved.size <= 1, `${prefix} is saved by more than one list of files: ${[...saved].join(" | ")}`);
+    for (const cache of caches) assert.ok(cache.newest || saved.has(cache.files), `${cache.at}: no job saves a cache by these files`);
+  }
+  // hash.mjs keys the client core's and the updater's too: of other files, it would never give the workflows' key.
+  const scopes = JSON.parse(readFileSync(new URL("../.github/actions/pion-cas/inputs.json", import.meta.url), "utf8"));
+  for (const [prefix, scope] of [["pion-client-core-git-v2-", scopes.core], ["pion-updater-git-v1-", scopes.updater]] as const) {
+    const flat = (files: string[]) => files.map((path) => path.replace("/**/", "/"));
+    for (const { at, files } of written.get(prefix)!) assert.deepEqual(flat(files.split(" ")), flat([scope.toolchain, ...scope.locks]), at);
+  }
 });
 
 test("pipeline.yml and pion-station-main.yml only write persistent caches on refs/heads/main", () => {

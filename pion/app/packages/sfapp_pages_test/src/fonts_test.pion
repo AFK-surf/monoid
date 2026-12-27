@@ -7,6 +7,7 @@ import "sf"
 import "sfapp"
 import "sfapptest"
 import "sfbase"
+import "sfdesk"
 import "sffixture"
 import "sfpages"
 import "signals"
@@ -1312,6 +1313,35 @@ test "settings-fonts-code fixture opens V8 code slot picker with JetBrains Mono 
   if !(sfpages::font_picker_open.untracked() == 4) { panic("assert_eq failed at fonts_test.mbt:1287") }
   if !(t.query(.Button, label="JetBrains Mono") is Some(_)) { panic("assertion failed at fonts_test.mbt:1288: expected true") }
   if !(t.query(.Button, label="Fira Code") is Some(_)) { panic("assertion failed at fonts_test.mbt:1289: expected true") }
+}
+
+///|
+// Two panels wide, the page comes in with the tape: the picker opened as it does goes on the side it has at rest, from
+// its first frame, and never over to the other side.
+test "a font picker opened as the tape brings its page in stays on one side of its slot" {
+  sfapp::new_run()
+  let src = sffixture::fixture("settings")
+  let t = ui::Tester::new(fn(c) { sfapp::view(c, src) }, tree=sfapp::app_tree(src), w=600.0, h=844.0)
+  // (the sidebar in use first, the page pressed there: the tape goes to it)
+  t.run_for(ui::move_most_ms)
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Side))
+  t.run_for(ui::move_most_ms)
+  sfpages::fx_code_up.v = true
+  sfbase::open_setting("fonts")
+  sfdesk::wide.tape_ask.set(Some(sfdesk::TapePane::Page))
+  let seen : Array[Double] = []
+  let mut moved = 0
+  for _ in 0..<90 {
+    let was = sfdesk::tape_along_at(t.time()).0
+    t.frame()
+    if t.query(.Button, label="JetBrains Mono") is Some(row) {
+      seen.push(row.rect.0)
+      if sfdesk::tape_along_at(t.time()).0 != was { moved += 1 }
+    }
+  }
+  if moved < 3 { panic("the tape seen on its way in \{moved} frames only, the picker in \{seen.length()}, on the tape: \{sfdesk::wide.tape.get()}, from \{seen[0]} to \{seen[seen.length() - 1]}") }
+  // (in the window's right half all along: against its right edge, its slot left of it)
+  if collections::arr_iter(seen).any(fn(x) { x < 240.0 }) { panic("the picker went from side to side: \{collections::arr_map(seen, fn(x) { x.to_string() }).join(" ")}") }
 }
 
 ///|

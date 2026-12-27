@@ -1,0 +1,128 @@
+// What 取消 put aside in a chat (station_store store_chat.pion) goes along as the chat is moved without its files, as it is:
+// nobody gives it there either, till its person says more, and the station it left asks for it no more. One pressed while
+// the chat is on its way calls that move off. (Its stations are handoff_last_ran_test.pion's.)
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+/// A person says message `n` in the chat, which waits.
+fn ha_said(s : LrStation, n : Int) -> Unit {
+  let (n, at) = (n.to_string(), (8000 + n).to_string())
+  lr_run(s, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT id," + n + ",'message','m-" + n + "','person','lin@example.com','said " + n + "'," + at + " FROM threads WHERE home=?1")
+  lr_run(s, "INSERT INTO deliveries(thread,n,session) SELECT id," + n + ",?1 FROM threads WHERE home=?1")
+}
+
+fn ha_put_aside(s : LrStation) -> Unit {
+  debug_assert(s.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::put_aside_in_tx(t, LR_KEY, 7000L) }).is_ok(), "put aside")
+}
+
+/// What was said of the chat on `s`, by the store: "4 aside, 5 waits".
+fn ha_state(s : LrStation) -> String {
+  lr_one(s, "SELECT COALESCE(group_concat(v,', '),'') AS v FROM (SELECT n || CASE WHEN delivered_at IS NULL THEN ' waits' WHEN delivered_at<0 THEN ' aside' ELSE ' given' END AS v FROM deliveries WHERE session=?1 ORDER BY n)")
+}
+
+/// The chat's inbox looked at on `s`: what waits then, and whether that is what the look gives.
+fn ha_looked(s : LrStation) -> String {
+  let (found, _) = match pending_batches_read(s.db, s.owner.notices) { Ok(v) => v; Err(e) => panic(e.message) }
+  let mut gives = 0
+  for b in found { gives += b.deliveries.length() }
+  let state = ha_state(s)
+  debug_assert(state.split(" waits").length() - 1 == gives && has_pending_delivery(s.db, LR_KEY) == (gives > 0), "given " + gives.to_string() + " of " + state)
+  state
+}
+
+test "handoff_aside: what was put aside goes with its chat and waits there for its person's next words, whoever moves it" (w : World) {
+  station_sys::set_world(w)
+  // ("said since": its person said more once it went)
+  for how in ["before", "said since"] { for by in ["moved", "moved, to go on", "handed over by its station"] {
+    let at = how + ", " + by
+    let a = lr_first("aside-goes")
+    let b = lr_station("aside-goes", "station-b")
+    ha_said(a, 4)
+    ha_put_aside(a)
+    lr_move(w, a, b, 10000L, reason=if by.starts_with("moved") { "manual" } else { "rate_limit" }, resume=by == "moved, to go on", meanwhile=Some(fn() -> Unit {
+      if how == "said since" { ha_said(a, 5) }
+    }))
+    debug_assert(ha_state(b) == (if how == "said since" { "4 aside, 5 waits" } else { "4 aside" }), at + ": there: " + ha_state(b))
+    debug_assert(ha_state(a) == (if how == "said since" { "4 given, 5 given" } else { "4 given" }), at + ": gone from here: " + ha_state(a))
+    if how != "said since" {
+      debug_assert(ha_looked(b) == "4 aside", at + ": given to nobody: " + ha_state(b))
+      ha_said(b, 5)
+    }
+    debug_assert(ha_looked(b) == "4 waits, 5 waits", at + ": given with what is said next: " + ha_state(b))
+    a.db.close()
+    b.db.close()
+  } }
+}
+
+test "handoff_aside: a chat moved back brings what is aside still, not what was given there, and a way back called off leaves it there" (w : World) {
+  station_sys::set_world(w)
+  for how in ["aside", "called off", "given"] {
+    let a = lr_first("aside-back")
+    let b = lr_station("aside-back", "station-b")
+    ha_said(a, 4)
+    ha_put_aside(a)
+    lr_move(w, a, b, 10000L)
+    if how == "given" { lr_run(b, "UPDATE deliveries SET delivered_at=15000 WHERE session=?1") }
+    if how == "called off" {
+      let out = lr_stage(w, b, a, 20000L)
+      let req = base_codec::json_obj([("method", base_codec::json_str(HANDOFF_ABORT)), ("workspace", base_codec::json_str("ws-1")), ("handoffId", base_codec::json_str(out.handoff_id)), ("session", base_codec::json_str(LR_KEY))])
+      debug_assert(handoff_handle_abort(a.db, a.owner, a.dir, "station-b", "ws-1", req).is_ok(), "called off")
+      debug_assert(!ha_state(a).contains("aside") && !ha_state(a).contains("waits") && ha_state(b) == "4 aside", how + ": " + ha_state(a) + "; there: " + ha_state(b))
+    }
+    lr_move(w, b, a, 30000L)
+    debug_assert(ha_looked(a) == (if how == "given" { "4 given" } else { "4 aside" }) && ha_state(b) == "4 given", how + ": back: " + ha_state(a) + "; there: " + ha_state(b))
+    a.db.close()
+    b.db.close()
+  }
+}
+
+test "handoff_aside: more of it than goes in one page is aside there too" (w : World) {
+  station_sys::set_world(w)
+  let a = lr_first("aside-many")
+  let b = lr_station("aside-many", "station-b")
+  let last = (HANDOFF_CHAT_PAGE_LIMIT + 4).to_string()
+  lr_run(a, "WITH RECURSIVE k(n) AS (SELECT 4 UNION ALL SELECT n+1 FROM k WHERE n<" + last + ") INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT t.id,k.n,'message','m-'||k.n,'person','lin@example.com','said '||k.n,8000+k.n FROM threads t, k WHERE t.home=?1")
+  lr_run(a, "INSERT INTO deliveries(thread,n,session) SELECT e.thread,e.n,?1 FROM entries e JOIN threads t ON t.id=e.thread WHERE t.home=?1 AND e.n>3")
+  ha_put_aside(a)
+  lr_move(w, a, b, 10000L)
+  let aside = fn(s : LrStation) -> String { lr_one(s, "SELECT COUNT(*) || '' AS v FROM deliveries WHERE session=?1 AND delivered_at<0") }
+  debug_assert(aside(b) == (HANDOFF_CHAT_PAGE_LIMIT + 1).to_string() && aside(a) == "0", "there " + aside(b) + ", here " + aside(a))
+  a.db.close()
+  b.db.close()
+}
+
+test "handoff_aside: a wait that ends while its chat is on its way calls that move off, and what it held stays here" (w : World) {
+  // ("cancelled" by 取消, "person": stopped, "thread": its thread stopped by a Monoid Hub, "cleared": its context; "nothing":
+  // it waits on, and goes)
+  for how in ["cancelled", "person", "thread", "cleared", "nothing"] {
+    bpr_run(w, "aside-called-off-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      rn_hold(w, s, engine, db, owner, "network")
+      let notice = rn_notice(db)
+      let stop = host_runtime::CancelToken::new()
+      owner.failover.handoff_in_flight.set("s1", 7L)
+      owner.failover.handoff_cancels.set("s1", (7L, stop))
+      match how { "cleared" => rn_clear(w, db, owner); "nothing" => (); _ => rk_stop(w, s, engine, db, owner, how, how) }
+      debug_assert(host_runtime::cancelled(stop) == (how != "nothing"), how + ": called off")
+      if how == "nothing" { return }
+      // (the other station has all it needs to take it)
+      handle_native_chat_handoff_prepared(w, s, engine, db, owner, owner.data, None, NativeChatHandoffOutcome::{
+        token: 7L, key: "s1", ws: BPR_WS, home_ws: BPR_WS, reason: "manual", ok: true, retain_in_flight: false, to: "station-b", to_name: "b", thread_a: 1L, thread_b: 1L,
+        target_link: "", handoff_id: "h-1", exported_max_n: 1L, exported_max_letter_n: 0L, choice: None, deferred: false, resolved_runtime: "",
+        error: "", turn: "", error_msg: "", fail_kind: TurnFailKind::Other, pending_reply: None, subscription_only: false,
+      })
+      br_ready(owner)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, how + ": nothing begins till the other station let go of it")
+      if how == "cancelled" { debug_assert(rn_press(w, s, engine, db, owner, notice) == "409 session is busy" && ln_aside(db) == 1L, how + ": nor is it asked for") }
+      handle_cross_station_handoff_recovered(w, s, engine, db, owner, ImmArray::from_array([]), ImmArray::from_array(["s1"]), 0)
+      if how == "cancelled" {
+        debug_assert(bpr_launched(told).length() == 0 && rn_left(db, owner), how + ": left for a person")
+        debug_assert(rn_press(w, s, engine, db, owner, notice) == "", how + ": asked for")
+      }
+      if how == "person" || how == "thread" { debug_assert(bpr_launched(told).length() == 0 && !has_pending_delivery(db, "s1") && ln_aside(db) == 0L, how + ": nothing left to give") } else { br_received(w, db, owner, told) }
+    })
+  }
+}

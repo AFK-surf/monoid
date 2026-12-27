@@ -6,6 +6,18 @@ import "base_codec"
 import "core_bus"
 import "i18n"
 
+/// What is wrong with a file or folder name, in the core's language.
+pub fn name_problem(name : String, lang : String) -> Option[String] {
+  let n = js_space_trim(name)
+  if n == "" {
+    return Some(i18n::tr(lang, "core-logic.drive.name.empty"))
+  }
+  if n.contains("/") || n.contains("\\") || n == "." || n == ".." {
+    return Some(i18n::tr(lang, "core-logic.drive.name.bad"))
+  }
+  None
+}
+
 /// What kind a file is by its extension (`EXT`; `ts` is put as video and then as code there, the last winning).
 fn drive_ext_kind(ext : String) -> String {
   match ext {

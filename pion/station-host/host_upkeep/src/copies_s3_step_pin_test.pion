@@ -21,6 +21,8 @@ fn wsp_spawn_pin_mock(
   pin_seen : Option[Channel[Int]] = None,
   pin_ack : Option[Channel[Unit]] = None,
   pin_trigger_at : Int = 2,
+  head_puts : Option[AtomicInt] = None,
+  unpin_snapshot : Option[Channel[String]] = None,
 ) -> Unit {
   let src_items : Array[(String, base_codec::Json)] = []
   for k in sources_map.keys() { src_items.push((k, base_codec::json_str(sources_map[k]))) }
@@ -76,7 +78,12 @@ fn wsp_spawn_pin_mock(
               }
               had
             })
-            events.with_lock(fn(ev) { ev.push("unpin:" + pin_scope + ":" + released.to_string()) })
+            let ev_len = events.with_lock(fn(ev) {
+              ev.push("unpin:" + pin_scope + ":" + released.to_string())
+              ev.length()
+            })
+            let hp = match head_puts { Some(a) => a.load(); None => -1 }
+            match unpin_snapshot { Some(ch) => { let _ = ch.try_send(hp.to_string() + ":" + ev_len.to_string()) }; None => () }
             let _ = ask.reply.send(Ok("{\"unpinned\":" + released.to_string() + "}"))
             match unpin_seen { Some(ch) => { let _ = ch.try_send(pin_scope) }; None => () }
           } else if kind == "sources" {
@@ -166,7 +173,7 @@ test "4 consecutive stepped yields keep one pin scope with zero gap and unpin on
   let b3 = rig.write_batch(4L, 4L, "s-b3", 128)
   let b4 = rig.write_batch(5L, 5L, "s-b4", 128)
   // Keep 5 batches on every head so rounds 0..3 deterministically yield at `stager.logs_left` with zero chunk-order
-  // dependence, while round 4 reaches `S3_STEP_YIELD_LIMIT` (4) and commits `b4` plus the transcript chunks.
+  // dependence, while round 4 has no newer head pending and commits `b4` plus the transcript chunks.
   let all_b = [b0, b1, b2, b3, b4]
   let heads : Array[station_replica::Head] = [
     station_replica::Head::{ ..test_head(1L, all_b, Map::new()), transcript_files: Some(wsp_tf([shared, c1])) },
@@ -205,7 +212,7 @@ test "4 consecutive stepped yields keep one pin scope with zero gap and unpin on
     }
     // Check shared chunk never dropped out of active pins across all 4 stepped transitions.
     debug_assert(shared_gap.load() == 0, "shared chunk stayed continuously pinned across all 4 stepped rounds")
-    // Round 5 reaches `S3_STEP_YIELD_LIMIT` (4), commits Ok, and emits strictly 1 unpinChunks on the shared scope.
+    // Round 5 sees no newer head pending, commits Ok, and emits strictly 1 unpinChunks on the shared scope.
     let mut yielded5 = false
     s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), heads[4], target, state, slot, 0.0, UploadPace::new(), stamp=stamp, send=Some(raw_send), on_yield=fn() { yielded5 = true }, step_ms=0L, step_staged=16777216L)
     w9a_barrier(exports)
@@ -370,6 +377,7 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
     let stop_srv = AtomicInt::new(0)
     let pushed = AtomicInt::new(0)
     let unpin_seen : Channel[String] = Channel::new(4)
+    let unpin_snapshot : Channel[String] = Channel::new(4)
     let pin_seen : Channel[Int] = Channel::new(2)
     let pin_ack : Channel[Unit] = Channel::new(1)
     let active : Mutex[Map[String, Array[String]]] = Mutex::new(Map::new())
@@ -393,6 +401,8 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
         unpin_seen=Some(unpin_seen),
         pin_seen=if is_close { Some(pin_seen) } else { None },
         pin_ack=if is_close { Some(pin_ack) } else { None },
+        head_puts=Some(head_puts),
+        unpin_snapshot=Some(unpin_snapshot),
       )
       spawn(s, fn() -> Unit {
         let srv_bkt = CaBucket::new()
@@ -452,6 +462,10 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
         s3.notify()
         let _ = pin_ack.send(())
       }
+      let snap_str = match unpin_snapshot.recv_timeout(5000L) {
+        Ok(Some(v)) => v
+        _ => panic(mode + ": timed out waiting for unpinChunks snapshot")
+      }
       match unpin_seen.recv_timeout(5000L) {
         Ok(Some(_)) => ()
         _ => panic(mode + ": timed out waiting for unpinChunks")
@@ -459,8 +473,9 @@ test "S3Backup::run releases retained stepped pins on slot removal, config chang
       w9a_barrier(exports)
       debug_assert(active.with_lock(fn(m) { m.length() == 0 }), mode + ": active pins dropped to 0")
       if mode == "remove_slot" || mode == "config_change" {
-        debug_assert(pushed.load() >= 1 && head_puts.load() == 0, mode + ": yielded at stager.logs_left before any head PUT")
-        debug_assert(events.with_lock(fn(ev) { ev.length() == 2 }), mode + ": retained stepped pin released directly without re-pin")
+        let sp = snap_str.split(":")
+        debug_assert(pushed.load() >= 1 && sp.length() == 2 && sp[0] == "0", mode + ": yielded at stager.logs_left before any head PUT, snapshot=" + snap_str)
+        debug_assert(sp[1] == "2", mode + ": retained stepped pin released directly without re-pin, snapshot=" + snap_str)
         match trace_ch.try_recv() {
           Ok(Some(tr)) => if mode == "remove_slot" { panic(mode + ": expected stepped with 0 traces, got " + tr) }
           _ => ()

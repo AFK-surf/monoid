@@ -162,6 +162,10 @@ fn admit_call(sess : RuntimeSession, raw : base_codec::Json, id : Int64, call_na
     }
     None => ()
   }
+  if id >= 0L && call_name != "client.syncAuth" && sess.core.auth.call_gen_active() && has_asleep_waiter(slot_dev(sess), id) {
+    emit_plain_reply(protocol::CoreEvent::Err(id, protocol::CoreError::{ code: "invalid_params", message: "duplicate in-flight call id" }))
+    return false
+  }
   match sess.core.begin_call_wire_gen(id, call_name, params) {
     Some(e) => {
       emit_plain_reply(protocol::CoreEvent::Err(id, e))
@@ -361,6 +365,7 @@ fn wal_checkpoint_wake(sess : RuntimeSession) -> (Option[Int64], Bool) {
     if !s.core.maint_begun() {
       s.core.maint_begin()
     }
+    s.core.db.set_wal_fg(s.core.attend_shown())
     let due = s.core.wal_checkpoint_turn(s.sh.rt.now(), !s.core.attend_shown(), s.core.maint_web(), clock_ms=Some(fn() -> Int64 { unsafe { pion_core_mono_us() } / 1000L }))
     if s.core.wal_checkpoint_ran() {
       // (the slots after it looked at by the next wake, at once; the last, the soonest of those before it and its own)

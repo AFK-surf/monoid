@@ -1,0 +1,387 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// A turn that ends while what its agent read is not noted in the store: noted first, with its end, or kept with it.
+
+// Turn "t" was written "unread words" (a letter with `letter`) and then "more words", and read the first alone, which the
+// store did not take.
+fn ea_read(w : World, tag : String, letter~ : Bool = false, refused : (sql_db::Db, () -> Unit) -> Unit) -> (String, sql_db::Db, TurnOwner) {
+  let (dir, db, owner, run) = ws_written(w, tag, letter~)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  dreg_insert_incoming(db, WS_KEY, false, 200, "more words", 2110L)
+  debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok() && run.input.try_recv() is Ok(Some(_)), "written too")
+  debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Wrote, 2130L).is_ok() && ws_rows(db) == 2L)
+  refused(db, fn() -> Unit {
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Echo, 2150L) is Err(_), "refused")
+    note_owed_steer_receipt(owner, WS_KEY, "t", 1, BatchReceipt::Echo, 2150L, 2150L)
+  })
+  (dir, db, owner)
+}
+
+// The store refuses to note a message read (`letter`: a letter), and takes all else.
+fn ea_unnoted(db : sql_db::Db, letter : Bool, body : () -> Unit) -> Unit {
+  let (table, mark) = WRITTEN_KINDS[if letter { 1 } else { 0 }]
+  debug_assert(db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE OF " + mark + " ON " + table + " WHEN NEW." + mark + " IS NOT NULL BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+  body()
+  debug_assert(db.exec("DROP TRIGGER no_read").is_ok())
+}
+
+fn ea_end(engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, dir : String, error~ : Option[String] = None, kind~ : TurnFailKind = TurnFailKind::Other, at~ : Int64 = 2500L) -> Unit {
+  let _ = actor_handle_ended_with(None, None, engine, db, owner, WS_KEY, "t", error, dir, at, at, fail_kind=kind)
+}
+
+// What the actor does with the ends kept, at `at`: how many it took.
+fn ea_kept(engine : SessionEngine, db : sql_db::Db, owner : TurnOwner, dir : String, at : Int64) -> Int {
+  let due = kept_ends_due(owner, at)
+  for item in due { let _ = actor_handle_ended_with(None, None, engine, db, owner, item.0, item.1, item.2, dir, at, at, fail_kind=item.3) }
+  due.length()
+}
+
+// The words of the first message are given to no turn again, those of the second are to the next.
+fn ea_once(w : World, db : sql_db::Db, owner : TurnOwner, letter : Bool, what : String) -> Unit {
+  debug_assert(dreg_stamp_of(db, WS_KEY, letter, "unread words") > 0L, what + ": the first is read")
+  debug_assert(dreg_stamp_of(db, WS_KEY, false, "more words") == -1L && ws_rows(db) == 0L, what + ": the second waits")
+  dreg_insert_incoming(db, WS_KEY, false, 500, "go on", 9000L)
+  let started : Array[String] = []
+  debug_assert(pt_deliver(w, db, owner, WS_KEY, [], started, 9100L).is_ok() && started.length() == 1, what + ": a turn begins")
+  debug_assert(!started[0].contains("unread words") && started[0].contains("more words"), what + ": " + started[0])
+}
+
+fn ea_ends() -> Array[(String, Option[String], TurnFailKind)] {
+  [
+    ("ended", None, TurnFailKind::Other), ("stopped", Some("station stopped"), TurnFailKind::Other),
+    ("crashed", Some("API Error: 500"), TurnFailKind::Other), ("account", Some("limit"), TurnFailKind::Other),
+  ]
+}
+
+fn ea_how(owner : TurnOwner, how : String) -> Unit {
+  if how == "stopped" { owner.stopping.set(WS_KEY, "t") }
+  if how == "account" { owner.suspending.set(WS_KEY, "t") }
+}
+
+test "ending acks: a message read and not noted is noted as its turn ends, however it does" (w : World) {
+  station_sys::set_world(w)
+  for letter in [false, true] {
+    for end in ea_ends() {
+      let (dir, db, owner) = ea_read(w, "once", letter~, fn(db : sql_db::Db, body : () -> Unit) -> Unit { ea_unnoted(db, letter, body) })
+      let engine = r2_test_engine(dir, owner.events)
+      ea_how(owner, end.0)
+      ea_end(engine, db, owner, dir, error=end.1, kind=end.2)
+      debug_assert(!owner.active.contains(WS_KEY), end.0 + ": over at once")
+      ea_once(w, db, owner, letter, end.0)
+      engine.close()
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "ending acks: a store locked from the read till after the end takes both once it is let go of" (w : World) {
+  station_sys::set_world(w)
+  for letter in [false, true] {
+    for end in ea_ends() {
+      let (dir, db, owner) = ea_read(w, "locked", letter~, fn(db : sql_db::Db, body : () -> Unit) -> Unit { owe_locked(db, body) })
+      let engine = r2_test_engine(dir, owner.events)
+      ea_how(owner, end.0)
+      owe_locked(db, fn() -> Unit {
+        ea_end(engine, db, owner, dir, error=end.1, kind=end.2)
+        debug_assert(owner.active.contains(WS_KEY) && !owner.active[WS_KEY].steerable, end.0 + ": kept, given nothing more")
+        ea_end(engine, db, owner, dir, error=Some("said twice"), at=2510L)
+        debug_assert(owner.failover.turn_ends.stop_kept[WS_KEY].1 == end.1, end.0 + ": as it first came")
+        debug_assert(ea_kept(engine, db, owner, dir, 2510L) == 0, "tried when due alone")
+        let _ = settle_owed_acks(None, db, owner, 60000L)
+        debug_assert(ea_kept(engine, db, owner, dir, 60000L) == 1 && owner.active.contains(WS_KEY) && kept_ends_due(owner, 60000L).length() == 0, "locked still: kept again")
+      })
+      debug_assert(owner.failover.owed_acks.delay(60000L) > 0L, "a time to try again")
+      debug_assert(ea_kept(engine, db, owner, dir, 99000L) == 1 && !owner.active.contains(WS_KEY), end.0 + ": over")
+      debug_assert(ea_kept(engine, db, owner, dir, 199000L) == 0 && owner.failover.owed_acks.delay(199000L) == -1L, "once")
+      ea_once(w, db, owner, letter, end.0)
+      engine.close()
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "ending acks: a store that never takes the note keeps no turn" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner) = ea_read(w, "never", fn(db : sql_db::Db, body : () -> Unit) -> Unit { ea_unnoted(db, false, body) })
+  let engine = r2_test_engine(dir, owner.events)
+  ea_unnoted(db, false, fn() -> Unit { ea_end(engine, db, owner, dir) })
+  debug_assert(!owner.active.contains(WS_KEY) && kept_ends_due(owner, 99000L).length() == 0 && owner.failover.owed_acks.delay(99000L) == -1L, "over, nothing owed")
+  debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L && dreg_stamp_of(db, WS_KEY, false, "more words") == -1L, "both wait")
+  engine.close()
+  ws_close(dir, db)
+}
+
+test "ending acks: an end kept as the station stops is settled with what its agent read" (w : World) {
+  station_sys::set_world(w)
+  for letter in [false, true] {
+    for noted in [true, false] {
+      let (dir, db, owner) = ea_read(w, "stop", letter~, fn(db : sql_db::Db, body : () -> Unit) -> Unit { owe_locked(db, body) })
+      let engine = r2_test_engine(dir, owner.events)
+      owe_locked(db, fn() -> Unit { ea_end(engine, db, owner, dir) })
+      // (heard only as the station stops, it is owed nowhere)
+      if !noted { owner.failover.owed_acks.clear(WS_KEY, "t", OwedAckKind::SteerPrefix) }
+      let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+      debug_assert(handed.length() == 0 && ea_turn_ended(db), "ended")
+      let next = wt_test_owner(dir)
+      written_steers_left(db, next, fn(why : String) -> Unit { panic(why) })
+      ea_once(w, db, next, letter, "stopping")
+      engine.close()
+      ws_close(dir, db)
+    }
+  }
+}
+
+fn ea_turn_ended(db : sql_db::Db) -> Bool {
+  db.first("SELECT 1 FROM turns WHERE id='t' AND ended_at IS NOT NULL", []) is Ok(Some(_))
+}
+
+// How often a stop with the store locked throughout waits for it: on the station's connection, and on the engine's own.
+fn ea_stop_waits(engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> (Int, Int) {
+  let own = match engine.app.gen().resources.db { Some(d) => d; None => panic("the engine's own") }
+  let waits = [0, 0]
+  let on = [db, own]
+  for i in 0..<2 {
+    debug_assert(on[i].set_busy_timeout_ms(400).is_ok())
+    on[i].set_timing_hook(Some(fn(_ : String, _ : String, ms : Int64, _ : Int, failed : Option[String]) -> Unit { if failed.is_some() && ms >= 300L { waits[i] = waits[i] + 1 } }))
+  }
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+  for d in on { d.set_timing_hook(None); debug_assert(d.first("PRAGMA busy_timeout", []) is Ok(Some(r)) && int_column(r, "timeout") == 400L, "waits as before after it") }
+  (waits[0], waits[1])
+}
+
+test "ending acks: a store locked through the stop loses neither message, and a turn over before it holds it up for nothing" (w : World) {
+  station_sys::set_world(w)
+  for before in [true, false] {
+    for end in ea_ends() {
+      // (one a person stopped or its account's in the stop: stop_window.pion)
+      if !before && end.0 != "ended" && end.0 != "crashed" { continue }
+      let what = end.0 + (if before { " before the stop" } else { " in the stop" })
+      let (dir, db, owner) = ea_read(w, "through", fn(db : sql_db::Db, body : () -> Unit) -> Unit { owe_locked(db, body) })
+      let engine = r2_test_engine(dir, owner.events)
+      let mut waits = (0, 0)
+      ea_how(owner, end.0)
+      owe_locked(db, fn() -> Unit {
+        if !before { host_runtime::cancel(owner.stop) }
+        ea_end(engine, db, owner, dir, error=end.1, kind=end.2)
+        waits = ea_stop_waits(engine, db, owner)
+        if before {
+          debug_assert(!owner.active.contains(WS_KEY), what + ": nothing left to end")
+          finish_remaining_active_stopping_at(None, engine, db, owner, Map::new(), 3100L)
+        }
+      })
+      if before { debug_assert(waits.0 == 0 && waits.1 == 0, what + ": " + waits.0.to_string() + "+" + waits.1.to_string()) }
+      else if end.0 == "ended" { debug_assert(waits.0 == 1 && waits.1 == 1, what + ": once each: " + waits.0.to_string() + "+" + waits.1.to_string()) }
+      debug_assert(ws_rows(db) == 2L && !ea_turn_ended(db), what + ": left to the next station")
+      let next = wt_test_owner(dir)
+      let after = r2_test_engine(dir, next.events)
+      after.owed.take_up(engine.owed.hand_on())
+      settle_owed_ends(None, after, db, next, 4000L, all=true)
+      let ended = if end.0 == "ended" { "completed" } else if end.0 == "stopped" { "aborted" } else { "failed" }
+      debug_assert(ea_turn_ended(db) && text_column(dreg_turn_row(db, WS_KEY, "t"), "outcome") == ended, what + ": ended by it as it ended here: " + text_column(dreg_turn_row(db, WS_KEY, "t"), "outcome"))
+      written_steers_left(db, next, fn(why : String) -> Unit { panic(why) })
+      debug_assert(dreg_stamp_of(db, WS_KEY, false, "more words") == -1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, what + ": both wait")
+      after.close()
+      engine.close()
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "ending acks: the leader of a chat whose turn was over before the stop is told of it once" (w : World) {
+  station_sys::set_world(w)
+  for through in [false, true] {
+    for stopped in [false, true] {
+      let what = (if stopped { "stopped" } else { "ended" }) + (if through { ", locked through the stop" } else { "" })
+      let a = oo_station(w, "st-a")
+      a.chat("p")
+      a.chat("c")
+      a.opened("", "c", "", "p")
+      r2_seed_turn(a.db, "c", "t1", "cc", "input", 1000L)
+      if !stopped { jno_must_run(a.db, "UPDATE turns SET declared='all_done',need='words of t1' WHERE id='t1'", []) }
+      let pending = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+      a.owner.active.set("c", Running::{ ..r2_make_run("cc", "t1", ["cc"]), pending: Some(pending) })
+      note_owed_turn_ack(a.owner, "c", "t1", OwedAckKind::Written, 2000L, 2000L)
+      if stopped { a.owner.stopping.set("c", "t1") }
+      debug_assert(a.db.set_busy_timeout_ms(0).is_ok())
+      let stop = fn() -> Unit { let _ = settle_for_handover_at(None, a.engine, a.db, a.owner, a.owner.box, fn() -> Int64 { 3000L }, wait_ms=0L) }
+      owe_locked(a.db, fn() -> Unit {
+        let _ = actor_handle_ended_with(None, None, a.engine, a.db, a.owner, "c", "t1", if stopped { Some("station stopped") } else { None }, a.data, 2500L, 2500L)
+        debug_assert(a.owner.failover.turn_ends.stop_kept.contains("c"), what + ": kept")
+        if through { stop() }
+      })
+      if !through { stop() }
+      let handed = a.engine.owed.hand_on()
+      debug_assert(handed.length() == (if through { 1 } else { 0 }) && a.heard("p").length() == 0, what + ": handed on")
+      a.engine.close()
+      let b = oo_open(w, a.name, a.data, a.db)
+      b.engine.owed.take_up(handed)
+      settle_owed_ends(None, b.engine, b.db, b.owner, 4000L, all=true)
+      b.remote.tell_owed()
+      debug_assert(b.heard("p").length() == 1 && b.heard("p")[0].contains(if stopped { "stopped" } else { "words of t1" }), what + ": " + b.heard("p").join("|"))
+      b.close()
+    }
+  }
+}
+
+// Turn "t" says it is done, as a tool's call writes it (post.pion): on a connection of its own, the actor told after.
+fn ea_says(db : sql_db::Db) -> Unit {
+  debug_assert(db.exec("UPDATE turns SET declared='all_done',state_seq=COALESCE(state_seq,0)+1 WHERE id='t'").is_ok(), "said")
+}
+
+fn ea_said(db : sql_db::Db) -> String { text_column(dreg_turn_row(db, WS_KEY, "t"), "declared") }
+
+test "ending acks: a state said after what was read stands as that is noted, told to the actor or not" (w : World) {
+  station_sys::set_world(w)
+  // (said: before the read; after it; before it and after it; after it, and one more read since, the store locked for it)
+  for how in ["before", "after", "both", "read again"] {
+    for at_end in [false, true] {
+      let (dir, db, owner) = ea_read(w, "said", fn(db : sql_db::Db, body : () -> Unit) -> Unit {
+        if how == "before" || how == "both" { ea_says(db) }
+        owe_locked(db, body)
+      })
+      if how != "before" { ea_says(db) }
+      if how == "read again" { owe_locked(db, fn() -> Unit { debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Echo, 2300L) is Err(_), "refused again") }) }
+      if at_end { debug_assert(settle_ending_acks(None, db, owner, WS_KEY, owner.active[WS_KEY], 2400L, 2400L)) }
+      else { let _ = settle_owed_acks(None, db, owner, 99000L) }
+      debug_assert(!owner.active[WS_KEY].queue.untold && ea_said(db) == (if how == "after" || how == "both" { "all_done" } else { "" }), how + ": " + ea_said(db))
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "ending acks: a wait said after what was read is not let go of as that is noted" (w : World) {
+  station_sys::set_world(w)
+  for since in [true, false] {
+    let (dir, db, owner) = ea_read(w, "wait", fn(db : sql_db::Db, body : () -> Unit) -> Unit {
+      if !since { debug_assert(db.exec("UPDATE turns SET declared='waiting',wait_seconds=60,state_seq=1 WHERE id='t'").is_ok()) }
+      owe_locked(db, body)
+    })
+    if since { debug_assert(db.exec("UPDATE turns SET declared='waiting',wait_seconds=60,state_seq=1 WHERE id='t'").is_ok()) }
+    apply_state_write_post_commit(owner, WS_KEY, "t", "waiting", 60L, false, 2300L, true, false, decl_seq=1L, db=Some(db))
+    debug_assert(mid_turn_wait_left(owner, WS_KEY, "t", 2300L).is_some(), "armed")
+    let _ = settle_owed_acks(None, db, owner, 99000L)
+    debug_assert(mid_turn_wait_left(owner, WS_KEY, "t", 2300L).is_some() == since && (ea_said(db) == "waiting") == since, "its wait goes with it")
+    ws_close(dir, db)
+  }
+}
+
+test "ending acks: what is heard only as the station stops is owed as it was heard" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = ws_written(w, "heard")
+  let engine = r2_test_engine(dir, owner.events)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  // (locked as the read is taken in alone: let go of before the state said after it is told)
+  let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
+  debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "locked")
+  debug_assert(owner.box.send(Request::SteerReceipt(WS_KEY, "t", 1, BatchReceipt::Echo)) && owner.box.send(Request::StateWriteDone(WS_KEY, "t", "all_done", 0L, false, true, false, 1L, 1L, "", None)) && owner.box.send(Request::Ended(WS_KEY, "t", None, TurnFailKind::Other)), "told")
+  let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 {
+    // (the clock is first asked for after the read was refused: said since)
+    if owner.active.contains(WS_KEY) && owner.active[WS_KEY].queue.read_seq.is_some() && ea_said(db) == "" && !ea_turn_ended(db) {
+      let _ = other.exec("ROLLBACK")
+      ea_says(db)
+    }
+    3000L
+  }, wait_ms=0L)
+  let _ = other.close()
+  debug_assert(ea_turn_ended(db) && ea_said(db) == "all_done", "stands: " + ea_said(db))
+  engine.close()
+  ws_close(dir, db)
+}
+
+test "ending acks: an end kept stands, whatever is heard of its agent as the station stops" (w : World) {
+  station_sys::set_world(w)
+  for boxed in [false, true] {
+    let (dir, db, owner) = ea_read(w, "gone", fn(db : sql_db::Db, body : () -> Unit) -> Unit { owe_locked(db, body) })
+    let engine = r2_test_engine(dir, owner.events)
+    owe_locked(db, fn() -> Unit { ea_end(engine, db, owner, dir) })
+    host_runtime::cancel(owner.stop)
+    debug_assert(kept_ends_due(owner, 99000L).length() == 0 && owner.failover.turn_ends.stop_kept.contains(WS_KEY), "left to the settling")
+    if boxed { debug_assert(owner.box.send(Request::Ended(WS_KEY, "t", Some("claude exited (code 137) during the turn"), TurnFailKind::Exited)), "heard") }
+    else { ea_end(engine, db, owner, dir, error=Some("claude exited (code 137) during the turn"), kind=TurnFailKind::Exited, at=2600L) }
+    let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+    debug_assert(text_column(dreg_turn_row(db, WS_KEY, "t"), "outcome") == "completed", "completed: " + text_column(dreg_turn_row(db, WS_KEY, "t"), "outcome"))
+    engine.close()
+    ws_close(dir, db)
+  }
+}
+
+test "ending acks: a turn that said it was done and read more, cut by the stop, goes on after it" (w : World) {
+  station_sys::set_world(w)
+  for boxed in [false, true] {
+    let (dir, db, owner) = ea_read(w, "more", fn(db : sql_db::Db, body : () -> Unit) -> Unit { ea_says(db); owe_locked(db, body) })
+    let engine = r2_test_engine(dir, owner.events)
+    host_runtime::cancel(owner.stop)
+    if boxed { debug_assert(owner.box.send(Request::Ended(WS_KEY, "t", Some("claude exited (code 127) during the turn"), TurnFailKind::Exited)), "heard") }
+    else { ea_end(engine, db, owner, dir, error=Some("claude exited (code 127) during the turn"), kind=TurnFailKind::Exited) }
+    let _ = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+    debug_assert(!ea_turn_ended(db) && ea_said(db) == "", "left under way: " + ea_said(db))
+    debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") > 0L, "what it read is noted")
+    engine.close()
+    ws_close(dir, db)
+  }
+}
+
+test "ending acks: a notice read and not noted is not said again as its turn ends" (w : World) {
+  station_sys::set_world(w)
+  for how in ["refused once", "locked till after the end", "refused by the next station too"] {
+    let a = og_station(w, "st-a")
+    debug_assert(a.db.set_busy_timeout_ms(0).is_ok())
+    let name = a.steered(w)
+    let at = if how == "refused by the next station too" { a.again(w) } else { a }
+    let read = fn() -> Unit {
+      if how == "refused by the next station too" {
+        let _ = written_marks_told(at.db, at.owner, "p", "p1", wm_marks([mark_read(written_mark("p1", None, uuid=name))]), WID_AT, fn(_ : String) -> Unit { () })
+      } else {
+        let seq = at.owner.active["p"].queue.seq
+        debug_assert(batch_receipt(at.db, at.owner, "p", "p1", seq, BatchReceipt::Echo, WID_AT) is Err(_), "refused")
+        note_owed_steer_receipt(at.owner, "p", "p1", seq, BatchReceipt::Echo, WID_AT, 0L)
+      }
+    }
+    if how == "refused by the next station too" { let _ = at.takes_up("p1") }
+    if how == "locked till after the end" {
+      owe_locked(at.db, fn() -> Unit {
+        read()
+        let _ = actor_handle_ended_with(None, None, at.engine, at.db, at.owner, "p", "p1", None, at.data, 61000L, 10000L)
+        owed_look(at.remote, at.db, at.owner)
+      })
+      debug_assert(at.owner.active.contains("p") && at.heard("p").length() == 1, how + ": kept")
+      let due = kept_ends_due(at.owner, 99000L)
+      debug_assert(due.length() == 1, how + ": due")
+    } else {
+      debug_assert(at.db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE OF owed ON opened_chats BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+      read()
+      debug_assert(at.db.exec("DROP TRIGGER no_read").is_ok())
+    }
+    at.turn_over()
+    debug_assert(at.heard("p").length() == 0 && at.owes() == "", how + ": " + at.heard("p").join("|") + at.owes())
+    at.close()
+  }
+}
+
+test "ending acks: what a turn that goes on under the next station read as the stop began is noted once the store takes it" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = ws_written(w, "goes-on")
+  let engine = r2_test_engine(dir, owner.events)
+  let slot = osr_make_warm(WS_KEY, "t")
+  owner.warm.set(WS_KEY, slot)
+  let _ = slot.joined.send(false)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }
+  debug_assert(other.exec("BEGIN IMMEDIATE").is_ok(), "locked")
+  debug_assert(owner.box.send(Request::SteerReceipt(WS_KEY, "t", 1, BatchReceipt::Echo)), "told")
+  // (locked as the read is taken in and as the turn is let go of, open after)
+  let refused = [0]
+  db.set_timing_hook(Some(fn(_ : String, _ : String, _ : Int64, _ : Int, failed : Option[String]) -> Unit {
+    if failed.is_some() { refused[0] += 1; if refused[0] == 2 { let _ = other.exec("ROLLBACK") } }
+  }))
+  let (handed, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+  db.set_timing_hook(None)
+  let _ = other.close()
+  debug_assert(refused[0] == 2 && handed.get(WS_KEY) == Some("t"), "goes on, refused " + refused[0].to_string())
+  debug_assert(dreg_stamp_of(db, WS_KEY, false, "unread words") > 0L && ws_rows(db) == 0L, "noted")
+  engine.close()
+  ws_close(dir, db)
+}

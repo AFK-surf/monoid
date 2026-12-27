@@ -103,9 +103,9 @@ A file's Node source is its head comment's to say.
   workspace alone, folded through `accountPolicies` first) plus `describe.runtimes` (enabled runtimes per workspace).
   An account is what the pick counts as one (`resolve_account_key`): profiles of one subscription alike in runtime,
   egress group, billing, models, models turned off, `ultrafastModels`, labels, taints and priority are one with the larger cap (none where
-  either has none); any difference, including in `ultrafastModels`, means separate buckets, each with its own
-  cap and the account's session count. Checked Codex subscription buckets report supported models in
-  `ultrafastModels`. Carry the session's `speed` through `/scheduling/place`, `SessionAdmit` and `turn_account_route`. A bucket says the models its
+  either has none); any difference means separate buckets, each with its own cap and the account's session
+  count. Checked Codex subscription buckets report supported models in `ultrafastModels`; a MAR bucket whose accounts
+  run Fast says `marFast`. Carry the session's `speed` through `/scheduling/place`, `SessionAdmit` and `turn_account_route`. A bucket says the models its
   accounts keep to (none turned off), or for those keeping to none the ones turned off (`disabledModels`), so a chat of
   one is refused for its model, never spilled as full. The sessions actor says it as a turn starts or ends, an account's
   standing changes or shared-account sessions change, never the sampler; same bytes tell nobody. Left out until first
@@ -147,9 +147,9 @@ A file's Node source is its head comment's to say.
   calling thread. Web PKI uses Mozilla's roots plus `SSL_CERT_FILE` (else `NODE_EXTRA_CA_CERTS`); randomness is
   the system's (`hn_random`). `scripts/build.sh` refuses a binary needing anything but the C library (glibc 2.28 at
   most), Apple's or Windows' own DLLs.
-- Runtimes are installed, updated and removed the way they came (PATH rules, registry), npm's beside the old, then
-  swapped (`updates_side_install.pion`); with no npm, the station's Node (`updates_own_node.pion`) unpacks to
-  `<data>/node/<dist>` once its `SHASUMS256.txt` verifies.
+- Manage runtimes as installed (PATH, registry). Stage npm updates before switching (`updates_side_install.pion`).
+  For serverless image CLIs use persistent `~/.local` to keep the originals. Without npm, verify `SHASUMS256.txt`
+  before unpacking Node at `<data>/node/<dist>` (`updates_own_node.pion`).
 - Start background threads only after main sets its signals (`host_signal_fd`), so they inherit its mask and a stop
   ends 0.
 - On Windows a package's C calls go through its native files (`_WIN32` halves), never a POSIX function Pion declares

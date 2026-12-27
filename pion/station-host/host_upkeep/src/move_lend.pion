@@ -37,7 +37,9 @@ pub fn account_usable_here(p : base_codec::Json, here : String, share_moves : Bo
 
 // Builds the `move.accounts` RPC request for all profiles in `cfg` (plus `move/accounts-known.json`),
 // returning `None` when there is nothing to ask (aligned with Node `accounts.ts:156-170`).
-pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : String) -> Option[base_codec::Json] {
+// `given`: the logins a move to station `to` recorded, by their profile ids here and there. A login of this station's
+// own that went is asked by its id there: `to` may have one of the id it had here that was never this station's.
+pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : String, given~ : Map[String,String] = Map::new(), to~ : String = "") -> Option[base_codec::Json] {
   let profiles = match jget(cfg,"profiles") { Arr(a) => a; _ => [] }
   let asked : Array[(String,base_codec::Json)] = []
   let machines : Array[(String,base_codec::Json)] = []
@@ -73,11 +75,19 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
         let id = account_item_id_of(pid,Some(a))
         if !id.starts_with("machine:") && !seen_a.contains(id) {
           seen_a.push(id)
-          asked.push((id,a))
+          let went = id.starts_with("own:") && given.contains(pid) && profile_in(profiles,pid) is None
+          asked.push((id,if went { own_there(given[pid],to,jget(a,"name")) } else { a }))
         }
       }
       None => ()
     }
+  }
+  // (one that went and whose name here was never kept)
+  for pid in given.keys() {
+    let id = account_gone_id(known,pid,here)
+    if seen_a.contains(id) || profile_in(profiles,pid) is Some(_) { continue }
+    seen_a.push(id)
+    asked.push((id,own_there(given[pid],to,base_codec::json_str(pid))))
   }
   if asked.length() == 0 && machines.length() == 0 { return None }
   let fields : Array[(String,base_codec::Json)] = [
@@ -89,13 +99,71 @@ pub fn move_accounts_request_for(data : String, cfg : base_codec::Json, here : S
   Some(base_codec::json_obj(fields))
 }
 
+// Account `there` of station `to` as `move.accounts` asks for one of a station's own.
+fn own_there(there : String, to : String, name : base_codec::Json) -> base_codec::Json {
+  base_codec::json_obj([("own",base_codec::json_str(there + "@" + to)),("name",name)])
+}
+
+// The item a login gone from here is: what it was known by (`known`), else this station's own of its profile's id.
+fn account_gone_id(known : Map[String,base_codec::Json], pid : String, here : String) -> String {
+  match prior_account(known,pid) { Some(a) => account_item_id_of(pid,Some(a)); None => "own:" + pid + "@" + here }
+}
+
+// A login gone from here that a move to the other station recorded: the item it is, by which it is asked back.
+struct GoneAccount {
+  id : String
+  label : String
+}
+
+// The logins of `given` (`move/accounts-given.json` toward the other, by profile id) that are gone from `profiles`,
+// each by what it was known by here (`move/accounts-known.json`): the other knows one with a key by that key, whatever
+// its profile's id. One the other says it has not, or only borrows, is neither's to move: none (accounts.ts:186-199).
+fn gone_accounts(known : Map[String,base_codec::Json], here : String, profiles : Array[base_codec::Json], given : Map[String,String], peer_accounts : Option[base_codec::Json], peer_accounts_err : String) -> Map[String,GoneAccount] {
+  let out : Map[String,GoneAccount] = Map::new()
+  let answer = match peer_accounts { Some(a) if peer_accounts_err == "" => a; _ => base_codec::json_null() }
+  for pid in given.keys() {
+    if profile_in(profiles,pid) is Some(_) { continue }
+    let id = account_gone_id(known,pid,here)
+    match base_codec::json_get(jget(answer,"here"),id) {
+      Some(Str(_)) => if jget(jget(answer,"hosts"),id) is Bool(false) { continue }
+      Some(_) => continue
+      None => ()
+    }
+    let name = match prior_account(known,pid) { Some(a) => jstr(a,"name"); None => "" }
+    out.set(pid,GoneAccount::{id:id,label:if name != "" { name } else { pid }})
+  }
+  out
+}
+
+// Profile ids here, by the login's item id. Keep the original own: spelling as well:
+// taking a login back can already have changed how its profile is known locally.
+pub fn given_account_pids(w : World, data : String, here : String, ws : String, to : String) -> Result[Map[String,String],String] {
+  let given = given_of(w,data,ws,to)?
+  let out : Map[String,String] = Map::new()
+  if given.length() == 0 { return Ok(out) }
+  let profiles = match jget(read_json(w,data + "/config.json")?,"profiles") { Arr(a) => a; _ => [] }
+  let known = load_accounts_known(data)
+  for pid in given.keys() {
+    out.set("own:" + pid + "@" + here, pid)
+    if let Some(account) = resolve_account_of(profiles,known,here,pid) {
+      out.set(account_item_id_of(pid,Some(account)), pid)
+    }
+  }
+  Ok(out)
+}
+
+pub fn given_pid(w : World, data : String, here : String, ws : String, to : String, item : String) -> Result[Option[String],String] {
+  let pids = given_account_pids(w,data,here,ws,to)?
+  Ok(pids.get(item))
+}
+
 // The accounts module's items of the chats' profiles `used` (ids in `profiles`, config.json's), each where it stands: here, lent (`lentTo`:
 // the station's name by `name`), there (hosted on `to` per `peer_accounts`, or borrowed from `to` only when `peer_accounts`
-// was not asked and `peer_accounts_err == ""`, or a non-shareable login moved to `to` in `mapped`), or this machine's own
+// was not asked and `peer_accounts_err == ""`, or `gone` there), or this machine's own
 // login, which cannot go. When `to != ""` and `peer_accounts_err != ""` (peer did not answer), strictly obeys
 // `move/AGENTS.md` ("A plan never guesses about the other"): marks every non-machine account `cannot = unanswered`,
 // `again = true`, `state = here` without falling back to `borrowed_profile`.
-fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, mapped : Map[String,String], chats_by_profile : Map[String,Array[String]], name : (String) -> String, peer_accounts : Option[base_codec::Json] = None, peer_accounts_err : String = "", share_moves : Bool = false) -> Array[base_codec::Json] {
+fn account_items(lang : Words, here : String, to : String, profiles : Array[base_codec::Json], used : Array[String], lent : LentLog, gone : Map[String,GoneAccount], chats_by_profile : Map[String,Array[String]], name : (String) -> String, peer_accounts : Option[base_codec::Json] = None, peer_accounts_err : String = "", share_moves : Bool = false) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
   let seen : Array[String] = []
   let peer_failed = to != "" && peer_accounts_err != ""
@@ -106,18 +174,20 @@ fn account_items(lang : Words, here : String, to : String, profiles : Array[base
   for pid in used {
     match profile_in(profiles,pid) {
       None => {
-        // (profile gone from config.json after a non-shareable move to `to`: still listed as `there` so `plan`/`back` find it;
+        // (gone from config.json as its host moved to `to`: still listed as `there` so `plan`/`back` find it;
         // if peer did not answer, never guess `there`)
-        if to != "" && mapped.get(pid).is_some() {
-          let id = "own:" + pid + "@" + here
-          if !seen.contains(id) {
-            seen.push(id)
+        match gone.get(pid) {
+          Some(g) if to != "" && !seen.contains(g.id) => {
+            seen.push(g.id)
+            let fields : Array[(String,base_codec::Json)] = [("id",base_codec::json_str(g.id)),("label",base_codec::json_str(g.label)),("state",base_codec::json_str(if peer_failed { "here" } else { "there" }))]
             if peer_failed {
-              out.push(base_codec::json_obj([("id",base_codec::json_str(id)),("label",base_codec::json_str(pid)),("state",base_codec::json_str("here")),("cannot",base_codec::json_str(lang.tr("station.move.sched.unanswered",[]))),("again",base_codec::json_bool(true)),("needs",base_codec::json_arr([]))]))
-            } else {
-              out.push(base_codec::json_obj([("id",base_codec::json_str(id)),("label",base_codec::json_str(pid)),("state",base_codec::json_str("there")),("needs",base_codec::json_arr([]))]))
+              fields.push(("cannot",base_codec::json_str(lang.tr("station.move.sched.unanswered",[]))))
+              fields.push(("again",base_codec::json_bool(true)))
             }
+            fields.push(("needs",base_codec::json_arr([])))
+            out.push(base_codec::json_obj(fields))
           }
+          _ => ()
         }
         continue
       }
@@ -671,4 +741,43 @@ pub fn borrowed_done(w : World, data : String, db : sql_db::Db, key : String) ->
   let share = jstr(jget(p,"share"),"id")
   let host = jstr(jget(p,"share"),"host")
   match move_uses_answer(w,data,db,share) { Ok(0) if share != "" && host != "" => (share,host,true); _ => (share,host,false) }
+}
+
+// A connect can return before its shared login, or without the host moving
+// at all. Ask for the copy by share id. Its local profile id can differ from
+// ours, and using this copy for a binding never transfers ownership.
+pub fn return_shared_binding(w : World, data : String, pid : String, there : Map[String,String], ask : (base_codec::Json) -> Result[base_codec::Json,PeerFail]) -> Result[Unit,String] {
+  if pid == "" { return Ok(()) }
+  let p = match profile_by_id(w,data,pid) { Some(p) => p; None => return Ok(()) }
+  if borrowed_profile(p) || jstr(jget(p,"share"),"id") == "" { return Ok(()) }
+  let account = match account_of(p,"") { Some(a) => a; None => return Ok(()) }
+  let req = base_codec::json_obj([("method",base_codec::json_str("move.accounts")),("accounts",base_codec::json_obj([(pid,account)]))])
+  let reply = match ask(req) { Ok(a) => a; Err(e) => return Err(e.words()) }
+  let copy = jstr(jget(reply,"here"),pid)
+  if copy == "" || jtrue(reply,"consoleOnly") { return Err("the other station has no copy of this login. Bring the login back or share it there, then retry the connect") }
+  there.set(pid,copy)
+  Ok(())
+}
+
+// Keep the bindings an interrupted move may need. Ownership is tracked separately.
+fn release_mapped(w : World, data : String, ws : String, to : String, release : (String) -> Bool) -> Result[Unit, String] {
+  let prefix = ws + "\n" + to + "\n"
+  let all = mapped_all(w, data)?
+  let rest : Array[(String, base_codec::Json)] = []
+  for kv in all {
+    let key = kv.0
+    if key.starts_with(prefix) && release(key.slice(prefix.length(), key.length())) { continue }
+    rest.push(kv)
+  }
+  if rest.length() == all.length() { return Ok(()) }
+  write_private(data + "/move/accounts-mapped.json", base_codec::json_stringify(base_codec::json_obj(rest)))
+}
+
+pub fn mapped_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit, String] {
+  release_mapped(w, data, ws, to, fn(id : String) -> Bool { id == pid })
+}
+
+pub fn mapped_done(w : World, data : String, ws : String, to : String) -> Result[Unit, String] {
+  let profiles = match jget(read_json(w, data + "/config.json")?, "profiles") { Arr(xs) => xs; _ => [] }
+  release_mapped(w, data, ws, to, fn(id : String) -> Bool { profile_in(profiles, id).is_some() })
 }

@@ -220,7 +220,8 @@ export function extractClientMetrics(
           }
           case "ui.interaction": {
             // (an interaction that waited for the core, till every wait it began was over: each one, so its spread is
-            // the whole of theirs; one given up is counted, not timed)
+            // the whole of theirs; one given up is counted, not timed; warm opens did not wait for the core)
+            if (get("warm") === true) break;
             if (get("cancelled") === true) {
               count("interaction_cancelled");
               break;

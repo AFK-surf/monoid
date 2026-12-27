@@ -1,0 +1,81 @@
+// WAL worker telemetry and thin SqlDriver bridge helpers split out of `sql_native.pion` to stay under the 1500-line limit.
+
+import "base_codec"
+import "sqlite_ffi"
+
+/// What a turn's slowest commit says of its connection's WAL worker: whether it has one; its counts where it does
+/// (`sqn_wal_stats`: runs, whole checkpoints, the commit hook's own, fallen back, partial ones, waits at the high
+/// water, and high-water wait ms), else the SQLite linked and whether a worker could be (`wal_worker_usable`), so a
+/// device without one says why.
+fn wal_worker_said(h : Int64, wal : Array[(String, base_codec::Json)]) -> Unit {
+  wal.push(("walWorker", base_codec::json_int(if h > 0L { 1 } else { 0 })))
+  if h <= 0L {
+    wal.push(("walSqliteVer", base_codec::json_int(sqlite_ffi::libversion_number())))
+    wal.push(("walWorkerCan", base_codec::json_int(if wal_worker_usable() { 1 } else { 0 })))
+    return
+  }
+  match wal_worker_stats(h) {
+    Some(st) => {
+      for pair in [("walWorkerRuns", 4), ("walWorkerWholes", 5), ("walWorkerHookCkpts", 6), ("walWorkerFallback", 7), ("walWorkerPartials", 8), ("walWorkerHwWaits", 10)] {
+        wal.push((pair.0, base_codec::json_int64(st[pair.1])))
+      }
+      wal.push(("walWorkerHwWaitMs", base_codec::json_int64(st[12] / 1000L)))
+    }
+    None => ()
+  }
+}
+
+/// The worker's 13 counts of slot `h` (`sqn_wal_stats`), none where it holds no such slot.
+fn wal_worker_stats(h : Int64) -> Option[Array[Int64]] {
+  let out = unsafe { ptr_alloc(104L) }
+  let got = unsafe { sqn_wal_stats(h, out) } == 0
+  let counts : Array[Int64] = []
+  if got {
+    for i in 0..<13 { counts.push(unsafe { ptr_read_i64(out, i.to_int64() * 8L) }) }
+  }
+  unsafe { ptr_free(out) }
+  if got { Some(counts) } else { None }
+}
+
+/// `sql`'s `open_wal_bytes`: connection `id`'s WAL file as it opened (0: none, or no such connection).
+fn open_wal_bytes(id : Int) -> Int64 {
+  match state().conns.get(id) {
+    Some(c) => c.open_wal_bytes
+    None => 0L
+  }
+}
+
+fn set_wal_fg(id : Int, fg : Bool) -> Unit {
+  match state().conns.get(id) {
+    Some(c) => if c.wal_worker > 0L { unsafe { sqn_wal_set_fg(c.wal_worker, if fg { 1 } else { 0 }) } }
+    None => ()
+  }
+}
+
+fn wal_owed_frames(id : Int) -> Int {
+  match state().conns.get(id) {
+    Some(c) =>
+    if c.wal_worker > 0L {
+      let n = unsafe { sqn_wal_owed_frames(c.wal_worker) }
+      if n > 0 { n } else { 0 }
+    } else {
+      0
+    }
+    None => 0
+  }
+}
+
+fn wal_kick(id : Int) -> Unit {
+  match state().conns.get(id) {
+    Some(c) => if c.wal_worker > 0L { let _ = kicked(c.wal_worker) }
+    None => ()
+  }
+}
+
+/// Connection `id`'s slot with the WAL's worker (0: none), for a test.
+pub fn wal_worker_of(id : Int) -> Int64 {
+  match state().conns.get(id) {
+    Some(c) => c.wal_worker
+    None => 0L
+  }
+}

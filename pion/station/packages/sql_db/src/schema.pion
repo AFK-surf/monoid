@@ -10,8 +10,8 @@
 //
 // What one connection read whole is shared with the others of the process on the same file (`SHARED_SCHEMA`), under
 // the cookie it was read under: a connection opened for a moment then asks nothing of `sqlite_master` while the cookie
-// stays. A file is told apart by its device and inode (`set_schema_file_id_mode`) with the path it
-// was opened by; none said, nothing is shared. Every value kept there is a `Map`, `Array`, `String` or `Int64` made by
+// stays. A file is told apart by its device and inode (`set_schema_file_id_mode`); none said, nothing is shared. Every
+// value kept there is a `Map`, `Array`, `String` or `Int64` made by
 // the thread putting it (`schema_own_str`): the runtime freezes those whole as they are shared. What a connection
 // learned of a table's columns (`has_column`) and of a row's SQL (`sqlite_master_sql`) is shared beside it under the
 // same cookie (`SHARED_SCHEMA_COLS`, `SHARED_SCHEMA_SQL`), each entry made anew as it grows, never changed once shared.
@@ -56,6 +56,12 @@ let SHARED_SCHEMA_MOST : Int = 16
 
 /// The key of an entry's cookie in `SHARED_SCHEMA`, beside its `type:name`s (no type begins with NUL).
 let SCHEMA_META_COOKIE : String = "\u{0}cookie"
+
+/// Prefix of normalized path tags stored inside shared schema entries for post-unlink invalidation.
+let SCHEMA_META_PATH_PREFIX : String = "\u{0}p:"
+
+/// Maximum distinct normalized path tags retained per shared schema entry.
+let SCHEMA_META_PATHS_MAX : Int = 4
 
 /// Stat uses the file's device and inode. Fixed lets tests simulate inode reuse.
 pub enum SchemaFileIdMode {
@@ -111,6 +117,57 @@ fn schema_own_str(s : String) -> String {
   sb.to_string()
 }
 
+fn schema_path_tag(path : String) -> String {
+  let norm = normalize_db_path(path)
+  if norm == "" || norm.contains("\u{0}") { "" } else { SCHEMA_META_PATH_PREFIX + norm }
+}
+
+fn schema_collect_path_tags(old_keys : Array[String], path_tag : String) -> Array[String] {
+  let tags : Array[String] = []
+  for k in old_keys {
+    if k.starts_with(SCHEMA_META_PATH_PREFIX) && tags.length() < SCHEMA_META_PATHS_MAX && !tags.contains(k) {
+      tags.push(k)
+    }
+  }
+  if path_tag != "" && tags.length() < SCHEMA_META_PATHS_MAX && !tags.contains(path_tag) {
+    tags.push(path_tag)
+  }
+  tags
+}
+
+fn schema_needs_path_tag(old_keys : Array[String], path_tag : String) -> Bool {
+  if path_tag == "" {
+    return false
+  }
+  let mut count = 0
+  for k in old_keys {
+    if k == path_tag {
+      return false
+    }
+    if k.starts_with(SCHEMA_META_PATH_PREFIX) {
+      count += 1
+    }
+  }
+  count < SCHEMA_META_PATHS_MAX
+}
+
+fn shared_schema_key_matches(
+  k : String,
+  pre_id : Option[String],
+  cur_key : Option[String],
+  norm_tail : String,
+) -> Bool {
+  match pre_id {
+    Some(pid) if pid != "" && pid == k => return true
+    _ => ()
+  }
+  match cur_key {
+    Some(cid) if cid != "" && cid == k => return true
+    _ => ()
+  }
+  norm_tail != "" && k.ends_with(norm_tail)
+}
+
 /// What this connection's file is shared under: none for a mock, `:memory:` or a URI (its file not told by a path), or
 /// where no file is told apart. Read the file identity outside the lock.
 fn Db::schema_file_key(self : Db) -> Option[String] {
@@ -120,14 +177,13 @@ fn Db::schema_file_key(self : Db) -> Option[String] {
   }
   let mode = SHARED_SCHEMA_FILE_ID.lock()
   SHARED_SCHEMA_FILE_ID.unlock()
-  let fid = match mode {
+  match mode {
     Disabled => None
-    Stat => sqlite_ffi::file_id(path)
-    Fixed(id) => Some(id)
-  }
-  match fid {
-    Some(id) if id != "" => Some(id + "\u{0}" + path)
-    _ => None
+    Stat => match sqlite_ffi::file_id(path) {
+      Some(id) if id != "" => Some(id)
+      _ => None
+    }
+    Fixed(id) => if id != "" { Some(id + "\u{0}" + normalize_db_path(path)) } else { None }
   }
 }
 
@@ -159,7 +215,8 @@ fn shared_schema_get(file_key : String, cookie : Int64, dst : Map[String, Int64]
 }
 
 /// Shares `names`, read whole under `cookie`, for `file_key`.
-fn shared_schema_put(file_key : String, cookie : Int64, names : Map[String, Int64]) -> Unit {
+fn shared_schema_put(file_key : String, cookie : Int64, names : Map[String, Int64], path~ : String = "") -> Unit {
+  let path_tag = schema_path_tag(path)
   let entry : Map[String, Int64] = Map::new()
   for k in names.keys() {
     entry.set(schema_own_str(k), names.get(k).unwrap_or(-1L))
@@ -169,6 +226,13 @@ fn shared_schema_put(file_key : String, cookie : Int64, names : Map[String, Int6
     SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
       SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
         SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          let old_keys = match shared.get(file_key) {
+            Some(e) => e.keys()
+            None => []
+          }
+          for t in schema_collect_path_tags(old_keys, path_tag) {
+            entry.set(schema_own_str(t), 0L)
+          }
           if !shared.contains(file_key) {
             while shared.length() >= SHARED_SCHEMA_MOST {
               let oldest = match shared_schema_oldest(shared.keys(), used) { Some(k) => k; None => break }
@@ -225,15 +289,17 @@ fn shared_schema_cols_get_many(file_key : String, cookie : Int64, keys : Array[S
 
 /// Shares what was learned of columns (`table` NUL `column`, has it) for `file_key` under `cookie`: an entry made anew,
 /// with what was shared under the same cookie before.
-fn shared_schema_col_put(file_key : String, cookie : Int64, got : Array[(String, Bool)]) -> Unit {
+fn shared_schema_col_put(file_key : String, cookie : Int64, got : Array[(String, Bool)], path~ : String = "") -> Unit {
   if got.length() == 0 {
     return
   }
+  let path_tag = schema_path_tag(path)
   SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
     SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
       SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
         SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
-          let existing = match cols.get(file_key) {
+          let prev_any = cols.get(file_key)
+          let existing = match prev_any {
             Some(e) if e.get(SCHEMA_META_COOKIE) == Some(cookie) => Some(e)
             _ => None
           }
@@ -247,6 +313,9 @@ fn shared_schema_col_put(file_key : String, cookie : Int64, got : Array[(String,
                   break
                 }
               }
+              if !added && path_tag != "" && !e.contains(path_tag) && schema_needs_path_tag(e.keys(), path_tag) {
+                added = true
+              }
               if !added {
                 return
               }
@@ -257,13 +326,22 @@ fn shared_schema_col_put(file_key : String, cookie : Int64, got : Array[(String,
           match existing {
             Some(e) => {
               for k in e.keys() {
-                known.push((schema_own_str(k), e.get(k).unwrap_or(0L)))
+                if !k.starts_with(SCHEMA_META_PATH_PREFIX) {
+                  known.push((schema_own_str(k), e.get(k).unwrap_or(0L)))
+                }
               }
             }
             None => ()
           }
           for g in got {
             known.push((schema_own_str(g.0), if g.1 { 1L } else { 0L }))
+          }
+          let old_keys = match prev_any {
+            Some(e) => e.keys()
+            None => []
+          }
+          for t in schema_collect_path_tags(old_keys, path_tag) {
+            known.push((schema_own_str(t), 0L))
           }
           known.push((schema_own_str(SCHEMA_META_COOKIE), cookie))
           if !cols.contains(file_key) {
@@ -303,20 +381,31 @@ fn shared_schema_sql_get(file_key : String, cookie : Int64, key : String) -> Opt
 }
 
 /// Shares `key`'s SQL as `sqlite_master_sql` answered it, for `file_key` under `cookie`, as `shared_schema_col_put` does.
-fn shared_schema_sql_put(file_key : String, cookie : Int64, key : String, got : Option[String]) -> Unit {
+fn shared_schema_sql_put(file_key : String, cookie : Int64, key : String, got : Option[String], path~ : String = "") -> Unit {
   let text = cookie.to_string()
+  let path_tag = schema_path_tag(path)
   SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
     SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
       SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
         SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
+          let prev_any = sqls.get(file_key)
           let known : Array[(String, String)] = []
-          match sqls.get(file_key) {
+          match prev_any {
             Some(e) if e.get(SCHEMA_META_COOKIE) == Some(text) => {
               for k in e.keys() {
-                known.push((schema_own_str(k), schema_own_str(e.get(k).unwrap_or("0"))))
+                if !k.starts_with(SCHEMA_META_PATH_PREFIX) {
+                  known.push((schema_own_str(k), schema_own_str(e.get(k).unwrap_or("0"))))
+                }
               }
             }
             _ => ()
+          }
+          let old_keys = match prev_any {
+            Some(e) => e.keys()
+            None => []
+          }
+          for t in schema_collect_path_tags(old_keys, path_tag) {
+            known.push((schema_own_str(t), schema_own_str("")))
           }
           known.push((schema_own_str(key), match got { Some(t) => schema_own_str("1:" + t); None => schema_own_str("0") }))
           known.push((schema_own_str(SCHEMA_META_COOKIE), schema_own_str(text)))
@@ -341,22 +430,65 @@ fn shared_schema_sql_put(file_key : String, cookie : Int64, key : String, got : 
   })
 }
 
-/// Lets go of what is shared of the file at `path` (one made or written whole there).
+/// Lets go of what is shared of the file at `path` (one made, unlinked, or written whole there).
 fn shared_schema_forget_path(path : String) -> Unit {
-  if path == "" {
+  shared_schema_forget_path_with_id(path, None)
+}
+
+fn shared_schema_forget_path_with_id(path : String, pre_id : Option[String] = None) -> Unit {
+  if path == "" && pre_id is None {
     return
   }
-  let tail = "\u{0}" + path
+  let norm = normalize_db_path(path)
+  let cur_key = if path == "" || path == ":memory:" || path.starts_with("file:") {
+    None
+  } else {
+    let mode = SHARED_SCHEMA_FILE_ID.lock()
+    SHARED_SCHEMA_FILE_ID.unlock()
+    match mode {
+      Disabled => None
+      Stat => match sqlite_ffi::file_id(path) {
+        Some(id) if id != "" => Some(id)
+        _ => None
+      }
+      Fixed(id) => if id != "" && norm != "" { Some(id + "\u{0}" + norm) } else { None }
+    }
+  }
+  shared_schema_forget_path_with_ids(path, pre_id, cur_key)
+}
+
+fn shared_schema_forget_path_with_ids(
+  path : String,
+  pre_id : Option[String],
+  cur_key : Option[String],
+) -> Unit {
+  if path == "" && pre_id is None && cur_key is None {
+    return
+  }
+  let norm = normalize_db_path(path)
+  let path_tag = if norm != "" && !norm.contains("\u{0}") { SCHEMA_META_PATH_PREFIX + norm } else { "" }
+  let norm_tail = if norm != "" { "\u{0}" + norm } else { "" }
   SHARED_SCHEMA.with_lock(fn(shared : Map[String, Map[String, Int64]]) -> Unit {
     SHARED_SCHEMA_COLS.with_lock(fn(cols : Map[String, Map[String, Int64]]) -> Unit {
       SHARED_SCHEMA_SQL.with_lock(fn(sqls : Map[String, Map[String, String]]) -> Unit {
         SHARED_SCHEMA_USED.with_lock(fn(used : Map[String, Int64]) -> Unit {
           let gone : Array[String] = []
-          for keys in [shared.keys(), cols.keys(), sqls.keys()] {
-            for k in keys {
-              if k.ends_with(tail) {
-                gone.push(k)
-              }
+          for k in shared.keys() {
+            let tag_hit = path_tag != "" && match shared.get(k) { Some(e) => e.contains(path_tag); None => false }
+            if shared_schema_key_matches(k, pre_id, cur_key, norm_tail) || tag_hit {
+              gone.push(k)
+            }
+          }
+          for k in cols.keys() {
+            let tag_hit = path_tag != "" && match cols.get(k) { Some(e) => e.contains(path_tag); None => false }
+            if shared_schema_key_matches(k, pre_id, cur_key, norm_tail) || tag_hit {
+              gone.push(k)
+            }
+          }
+          for k in sqls.keys() {
+            let tag_hit = path_tag != "" && match sqls.get(k) { Some(e) => e.contains(path_tag); None => false }
+            if shared_schema_key_matches(k, pre_id, cur_key, norm_tail) || tag_hit {
+              gone.push(k)
             }
           }
           for k in gone {
@@ -760,7 +892,7 @@ fn Db::schema_kept_has(self : Db, kind : String, name : String) -> Result[Bool, 
     }
     self.schema.loaded = true
     match file_key {
-      Some(key) => shared_schema_put(key, self.schema.cookie, names)
+      Some(key) => shared_schema_put(key, self.schema.cookie, names, path=self.path)
       None => ()
     }
   }
@@ -840,7 +972,7 @@ pub fn Db::sqlite_master_sql(self : Db, kind : String, name : String) -> Result[
   if self.schema_still()? {
     self.schema.sql.set(key, got)
     match file_key {
-      Some(fk) => shared_schema_sql_put(fk, cookie, key, got)
+      Some(fk) => shared_schema_sql_put(fk, cookie, key, got, path=self.path)
       None => ()
     }
   }

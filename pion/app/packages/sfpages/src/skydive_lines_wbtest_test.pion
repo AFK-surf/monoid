@@ -1,0 +1,137 @@
+import "sfbase"
+import "settings"
+import "signals"
+import "sf"
+import "ui"
+
+// What is written in the capsule under the pill in more than one line (two pasted, or Shift+Enter between them): shown,
+// kept while it cannot be sent yet, and given to the agent with its line breaks, once.
+
+///|
+fn capsule_two_lines(platform : Int, paste : Bool) -> Unit {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  let ready = signals::ref_new(false)
+  let attempts : signals::Ref[Array[String]] = signals::ref_new([])
+  let started : signals::Ref[Array[String]] = signals::ref_new([])
+  let waiting_msg = "Waiting for workspace Codex subscription authorization"
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    capsule_open: true,
+    auth_source: "profile",
+    auth_profile_station: "ws1/st-b",
+    auth_profile_id: "cx-b",
+    auth_status: "signing_in",
+    phase: "idle",
+    last_error: "",
+  })
+  settings::skydive_set_actions(settings::SkydiveUiActions::{
+    ..settings::skydive_noop_actions(),
+    start_prompt: fn(prompt) {
+      attempts.v.push(prompt)
+      if !ready.v {
+        settings::skydive_update_state(fn(s) {
+          settings::SkydiveUiState::{ ..s, last_error: waiting_msg }
+        })
+        return false
+      }
+      started.v.push(prompt)
+      true
+    },
+  })
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true)
+  }, w=480.0, h=440.0, platform=platform)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let send_label = sf::t("web-pages.skydive.capsule.send")
+  let type_label = sf::t("web-pages.skydive.capsule.type")
+  let field_rect = t.get(.TextField, label=type_label).rect
+  t.tap(field_rect.0 + field_rect.2 / 2.0, field_rect.1 + field_rect.3 / 2.0)
+  let expected = "第一项😀\n第二项"
+  if paste {
+    t.paste(expected)
+  } else {
+    t.type_text("第一项😀")
+    t.key(ui::key_enter,mods=1)
+    t.type_text("第二项")
+  }
+  t.draw()
+  if !attempts.v.is_empty() { panic("early submission") }
+  let shown = t.get(.TextField,label=type_label).value
+  t.key(ui::key_enter)
+  t.draw()
+  let kept = t.get(.TextField,label=type_label).value
+  ready.v = true
+  t.click(.Button,label=send_label)
+  t.draw()
+  let submits = started.v
+  let tried = attempts.v
+  settings::reset()
+  t.dispose()
+  if shown!=expected || kept!=expected || tried!=[expected,expected] || submits!=[expected] {
+    panic("platform=\{platform} paste=\{paste} shown=[\{shown}] kept=[\{kept}] attempts=[\{tried.join("/")}] accepted=[\{submits.join("/")}]")
+  }
+}
+
+///|
+test "skydive capsule: two lines written in it are shown, kept while refused and sent once with their line break, macOS and Windows" {
+  for platform in [0, 3] {
+    for paste in [true, false] { capsule_two_lines(platform, paste) }
+  }
+}
+
+///|
+test "skydive capsule: its bar grows with the lines written in it, up to four, its send key at the foot, all of it in the window" {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sf::set_words(sfbase::fill)
+  settings::skydive_set_state(settings::SkydiveUiState::{
+    ..settings::skydive_default_state(),
+    supported: true,
+    available: true,
+    capsule_open: true,
+    auth_status: "signed_in",
+    phase: "idle",
+    online: true,
+  })
+  let fits : signals::Ref[Array[Double]] = signals::ref_new([])
+  let t = ui::Tester::new(fn(_) { }, tree=fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_capsule_node(root, composer_open=true, fit=fn(h) { fits.v.push(h) })
+  }, w=480.0, h=440.0, platform=0)
+  t.draw()
+  t.advance(1.0)
+  t.draw()
+  let field = fn() { t.get(.TextField, label=sf::t("web-pages.skydive.capsule.type")).rect }
+  let send = fn() { t.get(.Button, label=sf::t("web-pages.skydive.capsule.send")).rect }
+  let foot = fn() { let (_, y, _, h) = send(); y + h }
+  let fit = fn() { fits.v[fits.v.length() - 1] }
+  let (one, send_foot, one_fit) = (field().3, foot(), fit())
+  let tall : Array[Double] = []
+  for i in 0..<6 {
+    t.type_text("line \{i}")
+    t.draw()
+    tall.push(field().3)
+    // (the pill under the bar stays where it is, and so does the key at the bar's foot)
+    if (foot() - send_foot).abs() > 0.5 { panic("the send key's foot from \{send_foot} to \{foot()} with \{i + 1} lines") }
+    let grown = tall[i] - one
+    if (fit() - one_fit - grown).abs() > 1.0 { panic("the window asked for \{fit()}, from \{one_fit}, for \{grown} more") }
+    t.key(ui::key_enter, mods=1)
+  }
+  for i in 0..<6 {
+    let lines = (if i < 4 { i + 1 } else { 4 }).to_double()
+    if (tall[i] - one * lines).abs() > 0.5 { panic("line \{i + 1}: the field \{tall[i]} tall, one line \{one}") }
+  }
+  settings::reset()
+  t.dispose()
+}

@@ -1,0 +1,213 @@
+// A move back over modules of the test's own (`station/test/move-scheduler.test.ts`): they keep where each item stands,
+// one that comes back while something it cannot do without is there waits here for it, and goes on as that comes.
+
+struct BackWorld {
+  items : Array[MoveItem]
+  at : Map[String, MoveItemStateKind]
+  /// What a chat or a job cannot do without here: the rest it goes on without (a repository, a shared login).
+  held_by : Map[String, Bool]
+  /// The ways back that fail, and why.
+  fails : Map[String, String]
+  log : Array[String]
+}
+
+fn back_need(module_id : String, id : String) -> MoveNeed { MoveNeed::{ module_id: module_id, id: id } }
+
+/// Two logins, one shared; a repository; three chats, one on this machine alone; a job of the first chat. All but
+/// that one chat are there.
+fn back_world() -> BackWorld {
+  let items = [
+    mk_item("accounts", "sub", "a subscription"),
+    mk_item("accounts", "grok", "a Grok sign-in"),
+    mk_item("repos", "r1", "a repository"),
+    mk_item("chats", "c1", "chat one", needs=[back_need("accounts", "sub"), back_need("repos", "r1")]),
+    mk_item("chats", "c2", "chat two", needs=[back_need("accounts", "grok")]),
+    mk_item("chats", "c3", "chat three", needs=[back_need("accounts", "sub")]),
+    mk_item("jobs", "j1", "dev server", needs=[back_need("chats", "c1")]),
+  ]
+  let at : Map[String, MoveItemStateKind] = Map::new()
+  for item in items { at.set(need_name(named(item)), MoveItemStateKind::There) }
+  at.set("chats c3", MoveItemStateKind::Here)
+  let held_by : Map[String, Bool] = Map::new()
+  held_by.set("accounts grok", true)
+  held_by.set("chats c1", true)
+  BackWorld::{ items: items, at: at, held_by: held_by, fails: Map::new(), log: [] }
+}
+
+fn BackWorld::is_there(self : BackWorld, name : String) -> Bool { self.at.get(name) is Some(There) }
+
+fn BackWorld::settle(self : BackWorld, item : MoveItem) -> Unit {
+  let mut state = MoveItemStateKind::Here
+  for need in item.needs {
+    let name = need_name(need)
+    if self.is_there(name) && self.held_by.contains(name) {
+      state = MoveItemStateKind::Stopped(MoveWaits::{ module_id: need.module_id, id: need.id, label: None, at: Some("B") })
+      break
+    }
+  }
+  self.at.set(need_name(named(item)), state)
+}
+
+fn BackWorld::back(self : BackWorld, item : MoveItem) -> Result[Unit, String] {
+  let name = need_name(named(item))
+  match self.fails.get(name) { Some(why) => return Err(why); None => () }
+  self.log.push(name)
+  self.settle(item)
+  for x in self.items {
+    match self.at.get(need_name(named(x))) { Some(Stopped(_)) => self.settle(x); _ => () }
+  }
+  Ok(())
+}
+
+fn BackWorld::scheduler(self : BackWorld) -> MoveScheduler {
+  let mods : Array[MoveModule] = []
+  for m in [("accounts", []), ("repos", []), ("chats", ["accounts", "repos"]), ("jobs", ["chats"])] {
+    let (id, needs) = m
+    mods.push(MoveModule::{
+      id: id,
+      needs: needs,
+      plan: fn(_ws, _to) {
+        let mine : Array[MoveItem] = []
+        for item in self.items { if item.module_id == id { mine.push(item) } }
+        Ok(mine)
+      },
+      move_item: fn(item, _to, _waits) { self.at.set(need_name(named(item)), MoveItemStateKind::There); Ok(()) },
+      back_item: fn(item, _from, _waits) { self.back(item) },
+      state: fn(item) { self.at.get(need_name(named(item))).unwrap_or(MoveItemStateKind::Here) },
+      usable_here: fn(item) { !self.held_by.contains(need_name(named(item))) },
+      usable_there: fn(_item) { false },
+      can_lend: fn(_item) { false },
+      lend: fn(_item, _to, _for) { Ok(()) },
+      left: fn(_items) { Ok(()) },
+      has_stop: id == "chats",
+      stop_item: fn(item, _waits) { self.log.push("stop " + need_name(named(item))); Ok(()) },
+      resume_item: fn(item) { self.log.push("resume " + need_name(named(item))); Ok(()) },
+      abandon: fn() { () },
+    })
+  }
+  match MoveScheduler::new(mods) { Ok(s) => s; Err(e) => panic(e) }
+}
+
+fn back_words(why : BackWhy) -> String {
+  match why {
+    NothingThere => "nothing is there"
+    NotThere(x) => x.label + " is not there"
+    Needed(x) => x.label + " needs it"
+    NeedFailed(x, e) => x.label + " did not come: " + e
+  }
+}
+
+/// How a turn ended, in one line: what came, what was kept there and why, what waits here, what goes on, what failed.
+fn back_said(result : Result[MoveOutcome, String]) -> String {
+  let out = match result { Ok(o) => o; Err(e) => return "none: " + e }
+  let lists : Array[String] = []
+  let list = fn(what : String, xs : Array[String]) -> Unit { if xs.length() > 0 { lists.push(what + " " + xs.join(", ")) } }
+  let done : Array[String] = []
+  for n in out.done { done.push(need_name(n)) }
+  let refused : Array[String] = []
+  for r in out.refused { refused.push(need_name(r.item) + " (" + r.why + ")") }
+  let stopped : Array[String] = []
+  for s in out.stopped { stopped.push(need_name(s.item) + " for " + need_name(s.waits_for)) }
+  let resumed : Array[String] = []
+  for n in out.resumed { resumed.push(need_name(n)) }
+  let failed : Array[String] = []
+  for f in out.failures { failed.push(need_name(f.item) + " (" + f.error + ")") }
+  list("done", done)
+  list("refused", refused)
+  list("stopped", stopped)
+  list("resumed", resumed)
+  list("failed", failed)
+  lists.join("; ")
+}
+
+fn BackWorld::brings(self : BackWorld, sel : MoveSelection) -> String {
+  back_said(self.scheduler().move_back("ws", "B", sel, back_words))
+}
+
+fn back_eq(said : String, want : String) -> Unit { debug_assert(said == want, "said: " + said + "\nwant: " + want) }
+
+test "move back: an item is kept there while something there needs it, and comes after that where both are asked" {
+  let w = back_world()
+  back_eq(w.brings(mk_sel(module_id=Some("accounts"), item=Some("sub"))), "refused accounts sub (chat one needs it)")
+  debug_assert(w.log.length() == 0, "nothing asked of the other station: " + w.log.join(", "))
+  // (its job first, waiting here for the chat, then the chat, which lets it go on)
+  back_eq(
+    w.brings(mk_sel(module_id=Some("accounts"), item=Some("sub"), with_needs=true)),
+    "done jobs j1, chats c1, accounts sub; stopped jobs j1 for chats c1; resumed jobs j1",
+  )
+  debug_assert(w.is_there("accounts grok") && w.is_there("chats c2") && w.is_there("repos r1"), "nothing else came")
+}
+
+test "move back: all of it, each before what it needs, and nothing left waiting" {
+  let w = back_world()
+  back_eq(
+    w.brings(mk_sel(all=true)),
+    "done jobs j1, chats c2, chats c1, repos r1, accounts grok, accounts sub; stopped jobs j1 for chats c1, chats c2 for accounts grok; resumed jobs j1, chats c2",
+  )
+  for item in w.items { debug_assert(w.at.get(need_name(named(item))) is Some(Here), need_name(named(item)) + " is here") }
+}
+
+test "move back: one that fails keeps there only what it needs, and the others go on" {
+  let w = back_world()
+  w.fails.set("chats c1", "its files did not come")
+  back_eq(
+    w.brings(mk_sel(all=true)),
+    "done jobs j1, chats c2, accounts grok; refused repos r1 (chat one did not come: its files did not come), accounts sub (chat one did not come: its files did not come); stopped jobs j1 for chats c1, chats c2 for accounts grok; resumed chats c2; failed chats c1 (its files did not come)",
+  )
+  // (asked again, what is left)
+  w.fails.remove("chats c1")
+  back_eq(w.brings(mk_sel(all=true)), "done chats c1, repos r1, accounts sub; resumed jobs j1")
+}
+
+test "move back: a whole module takes along only what is to follow it, and keeps what is still needed there" {
+  let w = back_world()
+  let chats = MoveSelection::{ module_id: Some("chats"), item: None, all: false, with_needs: false, follow: ["jobs"], arrive_stopped: false, history: None, ask_history: false }
+  back_eq(w.brings(chats), "done jobs j1, chats c2, chats c1; stopped jobs j1 for chats c1, chats c2 for accounts grok; resumed jobs j1")
+  back_eq(w.brings(mk_sel(module_id=Some("accounts"))), "done accounts grok, accounts sub; resumed chats c2")
+  let again = back_world()
+  back_eq(again.brings(mk_sel(module_id=Some("accounts"))), "refused accounts grok (chat two needs it), accounts sub (chat one needs it)")
+  // (all of one module: what needs it too)
+  back_eq(
+    again.brings(mk_sel(module_id=Some("repos"), all=true)),
+    "done jobs j1, chats c1, repos r1; stopped jobs j1 for chats c1; resumed jobs j1",
+  )
+}
+
+test "move back: what is not there is said, by its name where the plan has one, and nothing is asked" {
+  let w = back_world()
+  back_eq(w.brings(mk_sel(module_id=Some("chats"), item=Some("c3"))), "none: chat three is not there")
+  back_eq(w.brings(mk_sel(module_id=Some("chats"), item=Some("c9"))), "none: c9 is not there")
+  back_eq(w.brings(mk_sel(module_id=Some("jobs"), item=Some("c1"))), "none: c1 is not there")
+  for item in w.items { w.at.set(need_name(named(item)), MoveItemStateKind::Here) }
+  back_eq(w.brings(mk_sel(all=true)), "none: nothing is there")
+  back_eq(w.brings(mk_sel(module_id=Some("chats"))), "none: nothing is there")
+  debug_assert(w.log.length() == 0, w.log.join(", "))
+}
+
+test "move back: what waited here goes on as its need comes, unless it waits for another" {
+  let w = back_world()
+  w.held_by.set("accounts sub", true)
+  let both = mk_item("chats", "c4", "chat four", needs=[back_need("accounts", "grok"), back_need("accounts", "sub")])
+  w.items.push(both)
+  w.settle(both)
+  w.settle(w.items[4])
+  for x in w.items { if x.id == "c1" || x.id == "j1" { w.at.set(need_name(named(x)), MoveItemStateKind::Here) } }
+  back_eq(w.brings(mk_sel(module_id=Some("accounts"), item=Some("grok"))), "done accounts grok; resumed chats c2")
+  back_eq(w.brings(mk_sel(module_id=Some("accounts"), item=Some("sub"))), "done accounts sub; resumed chats c4")
+}
+
+test "move back: one this scheduler stopped for what went is let go by it" {
+  let w = back_world()
+  for item in w.items { w.at.set(need_name(named(item)), MoveItemStateKind::Here) }
+  let s = w.scheduler()
+  back_eq(back_said(s.move_forward("ws", "B", mk_sel(module_id=Some("accounts"), item=Some("grok")))), "done accounts grok; stopped chats c2 for accounts grok")
+  back_eq(back_said(s.move_back("ws", "B", mk_sel(module_id=Some("accounts"), item=Some("grok")), back_words)), "done accounts grok; resumed chats c2")
+  debug_assert(w.log.join(", ") == "stop chats c2, accounts grok, resume chats c2", w.log.join(", "))
+}
+
+test "move back: a stop ends the turn before the next item" {
+  let w = back_world()
+  let out = w.scheduler().move_back("ws", "B", mk_sel(all=true), back_words, should_stop=fn() -> Bool { w.log.length() == 2 })
+  back_eq(back_said(out), "done jobs j1, chats c2; stopped jobs j1 for chats c1, chats c2 for accounts grok")
+  debug_assert(w.is_there("chats c1") && w.is_there("accounts sub"), "what was not asked is there")
+}

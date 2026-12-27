@@ -1,5 +1,8 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { stripTypeScriptTypes } from "node:module";
 import test, { mock } from "node:test";
+import { runInNewContext } from "node:vm";
 import { type IdbFactory, parseStoredAccounts, probeAuth } from "../web/src/app/auth-probe.ts";
 import { type BootPorts, decideBootAction, TAB_WORKSPACE_KEY, TAB_WORKSPACE_LINK_KEY, isPageRevisit, isSharePopup, stayedRoute, stayInWeb, webStep } from "../web/src/app/boot-gate.ts";
 import { browserOf, handoffWords, hasWasmJspi, joinWords, jspiGuideFor, type Lang } from "../web/src/app/gpu.ts";
@@ -217,6 +220,38 @@ function page(url: string, o: { stayed?: string | null | undefined; ua?: string;
   };
   return { ports, calls };
 }
+
+test("only the app starts the worker, before it requests the core module", async () => {
+  const source = readFileSync(new URL("../web/src/app/start.ts", import.meta.url), "utf8");
+  const script = stripTypeScriptTypes(source.replace(/^import .*$/gm, ""))
+    .replace("decideBootAction(ports()).then(act, fallback)", "act(action)")
+    .replaceAll("import(", "load(");
+  const home = "https://app.still.fail/";
+  const link = home + "o/ws1/st1/s-c1";
+  for (const [kind, { ports }] of [
+    ["boot-app", page(home, { auth: "signed-in" })],
+    ["login", page(home, { auth: "signed-out" })],
+    ["handoff", page(link, { local: new Kept({ [LINK_OPENS_KEY]: LINK_OPENS_APP }) })],
+    ["offer-signed-out", page(link, { auth: "signed-out" })],
+    ["join", page("https://app.monoid.zone/join#made-up-key")],
+    ["jspi-guide", page(home, { jspi: false })],
+    ["gpu-guide", page(home, { gl: false })],
+  ] as const) {
+    const action = await decideBootAction(ports);
+    assert.equal(action.kind, kind);
+    const events: string[] = [];
+    runInNewContext(script, {
+      action, location: { replace() {} }, bootShow() {}, bootHide() {}, bootWaits() {},
+      preloadApp: () => events.push("hints"), preloadWorker: () => events.push("worker"),
+      retryBoot: (load: () => Promise<void>) => load(),
+      load(name: string) {
+        if (name === "./core.ts") events.push("import");
+        return new Promise(() => {});
+      },
+    });
+    assert.deepEqual(events, kind === "boot-app" ? ["hints", "worker", "import"] : [], kind);
+  }
+});
 
 test("a link its person chose to open in the desktop app goes there before sign-in or WebGL 2 is asked", async () => {
   const { ports, calls } = page("https://app.still.fail/o/ws1/st1/s-c1?service=j-web#m", {

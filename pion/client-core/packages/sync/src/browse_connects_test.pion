@@ -502,3 +502,61 @@ test "driveBrowse uses the host's name ranks and falls back when the host has no
   let fallback = bc_topic(core, 72, topic)
   ch_must(fallback.contains("\"folders\":{\"\":[\"src\",\"b2.txt\",\"b10.txt\"]}"), "a host without collation uses the natural order")
 }
+
+test "client.metric: bar_switch keeps profiles/account without shifting 1-in-5 sampling phase, and validates Profiles metric fields" {
+  let rt = effect::Runtime::new()
+  let st1 = ChStation::new()
+  let core = bc_core(rt, st1)
+  // Mixed sequence matching main's counter: profiles(0)->chats(1)->files(2)->stations(3)->usage(4)->archive(5)
+  let seq = ["profiles", "chats", "files", "stations", "usage", "archive"]
+  for i in 0..<seq.length() {
+    let _ = ch_call(core, 100 + i, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"to\":\"" + seq[i] + "\",\"warm\":true,\"first_frame_ms\":5,\"cache_ready_ms\":9}}")
+  }
+  let mixed = core.take_client_spans()
+  ch_must(
+    mixed.length() == 2 && bc_s(mixed[0]).contains("\"stillfail.to\":\"profiles\"") && bc_s(mixed[1]).contains("\"stillfail.to\":\"archive\"") && !bc_s(base_codec::json_arr(mixed)).contains("first_frame_ms") && !bc_s(base_codec::json_arr(mixed)).contains("cache_ready_ms") && !bc_s(base_codec::json_arr(mixed)).contains("\"stillfail.warm\""),
+    "expected profiles and archive only with Profiles fields stripped: " + bc_s(base_codec::json_arr(mixed)),
+  )
+  // Counter is now 6: 4 more non-exempt switches (6,7,8,9) emit 0, then 10th emits 1
+  for i in 0..<4 {
+    let _ = ch_call(core, 110 + i, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"to\":\"chats\"}}")
+  }
+  ch_must(core.take_client_spans().length() == 0, "switches 6..9 must not emit")
+  let _ = ch_call(core, 115, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"to\":\"files\"}}")
+  let tenth = core.take_client_spans()
+  ch_must(tenth.length() == 1 && bc_s(tenth[0]).contains("\"stillfail.to\":\"files\""), "switch 10 must emit files")
+  // All fast profiles and account switches remain retained even when not on n % 5 == 0
+  let _ = ch_call(core, 116, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"to\":\"profiles\"}}")
+  let _ = ch_call(core, 117, "client.metric", "{\"kind\":\"bar_switch\",\"duration_ms\":12,\"attrs\":{\"to\":\"account\"}}")
+  ch_must(core.take_client_spans().length() == 2, "fast profiles/account switches must always emit")
+  // Field scoping: unrelated interaction page drops warm/first_frame_ms/cache_ready_ms; cancelled Profiles interaction drops first_frame_ms; cache_ready_ms stays profiles_cache-only
+  let _ = ch_call(core, 120, "client.metric", "{\"kind\":\"interaction\",\"duration_ms\":40,\"attrs\":{\"page\":\"Setting Usage\",\"via\":\"pane\",\"warm\":false,\"first_frame_ms\":40,\"cache_ready_ms\":10}}")
+  let _ = ch_call(core, 121, "client.metric", "{\"kind\":\"interaction\",\"duration_ms\":20,\"attrs\":{\"page\":\"Setting ProfilesOverview\",\"via\":\"sidebar\",\"warm\":true,\"first_frame_ms\":20,\"cache_ready_ms\":10,\"cancelled\":true}}")
+  let _ = ch_call(core, 122, "client.metric", "{\"kind\":\"interaction\",\"duration_ms\":14,\"attrs\":{\"page\":\"Setting ProfilesOverview\",\"via\":\"sidebar\",\"warm\":true,\"first_frame_ms\":14,\"cache_ready_ms\":10,\"cancelled\":false}}")
+  let _ = ch_call(core, 123, "client.metric", "{\"kind\":\"chat_open\",\"duration_ms\":30,\"attrs\":{\"page\":\"Setting ProfilesOverview\",\"warm\":true,\"first_frame_ms\":30,\"cache_ready_ms\":10}}")
+  let _ = ch_call(core, 124, "client.metric", "{\"kind\":\"interaction\",\"duration_ms\":3001,\"attrs\":{\"page\":\"Place profiles\",\"via\":\"stack\",\"warm\":false,\"first_frame_ms\":3001,\"cut\":true,\"cancelled\":false}}")
+  let inters = core.take_client_spans()
+  ch_must(inters.length() == 5, "expected 5 spans")
+  let i0 = bc_s(inters[0])
+  let i1 = bc_s(inters[1])
+  let i2 = bc_s(inters[2])
+  let i3 = bc_s(inters[3])
+  let i4 = bc_s(inters[4])
+  ch_must(!i0.contains("\"stillfail.warm\"") && !i0.contains("first_frame_ms") && !i0.contains("cache_ready_ms"), "Setting Usage must drop Profiles attrs: " + i0)
+  ch_must(i1.contains("\"stillfail.warm\":true") && !i1.contains("first_frame_ms") && !i1.contains("cache_ready_ms"), "cancelled Profiles interaction must keep warm and drop first_frame_ms/cache_ready_ms: " + i1)
+  ch_must(i2.contains("\"stillfail.warm\":true") && i2.contains("\"stillfail.first_frame_ms\":14") && !i2.contains("cache_ready_ms"), "ok Profiles interaction must drop cache_ready_ms only: " + i2)
+  ch_must(!i3.contains("\"stillfail.warm\"") && !i3.contains("first_frame_ms") && !i3.contains("cache_ready_ms"), "chat_open must drop Profiles attrs: " + i3)
+  ch_must(i4.contains("\"stillfail.warm\":false") && i4.contains("\"stillfail.cut\":true") && i4.contains("\"stillfail.cancelled\":false") && !i4.contains("first_frame_ms"), "cut Profiles interaction must keep warm and drop first_frame_ms: " + i4)
+  // ui.profiles_cache allows cache_ready_ms/warm/first_frame_ms only on Setting ProfilesOverview, omits first_frame_ms on cut/cancelled, and caps duration_ms
+  let _ = ch_call(core, 130, "client.metric", "{\"kind\":\"profiles_cache\",\"duration_ms\":94.4,\"attrs\":{\"page\":\"Setting ProfilesOverview\",\"via\":\"mount\",\"warm\":false,\"cache_ready_ms\":80,\"first_frame_ms\":14,\"cut\":false,\"cancelled\":false,\"core_kind\":\"pion\",\"email\":\"lin@example.com\"}}")
+  let _ = ch_call(core, 131, "client.metric", "{\"kind\":\"profiles_cache\",\"duration_ms\":1e30,\"attrs\":{\"page\":\"Setting ProfilesOverview\",\"via\":\"wake\",\"warm\":true,\"cache_ready_ms\":0,\"first_frame_ms\":10,\"cut\":true,\"cancelled\":false}}")
+  let _ = ch_call(core, 132, "client.metric", "{\"kind\":\"profiles_cache\",\"duration_ms\":10,\"attrs\":{\"page\":\"Setting Usage\",\"via\":\"mount\",\"warm\":true,\"cache_ready_ms\":0,\"first_frame_ms\":10}}")
+  let cache = core.take_client_spans()
+  ch_must(cache.length() == 3, "expected 3 profiles_cache spans")
+  let c0 = bc_s(cache[0])
+  let c1 = bc_s(cache[1])
+  let c2 = bc_s(cache[2])
+  ch_must(c0.contains("\"name\":\"ui.profiles_cache\"") && c0.contains("\"stillfail.duration_ms\":94") && c0.contains("\"stillfail.warm\":false") && c0.contains("\"stillfail.cache_ready_ms\":80") && c0.contains("\"stillfail.first_frame_ms\":14") && c0.contains("\"stillfail.core_kind\":\"pion\"") && !c0.contains("lin@example.com"), "profiles_cache span mismatch: " + c0)
+  ch_must(c1.contains("\"stillfail.duration_ms\":0") && c1.contains("\"stillfail.cache_ready_ms\":0") && !c1.contains("first_frame_ms"), "cut profiles_cache must cap duration_ms and omit first_frame_ms: " + c1)
+  ch_must(!c2.contains("\"stillfail.warm\"") && !c2.contains("first_frame_ms") && !c2.contains("cache_ready_ms"), "profiles_cache on wrong page must drop Profiles attrs: " + c2)
+}

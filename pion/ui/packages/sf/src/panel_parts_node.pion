@@ -610,7 +610,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
           }
           w
           .words(.By(label), loc="src/controls/panel_parts_node.pion@ui")
-          .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
+          .words_look(.By(fn() { view::WordsLook::{ size: t().t.ui, weight: 400, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None } }), loc="src/controls/panel_parts_node.pion@ui")
           .ink(.By(fn() { if danger { t().p.red } else { t().p.text } }), loc="src/controls/panel_parts_node.pion@ui")
           |> ignore
         }, loc="src/controls/panel_parts_node.pion@ui")
@@ -635,7 +635,7 @@ fn panel_row_by(parent : view::View, label : () -> String, press : (view::View) 
             w
             .words(.By(note), loc="src/controls/panel_parts_node.pion@ui")
             .words_look(.By(fn() {
-              view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+              view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
             }), loc="src/controls/panel_parts_node.pion@ui")
             .ink(.By(overlay_muted_ink), loc="src/controls/panel_parts_node.pion@ui")
             |> ignore
@@ -694,7 +694,7 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
   let t = fn() { theme() }
   let in_overlay = parent.lent(floating_host_lent) is Some(_)
   let quiet = fn() -> view::WordsLook {
-    view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+    view::WordsLook::{ size: t().t.meta, weight: 400, line: -ui::tree_theme().text_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
   }
   let said = fn(into : view::View) {
     into.box(fn(w) {
@@ -705,7 +705,7 @@ pub fn panel_said_row_node(parent : view::View, words : () -> Array[text::Run], 
       .words_runs(.By(words), loc="src/controls/panel_parts_node.pion@ui")
       .runs_look(.Is(panel_said_runs_look), loc="src/controls/panel_parts_node.pion@ui")
       .words_look(.By(fn() {
-        view::WordsLook::{ size: t().t.ui, weight: if chosen() { 500 } else { 400 }, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+        view::WordsLook::{ size: t().t.ui, weight: if chosen() { 500 } else { 400 }, line: panel_row_line, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
       }), loc="src/controls/panel_parts_node.pion@ui")
       .ink(.By(fn() {
         if chosen() {

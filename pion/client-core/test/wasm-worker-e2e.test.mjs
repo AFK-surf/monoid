@@ -9,6 +9,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { after, test } from "node:test";
 import { chromium } from "playwright-core";
+import { coreWords } from "../../app/scripts/web-words.mjs";
 
 const dir = process.env.PION_CORE_WASM_DIR;
 assert.ok(dir, "Set PION_CORE_WASM_DIR to the pinned runtime and core_runtime wasm builds");
@@ -27,6 +28,7 @@ assert.doesNotMatch(workerBundle.toString("utf8"), /client\/core-ts|@stillfail\/
 
 const js = "text/javascript";
 const files = new Map([
+  ...[...coreWords(join(import.meta.dirname, "../../app"))].map(([name, data]) => ["/" + name, ["text/plain", data]]),
   ["/", ["text/html", "<!doctype html><link rel=icon href='data:,'><title>Worker E2E</title>"]],
   ["/worker.js", [js, workerBundle]],
   ["/iroh-pkg/built.js", [js, "export const BUILT_AT = 1797116149000;\n"]],
@@ -75,8 +77,10 @@ ${workerBundle}`]);
 const sent = [];
 let heard = () => {};
 
+const catalogs = [];
 const server = createServer((req, res) => {
   const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname;
+  if (path.startsWith("/core-words-")) catalogs.push(path);
   if (path === "/v1/telemetry/traces") {
     const chunks = [];
     req.on("data", c => chunks.push(c)).on("end", () => {
@@ -186,7 +190,8 @@ test("real web/src/core/worker.ts boots Pion wasm32, relays across tabs, and tak
   t.after(() => browser.close());
 
   for (const file of ["core.wasm", "core.opt.wasm"]) {
-    const context = await browser.newContext();
+    catalogs.length = 0;
+    const context = await browser.newContext({ locale: "en-GB" });
     try {
       const failures = [];
       const watch = page => {
@@ -223,6 +228,38 @@ test("real web/src/core/worker.ts boots Pion wasm32, relays across tabs, and tak
       const t1Boot = await startPageWorker(tab1, workerUrl);
       assert.ok(t1Boot.some(m => m?.id === 1 && Array.isArray(m.value)), `${file} tab1 accounts: ${JSON.stringify(t1Boot)}`);
       t.diagnostic(`WORKER_E2E_TAB1 ${file} frames=${t1Boot.length}`);
+
+      // Each language loads once in the leader. Reuse English and verify the selected words in a real device name.
+      assert.deepEqual(catalogs, ["/core-words-en.txt"]);
+      const names = await tab1.evaluate(async () => {
+        const worker = globalThis.__w;
+        let id = 100;
+        const call = (call, params) => new Promise((resolve, reject) => {
+          const mine = ++id;
+          const reply = ({ data }) => {
+            if (data?.id !== mine && !data?.fatal) return;
+            worker.removeEventListener("message", reply);
+            if ("ok" in data) resolve(data.ok);
+            else reject(new Error(JSON.stringify(data)));
+          };
+          worker.addEventListener("message", reply);
+          worker.postMessage({ id: mine, call, params });
+        });
+        const names = [];
+        for (const language of ["ja", "ko", "zh-TW", "zh", "en"]) {
+          await call("prefs.set", { language });
+          await call("client.device", { app: "web", locale: "en-GB", client: "Test" });
+          const prefs = await call("prefs.get", {});
+          names.push([prefs.lang, prefs.device.name]);
+        }
+        return names;
+      });
+      assert.deepEqual(names, [
+        ["ja", "Test Web · ブラウザ"], ["ko", "Test Web · 브라우저"], ["zh-TW", "Test Web · 瀏覽器"],
+        ["zh", "Test 网页版 · 浏览器"], ["en", "Test Web · Browser"],
+      ]);
+      assert.deepEqual(catalogs, ["en", "ja", "ko", "zh-TW", "zh"].map(l => `/core-words-${l}.txt`));
+      t.diagnostic(`WORKER_LANGUAGES ${file} ${JSON.stringify(names)} ${catalogs}`);
 
       // 2. Tab 2 joins as follower and receives relayed Pion Wasm responses over BroadcastChannel.
       const t2Boot = await startPageWorker(tab2, workerUrl);

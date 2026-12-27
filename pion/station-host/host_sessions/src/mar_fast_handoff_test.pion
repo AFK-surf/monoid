@@ -1,0 +1,864 @@
+// MAR's Fast as a chat is handed to another station: said as it stands, asked only of a station that runs it as the chat
+// goes by itself, and kept, let go of or refused where it lands by who asks for it.
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+let MFH_SUB : String = "{\"id\":\"sub\",\"runtime\":\"codex\",\"home\":\"homes/sub\",\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"models\":[\"gpt-6.3-astra\"]}"
+let MFH_API : String = "{\"id\":\"api\",\"home\":\"homes/api\",\"access\":{\"kind\":\"api-provider\",\"provider\":\"openrouter\",\"key\":\"sk-made-up\"},\"models\":[\"gpt-6.3-astra\"]}"
+
+// A station chats are handed to.
+struct MfhStation {
+  dir : String
+  db : sql_db::Db
+  owner : TurnOwner
+  close : () -> Unit
+}
+
+// One with the account `id` alone (`MFH_SUB` runs Fast by default), whose process read its MAR as `mar` ("" not yet).
+fn mfh_station(tag : String, id : String, profile : String, mar : String) -> MfhStation {
+  let dir = csh_test_dir("mar-fast-" + tag)
+  ds_write(dir + "/config.json", "{\"profiles\":[" + profile + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+  let db = csh_chat_db(dir)
+  fo_set_status(db, id, ccpp_check_ok(MFC_NOW, "[\"" + MFC_MODEL + "\"]", id), ccpp_quota_ok(MFC_NOW, 0, 0))
+  let door = host_upkeep::UpdatesDoor::new()
+  let gen = register_read_status_procs(dir, StatusProcesses::new(), updates=Some(door))
+  if mar != "" { door.show(w180_sw_line("0.1.1300", mar, MFC_NOW)) }
+  MfhStation::{
+    dir, db, owner: wt_test_owner(dir),
+    close: fn() -> Unit {
+      unregister_read_status_procs(dir, gen)
+      door.stop()
+      db.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    },
+  }
+}
+
+// The runtime and account a chat is on, its speed and its Fast.
+fn mfh_said(db : sql_db::Db, key : String) -> String {
+  let row = hs_row(db, key)
+  let v = fn(name : String) -> String { base_codec::json_stringify(sql_db::row_val(row, name)) }
+  text_column(row, "runtime") + " " + text_column(row, "profile") + " " + v("speed") + " " + v("fast")
+}
+
+// A chat on MAR (`native`: a still.fail one, else a Connect one) handed to it for `reason`, set to `speed` and `fast`:
+// what is kept of it there, or why it was refused.
+fn MfhStation::take(self : MfhStation, native : Bool, name : String, reason : String, speed : String, fast : Option[Bool]) -> Result[String, String] {
+  let req = if native { cso_prep("chat:c-" + name, "h-" + name, Some(true)) } else { chr_prepare_req("h-" + name, "om_" + name, "Title", "") }
+  // (a still.fail chat goes as its row, a Connect one as its settings)
+  let flag = if native { settings_flag(handoff_flag(fast)) } else { handoff_flag(fast) }
+  let mut sess = prop(req, "session")
+  for kv in [("runtime", base_codec::json_str("mar")), ("model", base_codec::json_str(MFC_MODEL)), ("speed", nullable_text(speed)), ("fast", flag)] { sess = with_key(sess, kv.0, kv.1) }
+  let ask = with_key(with_key(req, "session", sess), "reason", base_codec::json_str(reason))
+  let done = if native {
+    handoff_handle_chat_prepare(None, self.db, self.owner, self.dir, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", ask, MFC_NOW)
+  } else {
+    handoff_handle_prepare(None, self.db, self.owner, self.dir, parity_cloud("ws-1", "station-b"), "station-b", "B", "station-a", "ws-1", ask, MFC_NOW)
+  }
+  match done { Ok(v) => Ok(mfh_said(self.db, field(v, "session"))); Err(e) => Err(e) }
+}
+
+// What a station says of itself: `turns` under way, a MAR account, whether that account runs Fast (`fast`),
+// and whether the station itself supports `sessionMarSpeedHandoff` (`modern`, distinct from MAR binary version / `marFast`).
+fn mfh_describes(turns : Int, fast : Bool, modern~ : Bool = true) -> base_codec::Json {
+  sched_j("{\"mode\":\"full\",\"sessions\":true,\"connectRouteCas\":true,\"sessionHandoff\":true,\"sessionChatHandoff\":true," +
+    (if modern { "\"" + HANDOFF_MAR_SPEED_FLAG + "\":true," } else { "" }) +
+    "\"load\":{\"running\":{\"turns\":" + turns.to_string() +
+    "}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"usable\":true,\"usableCount\":1,\"models\":[\"" + MFC_MODEL + "\"]" + (if fast { ",\"marFast\":true" } else { "" }) + "}]}}")
+}
+
+fn mfh_connect_job(dir : String, key : String, reason : String, to : Array[(String, String)], runtime : String, speed : String, fast : Option[Bool]) -> CrossStationHandoffJob {
+  CrossStationHandoffJob::{ ..csh_make_job(dir, key, reason, to, MFC_NOW), runtime, model: MFC_MODEL, speed, fast, explicit_to: if reason == "manual" { to[0].0 } else { "" } }
+}
+
+test "mar fast: a Connect chat handed over says its Fast turned off apart from never chosen, whoever moves it" (w : World) {
+  station_sys::set_world(w)
+  let from = csh_test_dir("mar-fast-from")
+  let to = mfh_station("connect", "sub", MFH_SUB, MAR_FAST)
+  let route = fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }
+  for reason in ["rate_limit", "manual"] {
+    for item in [("off", "", Some(false), "null 0"), ("unset", "", None, "null null"), ("on", "fast", Some(true), "\"fast\" 1"), ("standard", "standard", Some(false), "\"standard\" 0")] {
+      let what = reason + " " + item.0
+      let sent : Array[base_codec::Json] = []
+      let job = mfh_connect_job(from, "sess-" + reason + "-" + item.0, reason, [("station-b", "Station B")], "mar", item.1, item.2)
+      let out = execute_cross_station_handoff_with(job, fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        if field(req, "method") != HANDOFF_PREPARE { return Ok(mfh_describes(0, true)) }
+        sent.push(prop(req, "session"))
+        handoff_handle_prepare(None, to.db, to.owner, to.dir, parity_cloud("ws-1", id), id, "Station B", "station-a", "ws-1", req, MFC_NOW)
+      }, route)
+      sched_must(out.ok && sent.length() == 1, what + ": " + out.error)
+      sched_must(mfh_said(to.db, out.target_session) == "mar sub " + item.3, what + ": " + mfh_said(to.db, out.target_session))
+      sched_must(base_codec::json_get(sent[0], "tui").is_none(), what + " says no more than its Fast")
+    }
+    // Codex sends explicit bool fast (so Codex->MAR failover keeps bool-only Fast/off); Claude sends fast:false alone; neither sends tui.
+    for runtime in ["codex", "claude"] {
+      for pair in [(Some(false), "false"), (Some(true), if runtime == "codex" { "true" } else { "absent" }), (None, "absent")] {
+        let sent : Array[base_codec::Json] = []
+        let _ = execute_cross_station_handoff_with(mfh_connect_job(from, "sess-" + runtime, reason, [("station-b", "Station B")], runtime, "", pair.0), fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+          if field(req, "method") != HANDOFF_PREPARE {
+            return Ok(sched_j("{\"connectRouteCas\":true,\"sessionHandoff\":true,\"load\":{\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"" + runtime + "\",\"usable\":true,\"models\":[\"" + MFC_MODEL + "\"]}]}}"))
+          }
+          sent.push(prop(req, "session"))
+          Err(NO_ACCOUNT_THERE)
+        }, route)
+        let got_fast = match base_codec::json_get(sent[0], "fast") { Some(v) => base_codec::json_stringify(v); None => "absent" }
+        sched_must(sent.length() == 1 && got_fast == pair.1 && base_codec::json_get(sent[0], "tui").is_none(), runtime + " " + reason + " " + pair.1 + ": " + got_fast)
+      }
+    }
+  }
+  (to.close)()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(from)
+}
+
+test "mar fast: a chat that goes by itself is asked only of a station said to run its Fast" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("mar-fast-auto")
+  let db = csh_chat_db(dir)
+  let to = [("station-b", "B"), ("station-c", "C"), ("station-d", "D")]
+  let asked : Array[String] = []
+  // The idle one is from before, or has no account that runs it; the next runs it, busier; the last says no accounts.
+  let ask = fn(runs : Bool) -> (String, base_codec::Json) -> Result[base_codec::Json, String] {
+    fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push(id); return Err(NO_ACCOUNT_THERE) }
+      Ok(match id {
+        "station-b" => mfh_describes(0, false)
+        "station-c" => mfh_describes(3, runs)
+        _ => without_key(mfh_describes(1, false), "scheduling")
+      })
+    }
+  }
+  for native in [true, false] {
+    for item in [("fast", true, "station-c"), ("fast", false, ""), ("standard", true, "station-b,station-c,station-d"), ("", true, "station-b,station-c,station-d")] {
+      let (speed, runs, expected) = item
+      asked.clear()
+      let ok = if native {
+        let key = "chat:c-auto-" + speed + runs.to_string()
+        let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+        jno_must_run(db, "UPDATE sessions SET runtime='mar',model=?1,speed=?2 WHERE key=?3", [base_codec::json_str(MFC_MODEL), nullable_text(speed), base_codec::json_str(key)])
+        let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, to, MFC_NOW), runtime: "mar", model: MFC_MODEL }
+        execute_native_chat_handoff_with(job, ask(runs)).ok
+      } else {
+        execute_cross_station_handoff_with(mfh_connect_job(dir, "sess-" + speed + runs.to_string(), "rate_limit", to, "mar", speed, None), ask(runs), fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }).ok
+      }
+      sched_must(!ok && asked.join(",") == expected, (if native { "chat" } else { "Connect" }) + " at \"" + speed + "\": " + asked.join(","))
+    }
+  }
+  // A person's own choice of a station is asked whatever it says of Fast: it lets go of what it cannot run.
+  asked.clear()
+  let _ = execute_cross_station_handoff_with(mfh_connect_job(dir, "sess-manual", "manual", to, "mar", "fast", Some(true)), ask(true), fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) })
+  sched_must(asked.join(",") == "station-b", "by a person: " + asked.join(","))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "mar fast: where a chat is handed to, its Fast is kept, let go of or refused by who asks for it" (w : World) {
+  station_sys::set_world(w)
+  let old = NO_ACCOUNT_THERE + ": mar (" + MFC_MODEL + "): " + open_err_text(station_ops::Lang::En, open_err_coded("station.mar.fastTooOld", args=[("version", MAR_FAST)]))
+  for at in [("new", "sub", MFH_SUB, MAR_FAST), ("unread", "sub", MFH_SUB, ""), ("old", "sub", MFH_SUB, "0.1.16"), ("api", "api", MFH_API, MAR_FAST)] {
+    let b = mfh_station("take-" + at.0, at.1, at.2, at.3)
+    let runs = at.0 == "new" || at.0 == "unread"
+    let mut n = 0
+    for native in [true, false] {
+      for item in [
+        // Who moves it, its speed and Fast; what is kept where MAR runs Fast, and where it does not ("": refused).
+        ("rate_limit", "fast", Some(true), "\"fast\" 1", ""), ("model_change", "fast", Some(true), "\"fast\" 1", ""),
+        // Automatic failover with legacy fast:true alone (empty speed) must never silently fall back to Standard.
+        ("rate_limit", "", Some(true), "\"fast\" 1", ""), ("auth", "", Some(true), "\"fast\" 1", ""),
+        // (set to it before, by a person who asks nothing of it now)
+        ("manual", "fast", Some(true), "\"fast\" 1", "null null"), ("model_change", "", Some(true), "\"fast\" 1", "null null"),
+        ("rate_limit", "", Some(false), "null 0", "null 0"), ("manual", "", Some(false), "null 0", "null 0"), ("model_change", "", Some(false), "null 0", "null 0"),
+        ("rate_limit", "", None, "null null", "null null"), ("manual", "", None, "null null", "null null"),
+        ("rate_limit", "standard", Some(false), "\"standard\" 0", "\"standard\" 0"),
+      ] {
+        n += 1
+        let kept = if runs { item.3 } else { item.4 }
+        let what = at.0 + (if native { " chat " } else { " Connect " }) + item.0 + " at \"" + item.1 + "\""
+        match b.take(native, at.0 + n.to_string(), item.0, item.1, item.2) {
+          Ok(said) => sched_must(kept != "" && said == "mar " + at.1 + " " + kept, what + ": " + said)
+          // (nothing was made, and the station that asked knows it: it goes on to the next)
+          Err(e) => sched_must(kept == "" && (at.0 != "old" || e == old) && !may_have_run_handoff_error(e), what + ": " + e)
+        }
+      }
+    }
+    // One that comes back to where it was at Fast before is set as it is handed back.
+    for item in [("", None, "null null"), ("", Some(false), "null 0"), ("standard", Some(false), "\"standard\" 0")] {
+      n += 1
+      let name = at.0 + n.to_string()
+      jno_must_run(
+        b.db,
+        "INSERT INTO sessions(key,connect,scope,runtime,profile,model,workspace,token,created_at,last_active_at,ws,speed,fast) VALUES(?1,'chat','thread','mar',?2,?3,'/w',?1,1,1,'handed:ws-1','fast',1)",
+        [base_codec::json_str("chat:c-" + name), base_codec::json_str(at.1), base_codec::json_str(MFC_MODEL)],
+      )
+      match b.take(true, name, "manual", item.0, item.1) {
+        Ok(said) => sched_must(said == "mar " + at.1 + " " + item.2, at.0 + " back: " + said)
+        Err(e) => panic(at.0 + " back: " + e)
+      }
+    }
+    (b.close)()
+  }
+}
+
+test "mar fast: a change of model takes a chat's Fast to another station as a wish, one asked for as a need" {
+  let of = fn(runtime : String, speed : String, fast : String) -> base_codec::Json {
+    sched_j("{\"runtime\":\"" + runtime + "\",\"model\":\"" + MFC_MODEL + "\",\"effort\":\"high\",\"speed\":" + speed + ",\"fast\":" + fast + ",\"context\":null,\"tui\":null}")
+  }
+  let on = of("mar", "\"fast\"", "1")
+  let next = "\"model\":\"gpt-6.4-astra\""
+  for item in [
+    // (a wish: its `fast` alone, which no account is passed over for: `handoff_at_speed`)
+    (on, "{" + next + "}", "mar null true"), (of("mar", "null", "1"), "{" + next + "}", "mar null true"),
+    (on, "{" + next + ",\"fast\":true}", "mar \"fast\" true"), (on, "{" + next + ",\"speed\":\"fast\"}", "mar \"fast\" true"),
+    (on, "{" + next + ",\"speed\":null,\"fast\":true}", "mar \"fast\" true"),
+    (on, "{" + next + ",\"fast\":false}", "mar null false"), (on, "{" + next + ",\"speed\":\"standard\"}", "mar \"standard\" false"),
+    (of("mar", "\"standard\"", "0"), "{" + next + "}", "mar \"standard\" false"), (of("mar", "null", "0"), "{" + next + "}", "mar null false"),
+    // What leaves its model is no change of it.
+    (on, "{\"effort\":\"low\"}", "mar \"fast\" true"), (on, "{\"model\":\"" + MFC_MODEL + "\"}", "mar \"fast\" true"),
+    // Another runtime starts at its own speed, unless one is asked.
+    (on, "{\"runtime\":\"claude\"," + next + "}", "claude null null"), (of("codex", "\"fast\"", "1"), "{\"runtime\":\"mar\"," + next + "}", "mar null null"),
+    (of("codex", "\"fast\"", "1"), "{\"runtime\":\"mar\"," + next + ",\"fast\":true}", "mar \"fast\" true"),
+    // Codex and Claude Code keep theirs as ever, a `fast` of its own no speed.
+    (of("codex", "\"fast\"", "1"), "{" + next + "}", "codex \"fast\" true"), (of("claude", "null", "1"), "{" + next + "}", "claude null true"),
+    (of("codex", "null", "0"), "{" + next + ",\"fast\":true}", "codex null true"),
+  ] {
+    let to = apply_handoff_target(item.0, Some(sched_j(item.1)))
+    let said = field(to, "runtime") + " " + base_codec::json_stringify(prop(to, "speed")) + " " + base_codec::json_stringify(prop(to, "fast"))
+    sched_must(said == item.2, item.1 + " of " + base_codec::json_stringify(item.0) + ": " + said)
+  }
+}
+
+test "mar fast: hand-over keeps explicit off across runtimes, speed standard before fast true" (w : World) {
+  station_sys::set_world(w)
+  let mut idx = 0
+  for disabled in [true, false] {
+    let dst = mfh_station(if disabled { "xfer-nocli" } else { "xfer-both" }, "sub", MFH_SUB, MAR_FAST)
+    if disabled {
+      ds_write(dst.dir + "/config.json", "{\"disabledRuntimes\":[\"mar\"],\"profiles\":[" + MFH_SUB + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+    }
+    for native in [true, false] {
+      for cause in ["rate_limit", "manual"] {
+        for item in [("standard", Some(false)), ("", Some(false)), ("standard", None), ("standard", Some(true)), ("", None), ("fast", Some(true))] {
+          idx += 1
+          let name = "xfer" + idx.to_string()
+          let s = match dst.take(native, name, cause, item.0, item.1) { Ok(v) => v; Err(e) => "refused " + e }
+          let tag = (if disabled { "dis " } else { "both " }) + (if native { "nat " } else { "con " }) + cause + " " + item.0 + "/" + base_codec::json_stringify(handoff_flag(item.1)) + " => " + s
+          if disabled && item.0 == "fast" && cause == "rate_limit" {
+            sched_must(s.starts_with("refused"), tag)
+          } else {
+            if !disabled { sched_must(s.starts_with("mar sub "), tag) }
+            if item.0 == "standard" || item.1 == Some(false) {
+              sched_must(!s.starts_with("refused") && (s.contains("\"standard\"") || s.ends_with(" 0")) && !s.ends_with(" 1"), tag)
+            } else if item.1 is None {
+              sched_must(s.ends_with(" null null"), tag)
+            } else if disabled {
+              sched_must(s.starts_with("refused") || (!s.ends_with(" 1") && !s.contains("\"fast\"")), tag)
+            } else {
+              sched_must(s.contains("fast"), tag)
+            }
+          }
+        }
+      }
+    }
+    (dst.close)()
+  }
+  // Codex -> MAR (when Codex is disabled on target): explicit off/standard must survive and never run at priority tier.
+  let from = csh_test_dir("mar-fast-codex-origin")
+  let prof = "{\"id\":\"sub\",\"runtime\":\"codex\",\"runtimes\":[\"codex\",\"mar\"],\"home\":\"homes/sub\",\"access\":{\"kind\":\"subscription\"},\"fast\":true,\"models\":[\"gpt-6.3-astra\"]}"
+  let to = mfh_station("codex-to-mar", "sub", prof, MAR_FAST)
+  ds_write(to.dir + "/config.json", "{\"disabledRuntimes\":[\"codex\"],\"profiles\":[" + prof + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+  let route = fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }
+  for reason in ["rate_limit", "manual"] {
+    for item in [("off", "", Some(false)), ("unset", "", None), ("standard", "standard", Some(false)), ("standardonly", "standard", None), ("fallback", "standard", Some(true))] {
+      let sent : Array[base_codec::Json] = []
+      let job = mfh_connect_job(from, "c2m-" + reason + "-" + item.0, reason, [("station-b", "Station B")], "codex", item.1, item.2)
+      let out = execute_cross_station_handoff_with(job, fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        if field(req, "method") != HANDOFF_PREPARE { return Ok(mfh_describes(0, true)) }
+        sent.push(prop(req, "session"))
+        handoff_handle_prepare(None, to.db, to.owner, to.dir, parity_cloud("ws-1", id), id, "Station B", "station-a", "ws-1", req, MFC_NOW)
+      }, route)
+      sched_must(out.ok && sent.length() == 1, reason + " " + item.0 + ": " + out.error)
+      let stored = mfh_said(to.db, out.target_session)
+      let row = hs_row(to.db, out.target_session)
+      let setup = mfw_setup(true, optional(text_column(row, "speed")), row_flag(row, "fast"), true)
+      let tier = field(prop(mar_json(setup), "execution"), "service_tier")
+      let eff_tier = if tier == "" { "standard" } else { tier }
+      sched_must(stored.starts_with("mar sub "), reason + " " + item.0 + ": " + stored)
+      if item.0 == "unset" {
+        sched_must(stored.ends_with(" null null") && eff_tier == "priority", reason + " unset: " + stored + " tier=" + eff_tier)
+      } else {
+        sched_must(eff_tier == "standard", reason + " " + item.0 + ": " + stored + " tier=" + eff_tier)
+      }
+    }
+  }
+  (to.close)()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(from)
+}
+
+test "mar fast: hand-over to a hand-picked station refuses explicit Fast on NoMatch and strips stale Fast on plain manual move" (w : World) {
+  station_sys::set_world(w)
+  let dir_a = sw_dir("mar-claim-explicit")
+  let _ = station_sys::mkdir_p(dir_a)
+  csh_write_config(dir_a, true)
+  sw_seed_cloud(dir_a, "willow", "Willow", "ws-1")
+  let db_a = sw_db(dir_a)
+  csh_chat_seed_profile_ok(db_a)
+  let pool = WaitPool::new(1, 64)
+  let plane = host_mesh::PlaneInbox::new()
+  let owner_a = sw_owner(dir_a, pool, plane)
+  let mut n = 200L
+  let make_desc = fn(offer : String) -> base_codec::Json {
+    let base = with_key(cso_describe(true), HANDOFF_CHAT_MODEL_FLAG, base_codec::json_bool(true))
+    let base = if offer == "yes" || offer == "full" || offer == "other" { with_key(base, HANDOFF_MAR_SPEED_FLAG, base_codec::json_bool(true)) } else { base }
+    let tag = if offer == "older" { "" } else { ",\"marFast\":true" }
+    let ev = if offer == "full" { ",\"activeSessions\":2,\"maxConcurrent\":2" } else { "" }
+    let models = if offer == "other" { "different_model" } else { "gpt-6-astra" }
+    if offer == "missing" { base } else { with_key(base, "scheduling", sched_j("{\"accountSummary\":[{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"usableCount\":1,\"models\":[\"" + models + "\"]" + tag + ev + "}]}")) }
+  }
+  // Part 1: explicit settings asking for MAR Fast -> refused before prepare on NoMatch (missing/older/other) with noMarFastThere, allowed on yes/full.
+  for item in [("\"speed\":\"fast\"", true), ("\"fast\":true", true), ("\"speed\":null,\"fast\":true", true), ("\"speed\":\"standard\"", false)] {
+    for offer in ["missing", "older", "other", "yes", "full"] {
+      n = n + 1L
+      let key = "chat:exp-" + n.to_string()
+      let _ = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+      let body = "{\"to\":\"maple\",\"settings\":{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\"," + item.0 + "}}"
+      let rep = handle_member_handoff(w, db_a, owner_a, sw_member_ask(plane, n, "ws-1", "POST", "/sessions/" + key + "/handoff", body=body), key)
+      sched_must(is_later(rep), "asks target: " + rep.body)
+      let job = match pool.queue.try_recv() {
+        Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j
+        _ => panic("expected StartChat job")
+      }
+      let desc = make_desc(offer)
+      let mut prepared = false
+      let out = execute_native_chat_handoff_with(
+        NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array([("maple", "Maple")]) },
+        fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+          let method = field(req, "method")
+          if method == CONNECT_DESCRIBE_METHOD { return Ok(desc) }
+          if method == HANDOFF_CHAT_PREPARE { prepared = true; return Err(NO_ACCOUNT_THERE) }
+          Err("unexpected " + method)
+        },
+      )
+      let want = !item.1 || offer == "yes" || offer == "full"
+      sched_must(prepared == want, "explicit " + item.0 + " offer=" + offer + " prepared=" + prepared.to_string())
+      if !want {
+        sched_must(unmoved_code(out.error) == Some("station.refused.chat.noMarFastThere"), "explicit refusal code: " + out.error)
+        let lang = host_upkeep::config_lang(w, dir_a)
+        let said = unmoved_words(lang, out.error)
+        sched_must(!said.contains("(") && !said.contains("no usable account"), "no raw detail in refusal words: " + said)
+      } else {
+        sched_must(unmoved_code(out.error) == Some("station.refused.chat.noAccountThere"), "ordinary refusal stays noAccountThere: " + out.error)
+      }
+    }
+  }
+  // Part 3: model change to a different model without re-selecting speed (wish: speed=null, fast=true) -> allowed on all 5 offers, strips stale Fast on NoMatch, keeps on yes/full.
+  for offer in ["missing", "older", "other", "yes", "full"] {
+    n = n + 1L
+    let key = "chat:remodel-" + n.to_string()
+    let _ = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+    jno_must_run(db_a, "UPDATE sessions SET runtime='mar',model='gpt-6.3-astra',speed='fast',fast=1 WHERE key=?1", [base_codec::json_str(key)])
+    let body = "{\"to\":\"maple\",\"settings\":{\"runtime\":\"mar\",\"model\":\"gpt-6-astra\",\"effort\":\"medium\"}}"
+    let rep = handle_member_handoff(w, db_a, owner_a, sw_member_ask(plane, n, "ws-1", "POST", "/sessions/" + key + "/handoff", body=body), key)
+    sched_must(is_later(rep), "remodel asks target: " + rep.body)
+    let job = match pool.queue.try_recv() {
+      Ok(Some(Job::HandoffWork(HandoffPoolJob::StartChat(j)))) => j
+      _ => panic("expected StartChat remodel job")
+    }
+    let desc = make_desc(offer)
+    let sent_remodel : Array[base_codec::Json] = []
+    let _ = execute_native_chat_handoff_with(
+      NativeChatHandoffJob::{ ..job, candidates: ImmArray::from_array([("maple", "Maple")]) },
+      fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        let method = field(req, "method")
+        if method == CONNECT_DESCRIBE_METHOD { return Ok(desc) }
+        if method == HANDOFF_CHAT_PREPARE { sent_remodel.push(prop(req, "session")); return Err(NO_ACCOUNT_THERE) }
+        Err("unexpected " + method)
+      },
+    )
+    sched_must(sent_remodel.length() == 1, "remodel offer=" + offer + " must reach prepare")
+    let keep = offer == "yes" || offer == "full"
+    sched_must(field(sent_remodel[0], "model") == "gpt-6-astra" && field(sent_remodel[0], "effort") == "medium", "remodel keeps model & effort")
+    if keep {
+      sched_must(json_flag(prop(sent_remodel[0], "fast")) == Some(true), "remodel keeps wish on " + offer + ": " + base_codec::json_stringify(sent_remodel[0]))
+    } else {
+      sched_must(field(sent_remodel[0], "speed") == "" && prop(sent_remodel[0], "fast") is Null, "remodel strips stale wish on " + offer + ": " + base_codec::json_stringify(sent_remodel[0]))
+    }
+  }
+  // Part 2: plain manual move (no settings) carrying old MAR Fast -> strips stale Fast on NoMatch, keeps on yes/full (both native & Connect).
+  for offer in ["missing", "older", "other", "yes", "full"] {
+    n = n + 1L
+    let key = "chat:plain-" + n.to_string()
+    let tid = csh_chat_seed_native(db_a, dir_a, key, "ws-1", 1)
+    jno_must_run(db_a, "UPDATE sessions SET runtime='mar',model='gpt-6-astra',speed='fast',fast=1,title='KeepMe' WHERE key=?1", [base_codec::json_str(key)])
+    let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir_a, db_a, key, tid, [("maple", "Maple")], MFC_NOW), runtime: "mar", model: "gpt-6-astra", reason: "manual", explicit_to: "maple" }
+    let desc = make_desc(offer)
+    let sent_nat : Array[base_codec::Json] = []
+    let _ = execute_native_chat_handoff_with(job, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { return Ok(desc) }
+      if field(req, "method") == HANDOFF_CHAT_PREPARE { sent_nat.push(prop(req, "session")); return Err(NO_ACCOUNT_THERE) }
+      Err("unexpected")
+    })
+    sched_must(sent_nat.length() == 1, "native plain manual offer=" + offer)
+    let keep = offer == "yes" || offer == "full"
+    sched_must(field(sent_nat[0], "title") == "KeepMe" && field(sent_nat[0], "model") == "gpt-6-astra", "native keeps other fields")
+    if keep {
+      sched_must(field(sent_nat[0], "speed") == "fast" && json_flag(prop(sent_nat[0], "fast")) == Some(true), "native keeps fast on " + offer + ": " + base_codec::json_stringify(sent_nat[0]))
+    } else {
+      sched_must(field(sent_nat[0], "speed") == "" && prop(sent_nat[0], "fast") is Null, "native strips stale fast on " + offer + ": " + base_codec::json_stringify(sent_nat[0]))
+    }
+    // Connect plain manual move
+    let sent_con : Array[base_codec::Json] = []
+    let cjob = CrossStationHandoffJob::{ ..mfh_connect_job(dir_a, "con-plain-" + n.to_string(), "manual", [("maple", "Maple")], "mar", "fast", Some(true)), model: "gpt-6-astra", title: "KeepCon" }
+    let cdesc = with_key(with_key(desc, "connectRouteCas", base_codec::json_bool(true)), "sessionHandoff", base_codec::json_bool(true))
+    let _ = execute_cross_station_handoff_with(cjob, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { return Ok(cdesc) }
+      if field(req, "method") == HANDOFF_PREPARE { sent_con.push(prop(req, "session")); return Err(NO_ACCOUNT_THERE) }
+      Err("unexpected")
+    }, fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) })
+    sched_must(sent_con.length() == 1, "connect plain manual offer=" + offer)
+    sched_must(field(sent_con[0], "title") == "KeepCon" && field(sent_con[0], "model") == "gpt-6-astra", "connect keeps other fields")
+    if keep {
+      sched_must(field(sent_con[0], "speed") == "fast" && json_flag(prop(sent_con[0], "fast")) == Some(true), "connect keeps fast on " + offer + ": " + base_codec::json_stringify(sent_con[0]))
+    } else {
+      sched_must(field(sent_con[0], "speed") == "" && prop(sent_con[0], "fast") is Null, "connect strips stale fast on " + offer + ": " + base_codec::json_stringify(sent_con[0]))
+    }
+    // Connect model_change carrying wish (speed="" + fast=Some(true)) strips on NoMatch and keeps on yes/full;
+    // Connect explicit rate_limit with legacy fast=Some(true) refuses before prepare on NoMatch with noMarFastThere.
+    let sent_con_wish : Array[base_codec::Json] = []
+    let cwjob = CrossStationHandoffJob::{ ..mfh_connect_job(dir_a, "con-wish-" + n.to_string(), "model_change", [("maple", "Maple")], "mar", "", Some(true)), model: "gpt-6-astra", explicit_to: "maple" }
+    let _ = execute_cross_station_handoff_with(cwjob, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { return Ok(cdesc) }
+      if field(req, "method") == HANDOFF_PREPARE { sent_con_wish.push(prop(req, "session")); return Err(NO_ACCOUNT_THERE) }
+      Err("unexpected")
+    }, fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) })
+    sched_must(sent_con_wish.length() == 1, "connect model_change wish offer=" + offer)
+    if keep {
+      sched_must(json_flag(prop(sent_con_wish[0], "fast")) == Some(true), "connect wish keeps fast on " + offer)
+    } else {
+      sched_must(field(sent_con_wish[0], "speed") == "" && prop(sent_con_wish[0], "fast") is Null, "connect wish strips on " + offer)
+    }
+    let mut con_auto_prepared = false
+    let cajob = CrossStationHandoffJob::{ ..mfh_connect_job(dir_a, "con-auto-" + n.to_string(), "rate_limit", [("maple", "Maple")], "mar", "", Some(true)), model: "gpt-6-astra", explicit_to: "maple" }
+    let caout = execute_cross_station_handoff_with(cajob, fn(_dest : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == CONNECT_DESCRIBE_METHOD { return Ok(cdesc) }
+      if field(req, "method") == HANDOFF_PREPARE { con_auto_prepared = true; return Err(NO_ACCOUNT_THERE) }
+      Err("unexpected")
+    }, fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) })
+    sched_must(con_auto_prepared == keep, "connect explicit auto offer=" + offer)
+    if !keep {
+      sched_must(unmoved_code(caout.error) == Some("station.refused.chat.noMarFastThere"), "connect explicit auto refusal code: " + caout.error)
+    }
+  }
+  db_a.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir_a)
+}
+
+test "mar fast: enforced policy handoff treats legacy fast=1 as Fast across native and Connect" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("mar-move-enforce")
+  let db = csh_chat_db(dir)
+  let enforced = match sched_kept(WIRE_PLACE_POLICY.replace("chat_placement", "session_handoff")).enforced() { Some(p) => base_codec::json_stringify(p); None => panic("policy") }
+  let to = [("station-b", "B"), ("station-c", "C")]
+  for native in [true, false] {
+    for reason in ["rate_limit", "auth"] {
+      for active in [true, false] {
+        for label in ["speed", "boolean", "off", "standard", "unset"] {
+          let speed = if label == "speed" { "fast" } else if label == "standard" { "standard" } else { "" }
+          let flag = if label == "boolean" || label == "standard" { Some(true) } else if label == "off" { Some(false) } else { None }
+          let asked : Array[String] = []
+          let key = "chat:c-auto-" + reason + "-" + label + "-" + active.to_string() + native.to_string()
+          let ask = fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+            if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push(id); return Err(NO_ACCOUNT_THERE) }
+            let desc = mfh_describes(if id == "station-b" { 0 } else { 3 }, id == "station-c" && active)
+            let scheduling = with_key(prop(desc, "scheduling"), "labels", sched_j("{\"zone\":\"core\"}"))
+            Ok(with_key(desc, "scheduling", scheduling))
+          }
+          let _ = if native {
+            let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+            jno_must_run(db, "UPDATE sessions SET runtime='mar',model=?1,speed=?2,fast=?3 WHERE key=?4", [base_codec::json_str(MFC_MODEL), nullable_text(speed), settings_flag(handoff_flag(flag)), base_codec::json_str(key)])
+            let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, to, MFC_NOW), reason, runtime: "mar", model: MFC_MODEL, policy_json: enforced }
+            execute_native_chat_handoff_with(job, ask).error
+          } else {
+            let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, reason, to, "mar", speed, flag), policy_json: enforced }
+            execute_cross_station_handoff_with(job, ask, fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }).error
+          }
+          let is_fast = label == "speed" || label == "boolean"
+          let want = if is_fast { if active { "station-c" } else { "" } } else { "station-b,station-c" }
+          let tag = (if native { "chat " } else { "connect " }) + reason + " active=" + active.to_string() + " label=" + label + " asked=" + asked.join(",")
+          sched_must(asked.join(",") == want, tag)
+        }
+      }
+    }
+  }
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "mar fast: stationOnly enforced policy filters out incapable peers across native and Connect" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("mar-move-station-only")
+  let db = csh_chat_db(dir)
+  let enforced = match sched_kept(WIRE_PLACE_POLICY.replace("chat_placement", "session_handoff").replace("\"id\":\"rest\"", "\"id\":\"rest\",\"stationOnly\":true")).enforced() {
+    Some(p) => base_codec::json_stringify(p)
+    None => panic("policy")
+  }
+  sched_must(enforced.contains("stationOnly"), "policy has stationOnly")
+  let to = [("station-b", "B"), ("station-c", "C")]
+  for native in [true, false] {
+    for reason in ["rate_limit", "auth"] {
+      for active in [true, false] {
+        for label in ["speed", "boolean", "off", "standard", "unset"] {
+          let speed = if label == "speed" { "fast" } else if label == "standard" { "standard" } else { "" }
+          let flag = if label == "boolean" || label == "standard" { Some(true) } else if label == "off" { Some(false) } else { None }
+          let asked : Array[String] = []
+          let key = "chat:c-stonly-" + reason + "-" + label + "-" + active.to_string() + native.to_string()
+          let ask = fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+            if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push(id); return Err(NO_ACCOUNT_THERE) }
+            let desc = mfh_describes(if id == "station-b" { 0 } else { 3 }, id == "station-c" && active)
+            let scheduling = with_key(prop(desc, "scheduling"), "labels", sched_j("{\"zone\":\"core\"}"))
+            Ok(with_key(desc, "scheduling", scheduling))
+          }
+          let _ = if native {
+            let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+            jno_must_run(db, "UPDATE sessions SET runtime='mar',model=?1,speed=?2,fast=?3 WHERE key=?4", [base_codec::json_str(MFC_MODEL), nullable_text(speed), settings_flag(handoff_flag(flag)), base_codec::json_str(key)])
+            let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, to, MFC_NOW), reason, runtime: "mar", model: MFC_MODEL, policy_json: enforced }
+            execute_native_chat_handoff_with(job, ask).error
+          } else {
+            let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, reason, to, "mar", speed, flag), policy_json: enforced }
+            execute_cross_station_handoff_with(job, ask, fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }).error
+          }
+          let is_fast = label == "speed" || label == "boolean"
+          let want = if is_fast { if active { "station-c" } else { "" } } else { "station-b,station-c" }
+          let tag = "stationOnly " + (if native { "chat " } else { "connect " }) + reason + " active=" + active.to_string() + " label=" + label + " asked=" + asked.join(",")
+          sched_must(asked.join(",") == want, tag)
+        }
+      }
+    }
+  }
+  // A busy/at-cap peer that DOES support MAR Fast for this model stays eligible under stationOnly (not dropped as incapable).
+  let busy_c = sched_j("{\"mode\":\"full\",\"sessions\":true,\"connectRouteCas\":true,\"sessionHandoff\":true,\"sessionChatHandoff\":true,\"" + HANDOFF_MAR_SPEED_FLAG + "\":true,\"load\":{\"running\":{\"turns\":3}},\"scheduling\":{\"labels\":{\"zone\":\"core\"},\"accountSummary\":[{\"runtime\":\"mar\",\"billing\":\"prepaid\",\"usable\":true,\"usableCount\":1,\"maxConcurrent\":1,\"activeSessions\":1,\"models\":[\"" + MFC_MODEL + "\"],\"marFast\":true}]}}")
+  let asked_busy : Array[String] = []
+  let busy_job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, "sess-busy-c", "rate_limit", to, "mar", "fast", Some(true)), policy_json: enforced }
+  let _ = execute_cross_station_handoff_with(busy_job, fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if field(req, "method") == HANDOFF_PREPARE { asked_busy.push(id); return Err(NO_ACCOUNT_THERE) }
+    if id == "station-c" { Ok(busy_c) } else {
+      let desc = mfh_describes(0, false)
+      Ok(with_key(desc, "scheduling", with_key(prop(desc, "scheduling"), "labels", sched_j("{\"zone\":\"core\"}"))))
+    }
+  }, fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) })
+  sched_must(asked_busy.join(",") == "station-c", "at-cap marFast peer stays eligible: " + asked_busy.join(","))
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "mar fast: sessionMarSpeedHandoff protects explicit MAR Standard/off handoffs from older targets while keeping 0.1.16/API, unset, non-MAR, and model_change working" (w : World) {
+  station_sys::set_world(w)
+  let dir = csh_chat_dir("mar-move-speed-flag")
+  let db = csh_chat_db(dir)
+  let enforced = match sched_kept(WIRE_PLACE_POLICY.replace("chat_placement", "session_handoff").replace("\"id\":\"rest\"", "\"id\":\"rest\",\"stationOnly\":true")).enforced() {
+    Some(p) => base_codec::json_stringify(p)
+    None => panic("policy")
+  }
+  let route = fn(_ : String, _ : String, _ : String, _ : String, _ : String) -> Result[Unit, String] { Ok(()) }
+  let with_zone = fn(d : base_codec::Json) -> base_codec::Json {
+    with_key(d, "scheduling", with_key(prop(d, "scheduling"), "labels", sched_j("{\"zone\":\"core\"}")))
+  }
+  // 1) Explicit manual target: old station (modern=false) vs new 0.1.16/API station (modern=true, fast=false).
+  for native in [true, false] {
+    for target_kind in ["old", "new0116"] {
+      let modern = target_kind == "new0116"
+      for item in [
+        ("mar", "manual", "", Some(false), true),
+        ("mar", "manual", "standard", Some(false), true),
+        ("mar", "manual", "", None, false),
+        ("codex", "manual", "standard", Some(false), false),
+        ("codex", "manual", "", Some(false), false),
+        ("mar", "model_change", "", Some(false), false),
+        ("mar", "model_change", "standard", Some(false), false),
+      ] {
+        let (rt, reason, speed, flag, needs_flag) = item
+        let asked : Array[String] = []
+        let flag_s = base_codec::json_stringify(handoff_flag(flag))
+        let key = "chat:c-msf-" + target_kind + "-" + rt + "-" + reason + "-" + speed + "-" + flag_s + native.to_string()
+        let ask = fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+          if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push("station-b"); return Err(NO_ACCOUNT_THERE) }
+          let base = mfh_describes(0, false, modern~)
+          let desc = with_key(base, HANDOFF_CHAT_MODEL_FLAG, base_codec::json_bool(true))
+          if rt != "mar" {
+            let sum = sched_j("{\"accountSummary\":[{\"runtime\":\"" + rt + "\",\"billing\":\"prepaid\",\"usable\":true,\"usableCount\":1,\"models\":[\"" + MFC_MODEL + "\"]}]}")
+            Ok(with_key(desc, "scheduling", sum))
+          } else {
+            Ok(desc)
+          }
+        }
+        let err = if native {
+          let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+          jno_must_run(db, "UPDATE sessions SET runtime=?1,model=?2,speed=?3,fast=?4 WHERE key=?5", [base_codec::json_str(rt), base_codec::json_str(MFC_MODEL), nullable_text(speed), settings_flag(handoff_flag(flag)), base_codec::json_str(key)])
+          let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, [("station-b", "B")], MFC_NOW), reason, runtime: rt, model: MFC_MODEL, explicit_to: "station-b", exact_model: reason == "model_change" }
+          execute_native_chat_handoff_with(job, ask).error
+        } else {
+          let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, reason, [("station-b", "B")], rt, speed, flag), explicit_to: "station-b" }
+          execute_cross_station_handoff_with(job, ask, route).error
+        }
+        let tag = "explicit " + (if native { "native " } else { "connect " }) + target_kind + " " + rt + " " + reason + " sp=" + speed + " f=" + flag_s + " asked=" + asked.join(",") + " err=" + err
+        if needs_flag && !modern {
+          sched_must(asked.length() == 0 && err == NO_MAR_SPEED_HANDOFF_THERE && unmoved_code(err) == Some("station.refused.chat.noMarSpeedThere"), "old target must refuse with localized code before prepare: " + tag)
+          let zh_words = unmoved_words(host_upkeep::config_lang(w, dir).in_lang("zh"), err)
+          sched_must(!zh_words.contains(HANDOFF_MAR_SPEED_FLAG) && !zh_words.contains("station-b") && zh_words.contains("标准"), "localized words must hide wire flag & station id: " + zh_words)
+        } else {
+          sched_must(asked.join(",") == "station-b", "allowed target must reach prepare: " + tag)
+        }
+      }
+    }
+  }
+  // 1b) Codex explicit Standard/off -> old target that CAN run MAR (or legacy without account summary) MUST refuse
+  //     before prepare; Codex off (fast=0, speed=NULL) -> old pure-Codex target sends named speed:"standard" so old
+  //     Codex preserves Standard and stays unblocked.
+  for native in [true, false] {
+    for target_kind in ["old_mar", "old_legacy_nosum", "old_codex_only"] {
+      for item in [("off", "", Some(false)), ("standard", "standard", Some(false)), ("standardonly", "standard", None), ("unset", "", None)] {
+        let (label, speed, flag) = item
+        let sent : Array[base_codec::Json] = []
+        let key = "chat:c-codex-msf-" + target_kind + "-" + label + native.to_string()
+        let ask = fn(_ : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+          if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE {
+            sent.push(prop(req, "session"))
+            return Err(NO_ACCOUNT_THERE)
+          }
+          if target_kind == "old_mar" {
+            Ok(mfh_describes(0, false, modern=false))
+          } else if target_kind == "old_legacy_nosum" {
+            Ok(without_key(mfh_describes(0, false, modern=false), "scheduling"))
+          } else {
+            let base = mfh_describes(0, false, modern=false)
+            let sum = sched_j("{\"accountSummary\":[{\"runtime\":\"codex\",\"billing\":\"prepaid\",\"usable\":true,\"usableCount\":1,\"models\":[\"" + MFC_MODEL + "\"]}]}")
+            Ok(with_key(base, "scheduling", sum))
+          }
+        }
+        let err = if native {
+          let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+          jno_must_run(db, "UPDATE sessions SET runtime='codex',model=?1,speed=?2,fast=?3 WHERE key=?4", [base_codec::json_str(MFC_MODEL), nullable_text(speed), settings_flag(handoff_flag(flag)), base_codec::json_str(key)])
+          let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, [("station-b", "B")], MFC_NOW), reason: "manual", runtime: "codex", model: MFC_MODEL, explicit_to: "station-b" }
+          execute_native_chat_handoff_with(job, ask).error
+        } else {
+          let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, "manual", [("station-b", "B")], "codex", speed, flag), explicit_to: "station-b" }
+          execute_cross_station_handoff_with(job, ask, route).error
+        }
+        let tag = "codex-target " + (if native { "native " } else { "connect " }) + target_kind + " " + label + " err=" + err
+        if label != "unset" && target_kind != "old_codex_only" {
+          sched_must(sent.length() == 0 && err == NO_MAR_SPEED_HANDOFF_THERE && unmoved_code(err) == Some("station.refused.chat.noMarSpeedThere"), "codex->old MAR/legacy must refuse: " + tag)
+        } else {
+          sched_must(sent.length() == 1, "allowed target must reach prepare: " + tag)
+          if target_kind == "old_codex_only" && label != "unset" {
+            sched_must(field(sent[0], "speed") == "standard", "codex->old pure-codex sends named standard: " + base_codec::json_stringify(sent[0]))
+          }
+        }
+      }
+    }
+  }
+  // 2) Automatic failover (both unpolicied and stationOnly enforce): old station-b (idle, modern=false) is skipped for
+  //    MAR explicit Standard/off in favor of new 0.1.16/API station-c (busier, modern=true, fast=false), while MAR unset still picks idle station-b.
+  let to = [("station-b", "B"), ("station-c", "C")]
+  for native in [true, false] {
+    for pol_mode in ["plain", "enforce"] {
+      for item in [("off", "", Some(false), true), ("standard", "standard", Some(false), true), ("unset", "", None, false)] {
+        for has_modern in [true, false] {
+          let asked : Array[String] = []
+          let key = "chat:c-auto-msf-" + pol_mode + "-" + item.0 + "-" + has_modern.to_string() + native.to_string()
+          let ask = fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+            if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push(id); return Err(NO_ACCOUNT_THERE) }
+            let d = if id == "station-b" { mfh_describes(0, false, modern=false) } else { mfh_describes(3, false, modern=has_modern) }
+            Ok(with_zone(d))
+          }
+          let pol = if pol_mode == "enforce" { enforced } else { "" }
+          let _ = if native {
+            let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+            jno_must_run(db, "UPDATE sessions SET runtime='mar',model=?1,speed=?2,fast=?3 WHERE key=?4", [base_codec::json_str(MFC_MODEL), nullable_text(item.1), settings_flag(handoff_flag(item.2)), base_codec::json_str(key)])
+            let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, to, MFC_NOW), reason: "rate_limit", runtime: "mar", model: MFC_MODEL, policy_json: pol }
+            execute_native_chat_handoff_with(job, ask).error
+          } else {
+            let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, "rate_limit", to, "mar", item.1, item.2), policy_json: pol }
+            execute_cross_station_handoff_with(job, ask, route).error
+          }
+          let want = if item.3 { if has_modern { "station-c" } else { "" } } else { "station-b,station-c" }
+          let tag = "auto-msf " + (if native { "native " } else { "connect " }) + pol_mode + " " + item.0 + " has_modern=" + has_modern.to_string() + " asked=" + asked.join(",")
+          sched_must(asked.join(",") == want, tag)
+        }
+      }
+    }
+  }
+  // 3) infer_runtime resolving to MAR on a non-model_change handoff with explicit off still enforces sessionMarSpeedHandoff.
+  for native in [true, false] {
+    let asked : Array[String] = []
+    let key = "chat:c-infer-msf-" + native.to_string()
+    let ask = fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push(id); return Err(NO_ACCOUNT_THERE) }
+      Ok(with_zone(mfh_describes(if id == "station-b" { 0 } else { 3 }, false, modern=id == "station-c")))
+    }
+    let ch : Channel[host_http::Reply] = Channel::new(1)
+    let reply = Some(HandoffReply::ModelChange(LocalSettings(host_http::Pending::waiting(ch)), "{\"model\":\"" + MFC_MODEL + "\",\"fast\":false}", "local"))
+    let _ = if native {
+      let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+      jno_must_run(db, "UPDATE sessions SET runtime='codex',model=?1,speed=NULL,fast=0 WHERE key=?2", [base_codec::json_str(MFC_MODEL), base_codec::json_str(key)])
+      let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, to, MFC_NOW), reason: "rate_limit", runtime: "codex", model: MFC_MODEL, infer_runtime: true, pending_reply: reply, policy_json: enforced }
+      execute_native_chat_handoff_with(job, ask).error
+    } else {
+      let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, "rate_limit", to, "codex", "", Some(false)), infer_runtime: true, pending_reply: reply, policy_json: enforced }
+      execute_cross_station_handoff_with(job, ask, route).error
+    }
+    sched_must(asked.join(",") == "station-c", "infer_runtime MAR off skips old station-b (" + native.to_string() + "): " + asked.join(","))
+  }
+  // 4) Codex Fast -> MAR-only .17 subscription (default Fast OFF) across native & Connect:
+  //    rate_limit preserves Fast across (on, fast, only, conflict -> priority) while unset stays null/null,
+  //    and rate_limit onto MAR 0.16/API refuses while manual move lets go; sender filter skips incapable MAR-only peer.
+  let mar_off_prof = MFH_SUB.replace("\"fast\":true", "\"fast\":false")
+  let mar_off_sub = mfh_station("codex-to-mar-sub", "sub", mar_off_prof, MAR_FAST)
+  ds_write(mar_off_sub.dir + "/config.json", "{\"disabledRuntimes\":[\"codex\"],\"profiles\":[" + mar_off_prof + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+  let mar_api_prof = MFH_API.replace("\"id\":\"api\",", "\"id\":\"api\",\"runtimes\":[\"mar\"],")
+  let mar_api_st = mfh_station("codex-to-mar-api", "api", mar_api_prof, MAR_FAST)
+  ds_write(mar_api_st.dir + "/config.json", "{\"disabledRuntimes\":[\"codex\"],\"profiles\":[" + mar_api_prof + "],\"connects\":[{\"id\":\"feishu-1\",\"kind\":\"feishu\",\"workspace\":\"ws-1\",\"mode\":\"multi-session\",\"enabled\":true}]}")
+  for native in [true, false] {
+    for item in [
+      ("on", "", Some(true), true),
+      ("fast", "fast", Some(true), true),
+      ("only", "fast", None, true),
+      ("conflict", "fast", Some(false), true),
+      ("unset", "", None, false),
+      ("standard", "standard", Some(false), false),
+      ("off", "", Some(false), false),
+    ] {
+      let (label, speed, flag, want_fast) = item
+      let key = "chat:c-c2m-" + label + native.to_string()
+      let ask = fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+        if field(req, "method") != HANDOFF_PREPARE && field(req, "method") != HANDOFF_CHAT_PREPARE {
+          return Ok(mfh_describes(0, true, modern=true))
+        }
+        if native {
+          handoff_handle_chat_prepare(None, mar_off_sub.db, mar_off_sub.owner, mar_off_sub.dir, cso_cloud(id), id, "B", "station-a", "ws-1", req, MFC_NOW)
+        } else {
+          handoff_handle_prepare(None, mar_off_sub.db, mar_off_sub.owner, mar_off_sub.dir, parity_cloud("ws-1", id), id, "B", "station-a", "ws-1", req, MFC_NOW)
+        }
+      }
+      let (ok, target_sess, err) = if native {
+        let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+        jno_must_run(db, "UPDATE sessions SET runtime='codex',model=?1,speed=?2,fast=?3 WHERE key=?4", [base_codec::json_str(MFC_MODEL), nullable_text(speed), settings_flag(handoff_flag(flag)), base_codec::json_str(key)])
+        let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, [("station-b", "B")], MFC_NOW), reason: "rate_limit", runtime: "codex", model: MFC_MODEL }
+        let res = execute_native_chat_handoff_with(job, ask)
+        (res.ok, key, res.error)
+      } else {
+        let job = mfh_connect_job(dir, key, "rate_limit", [("station-b", "B")], "codex", speed, flag)
+        let res = execute_cross_station_handoff_with(job, ask, route)
+        (res.ok, res.target_session, res.error)
+      }
+      sched_must(ok, "codex->mar " + label + " native=" + native.to_string() + " err=" + err)
+      let row = hs_row(mar_off_sub.db, target_sess)
+      let setup = mfw_setup(true, optional(text_column(row, "speed")), row_flag(row, "fast"), false)
+      let tier = optional(field(prop(mar_json(setup), "execution"), "service_tier")).unwrap_or("standard")
+      if want_fast {
+        sched_must(mfh_said(mar_off_sub.db, target_sess) == "mar sub \"fast\" 1" && tier == "priority", "codex->mar fast kept: " + label + " got=" + mfh_said(mar_off_sub.db, target_sess) + " tier=" + tier)
+      } else if label == "unset" {
+        sched_must(mfh_said(mar_off_sub.db, target_sess) == "mar sub null null" && tier == "standard", "codex->mar unset: " + mfh_said(mar_off_sub.db, target_sess))
+      } else {
+        sched_must(row_flag(row, "fast") == Some(false) && tier == "standard", "codex->mar std/off: " + mfh_said(mar_off_sub.db, target_sess))
+      }
+    }
+    // Receiver refuses Codex Fast rate_limit on MAR API, while manual move lets go of Fast.
+    let api_req = if native { cso_prep("chat:c-c2m-api-" + native.to_string(), "h-api-" + native.to_string(), Some(true)) } else { chr_prepare_req("h-api-" + native.to_string(), "om_api_" + native.to_string(), "Title", "") }
+    let mut sess = prop(api_req, "session")
+    for kv in [("runtime", base_codec::json_str("codex")), ("model", base_codec::json_str(MFC_MODEL)), ("speed", base_codec::json_str("fast")), ("fast", if native { base_codec::json_int(1) } else { base_codec::json_bool(true) })] { sess = with_key(sess, kv.0, kv.1) }
+    let auto_ask = with_key(with_key(api_req, "session", sess), "reason", base_codec::json_str("rate_limit"))
+    let man_ask = with_key(with_key(api_req, "session", sess), "reason", base_codec::json_str("manual"))
+    let auto_res = if native {
+      handoff_handle_chat_prepare(None, mar_api_st.db, mar_api_st.owner, mar_api_st.dir, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", auto_ask, MFC_NOW)
+    } else {
+      handoff_handle_prepare(None, mar_api_st.db, mar_api_st.owner, mar_api_st.dir, parity_cloud("ws-1", "station-b"), "station-b", "B", "station-a", "ws-1", auto_ask, MFC_NOW)
+    }
+    sched_must(auto_res is Err(_), "codex->mar API rate_limit must refuse Fast")
+    let man_res = if native {
+      handoff_handle_chat_prepare(None, mar_api_st.db, mar_api_st.owner, mar_api_st.dir, cso_cloud("station-b"), "station-b", "B", "station-a", "ws-1", man_ask, MFC_NOW)
+    } else {
+      handoff_handle_prepare(None, mar_api_st.db, mar_api_st.owner, mar_api_st.dir, parity_cloud("ws-1", "station-b"), "station-b", "B", "station-a", "ws-1", man_ask, MFC_NOW)
+    }
+    match man_res {
+      Ok(v) => sched_must(mfh_said(mar_api_st.db, field(v, "session")) == "mar api null null", "manual move lets go on MAR API")
+      Err(e) => panic("manual move onto MAR API should succeed: " + e)
+    }
+  }
+  // Sender filter skips MAR-only non-marFast station-b for Codex Fast rate_limit and picks marFast station-c.
+  let asked_c2m : Array[String] = []
+  let c2m_job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, "sess-c2m-filter", "rate_limit", to, "codex", "", Some(true)), policy_json: enforced }
+  let _ = execute_cross_station_handoff_with(c2m_job, fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+    if field(req, "method") == HANDOFF_PREPARE { asked_c2m.push(id); return Err(NO_ACCOUNT_THERE) }
+    Ok(with_zone(mfh_describes(if id == "station-b" { 0 } else { 3 }, id == "station-c", modern=true)))
+  }, route)
+  sched_must(asked_c2m.join(",") == "station-c", "codex fast rate_limit skips incapable MAR-only peer: " + asked_c2m.join(","))
+
+  // 5) Automatic Fast (Codex bool/named & MAR bool/named) excludes legacy peers lacking sessionMarSpeedHandoff
+  //    whenever the peer may use MAR (MAR-only OR legacy Codex-full+MAR), across no-policy & enforce, with/without
+  //    a modern fallback (never using Standard wording); pure-Codex legacy peer stays eligible and gets named "fast".
+  let legacy_codex_mar = sched_j("{\"connectRouteCas\":true,\"sessionHandoff\":true,\"sessionChatHandoff\":true,\"load\":{\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"codex\",\"usable\":false,\"activeSessions\":2,\"maxConcurrent\":2,\"models\":[\"" + MFC_MODEL + "\"]},{\"runtime\":\"mar\",\"usable\":true,\"models\":[\"" + MFC_MODEL + "\"]}]}}")
+  let legacy_pure_codex = sched_j("{\"connectRouteCas\":true,\"sessionHandoff\":true,\"sessionChatHandoff\":true,\"load\":{\"running\":{\"turns\":0}},\"scheduling\":{\"accountSummary\":[{\"runtime\":\"codex\",\"usable\":true,\"models\":[\"" + MFC_MODEL + "\"]}]}}")
+  for native in [true, false] {
+    for pol_mode in ["none", "enforce"] {
+      for rt in ["codex", "mar"] {
+        for item in [("on", "", Some(true)), ("fast", "fast", Some(true))] {
+          for has_modern in [true, false] {
+            for leg_kind in ["mar-only", "codex-full-mar"] {
+              let asked : Array[String] = []
+              let key = "chat:c-b18-leg-" + native.to_string() + pol_mode + rt + item.0 + has_modern.to_string() + leg_kind
+              let ask = fn(id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+                if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE { asked.push(id); return Err(NO_ACCOUNT_THERE) }
+                let d = if id == "station-b" {
+                  if leg_kind == "mar-only" { mfh_describes(0, false, modern=false) } else { legacy_codex_mar }
+                } else {
+                  if has_modern { mfh_describes(3, true, modern=true) } else { mfh_describes(3, false, modern=false) }
+                }
+                Ok(with_zone(d))
+              }
+              let pol = if pol_mode == "enforce" { enforced } else { "" }
+              let err = if native {
+                let tid = csh_chat_seed_native(db, dir, key, "ws-1", 1)
+                jno_must_run(db, "UPDATE sessions SET runtime=?1,model=?2,speed=?3,fast=?4 WHERE key=?5", [base_codec::json_str(rt), base_codec::json_str(MFC_MODEL), nullable_text(item.1), settings_flag(handoff_flag(item.2)), base_codec::json_str(key)])
+                let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key, tid, to, MFC_NOW), reason: "rate_limit", runtime: rt, model: MFC_MODEL, policy_json: pol }
+                execute_native_chat_handoff_with(job, ask).error
+              } else {
+                let job = CrossStationHandoffJob::{ ..mfh_connect_job(dir, key, "rate_limit", to, rt, item.1, item.2), policy_json: pol }
+                execute_cross_station_handoff_with(job, ask, route).error
+              }
+              let want = if has_modern { "station-c" } else { "" }
+              let tag = "b18-leg " + native.to_string() + " " + pol_mode + " " + rt + " " + item.0 + " mod=" + has_modern.to_string() + " " + leg_kind + " asked=" + asked.join(",") + " err=" + err
+              sched_must(asked.join(",") == want, tag)
+              sched_must(!err.contains("Standard") && unmoved_code(err) != Some("station.refused.chat.noMarSpeedThere"), "Fast refusal must never use Standard wording: " + tag)
+            }
+          }
+        }
+      }
+    }
+    // Pure-Codex legacy peer: automatic Codex bool-only fast:true converts to named speed:"fast" on the wire!
+    let sent_codex : Array[base_codec::Json] = []
+    let key_c = "chat:c-b18-purecodex-" + native.to_string()
+    let ask_c = fn(_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
+      if field(req, "method") == HANDOFF_PREPARE || field(req, "method") == HANDOFF_CHAT_PREPARE {
+        sent_codex.push(prop(req, "session"))
+        return Err(NO_ACCOUNT_THERE)
+      }
+      Ok(with_zone(legacy_pure_codex))
+    }
+    if native {
+      let tid = csh_chat_seed_native(db, dir, key_c, "ws-1", 1)
+      jno_must_run(db, "UPDATE sessions SET runtime='codex',model=?1,speed=NULL,fast=1 WHERE key=?2", [base_codec::json_str(MFC_MODEL), base_codec::json_str(key_c)])
+      let job = NativeChatHandoffJob::{ ..csh_chat_make_job(dir, db, key_c, tid, [("station-b", "B")], MFC_NOW), reason: "rate_limit", runtime: "codex", model: MFC_MODEL }
+      let _ = execute_native_chat_handoff_with(job, ask_c)
+    } else {
+      let job = mfh_connect_job(dir, key_c, "rate_limit", [("station-b", "B")], "codex", "", Some(true))
+      let _ = execute_cross_station_handoff_with(job, ask_c, route)
+    }
+    sched_must(sent_codex.length() == 1 && field(sent_codex[0], "speed") == "fast", "pure-Codex legacy gets named speed=fast (" + native.to_string() + "): " + (if sent_codex.length() > 0 { base_codec::json_stringify(sent_codex[0]) } else { "none" }))
+  }
+  (mar_off_sub.close)()
+  (mar_api_st.close)()
+  db.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

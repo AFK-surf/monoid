@@ -257,9 +257,9 @@ test "the update dialog as tall in every stage of a newer build on every screen,
     same("being put in place", close, restart)
     tells("failed", -1, "incomplete")
     same("failed", later, retry)
-    // (a Mac's updater that could not take the place of a mark that stayed: got by hand)
+    // (an app in a folder this account may not write: got by hand)
     if platform == 0 {
-      tells("failed", -1, "updater helper rejected handoff (status 3)")
+      tells("failed", -1, "cannot write to /Applications")
       same("left out", later, sf::t("android-misc.updates.leftOutGet"))
     }
     if !(foot() == first_foot) { panic("assert_eq failed at about_test.mbt:231: \{at}: its foot where it was") }

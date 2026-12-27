@@ -315,7 +315,10 @@ fn oph_fit_patch(core : ClientCore, sh : sqlite_shell::SqliteShell, p : base_cod
   oph_must(oph_station_writes(sh, at) == 0, "companion only")
   oph_must(ocs_profile_updates(sh, at) == 1 && pcs_asked(sh, at, sh.ran.length(), "UPDATE station_profile SET json = ? WHERE address = ? AND ord = ?") == 1, "only the slot JSON")
   oph_fit_writes(sh, at, deletes, puts)
-  oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a'") == 1, "one shape")
+  oph_must(pcs_asked(sh, at, sh.ran.length(), store::sql_station_page_clean_put()) == puts, "page clean written " + puts.to_string() + " times")
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a' AND shapes='" + store::OVERVIEW_FIT_KEY + "'") == 1, "one overview fit shape")
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a' AND shapes='" + store::PAGE_CLEAN_KEY + "'") == 1, "one page clean shape")
+  oph_must(pcs_int(core, "SELECT count(*) FROM station_fit WHERE address='ws/a'") == 2, "two shapes")
   oph_must(read_overview_fit_db(core.db, OR_ST) == Some(readable) && core.events.fit_row_kept(core.db) == Some(readable), "stored and remembered fit")
 }
 

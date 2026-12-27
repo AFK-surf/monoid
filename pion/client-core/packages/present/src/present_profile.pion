@@ -307,12 +307,9 @@ fn pp_uses(p : base_codec::Json) -> (Array[String], Option[(String, Option[Strin
   let ready = cj_string(cj_at(cj_at(p, "check"), "decision"), "state") == Some("ready")
   let decision = (match at { Some(e) => e.chat.is_some(); None => false } && !signed_in) || ready
   let list : Array[String] = []
-  for i in 0..<PP_RUNTIMES.length() {
-    for j in 0..<runtimes.length() {
-      if cj_eq(runtimes[j], base_codec::json_str(PP_RUNTIMES[i])) {
-        list.push(PP_RUNTIMES[i])
-        break
-      }
+  for r in pp_strs(cj_at(p, "runtimes")) {
+    if PP_RUNTIMES.contains(r) && !list.contains(r) {
+      list.push(r)
     }
   }
   if decision {
@@ -460,9 +457,118 @@ pub fn present_profile(p : base_codec::Json, lang : String, may_set~ : Bool = fa
 
 /// Shape-fit profile decoration: preserves every field that can affect `SH_Profile` conformance
 /// (including `decisionModels` for decision-only providers) while skipping expensive model-catalog
-/// formatting (`makers`, `names`, `series`, `checkLine`) whose outputs are always well-typed.
+/// formatting (`makers`, `names`, `series`, `checkLine`) and `i18n::tr` prose whose outputs are always well-typed.
 pub fn present_profile_for_fit(p : base_codec::Json, lang : String) -> base_codec::Json {
-  present_profile_overlay(p, lang, false, true).0
+  match p {
+    base_codec::Json::Obj(fs) => {
+      // Fall back to the full overlay for rare edge cases: decision-only providers, legacy codex quota
+      // rewriting, non-string/non-null providerName/providerMark, or duplicate object keys.
+      let mut access_v : Option[base_codec::Json] = None
+      let mut enabled_v : Option[base_codec::Json] = None
+      let mut check_v : Option[base_codec::Json] = None
+      let mut has_id = false
+      let mut has_name = false
+      for i in 0..<fs.length() {
+        let k = fs[i].0
+        let v = fs[i].1
+        for j in 0..<i {
+          if fs[j].0 == k { return present_profile_overlay(p, lang, false, true).0 }
+        }
+        match k {
+          "id" => if v is base_codec::Json::Str(_) { has_id = true }
+          "name" => if v is base_codec::Json::Str(_) { has_name = true }
+          "access" => access_v = Some(v)
+          "enabled" => enabled_v = Some(v)
+          "check" => check_v = Some(v)
+          "quota" => if v is base_codec::Json::Obj(_) {
+            if cj_string(v, "detail") is Some(d) && d.starts_with("codex {") {
+              return present_profile_overlay(p, lang, false, true).0
+            }
+          }
+          "providerName" | "providerMark" => if !(v is base_codec::Json::Str(_) || v is base_codec::Json::Null) {
+            return present_profile_overlay(p, lang, false, true).0
+          }
+          _ => ()
+        }
+      }
+      match access_v {
+        Some(a) => match cj_string(a, "provider") {
+          Some(pid) => match fm_find(pid) {
+            Some(s) if s.decision.is_some() && s.chat.is_none() && s.responses.is_none() && s.anthropic.is_none() =>
+            return present_profile_overlay(p, lang, false, true).0
+            _ => ()
+          }
+          None => ()
+        }
+        None => ()
+      }
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 24)
+      for i in 0..<fs.length() {
+        let k = fs[i].0
+        let v = fs[i].1
+        match k {
+          "id" => if v is base_codec::Json::Str(_) { out.push((k, v)) } else { out.push((k, base_codec::json_str(""))) }
+          "name" => if v is base_codec::Json::Str(_) { out.push((k, v)) } else { out.push((k, base_codec::json_str(""))) }
+          "runtime" => match v {
+            base_codec::Json::Str("") => out.push((k, base_codec::Json::Null))
+            _ => out.push((k, v))
+          }
+          "access" => if cj_string(v, "kind") == Some("env") && cj_string(v, "provider").is_some() {
+            out.push((k, cj_with(v, "kind", base_codec::json_str("api-provider"))))
+          } else {
+            out.push((k, v))
+          }
+          "checkText" | "checkTone" | "trouble" | "group" | "groupTitle" | "canAddModel" | "uses" |
+          "planText" | "usesText" | "makers" | "names" | "series" | "modelsText" | "available" |
+          "disabledModels" | "added" | "modelsReading" | "checkLine" | "kindText" | "signInProvider" |
+          "signInKind" | "reauthAt" => ()
+          _ => out.push((k, v))
+        }
+      }
+      if !has_id && !fs_has_key(fs, "id") { out.push(("id", base_codec::json_str(""))) }
+      if !has_name && !fs_has_key(fs, "name") { out.push(("name", base_codec::json_str(""))) }
+      let empty = base_codec::json_str("")
+      let empty_arr = base_codec::json_arr([])
+      let empty_obj = base_codec::json_obj([])
+      let f_false = base_codec::json_bool(false)
+      out.push(("checkText", empty))
+      out.push(("checkTone", base_codec::json_str("neutral")))
+      out.push(("trouble", base_codec::Json::Null))
+      out.push(("group", empty))
+      out.push(("groupTitle", empty))
+      out.push(("canAddModel", f_false))
+      out.push(("uses", empty_arr))
+      out.push(("planText", empty))
+      out.push(("usesText", empty))
+      out.push(("makers", empty_obj))
+      out.push(("names", empty_obj))
+      out.push(("series", empty_arr))
+      out.push(("modelsText", empty))
+      out.push(("available", empty_arr))
+      out.push(("disabledModels", empty_arr))
+      out.push(("added", empty_arr))
+      out.push(("modelsReading", f_false))
+      out.push(("checkLine", empty))
+      out.push(("kindText", empty))
+      out.push(("signInProvider", empty))
+      out.push(("signInKind", empty))
+      let disabled = match enabled_v { Some(base_codec::Json::Bool(false)) => true; _ => false }
+      match check_v {
+        Some(chk) if !disabled && cj_string(chk, "state") == Some("ok") => match cj_num(chk, "reauthAt") {
+          Some(at) if at > 0.0 => out.push(("reauthAt", base_codec::json_int64(at.to_int64())))
+          _ => ()
+        }
+        _ => ()
+      }
+      base_codec::json_obj(out)
+    }
+    _ => p
+  }
+}
+
+fn fs_has_key(fs : Array[(String, base_codec::Json)], key : String) -> Bool {
+  for pair in fs { if pair.0 == key { return true } }
+  false
 }
 
 /// Update the first slot of a key, or append it in discovery order.
@@ -575,9 +681,139 @@ fn pp_access(v : base_codec::Json) -> Option[core_bus::TypedAccess] {
   Some(core_bus::TypedAccess::{ kind: cj_string(v, "kind").unwrap_or(""), key: cj_string(v, "key").unwrap_or(""), provider: cj_string(v, "provider"), service: cj_string(v, "service"), endpoint: cj_string(v, "endpoint"), protocol: cj_string(v, "protocol"), login: cj_true(v, "login") })
 }
 
+fn pp_acp_plugin_alnum(c : Int) -> Bool {
+  (c >= 97 && c <= 122) || (c >= 48 && c <= 57)
+}
+
+/// Validates a workspace `provider.runtime` plugin ID matching `station_drivers::valid_acp_plugin_id`.
+pub fn pp_acp_plugin_id_valid(raw : String) -> Bool {
+  let b = raw.to_bytes()
+  let n = b.length()
+  if n < 2 || n > 63 || !pp_acp_plugin_alnum(b[0].to_int()) { return false }
+  let mut dots = 0
+  let mut label_start = 0
+  for i in 0..<n {
+    let c = b[i].to_int()
+    if c == 46 {
+      if i == label_start || b[i - 1].to_int() == 45 { return false }
+      dots += 1
+      label_start = i + 1
+    } else if c == 45 {
+      if i == label_start { return false }
+    } else if !(pp_acp_plugin_alnum(c) || c == 95) {
+      return false
+    }
+  }
+  if label_start >= n || b[n - 1].to_int() == 45 { return false }
+  dots >= 1
+}
+
+/// Parses a strict JSON integer fitting `Int64` (no fraction, exponent, leading zero, or `-0`).
+pub fn pp_acp_int64(n : Double, repr : String) -> Option[Int64] {
+  if repr == "" {
+    if n != n || (n - n) != 0.0 || n < -9007199254740991.0 || n > 9007199254740991.0 { return None }
+    let i = n.to_int64()
+    if i.to_double() != n { return None }
+    return Some(i)
+  }
+  core_bus::acp_config_strict_int64(repr)
+}
+
+fn pp_acp_config(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::TypedAcpConfigEntry]] {
+  guard v is base_codec::Json::Obj(fields) else { return None }
+  if base_codec::json_stringify(v).to_bytes().length() > 1024 { return None }
+  let seen : Array[String] = []
+  let out : Array[core_bus::TypedAcpConfigEntry] = Array::with_capacity(fields.length())
+  for kv in fields {
+    if kv.0 == "" || kv.0.contains("\u{0000}") || seen.contains(kv.0) { return None }
+    seen.push(kv.0)
+    let entry_v : core_bus::TypedAcpConfigVal = match kv.1 {
+      base_codec::Json::Str(s) if !s.contains("\u{0000}") => core_bus::TypedAcpConfigVal::Str(s)
+      base_codec::Json::Bool(b) => core_bus::TypedAcpConfigVal::Bool(b)
+      base_codec::Json::Null => core_bus::TypedAcpConfigVal::Null
+      base_codec::Json::Num(n, repr) =>
+      match pp_acp_int64(n, repr) {
+        Some(i) => core_bus::TypedAcpConfigVal::Int(i)
+        None => return None
+      }
+      _ => return None
+    }
+    out.push(core_bus::TypedAcpConfigEntry::{ key: kv.0, value: entry_v })
+  }
+  Some(core_bus::Fields::of(out))
+}
+
+fn pp_https_endpoint_valid(raw : String) -> Bool {
+  if !raw.starts_with("https://") { return false }
+  let prefix_len = 8
+  let b = raw.to_bytes()
+  let mut host_end = b.length()
+  for i in prefix_len..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 { return false }
+    if c == 47 || c == 63 || c == 35 {
+      host_end = i
+      break
+    }
+  }
+  for i in host_end..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 { return false }
+  }
+  host_end > prefix_len
+}
+
 fn pp_acp(v : base_codec::Json) -> Option[core_bus::TypedAcpSpec] {
   if !cj_is_obj(v) { return None }
-  Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: cj_string(v, "builtin") })
+  if base_codec::json_stringify(v).to_bytes().length() > 2048 { return None }
+  match cj_get(v, "builtin") {
+    Some(base_codec::Json::Str(id)) => {
+      match cj_get(v, "plugin") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
+      match cj_get(v, "protocol") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
+      match cj_get(v, "config") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
+      return Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: Some(id), plugin: None, protocol: None, config: None })
+    }
+    Some(base_codec::Json::Null) | None => ()
+    Some(_) => return None
+  }
+  let plugin : Option[String] = match cj_get(v, "plugin") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(raw_pid)) => if pp_acp_plugin_id_valid(raw_pid) { Some(raw_pid) } else { return None }
+    Some(_) => return None
+  }
+  let protocol : Option[String] = match cj_get(v, "protocol") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(raw_proto)) if raw_proto == "acp" || raw_proto == "monoid-runtime-v1" => Some(raw_proto)
+    Some(_) => return None
+  }
+  let is_direct_v1 = plugin.is_none() && protocol == Some("monoid-runtime-v1")
+  let config : Option[core_bus::Fields[core_bus::TypedAcpConfigEntry]] = match cj_get(v, "config") {
+    None | Some(base_codec::Json::Null) => None
+    Some(cfg_v) => {
+      if plugin.is_none() && !is_direct_v1 { return None }
+      match pp_acp_config(cfg_v) { Some(c) => Some(c); None => return None }
+    }
+  }
+  let command = cj_string(v, "command").unwrap_or("")
+  let args = pp_rows_str(cj_at(v, "args"))
+  let has_direct_ep = match config {
+    Some(cs) => {
+      let mut found = false
+      for entry in cs.items {
+        if entry.key == "endpoint" {
+          match entry.value {
+            Str(ep) if pp_https_endpoint_valid(ep) => found = true
+            _ => ()
+          }
+        }
+      }
+      found
+    }
+    None => false
+  }
+  if command == "" && plugin.is_none() && !(is_direct_v1 && has_direct_ep) { return None }
+  if command == "" && args.items.length() > 0 { return None }
+  Some(core_bus::TypedAcpSpec::{ command, args, builtin: None, plugin, protocol, config })
 }
 
 fn pp_login_job(v : base_codec::Json, known : Array[String]) -> Option[core_bus::TypedLoginJob] {
@@ -784,13 +1020,43 @@ fn pp_build_typed(
     Some(core_bus::TypedTeamLimit::{ next_try_at: pp_i64(team_limit_timed, "nextTryAt"), time: pp_opt_stamps(cj_at(team_limit_timed, "time")) })
   } else { None }
   let known = runtime_words()
-  let runtimes_kept : Array[String] = []
-  for r in pp_strs(cj_at(o, "runtimes")) {
-    if known.contains(r) { runtimes_kept.push(r) }
+  let empty_rts : core_bus::Rows[String] = core_bus::Rows::of([])
+  let filter_rts = fn(key : String) -> core_bus::Rows[String] {
+    match cj_at(o, key) {
+      base_codec::Json::Arr(items) if !items.is_empty() => {
+        let kept : Array[String] = []
+        for it in items {
+          match it {
+            base_codec::Json::Str(r) if known.contains(r) && !kept.contains(r) => kept.push(r)
+            _ => ()
+          }
+        }
+        if kept.is_empty() { empty_rts } else { core_bus::Rows::of(kept) }
+      }
+      _ => empty_rts
+    }
+  }
+  let filter_opt_rts = fn(key : String) -> Option[core_bus::Rows[String]] {
+    match cj_at(o, key) {
+      base_codec::Json::Arr(items) if !items.is_empty() => {
+        let kept : Array[String] = []
+        for it in items {
+          match it {
+            base_codec::Json::Str(r) if known.contains(r) && !kept.contains(r) => kept.push(r)
+            _ => ()
+          }
+        }
+        if kept.is_empty() { None } else { Some(core_bus::Rows::of(kept)) }
+      }
+      _ => None
+    }
   }
   core_bus::TypedProfile::{
     labels: pp_opt_str_entries(cj_at(o, "labels")), id, name, email: cj_string(o, "email"), account: cj_string(o, "account"),
-    runtime: known_runtime(known, runtime), service: cj_string(o, "service"), runtimes: core_bus::Rows::of(runtimes_kept), access: pp_access(access),
+    runtime: known_runtime(known, runtime), service: cj_string(o, "service"),
+    runtimes: filter_rts("runtimes"), supported_runtimes: filter_opt_rts("supportedRuntimes"),
+    disabled_runtimes: filter_opt_rts("disabledRuntimes"), runtime_order: filter_opt_rts("runtimeOrder"),
+    access: pp_access(access),
     acp: pp_acp(cj_at(o, "acp")), home: cj_string(o, "home").unwrap_or(""), home_exists: cj_true(o, "homeExists"),
     model: cj_string(o, "model"), models: pp_rows_str(cj_at(o, "models")), named: pp_rows_str(cj_at(o, "named")),
     disabled_models, models_saving: pp_opt_rows_str(o, "modelsSaving"), env: pp_env_vars(cj_at(o, "env")),
@@ -973,6 +1239,9 @@ fn pp_kind_text_str(o : base_codec::Json, runtime : Option[String], kind : Optio
   if cj_true(o, "machine") { return i18n::tr(lang, "core-views.present.profile.machine") }
   if runtime == Some("acp") {
     if qoder_profile_edition(o) is Some(edition) { return runtime_label(edition) }
+    if cj_string(cj_at(o, "acp"), "plugin") is Some(pid) && pid != "" {
+      return i18n::tr(lang, "core-views.present.profile.runtimePlugin")
+    }
     return i18n::tr(lang, "core-views.flow.acp")
   }
   match provider_name {

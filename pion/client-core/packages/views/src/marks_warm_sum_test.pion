@@ -702,26 +702,30 @@ test "w200 person_said_after_many EQP, dedup and semantics across spanned, index
   let want_spanned : Array[Bool] = [true, true, false, false, false, false, true, true, false, true, false, false, true, true]
   let want_indexed : Array[Bool] = [true, true, false, false, false, false, true, true, false, true, false, true, true, true]
   let want_fallback : Array[Bool] = [true, true, false, false, false, false, true, true, false, true, false, true, true, false]
-  let check_mode = fn(label : String, expect_fallback : Bool, want : Array[Bool]) -> String {
+  let check_mode = fn(label : String, expect_person_row : Bool, expect_fallback : Bool, want : Array[Bool]) -> String {
     let from = sh.ran.length()
     let got = w200_ok(store::person_said_after_many(db, asked))
     for i, w in want { w200_must(got.contains(i) == w, label + " idx=" + i.to_string() + " got=" + got.contains(i).to_string() + " want=" + w.to_string()) }
     let mut picked = ""
     for i in from..<sh.ran.length() {
       let q = sh.ran[i]
-      if q.contains("json_each(?1)") && q.contains("authorKind") { picked = q }
+      let hit = if expect_person_row { q.contains("FROM entry_person_row e") } else { q.contains("authorKind") }
+      if q.contains("json_each(?1)") && hit { picked = q }
     }
     w200_must(picked != "", label + " query captured")
     if expect_fallback { w200_must(!picked.contains("INDEXED BY"), label + " fallback dropped INDEXED BY") }
     picked
   }
-  let q_spanned = check_mode("spanned", false, want_spanned)
+  let q_person_row = check_mode("person_row", true, false, want_spanned)
+  w200_assert_thread_before_entry(db, q_person_row, "[[\"ws/st:1\",1,4]]", "person_row")
+  db.verified_tables.remove(store::ENTRY_PERSON_READY)
+  let q_spanned = check_mode("spanned", false, false, want_spanned)
   w200_assert_thread_before_entry(db, q_spanned, "[[\"ws/st:1\",1,4]]", "spanned")
   db.verified_tables.remove(store::ENTRY_SPAN_READY)
-  let q_indexed = check_mode("indexed", false, want_indexed)
+  let q_indexed = check_mode("indexed", false, false, want_indexed)
   w200_assert_thread_before_entry(db, q_indexed, "[[\"ws/st:1\",1,4]]", "indexed")
   let _ = w200_ok(db.exec("DROP INDEX entry_person"))
-  let q_fallback = check_mode("fallback", true, want_fallback)
+  let q_fallback = check_mode("fallback", false, true, want_fallback)
   w200_assert_thread_before_entry(db, q_fallback, "[[\"ws/st:1\",1,4]]", "fallback", walk_most=Some(256))
   db.close()
   sh.dispose()

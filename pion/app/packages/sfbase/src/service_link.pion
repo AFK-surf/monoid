@@ -37,9 +37,7 @@ import "utf16"
 pub fn page_script_served(fetches : Bool) -> String {
   "self.__stillfailLang = " + codec::Json::String(sf::language()).stringify() + ";\n" +
   (if fetches { "window.__appFetch = true;\n" } else { "" }) +
-  page_bridge_js +
-  "\n" +
-  page_js
+  preview_page_script()
 }
 
 ///|

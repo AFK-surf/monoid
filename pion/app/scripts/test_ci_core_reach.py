@@ -22,6 +22,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import ci_core_reach  # noqa: E402
 
 REPO, PIN = "example/app", "f" * 40
+MADE_ON = "linux-arm64-" + PIN
 SHA, OLD, OLDER, SIDE = "a" * 40, "b" * 40, "c" * 40, "d" * 40
 GOOD = {"format": "reach-snap-v1", "verified": True, "packages": [{"package": "sync"}]}
 BAD = (b"", b"[]", b"{}", *(json.dumps({**GOOD, **change}).encode()
@@ -59,20 +60,20 @@ class CoreReachTest(unittest.TestCase):
         self.runs[run] = {"id": run, "run_attempt": 1, "event": "merge_group", "status": "completed",
                           "conclusion": "success", "head_sha": sha,
                           "path": ".github/workflows/pion-ui.yml", "head_repository": {"full_name": REPO}, **change}
-        self.artifacts.append({"name": f"client-core-reach-{PIN}", "expired": False,
+        self.artifacts.append({"name": f"client-core-reach-{MADE_ON}", "expired": False,
                                "workflow_run": {"id": run, "head_sha": sha}, "archive_download_url": "https://example.com/zip"})
 
     def take(self, sha=SHA, **artifact):
         listed = [{"digest": "sha256:" + hashlib.sha256(self.zip).hexdigest(), **a, **artifact} for a in self.artifacts]
 
         def get(api, path, token, deadline):
-            if path.startswith(f"/repos/{REPO}/actions/artifacts?name=client-core-reach-{PIN}&"):
+            if path.startswith(f"/repos/{REPO}/actions/artifacts?name=client-core-reach-{MADE_ON}&"):
                 return {"artifacts": listed}
             if path.startswith(f"/repos/{REPO}/commits?sha={sha}&"):
                 return [{"sha": c, "parents": [{"sha": p} for p in ps]} for c, ps in self.parents.items()]
             return self.runs[int(path.removeprefix(f"/repos/{REPO}/actions/runs/"))]
 
-        return ci_core_reach.take(self.dest, REPO, sha, PIN, "token", "https://api.example.com", get=get,
+        return ci_core_reach.take(self.dest, REPO, sha, MADE_ON, "token", "https://api.example.com", get=get,
                                   download=lambda url, token, out, deadline: out.write_bytes(self.zip))
 
     def assert_kept(self):
@@ -130,7 +131,9 @@ class CoreReachTest(unittest.TestCase):
         self.assertIsNone(self.take())
         self.assert_kept()
         self.runs[7] = good
-        for change in ({"expired": True}, {"name": "client-core-reach-" + "0" * 40}):
+        # (another compiler's, another machine's, and one from before the name said the machine)
+        for change in ({"expired": True}, {"name": "client-core-reach-linux-arm64-" + "0" * 40},
+                       {"name": f"client-core-reach-linux-x64-{PIN}"}, {"name": f"client-core-reach-{PIN}"}):
             with self.subTest(change):
                 self.assertIsNone(self.take(**change))
                 self.assert_kept()
@@ -168,11 +171,23 @@ class CoreReachTest(unittest.TestCase):
                 self.assert_kept()
 
     def test_take_never_fails_the_job(self):
-        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA, "GITHUB_TOKEN": "token", "GITHUB_EVENT_NAME": "push"}
+        env = {"GITHUB_REPOSITORY": REPO, "GITHUB_SHA": SHA, "GITHUB_TOKEN": "token", "GITHUB_EVENT_NAME": "push",
+               "CORE_ARCH": "arm64"}
+        pin = ci_core_reach.mq.read_toolchain_sha("pion/app/TOOLCHAIN")
         for how in ({"side_effect": TimeoutError("late")}, {"side_effect": KeyError("digest")}, {"return_value": None}, {"return_value": (7, SHA)}):
-            with self.subTest(how), mock.patch.dict(os.environ, env), mock.patch.object(ci_core_reach, "take", **how), \
-                    contextlib.redirect_stdout(io.StringIO()):
-                self.assertEqual(ci_core_reach.main(["take", str(self.dest)]), 0)
+            for machine in ("arm64", "x64"):
+                with self.subTest(how, machine=machine), mock.patch.dict(os.environ, {**env, "CORE_ARCH": machine}), \
+                        mock.patch.object(ci_core_reach, "take", **how) as take, contextlib.redirect_stdout(io.StringIO()):
+                    self.assertEqual(ci_core_reach.main(["take", str(self.dest)]), 0)
+                    # It asks for its own machine's, of the compiler the app is pinned to.
+                    self.assertEqual(take.call_args.args[:4], (self.dest, REPO, SHA, f"linux-{machine}-{pin}"))
+        # A job that does not say its machine takes none: it never asks for a name another machine may have left.
+        with mock.patch.dict(os.environ, env), mock.patch.object(ci_core_reach, "take") as take, \
+                contextlib.redirect_stdout(io.StringIO()) as said:
+            del os.environ["CORE_ARCH"]
+            self.assertEqual(ci_core_reach.main(["take", str(self.dest)]), 0)
+        take.assert_not_called()
+        self.assertIn("KeyError: 'CORE_ARCH'", said.getvalue())
         with mock.patch.dict(os.environ, clear=True), contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(ci_core_reach.main(["take", str(self.dest)]), 0)
 
@@ -259,7 +274,7 @@ class CoreReachTest(unittest.TestCase):
         self.artifacts[0]["name"] = MAC
         self.assertIsNone(self.take())
         self.assert_kept()
-        for name in ("", "client-core-reach-" + PIN, "host-sessions-reach-linux-arm64-" + "1" * 64, MAC[:-1], MAC + "1", MAC + "\n"):
+        for name in ("", "client-core-reach-" + MADE_ON, "host-sessions-reach-linux-arm64-" + "1" * 64, MAC[:-1], MAC + "1", MAC + "\n"):
             with self.subTest(name), self.assertRaises(SystemExit):
                 ci_core_reach.main(["take", str(self.dest), name])
 

@@ -255,7 +255,7 @@ fn adopt_cut_off_turns_with(
           _ => 0L
         }
         note_cut_off_unread(db, owner, key, turn)
-        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=Some(owner.failover.words_out.get(key) == Some(turn)), by_stop=by_stop && !auto_resume_cut_off) {
+        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=if auto_resume_cut_off { None } else { Some(owner.failover.words_out.get(key) == Some(turn)) }, by_stop=by_stop && !auto_resume_cut_off) {
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {
@@ -295,8 +295,9 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
     _ => ()
   }
   let mut pending_input : Option[PendingInput] = None
-  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
-    Ok(batches) => {
+  let apart : Map[String, Bool] = Map::new()
+  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
+    Ok(batches) if !apart.contains(key) => {
       for b in batches {
         if text_column(b.session, "key") == key && b.messages.length() > 0 {
           words = words + "\n\n" + b.messages.join("\n\n")
@@ -312,7 +313,8 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
         }
       }
     }
-    Err(_) => ()
+    // (not read whole: given with the next look)
+    _ => look_failed(owner)
   }
   (words, pending_input)
 }
@@ -346,6 +348,8 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     },
     owner.wall_ms(w),
   )
+  // (none begun: what was said while its chat waited for it is looked at anew)
+  if !owner.active.contains(key) { owner.inbox_changed = true }
 }
 
 // `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running here, archived, handed, coming,
@@ -377,6 +381,7 @@ fn auto_resume_turn_with(
   }
   // (switched to it since: it does not go on by itself)
   if text_column(srow, "runtime") == "mar" {
+    let _ = crash_wait_over(db, key)
     manual_resume_notice(w_opt, db, owner, key, turn, at)
     return
   }
@@ -411,22 +416,17 @@ fn auto_resume_turn_with(
     false
   }
   borrow_forget(owner, key)
-  if ok { let _ = crash_wait_over(db, key) } else { manual_resume_notice(w_opt, db, owner, key, turn, at) }
+  let _ = crash_wait_over(db, key)
+  if !ok { manual_resume_notice(w_opt, db, owner, key, turn, at) }
 }
 
-// Turn `turn` of `key`, cut off, left to a person: their chat told so, and with that nothing of it goes on by itself any
-// more, here or in the next process. Where the store refuses that it is theirs in this process alone, nobody else told: the
-// next goes on with it, as the store says still.
 fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   if turn != "" {
     let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
-    let over = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      crash_wait_over(t, key)?
-      cap_pauses_over(t, key, turn)
-    }
-    match turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt, with_it=Some(over)) {
-      Ok(_) => match owner.opener { Some(tell) => tell(turn, key, "failed", said); None => () }
-      Err(e) => match w_opt { Some(w) => io_eprintln(w, "handover: " + key + " not left to a person: " + e.message); None => () }
+    let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt)
+    match owner.opener {
+      Some(tell) => tell(turn, key, "failed", said)
+      None => ()
     }
   }
   owner.interrupted.set(key, true)
@@ -604,7 +604,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // (a Vibe handed over told what it has unread itself)
   let asks = adopted_run.queue.enabled && !compact && !(kind is Vibe && said_json is Obj(_))
   adopted_run.queue.asking = asks
-  match written_steers_taken_up(db, key, adopted_run, steer) { Ok(_) => (); Err(err) => io_eprintln(w, "handover: messages not read not taken up: " + err.message) }
+  let input = RunnerInput::{ ..input, mark: unread_taken_up(db, owner.notices, key, adopted_run, fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) }) }
   owner.active_put(key, adopted_run)
   if !compact { ledger_mark_adopted(owner, key, adopted_run.turn) }
   sync_owner_read_procs(owner)

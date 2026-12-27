@@ -41,10 +41,17 @@ fn resolve_connect_profile(
             if prop(p, "enabled") is Bool(false) { continue }
             if (ws.is_some() || home.is_some()) && (!profile_serves_ws(p, ws, home) || !copy_serves(p, ws, home)) { continue }
             if console_only && !is_pool_borrowed_profile(p) { continue }
-            let prt = field(p, "runtime")
-            if prt == "acp" { continue }
+            let eff = effective_profile_runtimes(p)
+            if eff.length() == 0 { continue }
+            let chosen_rt = if want_runtime != "" {
+              if !eff.contains(rt) { continue }
+              rt
+            } else {
+              eff[0]
+            }
+            if chosen_rt == "acp" { continue }
             let m = optional(field(p, "model"))
-            return (if prt != "" { prt } else { rt }, want_profile, m)
+            return (chosen_rt, want_profile, m)
           }
         }
       }
@@ -52,9 +59,7 @@ fn resolve_connect_profile(
         if prop(p, "enabled") is Bool(false) { continue }
         if (ws.is_some() || home.is_some()) && (!profile_serves_ws(p, ws, home) || !copy_serves(p, ws, home)) { continue }
         if console_only && !is_pool_borrowed_profile(p) { continue }
-        let prt = field(p, "runtime")
-        let runs_rt = prt == rt || has_name(string_items(prop(p, "runtimes")), rt) || resolved_profile_runtimes(p).contains(rt)
-        if runs_rt {
+        if effective_profile_runtimes(p).contains(rt) {
           let pid = field(p, "id")
           if pid != "" { return (rt, pid, optional(field(p, "model"))) }
         }
@@ -417,7 +422,10 @@ fn handle_connect_inbound_in_db(
   let home_ws_str = home_ws.unwrap_or("")
   let target_ws_str = target_ws.unwrap_or("")
   let ws_json = match target_ws { Some(s) => base_codec::json_str(s); None => base_codec::json_null() }
-  if ev.kind == "slack-edit" { return edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~) }
+  if ev.kind == "slack-edit" {
+    let _ = edit_inbound_in_db(db, now, ev, target_ws_str, home_ws_str, on_rows~, hub_inbox_key~, hub_relay_key~, hub_dup~)?
+    return Ok(false)
+  }
   if ev.kind == "slack-own-notice" || ev.kind == "slack-bot-notice" { return reconcile_inbound_own_notice(db, ev, now, own_bots, cfg_json) }
   // (what a bot of this station posted is its agent's, kept and given to its thread as it was posted: the platform's
   // copy of it, seen through another connect, is no message of its own, hub.ts `ownBotConnectIds`)
@@ -527,8 +535,7 @@ fn handle_connect_inbound_in_db(
                 if pid == "" || pid == run.profile || prop(p, "enabled") is Bool(false) || is_login_expired(pid) { return false }
                 if !profile_serves_ws(p, target_ws_opt, home_ws_opt) || !copy_serves(p, target_ws_opt, home_ws_opt) { return false }
                 if console_only && !is_pool_borrowed_profile(p) { return false }
-                let prt = field(p, "runtime")
-                prt == run.runtime || has_name(string_items(prop(p, "runtimes")), run.runtime) || resolved_profile_runtimes(p).contains(run.runtime)
+                effective_profile_runtimes(p).contains(run.runtime)
               }
               let all_profs = values(prop(cfg_json, "profiles"))
               let mut replacement = ""
@@ -1463,6 +1470,33 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
 }
 
 fn connect_post_answer(job : ConnectPostJob, body : base_codec::Json, committed_opt : Option[ConnectPostCommitted]) -> Unit {
+  match job.runtime_settle {
+    Some((rkey, rturn)) => {
+      if prop(body, "isError") is Bool(true) {
+        let msg = tool_error_text(body)
+        if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, Err(msg))) { wake() }
+        return
+      }
+      match committed_opt {
+        Some(c) => {
+          let rows = [comma_session_row(job.session)]
+          if c.tid > 0L { rows.push(comma_thread_row(sql_db::int64_to_json(c.tid))) }
+          rows_to_actor(Some(job.box), rows)
+          let res : Result[(Int64, Int64), String] = if c.state_recorded {
+            Ok((c.tid, c.n))
+          } else {
+            Err(if c.text != "" { c.text } else { "state was not recorded" })
+          }
+          if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, res)) { wake() }
+        }
+        None => {
+          if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, Err("connect post failed"))) { wake() }
+        }
+      }
+      return
+    }
+    None => ()
+  }
   let result = match job.signin {
     Some((id,success)) => {
       if prop(body,"isError") is Bool(true) {
@@ -1722,6 +1756,7 @@ fn try_post_connect_async(
     is_progress: kind == "",
     args_str: base_codec::json_stringify(args),
     signin,
+    runtime_settle: None,
     rid: rid,
     done: done,
   }

@@ -16,7 +16,8 @@ let BEGAN_WITH : Int = -1
 struct ClaudeUnread {
   // (0: the station's own reminder)
   seq : Int
-  // Empty: it goes under no name, and any request reads it. More than one: it was written more than once.
+  // Empty: it goes under no name, and any request reads it. More than one: it was written more than once. "": the station
+  // before this one could not say what it went under, so a request that names what it took does not say that it was read.
   names : Array[String]
   // Whether what the turn waits on is moved to the background for it.
   moves : Bool
@@ -57,13 +58,8 @@ fn ClaudeReads::write(self : ClaudeReads, seq : Int, line : String, mark : Strin
   Ok(())
 }
 
-// What the station before this one wrote (`taken_line`), or that this is no more than what the turn began with
-// (`STEER_FIRST`).
+// What the station before this one wrote (`taken_line`), and which of it the turn began with (`MarkTaken::first`).
 fn ClaudeReads::took_up(self : ClaudeReads, raw : String, moves : Bool) -> ClaudeHeard {
-  if steer_mark(raw) == STEER_FIRST {
-    let upto = unpack_steer(raw).0
-    for u in self.unread { if u.seq > 0 && u.seq <= upto { u.first = true } }
-  }
   for t in taken_of(raw).unwrap_or([]) {
     // (read before, as its runner says: the sessions actor knows, and nothing waits for it any more)
     if t.seq == 0 {
@@ -71,7 +67,15 @@ fn ClaudeReads::took_up(self : ClaudeReads, raw : String, moves : Bool) -> Claud
       let _ = self.heard(fn(u : ClaudeUnread) -> Bool { self.had(u) }, [])
       continue
     }
-    self.unread.push(ClaudeUnread::{ seq: t.seq, names: if t.id == "" { [] } else { t.id.split(",") }, moves, first: false })
+    if t.first {
+      for u in self.unread { if u.seq == t.seq { u.first = true } }
+      continue
+    }
+    if t.text == ALSO_UNDER {
+      for u in self.unread { if u.seq == t.seq && !u.names.contains(t.id) { u.names.push(t.id) } }
+      continue
+    }
+    self.unread.push(ClaudeUnread::{ seq: t.seq, names: t.id.split(","), moves, first: false })
   }
   // (told of late, it may have been read by now)
   self.heard(fn(u : ClaudeUnread) -> Bool { self.had(u) }, [])
@@ -80,7 +84,8 @@ fn ClaudeReads::took_up(self : ClaudeReads, raw : String, moves : Bool) -> Claud
 // Says what became of a line.
 fn ClaudeReads::lifecycle(self : ClaudeReads, frame : base_codec::Json) -> Unit {
   self.names = true
-  if field(frame, "state") == "started" { self.taken.push(field(frame, "command_uuid")) }
+  let name = field(frame, "command_uuid")
+  if field(frame, "state") == "started" && name != "" { self.taken.push(name) }
 }
 
 // Whether it took a line it has yet to read.
@@ -92,7 +97,7 @@ fn ClaudeReads::taking(self : ClaudeReads) -> Bool {
 fn ClaudeReads::requested(self : ClaudeReads, frame : base_codec::Json) -> ClaudeHeard {
   if prop(frame, "user_message_uuids") is Arr(ids) {
     self.names = true
-    for id in ids { if id is Str(name) { self.taken.push(name) } }
+    for id in ids { if id is Str(name) && name != "" { self.taken.push(name) } }
   }
   if !self.names { return self.heard(fn(_ : ClaudeUnread) -> Bool { true }, [""]) }
   let told : Array[String] = []

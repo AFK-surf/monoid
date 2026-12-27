@@ -1,0 +1,106 @@
+import "base_codec"
+
+// A connect can use a login the other station hosted all along. Its entry in
+// accounts-mapped.json says how to bind it, never who handed over the login.
+// Only a hand-over of the host goes here, even when we kept a borrowed copy.
+let GIVEN_LOCK : Mutex[Unit] = Mutex::new(())
+
+fn given_all(w : World, data : String) -> Result[Array[(String, base_codec::Json)], String] {
+  let path = data + "/move/accounts-given.json"
+  match read_json_object_strict(w, path) {
+    Missing => Ok([])
+    Valid(Obj(fields)) => {
+      for kv in fields {
+        match kv.1 { Str(id) if id != "" => (); _ => return Err("invalid " + path) }
+      }
+      Ok(fields)
+    }
+    _ => Err("cannot read " + path)
+  }
+}
+
+pub fn given_of(w : World, data : String, ws : String, to : String) -> Result[Map[String, String], String] {
+  let prefix = ws + "\n" + to + "\n"
+  let out : Map[String, String] = Map::new()
+  for kv in given_all(w, data)? {
+    let (key, value) = kv
+    if key.starts_with(prefix) {
+      if let Str(id) = value { out.set(key.slice(prefix.length(), key.length()), id) }
+    }
+  }
+  Ok(out)
+}
+
+fn given_write(w : World, data : String, ws : String, to : String, pid : String, there : Option[String]) -> Result[Unit, String] {
+  let key = ws + "\n" + to + "\n" + pid
+  GIVEN_LOCK.with_lock(fn(_) -> Result[Unit, String] {
+    let fields = given_all(w, data)?
+    match there {
+      Some(id) => {
+        if !fs_mkdir_p(w, data + "/move") { return Err("cannot make " + data + "/move") }
+        base_codec::json_obj_set(fields, key, base_codec::json_str(id))
+      }
+      None => {
+        if base_codec::json_obj_get(fields, key).is_none() { return Ok(()) }
+        remove_key(fields, key)
+      }
+    }
+    write_private(data + "/move/accounts-given.json", base_codec::json_stringify(base_codec::json_obj(fields)))
+  })
+}
+
+pub fn given_set(w : World, data : String, ws : String, to : String, pid : String, there : String) -> Result[Unit, String] {
+  given_write(w, data, ws, to, pid, Some(there))
+}
+
+pub fn given_drop(w : World, data : String, ws : String, to : String, pid : String) -> Result[Unit, String] {
+  given_write(w, data, ws, to, pid, None)
+}
+
+// Older stations cleared their binding records after a whole move. Only a completed
+// transfer of this exact share is evidence. A borrowed profile alone proves nothing.
+fn last_given_shares(profiles : Array[base_codec::Json], last : base_codec::Json, ws : String, to : String) -> Map[String, String] {
+  let out : Map[String, String] = Map::new()
+  if to == "" || jstr(last, "how") != "move" || jstr(last, "ws") != ws || jstr(last, "station") != to { return out }
+  let done = json_strings(jget(last, "done"))
+  for p in profiles {
+    let share = jget(p, "share")
+    let sid = jstr(share, "id")
+    if sid == "" || !borrowed_profile(p) || jstr(share, "host") != to { continue }
+    if done.contains("accounts share:" + sid) { out.set(jstr(p, "id"), "share:" + sid) }
+  }
+  out
+}
+
+// Only on a turn back, after the peer confirms it still hosts the same share.
+// Keep its id before this turn replaces the last record, including on partial returns.
+pub fn recover_given_shares(w : World, data : String, last : base_codec::Json, ws : String, to : String, answer : base_codec::Json) -> Result[Unit, String] {
+  let profiles = match jget(read_json(w, data + "/config.json")?, "profiles") { Arr(xs) => xs; _ => [] }
+  let legacy = last_given_shares(profiles, last, ws, to)
+  if legacy.length() == 0 { return Ok(()) }
+  let given = given_of(w, data, ws, to)?
+  for pid in legacy.keys() {
+    let id = legacy[pid]
+    let there = jstr(jget(answer, "here"), id)
+    if !given.contains(pid) && there != "" && jtrue(jget(answer, "hosts"), id) {
+      given_set(w, data, ws, to, pid, there)?
+    }
+  }
+  Ok(())
+}
+
+// A retry after local cleanup failed must still find the handover record.
+// Clear the binding first, including for a rollback by the original own: id.
+pub fn release_returned(w : World, data : String, here : String, ws : String, to : String, item : String) -> Result[Unit, String] {
+  let suffix = "@" + here
+  let pid = if item.starts_with("own:") && item.ends_with(suffix) {
+    item.slice(4, item.length() - suffix.length())
+  } else {
+    given_pid(w, data, here, ws, to, item)?.unwrap_or("")
+  }
+  if pid != "" {
+    mapped_drop(w, data, ws, to, pid)?
+    given_drop(w, data, ws, to, pid)?
+  }
+  Ok(())
+}

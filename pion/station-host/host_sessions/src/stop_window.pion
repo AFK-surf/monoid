@@ -73,16 +73,16 @@ fn kept_for_settling(db : sql_db::Db, owner : TurnOwner, key : String, turn : St
   let goes_on = owner.stopping.get(key) == Some(turn) && owner.suspending.get(key) != Some(turn) && !(fail_kind is TurnFailKind::Unanswered) && (afresh || owner.switching.get(key) == Some(turn))
   if !goes_on && !cut_by_stop(db, owner, key, run, error, fail_kind) { return false }
   run.steerable = false
-  owner.failover.turn_ends.stop_kept.set(key, (turn, error, fail_kind))
+  owner.failover.turn_ends.stop_kept.set(key, (turn, error, fail_kind, false))
   true
 }
 
-fn stop_kept_left(owner : TurnOwner) -> Array[(String, Option[String], TurnFailKind)] {
+fn stop_kept_left(owner : TurnOwner) -> Array[(String, Option[String], TurnFailKind, Bool)] {
   let kept = owner.failover.turn_ends.stop_kept
-  let left : Array[(String, Option[String], TurnFailKind)] = []
+  let left : Array[(String, Option[String], TurnFailKind, Bool)] = []
   for key in kept.keys() {
-    let (turn, error, fail_kind) = kept[key]
-    match owner.active.get(key) { Some(r) if r.turn == turn => left.push((key, error, fail_kind)); _ => () }
+    let (turn, error, fail_kind, before) = kept[key]
+    match owner.active.get(key) { Some(r) if r.turn == turn => left.push((key, error, fail_kind, before)); _ => () }
   }
   kept.clear()
   left
@@ -122,8 +122,6 @@ fn leave_restart_to_next(db : sql_db::Db, owner : TurnOwner, key : String, turn 
     Ok(None) => return
     _ => ()
   }
-  // (it waited for room on its account first, and its chat was told so: taken up by that, `restore_cap_waits`)
-  if cap_waits_for(db, key, turn) is Ok(true) { return }
   // (the next process takes up a chat's latest turn alone: `turn_left_under_way`)
   let latest = match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", k) { Ok(Some(r)) => text_column(r, "id") == turn; _ => false }
   if latest && leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)).is_ok() && turn_left_under_way(db, key, None) == Some(turn) { return }

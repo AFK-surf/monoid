@@ -63,8 +63,10 @@ def _populate_web_src(src: Path) -> None:
     (src / "host.js").write_text("export const host = 1;\n", encoding="utf-8")
     (src / "host_webgpu.js").write_text("export const hostWebgpu = 1;\n", encoding="utf-8")
     (src / "app.js").write_text("console.log('app');\n", encoding="utf-8")
+    (src / "preview-viz.txt").write_text("preview\n", encoding="utf-8")
     for lang in ("zh", "zh-TW", "en", "ja", "ko"):
         (src / f"words-{lang}.txt").write_text(f"{lang}\n", encoding="utf-8")
+        (src / f"core-words-{lang}.txt").write_text(f"{lang}\n", encoding="utf-8")
 
 
 def _zip_dir(src_dir: Path, zip_path: Path) -> None:
@@ -135,6 +137,9 @@ class TestPackAndVerify(unittest.TestCase):
             manifest = ci_mq_artifact.pack_artifact("web", TREE_A, PION_SHA, web_src, web_out)
             self.assertEqual(manifest["arch"], "wasm32")
             ci_mq_artifact.verify_extracted_dir(web_out, "web", TREE_A, PION_SHA)
+            (web_src / "preview-viz.txt").unlink()
+            with self.assertRaisesRegex(ValueError, r"missing required files for web: preview-viz\.txt"):
+                ci_mq_artifact.pack_artifact("web", TREE_A, PION_SHA, web_src, root / "missing-preview")
 
     def test_verify_rejects_tampering_and_mismatches(self) -> None:
         with tempfile.TemporaryDirectory() as td:

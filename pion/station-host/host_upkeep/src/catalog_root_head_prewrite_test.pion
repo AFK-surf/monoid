@@ -451,7 +451,7 @@ test "rhp: sweep and expiry reject prewritten head and root without key collisio
     let mut last_cat : Option[Catalog] = None
     let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       let key = dcu_url_key(rig.target.bucket, url)
-      if catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/head/") {
+      if !triggered && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/head/") {
         pw_head_key = key
       }
       if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
@@ -487,17 +487,17 @@ test "rhp: sweep and expiry reject prewritten head and root without key collisio
       Ok(c)
     }, rhp_sources(rig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
     debug_assert(got == Ok(0) && triggered, label + " publish succeeded")
-    debug_assert(pw_head_key != "" && pw_root_key != "" && fb_head_key != "", label + " keys captured")
-    debug_assert(fb_head_key != pw_head_key, label + ": fallback head key collided with prewritten head key")
+    debug_assert(pw_head_key != "" && pw_root_key != "", label + " keys captured")
     let cat = match last_cat { Some(c) => c; None => panic("no cat") }
-    debug_assert(cat.last_stats.pw_root == "none", label + " expected filtered pw_root=none, got " + cat.commit_detail())
-    debug_assert(cat.last_stats.pw_hit == 0 && cat.last_stats.pw_miss == 16, label + " expected pw_hit=0 pw_miss=16, got " + cat.commit_detail())
-    debug_assert(locked_head_puts == 1 && locked_idx_puts >= 1,
-      label + " expected locked head=1 idx>=1, got head=" + locked_head_puts.to_string() + " idx=" + locked_idx_puts.to_string())
+    // Wave 9K-2: sweep/expiry defers to an unlocked retry with 0 locked head/idx PUTs, and rewrites fresh prewritten objects.
+    debug_assert(fb_head_key == "" && locked_head_puts == 0 && locked_idx_puts == 0,
+      label + " expected 0 locked head/idx PUTs after unlocked retry, got fb=" + fb_head_key +
+      " head=" + locked_head_puts.to_string() + " idx=" + locked_idx_puts.to_string())
+    debug_assert(cat.last_stats.pw_root == "hit" && cat.last_stats.pw_head == "hit",
+      label + " expected unlocked retry pw_root=hit pw_head=hit, got " + cat.commit_detail())
     let objs = rig.bucket.objects_in(rig.target.bucket)
     debug_assert(!objs.contains(pw_head_key), label + ": rejected pw_head leaked")
     debug_assert(!objs.contains(pw_root_key), label + ": rejected pw_root leaked")
-    debug_assert(objs.contains(fb_head_key), label + ": committed fallback head missing")
     lpu_verify_all(lpu_level(rig.target, base_send).client, next)
     rhp_assert_no_idx_head_orphans(lpu_open(lpu_level(rig.target, base_send).client), objs, label)
     brd_rm_rf(rig.root)
@@ -639,14 +639,14 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d2_pw_n += 1
       d2_pw_root = key
-      let resp = base2(method, url, headers, body)
-      if !d2_injected && d2_pw_n == 2 {
-        d2_injected = true
-        let other = live_ok(rig2.cloud().catalog(rig2.db, t2, "ws", CA_ORIGIN))
-        live_ok(other.set(d2_race_k, Some(d2_race_v)))
-        live_ok(other.commit([], rig2.now_ref[0]))
-      }
-      return resp
+      return base2(method, url, headers, body)
+    }
+    if !d2_injected && d2_pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      d2_injected = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let other = live_ok(Catalog::open(rig2.cloud().client_of(t2), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(other.set(d2_race_k, Some(d2_race_v)))
+      live_ok(other.commit([], rig2.now_ref[0]))
     }
     if d2_injected && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
       d2_locked_idx += 1
@@ -707,14 +707,14 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       c4_pw_n += 1
       c4_pw_root = key
-      let resp = base4(method, url, headers, body)
-      if !c4_injected && c4_pw_n == 2 {
-        c4_injected = true
-        let other = live_ok(rig4.cloud().catalog(rig4.db, t4, "ws", CA_ORIGIN))
-        live_ok(other.set(c4_race_k, Some(c4_race_v)))
-        live_ok(other.commit([], rig4.now_ref[0]))
-      }
-      return resp
+      return base4(method, url, headers, body)
+    }
+    if !c4_injected && c4_pw_n >= 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      c4_injected = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let other = live_ok(Catalog::open(rig4.cloud().client_of(t4), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(other.set(c4_race_k, Some(c4_race_v)))
+      live_ok(other.commit([], rig4.now_ref[0]))
     }
     if c4_injected && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
       c4_locked_idx += 1

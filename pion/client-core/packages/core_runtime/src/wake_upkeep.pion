@@ -82,9 +82,9 @@ fn wake_upkeep(sess : RuntimeSession, next_due : Option[Int64]) -> Int64 {
           if s.core.cache_usage_turn() { wake.more = true }
           steps.note("maintenance", "cache_usage", from)
         }
-        2 => {
+        2 => if s.core.publish_preview.pending() > 0 {
           if s.core.publish_preview_turn(yield_now=yield_now) { wake.more = true }
-          steps.note("maintenance", "publish_preview", from)
+          steps.note("call", "publish_preview", from)
         }
         3 => {
           if s.core.chat_find_walk_turn() { wake.more = true }

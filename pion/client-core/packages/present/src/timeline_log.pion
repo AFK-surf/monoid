@@ -53,8 +53,13 @@ struct TimelineActivity {
   mut turn : Int
   mut has_call : Bool
   mut calls : TurnCalls
-  // Only named responses and the open script prefix can affect later turns.
-  answers : Map[String, Bool]
+  // The turn's own calls as its steps told them.
+  mut live : LiveCalls
+  // Only named responses (where the last of each is) and the open script
+  // prefix can affect later turns.
+  answers : Map[String, Int]
+  // Where each named call with no response yet is, of any turn: a message can come while one runs.
+  waits : Map[String, Int]
   mut script : String
   mut selected : ActivitySelection
   mut lang : String
@@ -65,15 +70,16 @@ struct TimelineActivity {
 fn TimelineActivity::new() -> TimelineActivity {
   TimelineActivity::{
     scan: TimelineScan::new(), through: 0, turn: -1, has_call: false,
-    calls: TurnCalls::new(), answers: Map::new(), script: "",
-    selected: ActivitySelection::{ chosen: None, replying: false },
-    lang: "", stations: [], base: ActivityTimeline::{ call: None, replying: false, last_at: None },
+    calls: TurnCalls::new(), live: NO_LIVE_CALLS, answers: Map::new(), waits: Map::new(), script: "",
+    selected: CallsGoing::new().selection(),
+    lang: "", stations: [], base: ActivityTimeline::{ call: None, replying: false, reply_since: None, last_at: None },
   }
 }
 
 /// Advance each unseen entry exactly once. Text alone only moves the progress
 /// time. The second result counts selections for the core's existing diagnostic.
-pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, String)], lang : String) -> (ActivityTimeline, Bool) {
+/// `calls`: the turn's own, as its steps told them.
+pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, String)], lang : String, calls : LiveCalls = NO_LIVE_CALLS) -> (ActivityTimeline, Bool) {
   let mut select = self.active.is_none()
   let state = match self.active {
     Some(existing) => existing
@@ -83,6 +89,10 @@ pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, Strin
       self.active = Some(built)
       built
     }
+  }
+  if !physical_equal(state.live, calls) {
+    state.live = calls
+    select = true
   }
   let end = self.entries.length()
   for i in state.through..<end {
@@ -99,12 +109,12 @@ pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, Strin
         state.start(entry, i)
         select = true
       }
-      "tool_result" => { state.finish(entry); select = true }
+      "tool_result" => { state.finish(entry, i); select = true }
       _ => ()
     }
   }
   self.task_end = end
-  if select { state.selected = state.choose(self.entries) }
+  if select { state.selected = state.choose(self.entries, self.segment.from) }
   let describe = state.selected.chosen.is_some() && (select || state.lang != lang || state.stations != stations)
   if !select && !describe && state.through == end { return (state.base, false) }
   let call = if describe {
@@ -116,9 +126,9 @@ pub fn TimelineLog::activity(self : TimelineLog, stations : Array[(String, Strin
   } else {
     state.base.call
   }
-  let last_at = if end == 0 { None } else { hw_epoch(self.entries[end - 1]) }
+  let last_at = act_later(if end == 0 { None } else { hw_epoch(self.entries[end - 1]) }, calls.latest())
   state.through = end
-  state.base = ActivityTimeline::{ call, replying: state.selected.replying, last_at }
+  state.base = ActivityTimeline::{ call, replying: state.selected.replying, reply_since: state.selected.reply_since, last_at }
   (state.base, select)
 }
 

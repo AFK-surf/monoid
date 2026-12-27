@@ -286,5 +286,6 @@ fn gb_says(given : Array[String], lines : Array[String]) -> AgentIo {
     write: fn(line : String) -> Result[Unit, String] { given.push(line); Ok(()) },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
 }

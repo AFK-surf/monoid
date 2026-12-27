@@ -7,7 +7,6 @@ import "base_codec"
 import "host_upkeep"
 import "jscase"
 import "sql_db"
-import "station_jobs"
 import "station_store"
 
 pub enum ThreadCommand {
@@ -84,9 +83,8 @@ fn thread_command_id(id : String) -> Bool {
 // call marked it, so a command asked again (each round of `deliver_pending` asks while it waits) or by another
 // process is done once (store.ts `markDelivered`). Until then it waits as delivered to none, so a process ending
 // between asking and doing leaves it to the next (hub.ts `deliver` marks and does it in one step). Its session comes
-// up in the lists as for any message (hub.ts `deliver` `give`). `with_it`: what the store takes together with that, or
-// refuses with it.
-fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Bool {
+// up in the lists as for any message (hub.ts `deliver` `give`).
+fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, owner~ : Option[TurnOwner] = None) -> Bool {
   let k = base_codec::json_str(key)
   let taken = db.tx(fn(t : sql_db::Db) -> Result[Option[Int64], sql_db::SqlError] {
     let c = t.run_thread_entry(
@@ -95,7 +93,6 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       thread,
     )?
     if c != 1 { return Ok(None) }
-    if let Some(write) = with_it { write(t)? }
     Ok(Some(station_store::count_pending_in_tx(t, key)?))
   })
   match taken {
@@ -105,33 +102,21 @@ fn take_thread_command(db : sql_db::Db, key : String, thread : Int64, n : Int64,
       match owner { Some(o) => told_session_pending(o, key, left); None => () }
       true
     }
-    _ => false
+    Ok(None) => false
+    // (a `-stop` after it would let go of it too)
+    Err(_) => { match owner { Some(o) => { o.rooms.drop_thread_commands(key); look_failed(o) }; None => () }; false }
   }
 }
 
 // What the actor does with a command asked of it (`rooms.schedule_thread_command`): taken as delivered, then done
 // (`act`, letting go only what waited as it came) and what waits given (`deliver`). Not taken (done by an ask before,
 // or the store not written), nothing: delivering again would only ask it again at once, a loop with nothing changed;
-// one left waiting is asked again at the next wake.
-fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, act : (Scope) -> Unit, deliver : (Scope) -> Unit, owner~ : Option[TurnOwner] = None, with_it~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None) -> Unit {
-  if take_thread_command(db, key, thread, n, at, owner~, with_it~) {
+// one the store did not take is asked again as the inbox is looked at again for it (look_again.pion).
+fn thread_command_asked(s : Scope, db : sql_db::Db, key : String, thread : Int64, n : Int64, at : Int64, act : (Scope) -> Unit, deliver : (Scope) -> Unit, owner~ : Option[TurnOwner] = None) -> Unit {
+  if take_thread_command(db, key, thread, n, at, owner=owner) {
     act(s)
     deliver(s)
   }
-}
-
-// `cmd`, message `(thread, n)`, asked of session `key`, done now. What a `-stop` ends of its wait is written as it is taken:
-// nobody asks it again, so one whose wait went on in the next process would be lost, and nobody told.
-fn run_thread_command(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : TurnOwner, jobs : station_jobs::JobManager, key : String, cmd : ThreadCommand, thread : Int64, n : Int64) -> Unit {
-  if !thread_command_ready(owner, key, cmd) { return }
-  let mut ended : Option[Bool] = None
-  let end = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { ended = Some(stop_wait_in_db(t, key)?); Ok(()) }
-  thread_command_asked(s, db, key, thread, n, clock_now_ms(w), fn(s : Scope) -> Unit {
-    let upto = thread_command_bound(db, thread, n)
-    do_thread_command(w, s, db, owner, key, cmd, fn() -> Result[Unit, (Int, String)] { stop_session(w, db, owner, key, jobs, upto~, ended~) }, fn(s : Scope) -> Result[Unit, CompactRefusal] { compact_chat(w, s, e, db, owner, key) })
-  }, fn(s : Scope) -> Unit {
-    match deliver_pending(w, s, e, db, owner) { Err(err) => io_eprintln(w, err); _ => () }
-  }, owner=Some(owner), with_it=if cmd is Stop { Some(end) } else { None })
 }
 
 // Does `cmd` for session `key` as the actor's `stop` / `compact(true)` / `clear(true)` do (mb-actor.ts): what cannot

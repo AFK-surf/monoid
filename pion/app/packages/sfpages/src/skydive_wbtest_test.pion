@@ -518,6 +518,19 @@ fn skydive_profiles_core(base : settings::Core, payload : String) -> settings::C
   }
 }
 
+/// The workspace's accounts, one by each of `names` (its id `cx-` and its place among them), each on a station of its own.
+fn skydive_named_core(base : settings::Core, names : Array[String]) -> settings::Core {
+  let items : Array[String] = []
+  for i = 0; i < names.length(); i = i + 1 {
+    let n = names[i]
+    let plan = if i % 2 == 0 { "Pro" } else { "Plus" }
+    let st = "st-" + i.to_string()
+    let pid = "cx-" + i.to_string()
+    items.push("{\"key\":\"sub:codex:" + n + "@example.com\",\"title\":\"" + n + "@example.com\",\"profile\":{\"id\":\"" + pid + "\",\"email\":\"" + n + "@example.com\",\"runtime\":\"codex\",\"planText\":\"" + plan + "\",\"access\":{\"kind\":\"subscription\"}},\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Node-" + i.to_string() + "\"}],\"members\":[{\"station\":\"ws1/" + st + "\",\"stationId\":\"" + st + "\",\"profileId\":\"" + pid + "\",\"role\":\"user\",\"online\":true,\"usable\":true}]}")
+  }
+  skydive_profiles_core(base, "{\"items\":[" + items.join(",") + "]}")
+}
+
 test "skydive settings page shows 3 decoupled sections with compact 1-row picker and zero-connect selection" {
   sfbase::reset()
   reset()
@@ -670,19 +683,10 @@ test "skydive 22-account picker stays 1-row high, searches, selects lazily, and 
   sf::presenters_reset()
   sf::set_words(sfbase::fill)
   let base_core = sfbase::settings_core(sffixture::fixture("settings"), rig_workspace)
-  let items : Array[String] = []
-  let names = [
+  let many_core = skydive_named_core(base_core, [
     "lin", "alex", "mira", "noah", "sana", "omar", "tessa", "dev", "hana", "ravi", "chloe",
     "yuto", "nadia", "ben", "iris", "leo", "zoe", "marco", "nina", "taro", "eva", "sam",
-  ]
-  for i = 0; i < names.length(); i = i + 1 {
-    let n = names[i]
-    let plan = if i % 2 == 0 { "Pro" } else { "Plus" }
-    let st = "st-" + i.to_string()
-    let pid = "cx-" + i.to_string()
-    items.push("{\"key\":\"sub:codex:" + n + "@example.com\",\"title\":\"" + n + "@example.com\",\"profile\":{\"id\":\"" + pid + "\",\"email\":\"" + n + "@example.com\",\"runtime\":\"codex\",\"planText\":\"" + plan + "\",\"access\":{\"kind\":\"subscription\"}},\"stations\":[{\"id\":\"" + st + "\",\"name\":\"Node-" + i.to_string() + "\"}],\"members\":[{\"station\":\"ws1/" + st + "\",\"stationId\":\"" + st + "\",\"profileId\":\"" + pid + "\",\"role\":\"user\",\"online\":true,\"usable\":true}]}")
-  }
-  let many_core = skydive_profiles_core(base_core, "{\"items\":[" + items.join(",") + "]}")
+  ])
   let reqs : signals::Ref[Array[String]] = signals::ref_new([])
   let logins : signals::Ref[Int] = signals::ref_new(0)
   let opens : signals::Ref[Int] = signals::ref_new(0)
@@ -736,6 +740,11 @@ test "skydive 22-account picker stays 1-row high, searches, selects lazily, and 
       ") import=(" + import_rect.1.to_string() + "," + (import_rect.1 + import_rect.3).to_string() + ")",
     )
   }
+  // (once it has come: its foot's actions round with the popover's corners they stand in)
+  t.run_for(ui::move_most_ms)
+  if !t.corner_faults().is_empty() {
+    panic("skydive account picker produced corner faults: " + t.corner_faults().join("; "))
+  }
   // Search filters down to the matching account.
   t.tap(search_rect.0 + search_rect.2 / 2.0, search_rect.1 + search_rect.3 / 2.0)
   t.draw()
@@ -783,6 +792,84 @@ test "skydive 22-account picker stays 1-row high, searches, selects lazily, and 
     panic("clicking import auth.json in popover footer must open import dialog")
   }
   settings::reset()
+}
+
+/// What is wrong with the picker opened over a few accounts, come to rest, in Comma's look or still.fail's own, its words
+/// `scale` times as large: a row not wholly in sight, or one further in from the popover's top or foot than from its
+/// sides. `who` is signed in: one of the workspace's three; one by itself, beside those or the only account there is, no
+/// way to sign in under either; or nobody, with no account to choose, the ways to sign in alone.
+fn skydive_few_accounts_wrong(comma : Bool, scale : Double, who : String) -> Array[String] {
+  sfbase::reset()
+  reset()
+  settings::reset()
+  sffixture::fixture_reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  let names : Array[String] = if who == "nobody" || who == "the only one" { [] } else { ["lin", "alex", "mira"] }
+  let core = skydive_named_core(sfbase::settings_core(sffixture::fixture("settings"), rig_workspace), names)
+  let ready = settings::SkydiveUiState::{ ..settings::skydive_default_state(), supported: true, available: true }
+  let by_itself = settings::SkydiveUiState::{ ..ready, auth_source: "standalone", auth_status: "signed_in", auth_email: "kai@example.com", standalone_status: "signed_in", standalone_email: "kai@example.com" }
+  let (state, opener, tall) = match who {
+    "one of the workspace's" => (
+      settings::SkydiveUiState::{ ..ready, auth_source: "profile", auth_profile_station: "ws1/st-0", auth_profile_id: "cx-0", auth_profile_label: "lin@example.com (Pro)" },
+      "lin@example.com",
+      5,
+    )
+    "one beside the workspace's" => (by_itself, "kai@example.com", 4)
+    "the only one" => (by_itself, "kai@example.com", 1)
+    _ => (ready, sf::t("web-pages.skydive.account.choose"), 2)
+  }
+  settings::skydive_set_state(state)
+  let t = ui::Tester::new(fn(c) {
+    sf::begin(c) |> ignore
+    c.with_theme(sf::ui_theme(), fn() { sf::presented(c) })
+  }, tree=fn(root) {
+    // (here: a Tester takes the look back as it is made)
+    sf::set_comma_look(comma)
+    ui::set_tree_theme(sf::ui_theme_now)
+    root.grow(.Is(1.0)) |> ignore
+    skydive_node(root, core, fn() { settings::here_of(core, rig_workspace.id, rig_workspace.name) }, on_back=fn() { }, frame=fn() { sf::no_frame })
+    sf::presented_nodes(root)
+  }, w=1280.0, h=900.0, platform=0)
+  t.set_font_scale(scale)
+  t.draw()
+  t.click(.Button, label=opener)
+  t.run_for(ui::move_most_ms)
+  if sf::comma_look_now() != comma { panic("drawn in the other look") }
+  let wrong : Array[String] = []
+  let said = fn(what : String) { wrong.push("\{if comma { "Comma's look" } else { "still.fail's own" }}, words \{scale} times, \{who} signed in: \{what}") }
+  let (left, top, wide, high) = t.get(.Dialog, label=sf::t("web-pages.skydive.account.useTitle")).rect
+  let actions = [sf::t("web-pages.skydive.account.directTitle"), sf::t("web-pages.skydive.account.importTitle")]
+  let rows = collections::arr_filter(t.semantics(), fn(n) { n.role == .Radio || (n.role == .Button && actions.contains(n.label)) })
+  if rows.length() != tall { said("\{rows.length()} rows") }
+  let sides = rows[0].rect.0 - left
+  for n in rows {
+    let (x, y, w, h) = n.rect
+    let (_, from, _, to) = t.seen_bounds_of(n)
+    if from > y + 0.01 || to < y + h - 0.01 { said("\{n.label} from \{y} to \{y + h}, seen from \{from} to \{to}") }
+    if (x - left - sides).abs() > 0.01 || (left + wide - x - w - sides).abs() > 0.01 { said("\{n.label} \{x - left} and \{left + wide - x - w} in from its sides, the first \{sides}") }
+  }
+  let (_, last, _, last_h) = rows[rows.length() - 1].rect
+  let over = rows[0].rect.1 - top
+  let under = top + high - last - last_h
+  if (over - sides).abs() > 0.5 || (under - sides).abs() > 0.5 { said("\{sides} in from its sides, \{over} from its top, \{under} from its foot") }
+  for f in t.corner_faults() { said(f) }
+  for f in t.scroll_faults() { said(f) }
+  wrong
+}
+
+test "skydive picker over a few accounts or none opens with every row whole, as far in from its top and foot as from its sides" {
+  let wrong : Array[String] = []
+  for comma in [false, true] {
+    for scale in [1.0, 1.3] {
+      for who in ["one of the workspace's", "one beside the workspace's", "the only one", "nobody"] {
+        for w in skydive_few_accounts_wrong(comma, scale, who) { wrong.push(w) }
+      }
+    }
+  }
+  sf::set_comma_look(false)
+  settings::reset()
+  if !wrong.is_empty() { panic("the picker's few accounts:\n  " + wrong.join("\n  ")) }
 }
 
 test "skydive capsule composer preserves input when start_prompt rejects and submits once ready" {
@@ -1270,7 +1357,8 @@ test "skydive picker renders live quota chips and fallback states, never on stan
   }
   // Open picker popover and verify chips + refill countdown + unchecked + blocked.
   t.click(.Button, label="kai@example.com")
-  t.draw()
+  // (once it has come: a corner is judged at rest alone)
+  t.run_for(ui::move_most_ms)
   if !t.corner_faults().is_empty() {
     panic("skydive quota picker produced corner faults: " + t.corner_faults().join("; "))
   }

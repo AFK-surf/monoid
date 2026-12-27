@@ -210,7 +210,7 @@ fn open_decide_panels(mode : String, src : sfbase::Source) -> Unit {
     // the passage quoted; on a phone in a sheet over it)
     "chat-side-new" | "chat-side-sheet" => {
       sf::set_words(sfbase::fill)
-      let by = sfbase::By::{ name: "Claude", agent: "claude", maker: "", runtime: "claude", picture: "", from: "" }
+      let by = core_bus::TypedMessageBy::{ name: "Claude", agent: Some("claude"), maker: None, runtime: Some("claude"), picture: None, from: None }
       let m = sfbase::Message::{ ..sfbase::message_of(codec::Json::Object(collections::ordered_map_new())), ts: "m-side", author_kind: "agent", text: fix_side_passage, by }
       sfpages::side_ask(src, r, Option::None, "", Some((fix_side_passage, m)), if mode == "chat-side-sheet" { 390.0 } else { 1280.0 })
     }
@@ -1299,6 +1299,8 @@ pub fn fixture_corner_modes() -> Array[String] {
     "newchat-stations-folders", "place-stations-folders", "settings-stations-folders", "place-stations-folders-40",
     "newchat-model", "newchat-borrow-model", "newchat-profiles", "newchat-reading", "newchat-station", "newchat-station-many",
     "newchat-station-models", "newchat-station-empty",
+    // (继续会话: the sessions its station's machine kept, over the new chat that offers them)
+    "newchat-machine",
     // (a preset's dialog and its steps further in: 添加目录, the folder picker at a station's home and in a folder of
     // repositories, 从 Git 克隆, a clone under way and one failed among its folders)
     "newchat-preset-new", "newchat-preset-new-add", "newchat-preset-new-browse", "newchat-preset-new-browse-repos",

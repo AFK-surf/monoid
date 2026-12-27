@@ -740,11 +740,13 @@ fn settings_children_of(row : SettingsRow, core : settings::Core, here : setting
       // non-ui: settings search keywords
       ("autoScroll", sf::t("web-pages.classic.autoScroll.title"), settings::Route::Classic, sf::t("web-pages.classic.autoScroll.description") + " autoScroll 自动滚动 底部"),
       // non-ui: settings search keywords
-      ("workingStop", sf::t("web-pages.classic.workingStop.title"), settings::Route::Classic, sf::t("web-pages.classic.workingStop.description") + " workingStop 运行 停止 常显"),
+      ("workingStop", sf::t("web-pages.classic.workingStop.title"), settings::Route::Classic, sf::t("web-pages.classic.workingStop.description") + " workingStop 运行 停止 常显 胶囊 状态行 stop capsule working"),
       // non-ui: settings search keywords
       ("instantReply", sf::t("web-pages.classic.instantReply.title"), settings::Route::Classic, sf::t("web-pages.classic.instantReply.description") + " instantReply 动效 关闭 飞行"),
       // non-ui: settings search keywords
       ("modelInstant", sf::t("web-pages.classic.modelInstant.title"), settings::Route::Classic, sf::t("web-pages.classic.modelInstant.description") + " modelInstant 模型 选择器 确认 实时 model picker confirm instant"),
+      // non-ui: settings search keywords
+      ("agentClickModel", sf::t("web-pages.classic.agentClickModel.title"), settings::Route::Classic, sf::t("web-pages.classic.agentClickModel.description") + " agentClickModel Agent 点击 切换模型 模型 悬停 click model picker hover"),
     ]
     "notifications" => {
       let a : Array[(String, String, settings::Route, String)] = [("ways", sf::t("web-pages.notifications.ways.title"), .Notifications, "横幅 声音 角标 图标数字 提醒方式 banner sound badge"), ("kinds", sf::t("web-pages.notifications.kinds.title"), .Notifications, "待处理 失败 完成 新消息 后台服务 通知类别 wait failed done message"), ("preview", sf::t("web-pages.notifications.preview"), .Notifications, "显示消息内容 预览 隐藏内容 preview content")]
@@ -1315,7 +1317,7 @@ fn space_mark_node(parent : view::View, side : Double, emoji : () -> String, ico
     l.box(fn(w) {
       w
       .words(.By(fn() { sf::initial(name()) }), loc="src/sfpages/settings_list.pion@stillfail")
-      .words_look(.Is(view::WordsLook::{ size: side / 2.0, weight: 600, line: side / 2.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }), loc="src/sfpages/settings_list.pion@stillfail")
+      .words_look(.Is(view::WordsLook::{ size: side / 2.0, weight: 600, line: side / 2.0, wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }), loc="src/sfpages/settings_list.pion@stillfail")
       .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfpages/settings_list.pion@stillfail")
       .words_optical_ink(.Is(true), loc="src/sfpages/settings_list.pion@stillfail")
       |> ignore

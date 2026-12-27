@@ -1,0 +1,58 @@
+import "base_codec"
+import "host_mesh"
+import "host_upkeep"
+import "station_sys"
+
+// Drive the full told-step path. A station that only understands the unconditional
+// drop must never see the request, even if it says "on" or uses a truthy string.
+test "move back: only a peer advertising guarded repo drop is asked to release the clone" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("back-repo-peer")
+  let git = fn(args : Array[String]) -> String {
+    match host_upkeep::repo_git(w, dir, args) { Ok(s) => s.trim(); Err(e) => panic(e) }
+  }
+  let _ = git(["init", "-q", "-b", "main"])
+  let _ = git(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", "here"])
+  let commit = git(["rev-parse", "HEAD"])
+  let item = "repo:git.example.com/a"
+  let h = w7b_move_handle(dir)
+  for flag in ["absent", "false", "string", "true"] {
+    let plane = host_mesh::PlaneInbox::new()
+    let seen : Channel[String] = Channel::new(8)
+    debug_assert(host_upkeep::move_repos_moved_set(dir, "ws1", "st-b", item, true).is_ok(), "record the move")
+    scope(w, fn(s : Scope) -> Unit {
+      spawn(s, fn() -> Unit {
+        while true {
+          match plane.input.recv() {
+            Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, reply)) => {
+              let _ = seen.send(raw)
+              let fields = [("on", base_codec::json_bool(true)), ("ok", base_codec::json_bool(true))]
+              if flag != "absent" {
+                fields.push(("guardedRepoDrop", if flag == "string" { base_codec::json_str("true") } else { base_codec::json_bool(flag == "true") }))
+              }
+              reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj(fields), None)))
+            }
+            Some(_) => ()
+            None => break
+          }
+        }
+      })
+      let came = h.back_single_repo(w, dir, plane.in_turn(), "st-b", "ws1", item, dir)
+      plane.input.close()
+      if let Err(e) = came { panic(e) }
+    })
+    seen.close()
+    let msg = fn() -> base_codec::Json {
+      match seen.recv() { Some(raw) => match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }; None => panic("no ask") }
+    }
+    debug_assert(field(msg(), "method") == "move.open", "negotiate the guard first")
+    if flag == "true" {
+      let req = msg()
+      debug_assert(field(req, "method") == "move.repo.drop" && field(req, "url") == repo_url(item), "drop on guarded peer")
+      debug_assert(strs_of(prop(req, "has")) == [commit], "reachable commits carried")
+    }
+    debug_assert(seen.recv().is_none(), "no unguarded drop: " + flag)
+    debug_assert(host_upkeep::move_repos_moved_load(dir).length() == 0, "released here: " + flag)
+  }
+  w7b_rm_dir(dir)
+}

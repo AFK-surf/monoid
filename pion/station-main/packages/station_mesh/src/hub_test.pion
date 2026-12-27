@@ -111,6 +111,9 @@ test "no hub configured: none; a hub's address as the Node station takes it" {
 test "what goes by iroh alone, and what a failed ask by the hub becomes, are hub-transport.ts's" {
   let read = parse("{\"method\":\"session.read\"}")
   check(hub_iroh_only("b", read, true), "bytes")
+  let drop = parse("{\"method\":\"move.repo.drop\",\"has\":[]}")
+  check(hub_iroh_only("b", drop, false) && !hub_inbound_iroh_only("b", drop), "send drops over iroh while accepting them via the hub")
+  check(!hub_inbound_iroh_only("b", parse("{\"method\":\"move.repo.drop\"}")), "accept a legacy drop over the hub")
   check(hub_iroh_only("b", parse("{\"method\":\"session.file\",\"whole\":true}"), false), "whole")
   check(hub_iroh_only("", parse("{\"method\":\"peers\"}"), false), "roster")
   check(hub_iroh_only("b", parse("{\"method\":\"replica.hello\"}"), false), "replica.hello iroh-only")

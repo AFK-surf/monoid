@@ -14,13 +14,16 @@ fn mar_provider(o : d::OpenOptions) -> Result[Array[(String,b::Json)],String] {
     let expires = station_common::json_strict_int64_field(grant,"expiresAt").unwrap_or(0L)
     if expires <= host_shim::wall_ms() || expires > 9007199254740991L { return Err("Renew the Codex subscription") }
     if field(grant,"account") != "" { headers.push(("ChatGPT-Account-Id",prop(grant,"account"))) }
-    return Ok([
+    let exec = [
       ("protocol",b::json_str("openai_codex_responses")),
       ("base_url",b::json_str("https://chatgpt.com/backend-api/codex")),
       ("auth",b::json_obj([("kind",b::json_str("key_file")),("path",b::json_str(p.home+o.sep+"mar-codex.token"))])),
       // The station renews the file independently of this binding.
       ("headers",b::json_obj(headers)),
-    ])
+    ]
+    // (Fast is its one service tier: any other speed leaves the key out, null being refused)
+    if d::codex_service_tier(true,o.speed,o.fast,p.fast) is Some(Str("fast")) { exec.push(("service_tier",b::json_str("priority"))) }
+    return Ok(exec)
   }
   let src = d::api_source(d::profile_via(p))
   if src is Some((source,at)) {
@@ -94,12 +97,15 @@ fn mar_setup(o : d::OpenOptions, isolated~ : Bool = false) -> Result[String,Stri
     }
     servers.push(b::json_obj(server))
   }
-  Ok(b::json_stringify(b::json_obj([
+  let setup = [
     ("execution",b::json_obj(exec)),("context_cap",b::json_int(cap)),("system_prompt",b::json_str(o.instructions)),
     ("end_confirmation",b::json_bool(false)),("mcp_servers",b::json_arr(servers)),("text_only",b::json_bool(o.text_only)),
     ("no_local_tools",b::json_bool(o.no_local_tools)),("host_isolated",b::json_bool(isolated)),
     ("subtask",b::json_bool(false)),("deny_speaks",b::json_bool(false)),
-  ])))
+  ]
+  // (a Fast that is the account's default, the chat having asked for none: said to `MarLink::exchange`, never to MAR)
+  if o.profile.fast && o.fast.is_none() && o.speed.unwrap_or("").trim() == "" { setup.push((FAST_BY_DEFAULT,b::json_bool(true))) }
+  Ok(b::json_stringify(b::json_obj(setup)))
 }
 
 fn mar_lease(profile : String, setup : Option[String]) -> d::CredentialLease {

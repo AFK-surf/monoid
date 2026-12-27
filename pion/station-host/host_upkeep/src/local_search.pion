@@ -760,7 +760,7 @@ pub fn run_local_search_with(
   let ext0 = if base_cacheable && fid_ok { db.external_write_token() } else { None }
   let ext_matches_fid = match (file_backed, ext0, cur_fid0) {
     (false, _, _) => true
-    (true, Some((fk, _)), Some(cf)) => fk.starts_with(cf + "\u{0}")
+    (true, Some((fk, _)), Some(cf)) => fk == cf
     // On a real file path, never fall back to conn_token + data_version if external_write_token() is None.
     (true, None, _) => false
     _ => false

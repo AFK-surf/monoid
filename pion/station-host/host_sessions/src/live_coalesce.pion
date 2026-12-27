@@ -208,7 +208,7 @@ fn encode_pending_live_delta(session : String, item : PendingDeltaItem) -> Strin
 
 fn MemberEvents::has_live_follower(self : MemberEvents, session : String) -> Bool {
   let f = self.samples.followers
-  !f.running.tokens.is_empty() || f.live.contains(session) || f.local_live.contains(session)
+  !f.running.tokens.is_empty() || f.has_open(session)
 }
 
 fn MemberEvents::rebuild_delta_heap(self : MemberEvents) -> Unit {

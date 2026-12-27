@@ -52,6 +52,7 @@ test "mutable .db hash_changed self-heals immediately and naming=0 preserves sea
   let mtime_sec = 1699990000.0
   let key = "chat:mutable-db"
   let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-selfheal-db", key, [("cid-db", false)])
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let mut now = now0
   let db_file = cli + "/conversations/cid-db.db"
   let orig_bytes = rcc_noise(101, 2048).to_bytes()
@@ -70,6 +71,7 @@ test "mutable .db hash_changed self-heals immediately and naming=0 preserves sea
   // Reopen with `full_transcripts_at` fresh, warm `known == true`, and load sealed runs before mutating disk.
   now = now + 1000.0
   let exp2 = zrm_exporter(sub, db_path, fn() -> Double { now }, chunk_bytes=4096)
+  exp2.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_ask_pass(exp2, rw3_nothing_told())
   let _ = rw40_look(exp2, key)
   debug_assert(exp2.tr_runs_sealed() >= 1, "sealed_tr_runs loaded into exp2 memory")
@@ -135,6 +137,7 @@ test "mutable .db size_changed, .db-wal checkpoint origin_missing, and origin_no
   {
     let key = "chat:link"
     let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-case-link", key, [("cid-link", false)])
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     let link_file = cli + "/conversations/cid-link.db"
     let link_target = cli + "/conversations/cid-link-target.db"
     ssh_write_same_mtime(link_file, rcc_noise(303, 1200).to_bytes(), mtime_sec)
@@ -172,6 +175,7 @@ test "mutable .db size_changed, .db-wal checkpoint origin_missing, and origin_no
   {
     let key = "chat:size"
     let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-case-size", key, [("cid-size", false)])
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     let size_file = cli + "/conversations/cid-size.db"
     ssh_write_same_mtime(size_file, rcc_noise(302, 1800).to_bytes(), mtime_sec)
     let _ = rw7_drain_bounded(exp, rcc_told())
@@ -213,6 +217,7 @@ test "mutable .db size_changed, .db-wal checkpoint origin_missing, and origin_no
   {
     let key = "chat:checkpoint"
     let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-case-wal", key, [("cid-cp", true)])
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     let cp_db = cli + "/conversations/cid-cp.db"
     let cp_wal = cli + "/conversations/cid-cp.db-wal"
     let orig_db = rcc_noise(401, 2048).to_bytes()
@@ -277,6 +282,7 @@ test "chunk_remade uses per-path stale_paths decoupled from diagnostic best_reas
     let key = "chat:multi"
     let tag = if flip { "stale-multi-ba" } else { "stale-multi-ab" }
     let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed(tag, key, [("cid-a", false), ("cid-b", false)])
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     let path_a = cli + "/conversations/cid-a.db"
     let path_b = cli + "/conversations/cid-b.db"
     ssh_write_same_mtime(path_a, shared_body, mtime_sec)
@@ -309,6 +315,7 @@ test "chunk_remade uses per-path stale_paths decoupled from diagnostic best_reas
   {
     let key = "chat:transient"
     let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-pure-readerr", key, [("cid-t1", false), ("cid-t2", false)])
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     let p1 = cli + "/conversations/cid-t1.db"
     let p2 = cli + "/conversations/cid-t2.db"
     ssh_write_same_mtime(p1, shared_body, mtime_sec)
@@ -345,6 +352,7 @@ test "chunk_remade uses per-path stale_paths decoupled from diagnostic best_reas
     let cids : Array[(String, Bool)] = []
     for i in 0..<9 { cids.push(("cid-c" + i.to_string(), false)) }
     let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-capped-9", key, cids)
+    exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
     for i in 0..<9 {
       ssh_write_same_mtime(cli + "/conversations/cid-c" + i.to_string() + ".db", shared_body, mtime_sec)
     }
@@ -394,6 +402,10 @@ test "mutable main .db hash_changed dirties paired .db-wal and repacks both with
   let mtime_sec = 1699990000.0
   let key = "chat:main-wal-pair"
   let (root, sub, db_path, cli, rep, now0, exp) = ssh_setup_sealed("stale-case-main-wal", key, [("cid-mw", true)])
+  // Disable CoW only on baseline `exp` so evicting D0 triggers paired DB+WAL stale self-heal;
+  // `exp2` keeps real CoW enabled while repacking D1+W1 (P1-3 no-reuse itself is directly proven
+  // by `s3_cow_snapshot_test.pion`: same-size same-ms `.db-wal` force-repack).
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let mw_db = cli + "/conversations/cid-mw.db"
   let mw_wal = cli + "/conversations/cid-mw.db-wal"
   let d0 = rcc_noise(701, 2048).to_bytes()

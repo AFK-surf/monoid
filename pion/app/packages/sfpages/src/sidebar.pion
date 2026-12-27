@@ -1171,6 +1171,11 @@ fn chats_view_panel(src : sfbase::Source, ws : String, from : sf::Anchor, shown 
 }
 
 ///|
+/// How much of the window the tags' panel is at most, as the outline's: its rows scroll under its field in that; with few
+/// of them it is as tall as they are, never a share left empty under them.
+let tag_filter_tall : Double = 0.7
+
+///|
 /// Open park-safe searchable tag filter picker panel (`TagListChain`).
 /// Shared by `chats_view_panel`'s "更多标签 >" (returns via `panel_back()`) and `active_filter_bar_node` pills (closes).
 fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, along? : view::Along, from_menu? : Bool, fixed_check? : Bool) -> Unit {
@@ -1198,127 +1203,125 @@ fn open_tag_filter_panel(src : sfbase::Source, ws : String, from : sf::Anchor, a
         close()
       }
     }
-    pv.box(fn(col) {
-      col.row(.Is(false), loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(8.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-      col.box(fn(head) {
-        head.padding(.Is((proj_pad_x, proj_s1, proj_pad_x, 0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        sf::input_node(head, field, placeholder_by=fn() { sf::t("web-pages.projects.search_tags_placeholder") }, small=true, edited=fn(s) { query.set(s) })
-        |> ignore
-      }, loc="src/sfpages/sidebar.pion@stillfail")
+    // (its field, then its rows, straight in the panel's body: the rows take what the field leaves of it (`contents`: no
+    // box of its own round them) and scroll under it, the field standing where it is)
+    pv.box(fn(head) {
+      head.padding(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+      sf::input_node(head, field, placeholder_by=fn() { sf::t("web-pages.projects.search_tags_placeholder") }, small=true, edited=fn(s) { query.set(s) })
       |> ignore
-      col.pick(at_once=true, fn() { (query.get().trim(), retry_tick.get()) }, fn(list_host, key) {
-        let q = key.0
-        list_host.grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").width_share(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-        let chain = sfbase::TagListChain::new(ws, q=q)
-        chain.bind(list_host, src)
-        let snap = fn() { chain.read(src) }
-        let keys = fn() {
-          let s = snap()
-          let out : Array[String] = []
-          let body : Array[String] = []
-          if s.error is Some(_) {
-            body.push("error")
-          } else if s.loading && s.items.is_empty() {
-            body.push("loading")
-          } else if s.items.is_empty() {
-            body.push("empty")
-          } else {
-            for r in s.items {
-              body.push("t/" + r.tag)
-            }
-            if s.has_more {
-              body.push("more")
-            }
-          }
-          if q == "" {
-            out.push("all")
-            if !body.is_empty() {
-              out.push("sep")
-            }
-          }
-          for b in body {
-            out.push(b)
-          }
-          out
-        }
-        sf::panel_list_node(list_host, keys, est=44.0, fills=true, fn(r, k) {
-          let cur = fn() { sfbase::tag_filter_of(ws) }
-          if k == "all" {
-            sf::action_box_node(r, fn() { sf::t("web-main.projects.filter_all") }, fn(_) {
-              sfbase::set_tag_filter(ws, Option::None)
-              finish()
-            }, fn(row) {
-              row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              filter_choice_check(row, fn() { cur() is Option::None }, fixed_check.unwrap_or(false))
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          } else if k == "sep" {
-            r.box(fn(sep) {
-              sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfpages/sidebar.pion@stillfail")
-              sep.margin(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s1)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          } else if k == "loading" {
-            r.box(fn(row) {
-              row.padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() { sf::t("web-main.projects.loading") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          } else if k == "empty" {
-            r.box(fn(row) {
-              row.padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() {
-                if q != "" { sf::t("web-main.projects.filter_search_empty") } else { sf::t("web-pages.projects.empty_tags") }
-              }, fn() { proj_summary_words }, loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          } else if k == "error" {
-            r.box(fn(row) {
-              row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() { snap().error.unwrap_or("") }, fn() { proj_picker_err }, loc="src/sfpages/sidebar.pion@stillfail")
-              .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
-              .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-              .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-              sf::panel_link_button_node(row, fn() { sf::t("common.retry") }, fn() {
-                let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
-                if q != "" {
-                  p.set("q", codec::Json::String(q))
-                }
-                (src.refresh)("tags", p)
-                retry_tick.set(retry_tick.untracked() + 1)
-              }, loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          } else if k == "more" {
-            sf::action_box_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn(_) { chain.load_more(src) }, fn(row) {
-              row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          } else if k.starts_with("t/") {
-            let tname = utf16::exact_view(k, start=2)
-            sf::action_box_node(r, fn() { "#" + tname }, fn(_) {
-              sfbase::set_tag_filter(ws, Some(tname))
-              finish()
-            }, fn(row) {
-              row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() { "#" + tname }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
-              sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(x) { x.tag == tname }), "", fn(x) { x.chat_count.to_string() }) }, fn() { proj_row_count }, loc="src/sfpages/sidebar.pion@stillfail")
-              |> ignore
-              filter_choice_check(row, fn() { cur() == Some(tname) }, fixed_check.unwrap_or(false))
-            }, loc="src/sfpages/sidebar.pion@stillfail")
-            |> ignore
-          }
-        }, loc="src/sfpages/sidebar.pion@stillfail")
-        |> ignore
-      }, loc="src/sfpages/sidebar.pion@stillfail")
     }, loc="src/sfpages/sidebar.pion@stillfail")
     |> ignore
-  }, from=from, w=cvp_panel_w, along=along)
+    pv.pick(at_once=true, contents=true, fn() { (query.get().trim(), retry_tick.get()) }, fn(list_host, key) {
+      let q = key.0
+      let chain = sfbase::TagListChain::new(ws, q=q)
+      chain.bind(list_host, src)
+      let snap = fn() { chain.read(src) }
+      let keys = fn() {
+        let s = snap()
+        let out : Array[String] = []
+        let body : Array[String] = []
+        if s.error is Some(_) {
+          body.push("error")
+        } else if s.loading && s.items.is_empty() {
+          body.push("loading")
+        } else if s.items.is_empty() {
+          body.push("empty")
+        } else {
+          for r in s.items {
+            body.push("t/" + r.tag)
+          }
+          if s.has_more {
+            body.push("more")
+          }
+        }
+        if q == "" {
+          out.push("all")
+          if !body.is_empty() {
+            out.push("sep")
+          }
+        }
+        for b in body {
+          out.push(b)
+        }
+        out
+      }
+      let least = fn() { sf::theme().items.least }
+      sf::panel_list_node(list_host, keys, est=signals::untracked(least), est_by=least, est_of=fn(k) { if k == "sep" { Some(proj_s1 * 2.0 + sf::rule_w) } else { Option::None } }, fn(r, k) {
+        let cur = fn() { sfbase::tag_filter_of(ws) }
+        if k == "all" {
+          sf::action_box_node(r, fn() { sf::t("web-main.projects.filter_all") }, fn(_) {
+            sfbase::set_tag_filter(ws, Option::None)
+            finish()
+          }, fn(row) {
+            row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() { sf::t("web-main.projects.filter_all") }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            filter_choice_check(row, fn() { cur() is Option::None }, fixed_check.unwrap_or(false))
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        } else if k == "sep" {
+          r.box(fn(sep) {
+            sf::style_node(sep, fn() { sf::rule_line }, loc="src/sfpages/sidebar.pion@stillfail")
+            sep.margin(.Is((proj_pad_x, proj_s1, proj_pad_x, proj_s1)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        } else if k == "loading" {
+          r.box(fn(row) {
+            row.padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() { sf::t("web-main.projects.loading") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        } else if k == "empty" {
+          r.box(fn(row) {
+            row.padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() {
+              if q != "" { sf::t("web-main.projects.filter_search_empty") } else { sf::t("web-pages.projects.empty_tags") }
+            }, fn() { proj_summary_words }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        } else if k == "error" {
+          r.box(fn(row) {
+            row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() { snap().error.unwrap_or("") }, fn() { proj_picker_err }, loc="src/sfpages/sidebar.pion@stillfail")
+            .grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail")
+            .basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+            .min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            sf::panel_link_button_node(row, fn() { sf::t("common.retry") }, fn() {
+              let p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("scope", codec::Json::String(ws))])
+              if q != "" {
+                p.set("q", codec::Json::String(q))
+              }
+              (src.refresh)("tags", p)
+              retry_tick.set(retry_tick.untracked() + 1)
+            }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        } else if k == "more" {
+          sf::action_box_node(r, fn() { sf::t("web-pages.projects.load_more") }, fn(_) { chain.load_more(src) }, fn(row) {
+            row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() { sf::t("web-pages.projects.load_more") }, fn() { proj_summary_words }, loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        } else if k.starts_with("t/") {
+          let tname = utf16::exact_view(k, start=2)
+          sf::action_box_node(r, fn() { "#" + tname }, fn(_) {
+            sfbase::set_tag_filter(ws, Some(tname))
+            finish()
+          }, fn(row) {
+            row.row(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/sidebar.pion@stillfail").min_height(.By(fn() { Some(sf::theme().items.least) }), loc="src/sfpages/sidebar.pion@stillfail").gap(.Is(proj_s2), loc="src/sfpages/sidebar.pion@stillfail").padding(.Is((proj_pad_x, proj_s2, proj_pad_x, proj_s2)), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() { "#" + tname }, fn() { proj_row_name }, loc="src/sfpages/sidebar.pion@stillfail").grow(.Is(1.0), loc="src/sfpages/sidebar.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/sidebar.pion@stillfail").cuts(.Is(true), loc="src/sfpages/sidebar.pion@stillfail").allow_ellipsis(.Is(true), loc="src/sfpages/sidebar.pion@stillfail") |> ignore
+            sf::words_node(row, fn() { collections::opt_map_or(collections::arr_iter(snap().items).find_first(fn(x) { x.tag == tname }), "", fn(x) { x.chat_count.to_string() }) }, fn() { proj_row_count }, loc="src/sfpages/sidebar.pion@stillfail")
+            |> ignore
+            filter_choice_check(row, fn() { cur() == Some(tname) }, fixed_check.unwrap_or(false))
+          }, loc="src/sfpages/sidebar.pion@stillfail")
+          |> ignore
+        }
+      }, loc="src/sfpages/sidebar.pion@stillfail")
+      |> ignore
+    }, loc="src/sfpages/sidebar.pion@stillfail")
+  }, from=from, w=cvp_panel_w, along=along, tall=tag_filter_tall, hugs=true, hugs_wide=true)
   if from_menu {
     sub_serial.v = sf::last_presented()
     filter_menu_serial.v = sub_serial.v

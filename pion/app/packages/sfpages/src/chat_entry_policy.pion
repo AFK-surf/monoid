@@ -421,7 +421,7 @@ fn chat_row_meta_of_entry(e : sfbase::Entry) -> ChatRowMeta {
     stage: pol.stage,
     hold_said: match e { .Said(m) => !m.mine; _ => false },
     is_agent_said: match e { .Said(m) => m.author_kind == "agent"; _ => false },
-    by_agent: match e { .Said(m) => m.by.agent; _ => "" },
+    by_agent: match e { .Said(m) => m.by.agent.unwrap_or(""); _ => "" },
     said_ends_turn: match e { .Said(m) => m.ending != "" && !m.system; _ => false },
     bridge_left: match e { .Said(m) => m.mine && !m.system; .Out(o) => o.state != "failed" && !o.held; _ => false },
     bridge_right_out: match e { .Out(o) => o.joined; _ => false },
@@ -429,7 +429,7 @@ fn chat_row_meta_of_entry(e : sfbase::Entry) -> ChatRowMeta {
     comes: pol.comes,
     instant_msg: match e { .Said(_) | .Out(_) => true; _ => false },
     turn_out_agent: match e {
-      .Said(m) if m.author_kind == "agent" && !m.mine && !m.system && m.ending != "" => m.by.agent
+      .Said(m) if m.author_kind == "agent" && !m.mine && !m.system && m.ending != "" => m.by.agent.unwrap_or("")
       _ => ""
     },
     follow_role: pol.follow_role,

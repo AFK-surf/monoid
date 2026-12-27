@@ -317,12 +317,14 @@ test "parity(linux-portal): LinuxInput mouse, relative moves, fractional wheel, 
   let t1 = take_ops()
   lp_assert(t1.length() == 1 && base_codec::json_stringify(t1[0]).contains("\"op\":\"text\"") && base_codec::json_stringify(t1[0]).contains("\"text\":\"hello\""), "text op")
 
-  // Release releases held mouse button first, then held modifier key; second release emits nothing.
+  // Release releases held mouse button first, then non-modifier key (KeyA), then modifier key (ControlLeft); clears linux_keys.
   inp.release_helper(cap)
   let rel1 = take_ops()
-  lp_assert(rel1.length() == 2, "release emits mouse up + ctrl up")
+  lp_assert(rel1.length() == 3, "release emits mouse up + KeyA up + ctrl up")
   lp_assert(base_codec::json_stringify(rel1[0]).contains("\"op\":\"mouse\"") && base_codec::json_stringify(rel1[0]).contains("\"type\":\"up\""), "mouse up released first")
-  lp_assert(base_codec::json_stringify(rel1[1]).contains("\"evdev\":29") && base_codec::json_stringify(rel1[1]).contains("\"down\":false"), "ctrl up released second")
+  lp_assert(base_codec::json_stringify(rel1[1]).contains("\"evdev\":30") && base_codec::json_stringify(rel1[1]).contains("\"down\":false"), "KeyA up released second")
+  lp_assert(base_codec::json_stringify(rel1[2]).contains("\"evdev\":29") && base_codec::json_stringify(rel1[2]).contains("\"down\":false"), "ctrl up released third")
+  lp_assert(pipe.linux_keys.is_empty(), "linux_keys cleared after release_helper")
   inp.release_helper(cap)
   lp_assert(take_ops().length() == 0, "second release is empty")
 }
@@ -380,7 +382,7 @@ test "parity(linux-portal): screen_exit_release uses release_helper for LinuxNat
     quality: "medium", gamut: false, chroma: false, audio: false, opus: false,
     private_clip: false, binary_cursor: false, custom_cursor: false, gamepad_mouse: false,
   }
-  // 1. LinuxNative: buttons released first, then modifier keys.
+  // 1. LinuxNative: buttons released first, then non-modifier keys, then modifier keys.
   let native_written : Array[String] = []
   let native_pipe = desktop_pipe(
     stop, LinuxNative, opts, "jpeg",
@@ -390,12 +392,18 @@ test "parity(linux-portal): screen_exit_release uses release_helper for LinuxNat
   let native_cap = desktop_screen_capture(native_pipe, "desktop")
   let native_inp = ScreenInput::new()
   lp_assert(native_inp.receive(native_cap, "{\"t\":\"pointer\",\"kind\":\"down\",\"x\":0.25,\"y\":0.5,\"buttons\":1}").is_ok(), "native mouse down")
+  lp_assert(native_inp.receive(native_cap, "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"Tab\",\"code\":\"Tab\",\"mods\":0}").is_ok(), "native tab down")
   lp_assert(native_inp.receive(native_cap, "{\"t\":\"key\",\"kind\":\"down\",\"key\":\"Control\",\"code\":\"ControlLeft\",\"mods\":2}").is_ok(), "native ctrl down")
   native_written.clear()
   screen_exit_release(native_cap, native_inp)
-  lp_assert(native_written.length() == 2, "native exit release emits 2 ops")
+  lp_assert(native_written.length() == 3, "native exit release emits 3 ops")
   lp_assert(native_written[0].contains("\"op\":\"mouse\"") && native_written[0].contains("\"type\":\"up\""), "native releases button first")
-  lp_assert(native_written[1].contains("\"evdev\":29") && native_written[1].contains("\"down\":false"), "native releases key second")
+  lp_assert(native_written[1].contains("\"evdev\":15") && native_written[1].contains("\"down\":false"), "native releases Tab second")
+  lp_assert(native_written[2].contains("\"evdev\":29") && native_written[2].contains("\"down\":false"), "native releases Ctrl third")
+  lp_assert(native_pipe.linux_keys.is_empty(), "native linux_keys cleared after screen_exit_release")
+  native_written.clear()
+  screen_exit_release(native_cap, native_inp)
+  lp_assert(native_written.length() == 0, "second native exit release is empty")
 
   // 2. LinuxPortal: keys released first, then buttons.
   let portal_written : Array[String] = []

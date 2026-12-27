@@ -30,7 +30,7 @@ fn srr_has_rejected(seen : Array[(Int, BatchReceipt)], want_seq : Int) -> Bool {
 
 fn srr_has_wrote_or_through(seen : Array[(Int, BatchReceipt)], want_seq : Int) -> Bool {
   for item in seen {
-    if item.0 == want_seq && (item.1 is Wrote || item.1 is Through || item.1 is Echo) { return true }
+    if item.0 == want_seq && (item.1 is Wrote || item.1 is Took(_) || item.1 is Through || item.1 is Echo) { return true }
   }
   false
 }

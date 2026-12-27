@@ -859,6 +859,7 @@ test "F-33: warm claude_agent clears resume_lost only after first write succeeds
     },
     consumed: fn(_ : Int64) -> Unit {},
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let fail_base = warm_input("sess-missing")
   let fail_in = RunnerInput::{ ..fail_base, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home, compact: false, turn: "t-write-fail" }
@@ -914,6 +915,7 @@ test "F-33: warm claude_agent clears resume_lost only after first write succeeds
     },
     consumed: fn(_ : Int64) -> Unit {},
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let rf_base = warm_input("sess-missing")
   let rf_in = RunnerInput::{ ..rf_base, data: data, mid_turn_waits: None, key: "s-f33", profile_home: home, compact: false, turn: "t-read-fail" }

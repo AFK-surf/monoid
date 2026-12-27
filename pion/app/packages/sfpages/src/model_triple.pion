@@ -554,15 +554,27 @@ fn pick_draft(src : sfbase::Source, station : String, of : String, contents : Tr
 ///|
 fn can_confirm(v : Option[codec::Json], allow_unchanged : Bool = false) -> Bool {
   guard !(settings::field(v, "borrow") is Some(codec::Json::Object(_))) else { return false }
+  let value = settings::field(v, "value")
   match triple_selected_accounts(settings::field(v, "draft")) {
-    Some(xs) => if xs.is_empty() { return false }
+    Some(xs) => if xs.is_empty() {
+      let kept_dropped = settings::text(v, "dropped") != "" && (settings::text(value, "profile") != "" || !settings::items(value, "profiles").is_empty())
+      if !kept_dropped { return false }
+    }
     None => ()
   }
   let draft = settings::field(v, "draft")
   let acp = settings::text(draft, "runtime") == "acp" && settings::text(draft, "profile") != ""
-  let value = settings::field(v, "value")
   let mode_only = settings::flag(v, "claudeModeAvailable") && settings::flag(draft, "tui") != settings::flag(value, "tui")
-  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only)
+  let clear_mar_fast = settings::text(value, "runtime") == "mar" &&
+  settings::text(draft, "runtime") == "mar" &&
+  settings::text(draft, "model") != "" &&
+  settings::text(draft, "model") == settings::text(value, "model") &&
+  settings::text(draft, "effort") == settings::text(value, "effort") &&
+  settings::field(draft, "context") == settings::field(value, "context") &&
+  (settings::text(value, "speed") == "fast" || (settings::text(value, "speed") == "" && settings::flag(value, "fast"))) &&
+  !settings::flag(draft, "fast") &&
+  settings::flag(v, "fastUnavailable")
+  (allow_unchanged || settings::flag(v, "changed")) && (settings::text(v, "option") != "" || acp || mode_only || clear_mar_fast)
 }
 
 /// Whether what is picked is used up or out of reach here while another station has it: which to run on is confirmed even
@@ -1583,7 +1595,7 @@ fn triple_body_node(b : view::View, src : sfbase::Source, station : String, of :
     }
     false
   }
-  let has_speed = fn() { settings::flag(v(), "fastAvailable") }
+  let has_speed = fn() { settings::flag(v(), "fastAvailable") || settings::flag(v(), "fastUnavailable") }
   let all_speeds = fn() -> Array[(String, String)] {
     let cs = [("standard", sf::t("web-main.model.standard")), ("fast", "Fast")]
     if settings::flag(v(), "ultrafastAvailable") {
@@ -3166,15 +3178,15 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
     |> ignore
   }, loc="src/sfpages/model_triple.pion@stillfail")
   if column { side_part() }
-  // how fast it runs: a line in a sheet's 运行设置, and in the column beside the models where it can run faster
-  row.show(fn() { sheet || (column && settings::flag(v(), "fastAvailable")) }, fn(x) {
+  // how fast it runs: a line in a sheet's 运行设置, and in the column beside the models where it can run faster (or switch off lost Fast)
+  row.show(fn() { sheet || (column && (settings::flag(v(), "fastAvailable") || settings::flag(v(), "fastUnavailable"))) }, fn(x) {
     sf::style_node(x, fn() { ui::css("w=Full") }, loc="src/sfpages/model_triple.pion@stillfail")
     let head = sf::t("web-main.model.speed")
     let choices = fn() {
       let cs = [
         sf::choice("standard", sf::t("web-main.model.standard")),
-        // (Fast its bolt)
-        sf::choice("fast", "Fast", note=sf::t("web-main.model.fastNote"), icon="zap"),
+        // (Fast its bolt; disabled when an open chat lost Fast support so only Standard can be picked)
+        sf::choice("fast", "Fast", note=sf::t("web-main.model.fastNote"), icon="zap", disabled=settings::flag(v(), "fastUnavailable")),
       ]
       if settings::flag(v(), "ultrafastAvailable") {
         cs.push(sf::choice("ultrafast", "Ultrafast", note=sf::t("web-main.model.ultrafastNote"), icon="zap"))
@@ -3189,14 +3201,19 @@ fn triple_run_chips(row : view::View, src : sfbase::Source, station : String, of
         match settings::field(settings::field(v(), "draft"), "fast") {
           Some(codec::Json::True) => "fast"
           Some(codec::Json::False) => "standard"
-          _ => if settings::flag(v(), "fastPlan") { "fast" } else { "standard" }
+          _ => match settings::field(v(), "fastPlan") {
+            Some(codec::Json::True) => "fast"
+            Some(codec::Json::False) => "standard"
+            _ => ""
+          }
         }
       }
     }
-    triple_chip_node(line=sheet, column=column, only=fn() { !settings::flag(v(), "fastAvailable") }, x, head, option_count=fn() { choices().length() }, fn() {
-      if !settings::flag(v(), "fastAvailable") { return sf::t("web-main.model.standard") }
+    triple_chip_node(line=sheet, column=column, only=fn() { !settings::flag(v(), "fastAvailable") && !settings::flag(v(), "fastUnavailable") }, x, head, option_count=fn() { choices().length() }, fn() {
+      if !settings::flag(v(), "fastAvailable") && !settings::flag(v(), "fastUnavailable") { return sf::t("web-main.model.standard") }
       let cs = choices()
       let cur = now()
+      if cur == "" { return sf::t("web-main.model.auto") }
       for let mut i = 0; i < cs.length(); i = i + 1 {
         if cs[i].key == cur {
           return cs[i].label
@@ -3369,12 +3386,16 @@ fn triple_run_said_node(parent : view::View, src : sfbase::Source, station : Str
 /// How fast the pick `v` runs, in words.
 fn triple_speed_said(v : Option[codec::Json]) -> String {
   let draft = settings::field(v, "draft")
-  if !settings::flag(v, "fastAvailable") { return sf::t("web-main.model.standard") }
+  if !settings::flag(v, "fastAvailable") && !settings::flag(v, "fastUnavailable") { return sf::t("web-main.model.standard") }
   match (settings::text(draft, "speed"), settings::field(draft, "fast")) {
     ("ultrafast", _) => "Ultrafast"
     ("fast", _) | ("", Some(codec::Json::True)) => "Fast"
-    ("", Some(codec::Json::Null)) | ("", None) if settings::flag(v, "fastPlan") => "Fast"
-    _ => sf::t("web-main.model.standard")
+    ("standard", _) | ("", Some(codec::Json::False)) => sf::t("web-main.model.standard")
+    _ => match settings::field(v, "fastPlan") {
+      Some(codec::Json::True) => "Fast"
+      Some(codec::Json::False) => sf::t("web-main.model.standard")
+      _ => sf::t("web-main.model.auto")
+    }
   }
 }
 
@@ -3478,7 +3499,7 @@ fn triple_run_line() -> ui::Style {
 fn triple_hub_chips(pick : Option[codec::Json], sheet : Bool) -> Bool {
   let effort_info = settings::items(pick, "efforts").is_empty() && settings::text(pick, "effortNote") != ""
   let runtimes = !settings::flag(pick, "runtimeFixed") && settings::items(pick, "runtimes").length() > 1
-  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || !settings::items(pick, "contexts").is_empty()))
+  effort_info || runtimes || !settings::items(pick, "sidekicks").is_empty() || settings::flag(pick, "claudeModeAvailable") || (sheet && (settings::flag(pick, "fastAvailable") || settings::flag(pick, "fastUnavailable") || !settings::items(pick, "contexts").is_empty()))
 }
 
 fn triple_foot_visible(src : sfbase::Source, station : String, of : String, contents : TriplePanel) -> Bool {
@@ -4350,7 +4371,6 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
   let draft = fn() { settings::field(v(), "draft") }
   let accounts = fn() { settings::items(v(), "accounts") }
   let is_acp = fn() { settings::text(draft(), "runtime") == "acp" }
-  let single_only = fn() { accounts().length() <= 1 }
   let selected_accounts_c = signals::computed_by(fn(_) -> Option[collections::OrderedSet[String]] {
     match triple_selected_accounts(draft()) {
       Option::None => Option::None
@@ -4358,6 +4378,12 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
     }
   }, same=fn(a, b) { physical_equal(a, b) }, loc="src/sfpages/model_triple.pion@stillfail")
   let all_on = fn() { selected_accounts_c.get() is Option::None }
+  let single_only = fn() {
+    accounts().length() <= 1 &&
+    settings::text(v(), "dropped") == "" &&
+    all_on() &&
+    triple_selected_accounts(settings::field(v(), "value")).is_none()
+  }
   let none_on = fn() { (match selected_accounts_c.get() { Some(s) => s.is_empty(), _ => false }) }
   let repicking = "pick.repick/" + station + "/" + of
   n.show(fn() { settings::text(v(), "dropped") != "" }, fn(w) {
@@ -4443,7 +4469,9 @@ fn triple_accounts_node(n : view::View, src : sfbase::Source, station : String, 
         }
       } else {
         let next = collections::arr_filter(all_ids, fn(x) { x == id || cur_ids.contains(x) })
-        if next.length() >= all_ids.length() {
+        if all_ids.length() == 1 {
+          pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("profile", codec::Json::String(id)), ("profiles", codec::Json::Null)]; collections::ordered_map_from_array(pairs) }))
+        } else if next.length() >= all_ids.length() {
           pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Null), ("profile", codec::Json::Null)]; collections::ordered_map_from_array(pairs) }))
         } else {
           pick_draft(src, station, of, contents, ({ let pairs : Array[(String, codec::Json)] = [("profiles", codec::Json::Array(collections::arr_map(next, fn(s) { codec::Json::String(s) })))]; collections::ordered_map_from_array(pairs) }))

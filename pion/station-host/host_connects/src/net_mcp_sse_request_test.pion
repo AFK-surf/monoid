@@ -1,0 +1,61 @@
+import "host_runtime"
+import "station_sys"
+
+test "net_sse: http_request_mcp_sse_cancel ignores server requests with matching id until real response arrives" (w : World) {
+  station_sys::set_world(w)
+  let listener = tcp_listen(w, "127.0.0.1", 0)
+  hc_assert(listener >= 0, "tcp_listen")
+  let port = tcp_local_port(w, listener)
+  let url = "http://127.0.0.1:" + port.to_string() + "/mcp-sse"
+
+  let head_and_req = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"roots/list\",\"id\":7,\"params\":{}}\n\n"
+  let pad = Array::make(4096, ": 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abc\n").join("")
+  let real_reply = "event: message\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":{\"method\":\"GET\",\"ok\":true}}\n\n"
+
+  let srv_stop = AtomicInt::new(0)
+  let release : Channel[Bool] = Channel::new(1)
+  let mut got : Result[(Int, String, String), String] = Err("not run")
+
+  scope(w, fn(s : Scope) -> Unit {
+    spawn(s, fn() -> Unit {
+      while srv_stop.load() == 0 {
+        let fd = tcp_accept(w, listener)
+        if fd < 0 { break }
+        if srv_stop.load() != 0 {
+          tcp_close(w, fd)
+          break
+        }
+        let _ = nhc_read_req(w, fd)
+        if nhc_write_all(w, fd, head_and_req) && nhc_write_all(w, fd, pad) {
+          let _ = nhc_write_all(w, fd, real_reply)
+        }
+        let _ = release.recv()
+        tcp_close(w, fd)
+      }
+    })
+
+    let stop = host_runtime::CancelToken::new()
+    got = http_request_mcp_sse_cancel(
+      w,
+      stop,
+      "POST",
+      url,
+      [("Content-Type", "application/json")],
+      "{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"tools/call\"}",
+      5000,
+      7L,
+    )
+    srv_stop.store(1)
+    let _ = release.send(true)
+    nhc_stop_server(w, srv_stop, port)
+  })
+  tcp_close(w, listener)
+
+  match got {
+    Ok((st, body, _)) => {
+      hc_assert(st == 200, "http_request_mcp_sse_cancel status: " + st.to_string())
+      hc_assert(body.contains("\"result\":{\"method\":\"GET\",\"ok\":true}"), "SSE stream must keep reading past server request with matching id")
+    }
+    Err(e) => panic("http_request_mcp_sse_cancel failed: " + e)
+  }
+}

@@ -1,11 +1,49 @@
 import "collections"
+import "ui"
+import "view"
 
 // The pointer's shape over the pages with a mouse (Invar's Ctx::show_cursor; invar 15c627e5: hands defaults false):
-// the hand over a message's link, the arrow over a chat's row and the library's buttons, the I-beam over a message's
-// selectable words, none said by a page itself (detlint cursor-hand).
+// the hand over a message's link, the arrow over a chat's row, the library's buttons, and hover-bg Role::Link controls,
+// the I-beam over a message's selectable words, none said by a page itself (check-hygiene gate_cursor_hand).
 
 ///|
-test "cursor: a message's link is a hand, its words round it the I-beam, a chat's row the arrow" {
+fn cursor_mode_tester(mode : String, w~ : Double = 1280.0, h~ : Double = 800.0, platform~ : Int = 0) -> ui::Tester {
+  let src = fixture_app(mode)
+  let t = ui::Tester::new(fn(c) { view(c, src) }, tree=app_tree(src), w=w, h=h, platform=platform, loc="src/sfapp/cursor_wbtest_test.pion@stillfail")
+  t.run_for(ui::move_most_ms)
+  t
+}
+
+///|
+fn assert_target_arrow(t : ui::Tester, mode : String, role : view::Role, match_label : (String) -> Bool, desc : String) -> Unit {
+  let matches = collections::arr_filter(t.semantics(), fn(s) {
+    !s.hidden && s.role == role && s.rect.2 >= 12.0 && s.rect.3 >= 12.0 && match_label(s.label)
+  })
+  if matches.length() == 0 {
+    let seen = collections::arr_map(collections::arr_filter(t.semantics(), fn(s) { !s.hidden && s.label != "" }), fn(s) { "\{s.role.to_string()}:\{s.label}" }).join(", ")
+    panic("\{mode}: missing target \{role.to_string()} \{desc}; got: \{seen}")
+  }
+  let s = matches[0]
+  let (x, y, w, h) = s.rect
+  let cx = x + w / 2.0
+  let cy = y + h / 2.0
+  t.move_to(1.0, 1.0)
+  t.frame()
+  if t.cursor() != .Arrow {
+    panic("\{mode}: expected Arrow before hovering \{role.to_string()} '\{s.label}', got \{t.cursor().to_string()}")
+  }
+  let probe = t.probe_at(cx, cy)
+  let want_target = "target=\{role.to_string()} \"\{s.label}\""
+  if !probe.contains(want_target) || !probe.contains("cursor=Arrow") || probe.contains("cursor=Hand") {
+    panic("\{mode}: expected \{want_target} with cursor=Arrow at (\{cx}, \{cy}), got: \{probe}")
+  }
+  if t.cursor() != .Arrow {
+    panic("\{mode}: expected Arrow after hovering \{role.to_string()} '\{s.label}', got \{t.cursor().to_string()}")
+  }
+}
+
+///|
+test "cursor: a message's link is a hand, its words round it the I-beam, a chat's row the arrow across all points" {
   let calls : Array[Made] = []
   let t = wide_tester(calls, mode="chat")
   let link = "example.com/bench/list"
@@ -23,9 +61,19 @@ test "cursor: a message's link is a hand, its words round it the I-beam, a chat'
   let (x, y, w, h) = t.run_rects("性能数据放在")[0]
   t.move_to(x + w / 2.0, y + h / 2.0)
   if !(t.cursor() == .IBeam) { panic("assert_eq failed at cursor_wbtest.mbt:25") }
-  let (x, y) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
-  t.move_to(x, y)
-  if !(t.cursor() == .Arrow) { panic("assert_eq failed at cursor_wbtest.mbt:28") }
+  let row = t.get(.Link, label="夜里的构建又失败了")
+  let (rx, ry, rw, rh) = row.rect
+  let (tx, ty) = collections::opt_unwrap(t.find("夜里的构建又失败了"))
+  for pt in [
+    ("left/avatar", rx + 12.0, ry + rh / 2.0),
+    ("title", tx, ty),
+    ("subtitle/right-blank", rx + rw - 16.0, ry + rh - 10.0),
+  ] {
+    t.move_to(pt.1, pt.2)
+    if t.cursor() != .Arrow {
+      panic("chat row \{pt.0}: expected Arrow, got \{t.cursor().to_string()}")
+    }
+  }
 }
 
 ///|
@@ -36,4 +84,61 @@ test "cursor: the library's icon button in a chat's bar is the arrow" {
   let (x, y, w, h) = more.rect
   t.move_to(x + w / 2.0, y + h / 2.0)
   if !(t.cursor() == .Arrow) { panic("assert_eq failed at cursor_wbtest.mbt:38") }
+}
+
+///|
+test "cursor: hover-bg Role::Link controls stay Arrow across settings, back circle, breadcrumb, sidebars, and jobs popup" {
+  // Wide settings sidebar rows (open settings-general via fixture_app and probe exact controls).
+  let t_set = cursor_mode_tester("settings-general")
+  assert_target_arrow(t_set, "settings-general", .Link, fn(l) { l == "通用" }, "\"通用\"")
+  assert_target_arrow(t_set, "settings-general", .Link, fn(l) { l == "外观" }, "\"外观\"")
+  // Wide and narrow sf::link_row_node controls (covers wide_link_row_node and narrow link_row_node directly).
+  for spec in [("wide link_row", 960.0), ("narrow link_row", 390.0)] {
+    let t_lr = ui::Tester::tree(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      sf::page_node(root, fn() { "设置" }, fn() { ["g"] }, fn(room, _) {
+        let add = fn(g : view::View) {
+          sf::link_row_node(g, fn() { "账户" }, fn() { }, loc="src/sfapp/cursor_wbtest_test.pion@stillfail")
+        }
+        if spec.1 >= 720.0 {
+          sf::list_card_node(room, add, loc="src/sfapp/cursor_wbtest_test.pion@stillfail")
+        } else {
+          add(room)
+        }
+      }, on_back=fn() { }, width=fn() { spec.1 })
+    }, w=spec.1, h=400.0, pointing=.Mouse, loc="src/sfapp/cursor_wbtest_test.pion:78@stillfail")
+    t_lr.draw()
+    assert_target_arrow(t_lr, spec.0, .Link, fn(l) { l == "账户" }, "\"账户\"")
+  }
+  // Narrow settings stations page (open via fixture_app, probe Button containing Willow and Link 概览).
+  let t_nset = cursor_mode_tester("settings-stations", w=390.0, h=844.0)
+  assert_target_arrow(t_nset, "settings-stations", .Button, fn(l) { l.contains("Willow") }, "contains \"Willow\"")
+  assert_target_arrow(t_nset, "settings-stations", .Link, fn(l) { l == "概览" }, "\"概览\"")
+  // nav_back_circle_node (via sf::nav_bar_node on a mouse-pointed narrow window).
+  let t_back = ui::Tester::tree(fn(root) {
+    ui::set_tree_theme(sf::ui_theme_now)
+    sf::nav_bar_node(root, fn() { "设置" }, fn() { "外观" }, fn() { })
+  }, w=390.0, h=200.0, pointing=.Mouse, loc="src/sfapp/cursor_wbtest_test.pion:82@stillfail")
+  t_back.draw()
+  assert_target_arrow(t_back, "nav_back_circle_node", .Link, fn(l) { l == "设置" }, "\"设置\"")
+  // Chat header breadcrumb pills (led lineage chat; excludes pure-text message_head_node links below the bar).
+  let t_bc = cursor_mode_tester("chat-lineage")
+  assert_target_arrow(t_bc, "chat-lineage", .Link, fn(l) { l == "根规划" }, "\"根规划\"")
+  assert_target_arrow(t_bc, "chat-lineage", .Link, fn(l) { l == "任务拆分" }, "\"任务拆分\"")
+  // Archive, files, and remote sidebar rows (probe each page's unique control directly).
+  let t_arc = cursor_mode_tester("archived")
+  assert_target_arrow(t_arc, "archived", .Link, fn(l) { l.contains("周会纪要") }, "contains \"周会纪要\"")
+  let t_files = cursor_mode_tester("files-tree")
+  assert_target_arrow(t_files, "files-tree", .Link, fn(l) { l.contains("备份盘") }, "contains \"备份盘\"")
+  let t_remote = cursor_mode_tester("place-remote")
+  assert_target_arrow(t_remote, "place-remote", .Link, fn(l) { l.contains("iPhone 17 Pro") }, "contains \"iPhone 17 Pro\"")
+  // Open jobs popup rows (home-foot-unified sets sfdesk::wide.jobs_open=true via fixture_app).
+  let t_jobs = cursor_mode_tester("home-foot-unified")
+  if !sfdesk::wide.jobs_open.get() {
+    panic("home-foot-unified: expected sfdesk::wide.jobs_open == true")
+  }
+  if t_jobs.query(.RadioGroup, label="长时间运行的服务和任务") is Option::None || t_jobs.query(.Button, label="查看全部后台任务") is Option::None {
+    panic("home-foot-unified: expected open jobs popup controls")
+  }
+  assert_target_arrow(t_jobs, "home-foot-unified", .Link, fn(l) { l == "预览服务" }, "\"预览服务\"")
 }

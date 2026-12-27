@@ -325,13 +325,13 @@ let ahead_in_build : signals::Ref[Int] = signals::ref_new(0)
 let ahead_count : signals::Ref[Int] = signals::ref_new(0)
 
 // origin: board.mbt:12:5:50:57
-pub let board_pick : signals::Signal[Option[ChatRef]] = signals::signal(Option::None)
+pub let board_pick : ShellSignal[Option[ChatRef]] = ShellSignal::new(signals::signal(Option::None))
 
 // origin: board.mbt:16:5:48:48
-pub let board_lane : signals::Signal[String] = signals::signal("wait")
+pub let board_lane : ShellSignal[String] = ShellSignal::new(signals::signal("wait"))
 
 // origin: board.mbt:20:5:48:48
-pub let board_adding : signals::Signal[Bool] = signals::signal(false)
+pub let board_adding : ShellSignal[Bool] = ShellSignal::new(signals::signal(false))
 
 // origin: board.mbt:26:1:52:59
 let board_chat_w_here : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
@@ -1360,9 +1360,6 @@ pub let screen_made_stream : signals::Ref[(codec::Json, (codec::Json, Option[Byt
 /// What a made-up core does with a screen view's input (`screen.input`): the screen's page's fixture's own (sfpages'
 /// screen_fixture.pion: a Mac's curtain put up or down said back as its station would), given as the app starts.
 pub let screen_made_input : signals::Ref[(codec::Json) -> Unit] = signals::ref_new(fn(_) { })
-
-// origin: menu_bar.mbt:20:5:40:52
-pub let menu_bar_given : signals::Ref[String] = signals::ref_new("")
 
 // origin: message_words.mbt:8:5:50:50
 pub let absolute_times : signals::Signal[Bool] = signals::signal(false, same=fn(a, b) { a == b })
@@ -2561,8 +2558,10 @@ let back_hold_turn : signals::Ref[Int] = signals::ref_new(0)
 // origin: shell.mbt:288:5:30:42
 pub let shell : signals::Ref[Shell] = signals::ref_new(bare_shell())
 
+let own_asked : signals::Ref[String] = signals::ref_new("")
+
 // origin: shell.mbt:295:1:47:47
-let beside_room_now : signals::Signal[Bool] = signals::signal(false)
+let beside_room_now : ShellSignal[Bool] = ShellSignal::new(signals::signal(false))
 
 // origin: skills.mbt:39:1:46:65
 let skill_fields : collections::OrderedMap[String, SkillField] = collections::ordered_map_new()
@@ -4122,7 +4121,7 @@ pub let viz_css : String =
 #|.btn {
 #|display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 36px; padding: 0 16px;
 #|border: 1px solid var(--input); border-radius: 999px; background: var(--background); color: var(--foreground);
-#|font: inherit; font-size: var(--font-size-ui); font-weight: 500; white-space: nowrap; text-decoration: none; cursor: pointer;
+#|font: inherit; font-size: var(--font-size-ui); font-weight: 500; white-space: nowrap; text-decoration: none; cursor: default;
 #|transition: background var(--dur) var(--ease-out), border-color var(--dur) var(--ease-out);
 #|}
 #|.btn:hover:not(:disabled) { background: color-mix(in srgb, var(--foreground) 6%, var(--background)); text-decoration: none; }
@@ -4139,7 +4138,7 @@ pub let viz_css : String =
 #|.btn-icon {
 #|display: inline-grid; place-items: center; flex: none; width: 32px; height: 32px; padding: 0; border: 0;
 #|border-radius: var(--radius-lg); corner-shape: var(--corner-shape); background: transparent; color: var(--muted-foreground);
-#|cursor: pointer; transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
+#|cursor: default; transition: background var(--dur) var(--ease-out), color var(--dur) var(--ease-out);
 #|}
 #|.btn-icon:hover:not(:disabled) { background: var(--hover); color: var(--foreground); }
 #|.btn-icon:is([aria-pressed="true"], [aria-selected="true"], .is-selected) { background: var(--selected); color: var(--foreground); }
@@ -4165,10 +4164,10 @@ pub let viz_css : String =
 #|:is(.form-control-sm, .form-select-sm) { height: 28px; padding: 0 12px; font-size: var(--font-size-ui); }
 #|:is(.form-control-xs, .form-select-xs) { height: 24px; padding: 0 10px; font-size: var(--font-size-small); }
 #|.form-control-color { width: 36px; padding: 2px; border-radius: var(--radius-sm); }
-#|.form-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-size-ui); cursor: pointer; }
-#|.form-check-input { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); cursor: pointer; }
+#|.form-check { display: inline-flex; align-items: center; gap: 6px; font-size: var(--font-size-ui); cursor: default; }
+#|.form-check-input { width: 16px; height: 16px; margin: 0; accent-color: var(--brand); cursor: default; }
 #|.form-switch .form-check-input { width: 28px; }
-#|.form-check-label { cursor: pointer; }
+#|.form-check-label { cursor: default; }
 #|.form-range { width: 100%; accent-color: var(--brand); }
 #|.nav { display: flex; flex-wrap: wrap; gap: 4px; margin: 0; padding: 0; list-style: none; }
 #|.nav-pills {
@@ -4180,7 +4179,7 @@ pub let viz_css : String =
 #|.nav-link {
 #|display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 30px; padding: 0 12px; border: 0;
 #|border-radius: 999px; background: none; color: var(--muted-foreground); font: inherit; font-size: var(--font-size-ui);
-#|white-space: nowrap; cursor: pointer; transition: color var(--dur) var(--ease-out);
+#|white-space: nowrap; cursor: default; transition: color var(--dur) var(--ease-out);
 #|}
 #|.nav-link:hover { color: var(--foreground); text-decoration: none; }
 #|.nav-link:is(.active, .is-selected, [aria-selected="true"]) { color: var(--foreground); font-weight: 500; }
@@ -5226,9 +5225,41 @@ pub let page_js : String =
 #|let next = 1;
 #|const say = (data) => native.marked(JSON.stringify(data));
 #|const box = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+#|const inPage = (el) => el?.isConnected && el.getRootNode() === document;
+#|const attached = (m) => {
+#|if (inPage(m.picked) && m.picked.id === m.id) m.el = m.picked;
+#|return inPage(m.el) && (m.el === m.picked || m.el.id === m.id) ? m.el : null;
+#|};
+#|const release = (el, picked) => {
+#|for (const m of marks) {
+#|if (m.picked === el) m.picked = picked ? attached(m) : null;
+#|if (m.el === el) m.el = null;
+#|}
+#|};
+#|const current = (m, seen) => {
+#|const live = attached(m);
+#|if (!m.sample || live?.id === m.id || seen?.has(m)) return live;
+#|const [copy, other] = document.querySelectorAll("#" + CSS.escape(m.id));
+#|if (copy && !other && copy.isEqualNode(m.sample)) {
+#|const owner = marks.find((x) => attached(x) === copy);
+#|if (owner) {
+#|seen ??= new Set();
+#|seen.add(m);
+#|}
+#|if (!owner || current(owner, seen) !== copy) {
+#|release(copy, false);
+#|m.el = copy;
+#|return copy;
+#|}
+#|}
+#|if (live) return live; // A rename alone keeps the mark on the original.
+#|if (m.el !== m.picked) m.el = null;
+#|m.sample = null; // Keep the saved box without searching again on every frame.
+#|return null;
+#|};
 #|let told = "";
 #|const draw = () => {
-#|const at = marks.map((m) => ({ n: m.n, ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect) }));
+#|const at = marks.map((m) => ({ n: m.n, ...box(current(m)?.getBoundingClientRect() ?? m.rect) }));
 #|const now = JSON.stringify([innerWidth, innerHeight, at]);
 #|if (now !== told) { told = now; say({ event: "at", at, width: innerWidth, height: innerHeight }); }
 #|};
@@ -5241,14 +5272,18 @@ pub let page_js : String =
 #|return svg && svg !== el ? svg : el;
 #|};
 #|const pick = (el) => {
-#|const had = marks.find((m) => m.el === el);
+#|const had = marks.find((m) => current(m) === el);
 #|if (had) { say({ event: "focus", n: had.n }); return; }
+#|release(el, true);
 #|const r = el.getBoundingClientRect();
 #|const n = next++;
-#|marks.push({ n, el, rect: r });
+#|const css = selector(el);
+#|const id = el.id && css === "#" + CSS.escape(el.id) ? el.id : null;
+#|const sample = id ? document.implementation.createHTMLDocument().importNode(el, true) : null;
+#|marks.push({ n, el, rect: r, id, sample, picked: el });
 #|say({ event: "picked", mark: {
 #|n, path: location.pathname + location.search + location.hash, viewport: { width: innerWidth, height: innerHeight },
-#|label: label(el), kind: kindOf(el), selector: selector(el), text: words(el), rect: box(r),
+#|label: label(el), kind: kindOf(el), selector: css, text: words(el), rect: box(r),
 #|page: box(new DOMRect(r.left + scrollX, r.top + scrollY, r.width, r.height)), component: component(el),
 #|} });
 #|wake();
@@ -5274,15 +5309,29 @@ pub let page_js : String =
 #|async place(n, center) {
 #|const m = marks.find((x) => x.n === n);
 #|if (!m) return null;
+#|let el = current(m);
+#|const beforeY = scrollY;
+#|const abort = () => {
+#|if (center) scrollTo({ left: scrollX, top: beforeY, behavior: "instant" });
+#|return null;
+#|};
 #|if (center) {
-#|const r = m.el.isConnected ? m.el.getBoundingClientRect() : m.rect;
+#|const r = el?.getBoundingClientRect() ?? m.rect;
 #|scrollTo({ left: scrollX, top: Math.max(0, r.top + scrollY + r.height / 2 - innerHeight / 2), behavior: "instant" });
 #|}
-#|const entry = m.el.isConnected ? await measure(m.el) : null;
-#|if (!marks.includes(m)) return null;
-#|const live = entry && m.el.isConnected;
-#|const r = live ? entry.boundingClientRect : m.rect;
-#|const clip = live ? entry.intersectionRect : r;
+#|let r = m.rect, clip = r;
+#|for (let attempt = 0; el; attempt++) {
+#|if (attempt === 3) return abort();
+#|const entry = await measure(el);
+#|if (!marks.includes(m)) return abort();
+#|const now = current(m);
+#|if (now === el) {
+#|r = entry.boundingClientRect;
+#|clip = entry.intersectionRect;
+#|break;
+#|}
+#|el = now;
+#|}
 #|const rect = clip.width > 0 && clip.height > 0 ? { ...box(r), x: clip.left, width: clip.width } : undefined;
 #|return JSON.stringify({ ...box(r), width: innerWidth, scrollY, rect });
 #|},
@@ -5567,9 +5616,26 @@ pub let switch_wait_ms : Double = 300.0
 
 pub let interaction_timing : signals::Ref[Option[(InteractionTiming) -> Unit]] = signals::ref_new(Option::None)
 
+// monoid-process-global: the host's monotonic telemetry clock and sink for Profiles modelCache readiness (ui.profiles_cache) and warm first-frame timing.
+pub let profiles_cache_timing : signals::Ref[Option[ProfilesCacheTiming]] = signals::ref_new(Option::None)
+
 let interaction_now : signals::Ref[Option[Interaction]] = signals::ref_new(Option::None)
 
 let interaction_most_ms : Double = 60000.0
+
+// monoid-process-global: monotonic reset generation invalidating stale telemetry callbacks after interaction_reset()
+let interaction_reset_gen : signals::Ref[Int] = signals::ref_new(0)
+
+// monoid-process-global: monotonic interaction id never reset by interaction_reset() so stale waits cannot end newer ones
+let interaction_next_id : signals::Ref[Int] = signals::ref_new(0)
+
+let profiles_act_gen : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+let press_go_depth : ui::WindowSlot[Int] = ui::WindowSlot::new(fn() { 0 })
+
+let press_go_before : ui::WindowSlot[Option[(Int, Int)]] = ui::WindowSlot::new(fn() { Option::None })
+
+let press_opened_stay : ui::WindowSlot[Option[((Int, Int), Int)]] = ui::WindowSlot::new(fn() { Option::None })
 
 let stack_timer : signals::Ref[Int] = signals::ref_new(0)
 
@@ -5664,13 +5730,9 @@ let preview_choice : signals::Ref[Int] = signals::ref_new(0)
 
 let registering_preview : signals::Ref[Bool] = signals::ref_new(false)
 
-// Set while an answer the process reads is done after the window that asked it closed (shell_answer_process): what
-// it would say is that window's, said nowhere
-let answer_window_gone : signals::Ref[Bool] = signals::ref_new(false)
-
 let shell_in : signals::Ref[Int] = signals::ref_new(0)
 
-let window_shells : collections::OrderedMap[Int, Int] = collections::ordered_map_new()
+let window_shells : collections::OrderedMap[Int, (Int, String)] = collections::ordered_map_new()
 
 let shells_open : collections::OrderedMap[Int, Bool] = collections::ordered_map_new()
 
@@ -5778,6 +5840,10 @@ let init_window_shell : Unit = {
   shell_kept_signal(tab_full, fn() { signals::signal(Option::None) })
   shell_kept_signal(tab_full_station, fn() { signals::signal(Option::None) })
   shell_kept_ref(full_lone, fn() { false })
+  // (what each window's board has open: board.pion)
+  shell_kept_signal(board_pick, fn() { signals::signal(Option::None) })
+  shell_kept_signal(board_lane, fn() { signals::signal("wait") })
+  shell_kept_signal(board_adding, fn() { signals::signal(false) })
   // A chat window shares navigation with its opener but has its own full-window viewer.
   preview_state.keep_signal(viz_full, fn() { signals::signal(Option::None) })
   preview_state.keep_ref(preview_choice, fn() { 0 })
@@ -5808,6 +5874,8 @@ let init_window_shell : Unit = {
   })
   shell_kept_ref(window_ws_pin, fn() { "" })
   shell_kept_ref(shell, bare_shell)
+  shell_kept_signal(beside_room_now, fn() { signals::signal(false) })
+  shell_kept_ref(own_asked, fn() { "" })
   shell_kept_ref(window_tall, fn() { window_tall.v })
   // (what the settings put up draw with, and how the frame lays them out: the shell's own width's)
   shell_kept_ref(settings::panels_core, settings::panels_core_new)

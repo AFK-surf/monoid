@@ -1038,7 +1038,7 @@ fn tab_keys_node(r : view::View, src : Source, vw : Viewer, ink : () -> sf::View
 fn tab_words(size : ui::TextSize, line : ui::Leading, weight : Int) -> view::WordsLook {
   let th = ui::tree_theme()
   let (px, own) = th.text_size(size)
-  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+  view::WordsLook::{ size: px, weight: weight, line: th.leading(line).unwrap_or(own), wrap: false, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
 }
 
 ///|
@@ -1367,7 +1367,7 @@ fn tab_picture_node(s : view::View, src : Source, vw : Viewer, chat : String, ta
         }), loc="src/sfbase/viewer_tab.pion@stillfail")
         .words_look(.By(fn() {
           let size = sf::theme().t.body
-          view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, tabular: Option::None }
+          view::WordsLook::{ size: size, weight: 400, line: ui::tree_theme().text_line * size, wrap: true, tracking: view::letters_own, balance: false, max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None }
         }), loc="src/sfbase/viewer_tab.pion@stillfail")
         .words_centered(.Is(true), loc="src/sfbase/viewer_tab.pion@stillfail")
         .ink(.By(fn() { sf::theme().p.muted }), loc="src/sfbase/viewer_tab.pion@stillfail")
@@ -1422,9 +1422,9 @@ fn tab_marks_foot_node(f : view::View) -> Unit {
 
 ///|
 /// Tab `tab` of the chat whose tabs are kept by `chat`, viewer `vw`'s, stepped to the picture before (`dir` -1) or after
-/// (1) its own in its chat or its folder (Viewer::near, the tab's own): that one's tab put in its place (Shell's
-/// `beside_for`), what it steps through, its size and which of its message's it is said to its viewer as it is made
-/// (tab_steps_said); none there, or marked, nothing.
+/// (1) its own in its chat or its folder (Viewer::near, the tab's own): that one's tab put in its place, in the panel or
+/// in the window of its own it is in (Shell's `beside_for`), what it steps through, its size and which of its message's
+/// it is said to its viewer as it is made (tab_steps_said); none there, or marked, nothing.
 fn tab_step(src : Source, vw : Viewer, chat : String, tab : String, dir : Int) -> Unit {
   if vw.marks_here() {
     return
@@ -1690,15 +1690,18 @@ fn viewer_from_tab(f : TabFull, to : Int) -> Bool {
 
 ///|
 /// Chat tab `f` in the window of its own this is, from the whole window's viewer, back there (移回主窗口): the window gives
-/// it back first (nothing let go of as it closes), the caller closing it after; its owning shell window to the front
-/// (falling back to the first window if that shell closed).
-pub fn viewer_window_back(f : TabFull) -> Unit {
+/// it back first (nothing let go of as it closes), the caller closing it after; the app's window it goes back to
+/// (window_home) to the front, one still opening showing it as it comes. Whether it was: what that one asks is answered
+/// before (window_asks_first), this window staying as it is.
+pub fn viewer_window_back(f : TabFull) -> Bool {
   let wid = ui::current_window_id()
-  let owner = current_shell()
-  let front = if shell_live(owner) { owner } else { 0 }
+  let to = window_home(wid)
+  if window_asks_first(to) { return false }
   // (by the account the window was opened under, whichever is current now)
   tab_windows_viewing.remove(window_here_tab_key(wid, f))
   window_gives_back(wid)
-  viewer_from_tab(f, front) |> ignore
-  hostapi::window_front_id(front) |> ignore
+  // (before it is there: that window's own, over its pages, put down first)
+  shell_window_opens(to)
+  workspace_window_waits(to, fn() { viewer_from_tab(f, to) |> ignore })
+  true
 }

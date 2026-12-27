@@ -433,7 +433,7 @@ test "大屏: opening an image preview in one workspace window does not show it 
     None => panic("popped viewer window not opened")
   }
   if sfbase::window_shell_of(pop_wid) != wid { panic("popped viewer window did not inherit second window's shell") }
-  t.in_window(pop_wid, fn() { sfbase::viewer_window_back(collections::opt_unwrap(popped_tab.v)) })
+  t.in_window(pop_wid, fn() { sfbase::viewer_window_back(collections::opt_unwrap(popped_tab.v)) |> ignore })
   t.close_window_beside(pop_wid)
   t.run_for(ui::move_most_ms)
   if !t.window_ids_fronted().contains(wid) { panic("viewer_window_back did not bring owning workspace window to front") }
@@ -534,7 +534,7 @@ test "大屏: a picture's window opened from a workspace's own window that has c
   if sfbase::window_shell_of(alone) != owner { panic("the picture's window not its owner's") }
   t.close_window_beside(owner)
   t.run_for(ui::move_most_ms)
-  t.in_window(alone, fn() { sfbase::viewer_window_back(collections::opt_unwrap(tab.v)) })
+  t.in_window(alone, fn() { sfbase::viewer_window_back(collections::opt_unwrap(tab.v)) |> ignore })
   t.close_window_beside(alone)
   t.run_for(ui::move_most_ms)
   if shown(0) != "mine.png" { panic("not back in the first window: \{shown(0)}") }

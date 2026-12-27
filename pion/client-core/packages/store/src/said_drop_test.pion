@@ -8,7 +8,9 @@ fn sd_must(cond : Bool, msg : String) -> Unit {
 
 test "entry_edit and said_drop DDL currentness predicates distinguish legacy vs covering definitions" {
   let legacy_edit = "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target')) WHERE json_extract(json, '$.kind') = 'edit'"
+  let narrow_edit = "CREATE INDEX entry_edit ON entry (station, thread, json_extract(json, '$.target'), json_extract(json, '$.kind')) WHERE json_extract(json, '$.kind') = 'edit' AND n > 0"
   sd_must(!sql_entry_edit_current(legacy_edit), "legacy 3-col entry_edit must not be current")
+  sd_must(!sql_entry_edit_current(narrow_edit), "narrower WHERE entry_edit must not be current")
   sd_must(sql_entry_edit_current(sql_entry_edit_index()), "new 4-col entry_edit must be current")
 
   let legacy_drop = "CREATE TRIGGER said_drop AFTER DELETE ON entry WHEN 1 BEGIN SELECT 1; END"
@@ -16,6 +18,8 @@ test "entry_edit and said_drop DDL currentness predicates distinguish legacy vs 
   sd_must(sql_said_drop_current(sql_said_drop_trigger()), "new said_drop must be current")
 
   sd_must(schema_object_state("index", "entry", "entry_edit", legacy_edit) == Some("drift"), "legacy entry_edit drifts")
+  sd_must(schema_object_state("index", "entry", "entry_edit", narrow_edit) == Some("drift"), "narrower entry_edit drifts")
+  sd_must(schema_object_state("index", "other_tbl", "entry_edit", sql_entry_edit_index()) == Some("drift"), "wrong-table entry_edit drifts")
   sd_must(schema_object_state("index", "entry", "entry_edit", sql_entry_edit_index()) == Some("match"), "current entry_edit matches")
   sd_must(schema_object_state("trigger", "entry", "said_drop", legacy_drop) == Some("drift"), "legacy said_drop drifts")
   sd_must(schema_object_state("trigger", "entry", "said_drop", sql_said_drop_trigger()) == Some("match"), "current said_drop matches")

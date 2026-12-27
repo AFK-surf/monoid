@@ -1,0 +1,255 @@
+// What a full station keeps open with a rig of its workspace as the members or a lock change
+// (`Plane::peer_exchanges_check`): the connection it dialed and the one the rig dialed, each with a request under way,
+// stay while the rig is admitted, by the cloud's word or by its owner's under a lock, and are cut at once when it no
+// longer is. A rig the lock does not hold may be asked `rig.proof` alone: a change leaves its connection to that only.
+
+import "base_codec"
+import "host_shim"
+import "station_cloud"
+import "station_common"
+import "station_mesh"
+import "station_sys"
+
+let RK_NOW : Int64 = 1000L
+
+// Both ways between this station and `peer`: `out` the connection dialed (its asks go by their tokens), `into` the
+// one taken.
+struct RkLink {
+  plane : Plane
+  front : FrontLink
+  replies : ReplyQueue
+  ws : String
+  peer : String
+  secs : Int64
+  out : Int64
+  into : Int64
+}
+
+fn rk_link(p : Plane, ws : String, peer : String, secs : Int64, out : Int64 = 601L) -> RkLink {
+  let front = match p.front { Some(f) => f; None => panic("no front") }
+  p.net.endpoint = 1L
+  p.net.pool.set_mux_capable(peer, true)
+  RkLink::{ plane: p, front: front, replies: ReplyQueue::new(8), ws: ws, peer: peer, secs: secs, out: out, into: out + 50L }
+}
+
+// Without safe mode: the cloud's word alone admits the rig.
+fn rk_unlocked() -> RkLink {
+  rk_link(wr_plane(wr_rig_cloud(), front=Some(FrontLink::new("/nonexistent/rk.sock", 1))), "w1", WR_RIG, WR_SECS)
+}
+
+// In safe mode: its owner's word under the lock too.
+fn rk_locked(t : RmWorld) -> RkLink { rk_link(t.s0_plane, t.ws, t.rig_id, RM_SECS) }
+
+fn RkLink::done(self : RkLink, call : Int64, json : String, bytes : Option[Bytes] = None) -> Unit {
+  let d = host_shim::ShellDone::{ id: call, error: "", json: json, bytes: bytes }
+  debug_assert(self.plane.dispatch_endpoint_done(d, RK_NOW, self.secs), "call " + call.to_string() + " is awaited by nobody")
+}
+
+fn RkLink::ask(self : RkLink, token : Int64, method : String) -> Unit {
+  let to = Reply::{ queue: self.replies, token: token, wake: 0L }
+  match self.plane.ask_start(Some(self.ws), self.peer, pp_req(method), None, None, to, RK_NOW, self.secs, allow_rig=true) {
+    Ok(_) => ()
+    Err((e, _)) => panic(method + " is not asked: " + e)
+  }
+}
+
+// The dial answered, and the ask on it written: its answer is awaited.
+fn RkLink::dialed(self : RkLink, token : Int64) -> Unit {
+  let p = self.plane
+  p.front_line("{\"id\":" + zz_front_id(self.front, "connect").to_string() + ",\"ok\":{\"conn\":" + self.out.to_string() + ",\"remote\":\"" + self.peer + "\",\"alpn\":\"x\"}}")
+  p.front_drain_with(fn(d, _n, secs) -> Unit { let _ = p.dispatch_endpoint_done(d, RK_NOW, secs) })
+  let stream = self.out + 100L
+  zz_sock(self.front, self.out, stream)
+  for json in ["{\"id\":" + stream.to_string() + "}", "{}", "{}"] { self.done(pp_active_call_for_token(p, token), json) }
+}
+
+// The peer's own connection taken, and a request come on it whose head is still being read.
+fn RkLink::taken(self : RkLink) -> Unit {
+  self.front.remotes.set(self.into, self.peer)
+  self.front.alpns.set(self.into, station_mesh::PEER_BYTES_ALPN)
+  self.plane.accepted(self.into, RK_NOW, self.secs)
+  let accept = pp_takers(self.front, self.into)[0]
+  self.front.takers.set(self.into, station_common::FifoQueue::new())
+  let stream = self.into + 100L
+  zz_sock(self.front, self.into, stream)
+  self.done(accept, "{\"id\":" + stream.to_string() + "}")
+}
+
+fn RkLink::open_both(self : RkLink) -> Unit {
+  self.ask(self.out, "task.list")
+  self.dialed(self.out)
+  self.taken()
+  debug_assert(self.left() == RK_WHOLE, "setup: " + self.left())
+}
+
+let RK_WHOLE : String = "dialed asks=1 taken accepts=1 reads=1"
+let RK_CUT : String = "asks=0 accepts=0 reads=0"
+
+// What is still open both ways, with what is under way on each.
+fn RkLink::left(self : RkLink) -> String {
+  let net = self.plane.net
+  let mut asks = 0
+  let mut accepts = 0
+  let mut reads = 0
+  for id in net.active.keys() {
+    match net.active.get(id) {
+      Some(q) if q.connection == self.out => asks += 1
+      Some(q) if q.connection == self.into && q.stage is AcceptStream => accepts += 1
+      Some(q) if q.connection == self.into && q.stage is Read => reads += 1
+      _ => ()
+    }
+  }
+  let dialed = if self.plane.pool_find_conn(self.out).is_some() { "dialed " } else { "" }
+  let taken = match net.pool.inbound.get(self.into) { Some(ic) => if ic.outsider { "outsider " } else { "taken " }; None => "" }
+  dialed + "asks=" + asks.to_string() + " " + taken + "accepts=" + accepts.to_string() + " reads=" + reads.to_string()
+}
+
+// The answers told so far, each once.
+fn RkLink::told(self : RkLink) -> String {
+  let mut out = ""
+  for r in pe_take_all(self.replies) {
+    let what = match r.result { Ok(_) => "answered"; Err(e) => e }
+    out = out + (if out == "" { "" } else { "; " }) + r.token.to_string() + " " + what
+  }
+  out
+}
+
+// Whether the other end was told, as `conn` closed, that the members changed.
+fn RkLink::closed_for_members(self : RkLink, conn : Int64) -> Bool {
+  for l in self.front.held {
+    if l.contains("\"op\":\"conn.close\",\"conn\":" + conn.to_string() + ",") && l.contains("\"reason\":\"peer membership changed\"") { return true }
+  }
+  false
+}
+
+fn RkLink::assert_cut(self : RkLink, why : String) -> Unit {
+  debug_assert(self.left() == RK_CUT, why + ": left open: " + self.left())
+  let told = self.told()
+  debug_assert(told == self.out.to_string() + " peer membership changed", why + ": the ask was told: " + told)
+  debug_assert(self.closed_for_members(self.out) && self.closed_for_members(self.into), why + ": both ends are told why")
+}
+
+// Every change of the members or of a lock leaves both connections and what is under way on them.
+fn RkLink::assert_kept(self : RkLink) -> Unit {
+  self.open_both()
+  self.plane.peer_exchanges_check(self.secs)
+  debug_assert(self.left() == RK_WHOLE, "cut to: " + self.left())
+  self.plane.members_changed(self.secs)
+  debug_assert(self.left() == RK_WHOLE && self.told() == "", "cut to: " + self.left())
+  debug_assert(pp_count_op(self.front, "conn.close") == 0, "no connection is closed")
+  // The answer comes on the same connection, as if nothing had changed.
+  self.done(pp_active_call_for_token(self.plane, self.out), "", bytes=Some("{\"result\":{}}\n".to_bytes()))
+  debug_assert(self.told() == self.out.to_string() + " answered", "the ask is answered")
+}
+
+test "peer_exchanges_check: an admitted rig's connections and requests outlive a change of the members" (w : World) {
+  station_sys::set_world(w)
+  rk_unlocked().assert_kept()
+}
+
+test "peer_exchanges_check: in safe mode an admitted rig's connections and requests outlive a change of the members or the lock" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("rk-kept")
+  rm_vouch_rig(t)
+  rk_locked(t).assert_kept()
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "peer_exchanges_check: a rig out of the workspace is cut at once both ways, another station's connections are not" (w : World) {
+  station_sys::set_world(w)
+  let link = rk_unlocked()
+  let other = rk_link(link.plane, "w1", "st-b", WR_SECS, out=801L)
+  link.open_both()
+  other.open_both()
+  match link.plane.client.store.state { Some(st) => { st.rigs = [] }; None => panic("no state") }
+  link.plane.peer_exchanges_check(WR_SECS)
+  link.assert_cut("no longer named by the cloud")
+  debug_assert(other.left() == RK_WHOLE && other.told() == "", "the other station's: " + other.left())
+
+  // Named no longer in safe mode, though its owner's word is still kept here.
+  let t = rm_setup("rk-gone")
+  rm_vouch_rig(t)
+  let locked = rk_locked(t)
+  locked.open_both()
+  match t.s0_store.state { Some(st) => { st.rigs = [] }; None => panic("no state") }
+  locked.plane.peer_exchanges_check(RM_SECS)
+  locked.assert_cut("no longer named in safe mode")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "peer_exchanges_check: a station that runs only tasks in the workspace, one way or out of it keeps none of its rigs" (w : World) {
+  station_sys::set_world(w)
+  for why in ["a rig itself", "one way", "out of the workspace"] {
+    let link = rk_unlocked()
+    link.open_both()
+    match link.plane.client.store.state {
+      Some(st) => match why {
+        "a rig itself" => { st.rig = Some(station_cloud::RigSelf::{ owner: "o", owner_email: "o@example.com", owner_name: "O", person: "" }) }
+        "one way" => { st.access = "oneway" }
+        _ => { st.removed_at = Some(1L) }
+      }
+      None => panic("no state")
+    }
+    link.plane.peer_exchanges_check(WR_SECS)
+    link.assert_cut(why)
+  }
+}
+
+test "members_changed: a rig its owner's word no longer holds is cut at once, though the cloud still names it" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("rk-revoked")
+  rm_vouch_rig(t)
+  let link = rk_locked(t)
+  link.open_both()
+  let reply : Channel[Result[Bool, String]] = Channel::new(1)
+  link.plane.handle_rig_add_recovery(t.s0_store, RigAddRecoveryOp::DropIfMatches(t.ws, t.rig_id, rm_signed_add(t), reply), RM_SECS)
+  debug_assert(reply.try_recv() is Ok(Some(Ok(true))), "the word is dropped")
+  debug_assert(waiting_rig_peer(t.s0_store, t.ws, t.rig_id, RM_SECS).is_some(), "the cloud still names the rig")
+  link.assert_cut("its owner's word dropped")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "members_changed: a rig not vouched for yet keeps its connection while asked for its proof, and for good once vouched for" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("rk-proof")
+  let link = rk_locked(t)
+  let p = link.plane
+  link.ask(1L, "rig.proof")
+  link.dialed(1L)
+  p.members_changed(RM_SECS)
+  debug_assert(link.left() == "dialed asks=1 accepts=0 reads=0", "the proof under way is not cut: " + link.left())
+
+  // One held back while the connection is asked whether it still answers keeps it as well.
+  let pc = match p.pool_find_conn(link.out) { Some(v) => v; None => panic("no connection") }
+  p.pool_probe_now(pc)
+  link.ask(2L, "rig.proof")
+  link.done(pp_active_call_for_token(p, 1L), "", bytes=Some("{\"result\":{}}\n".to_bytes()))
+  debug_assert(pc.pending_probe.length() == 1 && link.told() == "1 answered", "setup: the second is held back alone")
+  p.members_changed(RM_SECS)
+  debug_assert(pc.pending_probe.length() == 1 && link.left() == "dialed asks=0 accepts=0 reads=0" && link.told() == "", "a proof held back is not cut")
+  link.done(pc.check_call_id, "true")
+  zz_sock(link.front, link.out, 702L)
+  for json in ["{\"id\":702}", "{}", "{}"] { link.done(pp_active_call_for_token(p, 2L), json) }
+  link.done(pp_active_call_for_token(p, 2L), "", bytes=Some("{\"result\":{}}\n".to_bytes()))
+  debug_assert(link.told() == "2 answered", "the second is answered on the same connection")
+
+  // Vouched for by what it answered, the connection goes on being used.
+  let reply : Channel[Result[Option[String], (Int, String)]] = Channel::new(1)
+  p.handle_take_rig_add(t.s0_store, t.ws, t.rig_id, "alice", rm_signed_add(t), None, RM_SECS, reply)
+  debug_assert(reply.try_recv() is Ok(Some(Ok(_))), "the word is taken")
+  debug_assert(p.pool_find_conn(link.out).is_some(), "a rig just vouched for keeps its connection")
+  rm_cleanup_dir(t.s0_dir)
+}
+
+test "members_changed: a rig not vouched for keeps no connection with nothing asked on it" (w : World) {
+  station_sys::set_world(w)
+  let t = rm_setup("rk-unproved")
+  let link = rk_locked(t)
+  link.ask(1L, "rig.proof")
+  link.dialed(1L)
+  link.done(pp_active_call_for_token(link.plane, 1L), "", bytes=Some("{\"result\":{}}\n".to_bytes()))
+  debug_assert(link.told() == "1 answered" && link.left() == "dialed asks=0 accepts=0 reads=0", "setup: " + link.left())
+  link.plane.members_changed(RM_SECS)
+  debug_assert(link.left() == RK_CUT && link.closed_for_members(link.out), "left open: " + link.left())
+  rm_cleanup_dir(t.s0_dir)
+}

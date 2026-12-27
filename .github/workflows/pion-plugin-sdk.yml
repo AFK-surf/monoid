@@ -17,6 +17,7 @@ on:
       - "pion/client-core/packages/core_runtime/src/builtin_view_*.wasm"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
+      - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-plugin-sdk.yml"
@@ -37,6 +38,7 @@ on:
       - "pion/client-core/packages/core_runtime/src/builtin_view_*.wasm"
       # (the example plugins also run as their real modules on the VM: pion/wasm_vm/tests/plugin_examples)
       - "pion/wasm_vm/tests/plugin_examples/**"
+      - "pion/station-host/host_plugins/testdata/runtime_*_demo.wasm"
       - "pion/station/TOOLCHAIN"
       - "pion/station/scripts/ensure-pionc.sh"
       - ".github/workflows/pion-plugin-sdk.yml"
@@ -70,6 +72,7 @@ jobs:
             pion/app/packages/sfplugin_fixture
             pion/client-core/packages/core_runtime/src
             pion/wasm_vm/tests/plugin_examples
+            pion/station-host/host_plugins/testdata
             pion/station/TOOLCHAIN
             pion/station/scripts/ensure-pionc.sh
 
@@ -90,7 +93,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-plugin-sdk-git-v1-${{ hashFiles('pion/plugin_sdk/pion.lock') }}
+          key: pion-plugin-sdk-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/plugin_sdk/pion.lock') }}
           restore-keys: |
             pion-plugin-sdk-git-v1-
             pion-updater-git-v1-
@@ -110,7 +113,7 @@ jobs:
         uses: actions/cache/save@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-plugin-sdk-git-v1-${{ hashFiles('pion/plugin_sdk/pion.lock') }}
+          key: pion-plugin-sdk-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/plugin_sdk/pion.lock') }}
 
       - name: Warn if job exceeded 60s budget
         if: always()

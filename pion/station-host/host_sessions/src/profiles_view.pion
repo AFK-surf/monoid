@@ -56,6 +56,8 @@ struct OverviewBatch {
   models : Map[Int, (Array[base_codec::Json], Array[base_codec::Json], String)]
   // Those of the view made last by name, the accounts not among them where a sign-in under way is shown in them.
   written : Map[String, String]
+  // Usable `provider.runtime` plugin summaries cached per workspace within one publish.
+  runtime_plugins : Map[String, Option[Array[base_codec::Json]]]
 }
 
 fn profile_share_state(w : World, data : String) -> base_codec::Json {
@@ -70,8 +72,8 @@ fn profile_projection_key(viewer : Option[host_mesh::Viewer]) -> String {
 }
 
 // Viewers of the same key are shown the same accounts.
-fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, console_only : Bool) -> String {
-  profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if console_only { "/co" } else { "" })
+fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, console_only : Bool, mar_fast~ : Bool = false) -> String {
+  profile_projection_key(viewer) + (if mar_available { "/mar" } else { "" }) + (if mar_fast { "/marfast" } else { "" }) + (if console_only { "/co" } else { "" })
 }
 
 // The profiles as the overview says them (accounts/index.ts `profilesView`), the same to the station's own door and a
@@ -79,9 +81,9 @@ fn profiles_key(viewer : Option[host_mesh::Viewer], mar_available : Bool, consol
 // share actor keeps it (share/index.ts `profileView`). A member of a workspace the station joined sees the copies that
 // serve it alone, and of the stations a share names only this one and those of their workspace.
 
-fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true) -> Array[base_codec::Json] {
+fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_upkeep::ShareHandle], viewer : Option[host_mesh::Viewer], machine_logins~ : Array[base_codec::Json] = [], batch~ : Option[OverviewBatch] = None, mar_available~ : Bool = true, mar_fast~ : Bool = false) -> Array[base_codec::Json] {
   let console_only = is_console_only_mode(share)
-  let key = profiles_key(viewer, mar_available, console_only)
+  let key = profiles_key(viewer, mar_available, console_only, mar_fast~)
   match batch {
     Some(b) => match b.profiles.get(key) { Some(rows) => return rows; None => () }
     None => ()
@@ -139,7 +141,7 @@ fn profiles_view(w : World, db : sql_db::Db, data : String, share : Option[host_
       }
       None => None
     }
-    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models)
+    let view = profile_view_with(data,p,check,quota,with_pool_settings(share_view(p,state,seen,shown_ws,host_reachable=host_reachable),p,viewer,home),connects,joined,home,read,exists,emails=emails,lang=lang,disabled_runtimes=off,all_ws=all_ws,manages=manages,viewer_ws=viewer_ws,models=models,mar_fast~)
     let view = with_team_limit(view,p,check,limits)
     out.push(if prop(p,"machine") is Bool(true) { with_machine_email(view,field(p,"runtime"),machine_logins) } else { view })
   }
@@ -269,32 +271,25 @@ fn profile_view_with(
   manages~ : Bool = true,
   viewer_ws~ : Option[String] = None,
   models~ : Option[(Array[base_codec::Json], Array[base_codec::Json], String)] = None,
+  mar_fast~ : Bool = false,
 ) -> base_codec::Json {
   let p = host_upkeep::pool_run_profile(entry)
   let id = field(p,"id")
   let runtime = field(p,"runtime")
   let access = prop(p,"access")
   let kind = field(access,"kind")
-  let runtimes = match prop(p,"runtimes") {
-    Arr(rs) if rs.length() > 0 => base_codec::json_arr(rs)
-    _ => {
-      let derived = resolved_profile_runtimes(p)
-      if derived.length() > 0 {
-        let arr : Array[base_codec::Json] = []
-        for s in derived { arr.push(base_codec::json_str(s)) }
-        base_codec::json_arr(arr)
-      } else if runtime != "" {
-        base_codec::json_arr([base_codec::json_str(runtime)])
-      } else {
-        base_codec::json_arr([])
-      }
-    }
+  let supported_raw = supported_profile_runtimes_of(p)
+  let legacy_raw = string_items(prop(p, "runtimes"))
+  let supported : Array[String] = []
+  for r in (if legacy_raw.length() > 0 { legacy_raw } else if supported_raw.length() > 0 { supported_raw } else if runtime != "" { [runtime] } else { [] }) {
+    if !disabled_runtimes.contains(r) && !supported.contains(r) { supported.push(r) }
   }
-  let runtimes = if disabled_runtimes.length() == 0 { runtimes } else {
-    let on : Array[base_codec::Json] = []
-    for r in string_items(runtimes) { if !disabled_runtimes.contains(r) { on.push(base_codec::json_str(r)) } }
-    base_codec::json_arr(on)
+  let eff_rts = effective_profile_runtimes(p)
+  let on_rts : Array[base_codec::Json] = []
+  for r in eff_rts {
+    if !disabled_runtimes.contains(r) { on_rts.push(base_codec::json_str(r)) }
   }
+  let runtimes = base_codec::json_arr(on_rts)
   let dir = home_of_profile(data,p)
   let (models, all_named, eff_model) = match models { Some(m) => m; None => project_profile_models(p, check) }
   let pool = is_pool_copy(entry)
@@ -349,6 +344,17 @@ fn profile_view_with(
     ("id",base_codec::json_str(id)),("name",base_codec::json_str(shown_name)),("runtime",str_or_null(runtime)),("service",str_or_null(svc)),
     ("runtimes",runtimes),("email",email),
   ]
+  if supported.length() > 0 {
+    out.push(("supportedRuntimes", strs_json(supported)))
+  }
+  let profile_disabled_rts = string_items(prop(p, "disabledRuntimes"))
+  if profile_disabled_rts.length() > 0 {
+    out.push(("disabledRuntimes", strs_json(profile_disabled_rts)))
+  }
+  let profile_rt_order = string_items(prop(p, "runtimeOrder"))
+  if profile_rt_order.length() > 0 {
+    out.push(("runtimeOrder", strs_json(profile_rt_order)))
+  }
   // (the account a Codex login is signed in to, apart from its address: accounts/index.ts `profileAccountMark`)
   if subscription && runtime == "codex" {
     match read_profile_account(emails, dir + "/auth.json", read_json_fn) {
@@ -403,6 +409,13 @@ fn profile_view_with(
   }
   if prop(p,"newAccountProtection") is Bool(true) && prop(p,"maxConcurrentSessions") is Num(_,_) { out.push(("newAccountProtection",base_codec::json_bool(true))) }
   out.push(("fast",fast))
+  // (MAR's Fast is told apart from `fast`, which a station from before says of Codex's own: `account_runs_fast`.
+  // Emit an explicit boolean for every MAR profile so auto-placement can tell modern stations apart from legacy ones
+  // that reject explicit MAR Standard; non-MAR profiles omit `marFast`.)
+  if has_name(names,"mar") {
+    let runs_mar_fast = mar_fast && subscription && config_runs_fast(base_codec::json_obj([("profiles",base_codec::json_arr([p]))]),"mar",id)
+    out.push(("marFast",base_codec::json_bool(runs_mar_fast)))
+  }
   out.push(("check",check))
   out.push(("login",base_codec::json_null()))
   out.push(("quota",quota))

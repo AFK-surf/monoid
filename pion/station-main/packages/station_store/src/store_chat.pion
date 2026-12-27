@@ -74,8 +74,8 @@ pub let PENDING_SESSIONS_SQL : String =
 "SELECT session FROM (SELECT session FROM letter_deliveries INDEXED BY letter_deliveries_pending WHERE delivered_at IS NULL AND session > ?1 ORDER BY session LIMIT 1)" +
 ") ORDER BY session LIMIT 1"
 
-// Older stores can lack either partial index. Check both with one schema cookie read.
-fn pending_read_sql(db : sql_db::Db, sql : String) -> Result[String, sql_db::SqlError] {
+/// Older stores can lack either partial index. Check both with one schema cookie read.
+pub fn pending_read_sql(db : sql_db::Db, sql : String) -> Result[String, sql_db::SqlError] {
   let found = db.has_schemas([("index", "deliveries_pending"), ("index", "letter_deliveries_pending")])?
   let messages = if found[0] { sql } else { sql.replace(" INDEXED BY deliveries_pending", "") }
   Ok(if found[1] { messages } else { messages.replace(" INDEXED BY letter_deliveries_pending", "") })
@@ -100,6 +100,57 @@ pub fn has_pending_db(db : sql_db::Db, session : String) -> Result[Bool, sql_db:
 
 pub fn Store::has_pending(self : Store, session : String) -> Result[Bool, sql_db::SqlError] {
   has_pending_db(self.db, session)
+}
+
+// ── Messages put aside ──
+//
+// `deliveries.delivered_at` says when a message was given, and NULL that it waits to be. One put aside does neither: a
+// person gave up the wait it was held for (取消), so nobody gives it, counts it as waiting or goes by it, an older station
+// neither, till what they say next puts back all that is aside, or their 重试 what that one 取消 put there (host_sessions
+// retry_now.pion). Its time is below zero: less the end of the turn whose wait they gave up, which goes with it.
+
+pub let PUT_ASIDE_SQL : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?2 WHERE session=?1 AND delivered_at IS NULL"
+
+pub let ASIDE_SQL : String = "SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at<0 LIMIT 1"
+
+pub let PUT_BACK_SQL : String = "UPDATE deliveries SET delivered_at=NULL WHERE session=?1 AND delivered_at<0"
+
+pub let PUT_BACK_OF_SQL : String = "UPDATE deliveries SET delivered_at=NULL WHERE session=?1 AND delivered_at=?2"
+
+/// All a session takes along to another station: what waits, and what was put aside, which a person may ask for there too.
+/// (Whoever picks a thread of it says `+thread`, or SQLite walks all the session was ever given there.)
+pub let NOT_GIVEN_SQL : String = "SELECT * FROM deliveries INDEXED BY deliveries_pending WHERE session=?1 AND delivered_at IS NULL" +
+" UNION ALL SELECT * FROM deliveries WHERE session=?1 AND delivered_at<0"
+
+/// What was put aside went along (`?2`: when), so it is not asked for here again.
+pub let ASIDE_GONE_SQL : String = "UPDATE deliveries SET delivered_at=?2 WHERE session=?1 AND delivered_at<0"
+
+fn aside_since(ended : Int64) -> base_codec::Json { sql_db::int64_to_json(if ended > 1L { 0L - ended } else { -1L }) }
+
+/// Puts aside what was said to `session` and waits, by the wait of its turn that ended at `ended`. Its letters wait on.
+pub fn put_aside_in_tx(t : sql_db::Db, session : String, ended : Int64) -> Result[Unit, sql_db::SqlError] {
+  let _ = t.run(pending_read_sql(t, PUT_ASIDE_SQL)?, [base_codec::json_str(session), aside_since(ended)])?
+  Ok(())
+}
+
+/// What was put aside for `session` waits again: all of it, or (`ended`) by the wait of that turn alone. Whether any was.
+pub fn put_back(db : sql_db::Db, session : String, ended~ : Option[Int64] = None) -> Result[Bool, sql_db::SqlError] {
+  let whose = [base_codec::json_str(session)]
+  // (read first: most chats have none, and nothing is written for them)
+  if db.first(ASIDE_SQL, whose)?.is_none() { return Ok(false) }
+  let back = match ended {
+    None => db.run(PUT_BACK_SQL, whose)?
+    Some(at) => db.run(PUT_BACK_OF_SQL, [whose[0], aside_since(at)])?
+  }
+  Ok(back > 0)
+}
+
+pub let ASIDE_GIVES_SQL : String = "SELECT 1 FROM deliveries d JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL WHERE d.session=?1 AND d.delivered_at=?2 LIMIT 1"
+
+/// Whether some of what was put aside for `session` by the wait of its turn that ended at `ended` could be given if it waited
+/// again: it is in a thread nobody hid by hand, which the session has not left.
+pub fn aside_gives(db : sql_db::Db, session : String, ended : Int64) -> Result[Bool, sql_db::SqlError] {
+  Ok(db.first(ASIDE_GIVES_SQL, [base_codec::json_str(session), aside_since(ended)])?.is_some())
 }
 
 /// A bound on what `pending_handed_db` takes: what came no later than the message `(at, thread, n)` (a thread's

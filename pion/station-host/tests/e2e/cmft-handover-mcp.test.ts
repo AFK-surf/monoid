@@ -1,11 +1,13 @@
 // A Comma (CMFT v2) turn under way handed from one Pion station process to the next by the real launcher
 // (cross-engine-harness.ts: native/launcher, SIGUSR2), its agent kept under its runner. Two messages (`src-h1`, then
 // `src-h2` steered into the same turn) are in the turn as the station is handed over while Comma's `/mcp` answers its
-// handshake slowly. Let go, the same agent process asks the session's own server (`/mcp/x/cft`) at once: its tools are
-// listed and called on the first try (the ask parked until the new process's handshake is through, never
-// `unknown tool`), the call's `_meta.source_message_ids` names both messages (the turn's messages read again as it is
-// taken up), a call Comma answers 404 (its `mcp-session-id` gone) is made again once after one new handshake, and the
-// turn's drafts (`working` with its streamed text, then `idle`) and usage reach Comma from the process that took over.
+// handshake slowly. The agent has not read the second one: it waits under the process that took over as it did before,
+// and is delivered as the agent asks its model with it. Let go, the same agent process asks the session's own server
+// (`/mcp/x/cft`) at once: its tools are listed and called on the first try (the ask parked until the new process's
+// handshake is through, never `unknown tool`), the call's `_meta.source_message_ids` names both messages (the turn's
+// messages read again as it is taken up), a call Comma answers 404 (its `mcp-session-id` gone) is made again once after
+// one new handshake, and the turn's drafts (`working` with its streamed text, then `idle`) and usage reach Comma from
+// the process that took over.
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
@@ -136,8 +138,9 @@ class FakeComma {
 
 /// A Claude Code of the test's on stream-json: each line it is given logged as it comes (`got <n>`). The turn whose
 /// prompt says `Turn gated` calls the session's own server once, streams "hello" and spends 100 tokens; waits for
-/// `release`; then asks again through the same process (a call first, the list, a second call), streams " world", spends 50 more
-/// and ends with a state. Others end at once with a state.
+/// `release`; asks its model with what it was given meanwhile, and waits for `read`; then asks again through the same
+/// process (a call first, the list, a second call), streams " world", spends 50 more and ends with a state. Others end at
+/// once with a state.
 const AGENT = (node: string, out: string) => `#!${node}
 const fs = require("node:fs");
 const path = require("node:path");
@@ -187,6 +190,8 @@ async function turn(srv, cft, auth, line) {
     usage(1, 100);
     log({ gated: true, before });
     await waitFile(path.join(OUT, "release"));
+    say({ type: "system", subtype: "status", status: "requesting" });
+    await waitFile(path.join(OUT, "read"));
     log({ asking: true });
     const first = cft ? await rpc(cft, auth, "tools/call", { name: "reply_to_user", arguments: { text: "first after handover" } }) : null;
     const listed = cft ? await rpc(cft, auth, "tools/list", {}) : null;
@@ -276,6 +281,15 @@ test("a CMFT turn under way handed over between Pion processes: its MCP asks par
     const agentPid = gated.pid;
     assert.equal(gated.before?.result?.content?.[0]?.text, "replied: before handover", JSON.stringify(gated.before));
     assert.equal(comma.mcp.filter((m) => m.body.method === "initialize").length, 1, "one handshake before the handover");
+    const steeredAt = () => {
+      const db = s.db();
+      try {
+        return (db.prepare("SELECT d.delivered_at AS at FROM deliveries d JOIN entries e ON e.thread = d.thread AND e.n = d.n WHERE d.session = ? AND e.text = ?").get(chatKey, "Steered into the held turn") as { at: number | null }).at;
+      } finally {
+        db.close();
+      }
+    };
+    assert.equal(steeredAt(), null, "the agent has yet to read the second message");
 
     // 2. Handed over with Comma's next handshake held; the second `tools/call` after it answered 404.
     comma.initGate = Promise.withResolvers<void>();
@@ -291,12 +305,14 @@ test("a CMFT turn under way handed over between Pion processes: its MCP asks par
     assert.ok(alive(agentPid), "the agent process lives on under its runner");
     // (the next process's own socket to Comma up before the turn goes on, so what it streams is seen: a `working` draft
     // queued while none is up gives way to the turn's `idle`, which is kept: comma_notices_test.pion)
-    await until("the next process's connect socket", () => comma.frames.slice(framesBefore).some((f) => f.type === "metadata"), detail, 60_000, s.exited);
+    await until("the next process's connect socket, and its handshake held", () => comma.frames.slice(framesBefore).some((f) => f.type === "metadata") && comma.initHeld.promise.then(() => true), detail, 60_000, s.exited);
 
-    // 3. Let go, the same process asks the session's own server at once, while the next process's handshake is held:
-    // its asks wait for it (none reaches Comma before), then are answered on the first try.
-    await until("the next process's handshake held", () => comma.initHeld.promise.then(() => true), detail, 60_000, s.exited);
+    // 3. Let go, it reads the second message, and the same process asks the session's own server at once, while the next
+    // process's handshake is held: its asks wait for it (none reaches Comma before), then are answered on the first try.
+    assert.equal(steeredAt(), null, "handed over, the second message waits as it did");
     writeFileSync(join(out, "release"), "go");
+    await until("the second message delivered as the agent reads it", steeredAt, detail, 30_000, s.exited);
+    writeFileSync(join(out, "read"), "go");
     await until("the agent asking", () => agent().some((l) => l.asking), detail, 30_000, s.exited);
     assert.ok(!comma.mcp.slice(mcpBefore).some((m) => m.body.method === "tools/list" || m.body.method === "tools/call"), "nothing asked of Comma before the handshake ends");
     comma.initGate.resolve();

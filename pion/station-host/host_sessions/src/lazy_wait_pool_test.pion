@@ -1,5 +1,6 @@
 import "host_http"
 import "host_runtime"
+import "host_upkeep"
 import "station_sys"
 
 test "lazy WaitPool: 0 workers until submit, cap <= max, idle exit, respawn, exit/submit race" (w : World) {
@@ -14,7 +15,9 @@ test "lazy WaitPool: 0 workers until submit, cap <= max, idle exit, respawn, exi
           None => break
           Some((slot, _idx)) => {
             if slot == 0 {
-              spawn(s, fn() -> Unit { pool.run_worker(w, s, None, None, true, pool.idle_ms()) })
+              spawn(s, fn() -> Unit { host_upkeep::sessions_thread(s, pool.name, fn(s : Scope) -> Unit {
+                pool.run_worker(w, s, None, None, true, pool.idle_ms())
+              }) })
             }
           }
         }

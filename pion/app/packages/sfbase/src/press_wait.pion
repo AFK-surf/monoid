@@ -31,8 +31,8 @@ pub struct PressWait {
   priv did : Int
   priv dgen : Int
   priv mut held : Option[sf::ChoiceHeld]
-  // (timed as a wait of the interaction under way till it ends: interaction_wait_began)
-  priv mut timed : Bool
+  // (timed as a wait of the interaction under way till it ends: interaction_wait_began_id; 0 if untimed)
+  priv mut timed_id : Int
 }
 
 ///|
@@ -97,7 +97,7 @@ fn PressWait::drop_closed(self : PressWait) -> Unit {
   }
   self.waiting = false
   self.held = Option::None
-  self.timed = false
+  self.timed_id = 0
   match self.stop {
     Some(stop) => {
       self.stop = Option::None
@@ -154,14 +154,14 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
     did: did,
     dgen: dgen,
     held: Option::None,
-    timed: false,
+    timed_id: 0,
   }
   if signals::untracked(ready) {
     w.waiting = false
     go()
     return w
   }
-  w.timed = signals::untracked(fn() { interaction_wait_began("press", app.nav.top()) })
+  w.timed_id = signals::untracked(fn() { interaction_wait_began_id("press", app.nav.top()) })
   // (pressed as a menu's item: the menu held open as it was while it waits)
   w.held = if holds { sf::choice_held() } else { Option::None }
   let origin_tree = match ui::window_tree_of(wid) {
@@ -189,17 +189,34 @@ pub fn press_wait(ready : () -> Bool, go : () -> Unit, let_go? : () -> Unit, mos
         w.answered()
       } else {
         let _ = w.run_in_origin(fn() {
+          let tid = w.timed_id
           match w.held {
             Some(h) => {
               w.held = Option::None
-              w.timed_end(true, false)
+              w.timed_id = 0
               w.end()
-              h.close_then(go)
+              if tid > 0 {
+                if h.still() {
+                  h.close_then(fn() {
+                    run_timed_press_go(tid, go)
+                    interaction_wait_ended_for(tid, true, false, [])
+                  })
+                } else {
+                  interaction_wait_ended_for(tid, true, true, [])
+                }
+              } else {
+                h.close_then(go)
+              }
             }
             Option::None => {
-              w.timed_end(true, false)
+              w.timed_id = 0
               w.end()
-              go()
+              if tid > 0 {
+                run_timed_press_go(tid, go)
+                interaction_wait_ended_for(tid, true, false, [])
+              } else {
+                go()
+              }
             }
           }
         })
@@ -260,8 +277,14 @@ fn PressWait::answered(self : PressWait) -> Unit {
             return
           }
           let _ = self.run_in_origin(fn() {
-            self.timed_end(false, false)
-            (self.go)()
+            let tid = self.timed_id
+            self.timed_id = 0
+            if tid > 0 {
+              run_timed_press_go(tid, self.go)
+              interaction_wait_ended_for(tid, false, false, [])
+            } else {
+              (self.go)()
+            }
           })
         }, fn() {
           if !self.origin_live() {
@@ -275,8 +298,15 @@ fn PressWait::answered(self : PressWait) -> Unit {
         })
       }
       Option::None => {
+        let tid = self.timed_id
+        self.timed_id = 0
         self.end()
-        (self.go)()
+        if tid > 0 {
+          run_timed_press_go(tid, self.go)
+          interaction_wait_ended_for(tid, false, false, [])
+        } else {
+          (self.go)()
+        }
       }
     }
   })
@@ -293,9 +323,10 @@ fn PressWait::still_pressed(self : PressWait) -> Bool {
 /// Its wait over as the interaction it was timed in has it (interaction_wait_ended), once: `cut` done by its most as it
 /// was, `cancelled` given up.
 fn PressWait::timed_end(self : PressWait, cut : Bool, cancelled : Bool) -> Unit {
-  if self.timed {
-    self.timed = false
-    interaction_wait_ended(cut, cancelled, [])
+  if self.timed_id > 0 {
+    let tid = self.timed_id
+    self.timed_id = 0
+    interaction_wait_ended_for(tid, cut, cancelled, [])
   }
 }
 

@@ -168,7 +168,7 @@ test "大屏: a picture of the chat's from the whole window's viewer in a window
   if view_tabs(t).length() != 0 { panic("stepping in the window opened a tab in the first window's panel") }
   if !sfbase::tab_viewer_held(beside_chat, tab) || t.windows_beside().length() != 1 { panic("its picture left the window") }
   // back in the whole window's viewer, it steps through its chat's again
-  sfbase::viewer_window_back(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: tab })
+  sfbase::viewer_window_back(sfbase::TabFull::{ chat: sfbase::ChatRef::{ station: "ws1/st1", session: "s-c1", title: "", station_name: "" }, tab: tab }) |> ignore
   t.run_for(ui::move_most_ms)
   match sfbase::viewer.get() {
     Some(back) => if back.steps is .NoSteps { panic("what it stepped through lost") }
@@ -342,7 +342,7 @@ test "大屏 on Windows: the whole window's picture in a window of its own has o
 }
 
 ///|
-test "a press in the standalone chat fronts its existing file window and the file returns to its original shell" {
+test "a press in the standalone chat fronts its existing file window and the file returns to its original shell, once what that one asks is answered" {
   let t = wv_tester(60.0, platform=3)
   let src = collections::opt_unwrap(beside_src.v)
   let (x, y) = chat_picture(t)
@@ -363,6 +363,15 @@ test "a press in the standalone chat fronts its existing file window and the fil
   t.run_for(ui::move_most_ms)
   if t.window_ids_fronted() != [file] || t.windows_beside().length() != 2 || sfbase::preview_open() { panic("file did not come to the front") }
   t.in_window(chat, fn() { if sfbase::preview_open() { panic("duplicate preview") } })
+  // (another picture being marked there: the file stays in its window till that is done)
+  mark_in(t, 0)
+  let come = windows_come()
+  if !cw_press(t, file, sf::t("web-pages.window.backToMain")) { panic("missing return action") }
+  t.run_for(ui::move_most_ms)
+  if t.windows_beside().length() != 2 || !marked_in(t, 0) || !viewer_of("界面草图.png") { panic("file returned over a picture being marked") }
+  if come != [0] { panic("the window with that picture not brought to the front") }
+  if !cw_press(t, 0, sf::t("common.cancel")) { panic("missing cancel action") }
+  t.run_for(ui::move_most_ms)
   if !cw_press(t, file, sf::t("web-pages.window.backToMain")) { panic("missing return action") }
   t.run_for(ui::move_most_ms)
   if !viewer_of("compare.png") || t.windows_beside().length() != 1 || t.windows_beside()[0].0 != chat { panic("file went to the wrong window") }

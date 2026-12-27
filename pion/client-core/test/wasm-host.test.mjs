@@ -20,7 +20,7 @@ const { createPionRuntime } = await import(pathToFileURL(join(dir, "pion_wasm_rt
 // the calling instance, and the first nonempty startup has an instance of its own.
 const pending = [
   "bsh_ask", "bsh_call", "bsh_free", "bsh_now", "bsh_random", "bsh_set_waiting", "bsh_start", "bsh_stop",
-  "bsh_wait", "mb_core_queued", "pion_core_accounts_data", "pion_core_accounts_len",
+  "bsh_wait", "mb_core_queued", "pion_core_words", "pion_core_accounts_data", "pion_core_accounts_len",
   "pion_core_accounts_read", "pion_core_accounts_remove_atomic", "pion_core_accounts_sync_dir",
   "pion_core_accounts_write_atomic", "pion_core_dir_owner_lock_acquire",
   "pion_core_dir_owner_lock_release", "pion_core_e2e_device_mode", "pion_core_former_file",

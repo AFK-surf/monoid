@@ -393,8 +393,8 @@ test "wave8d: seal_batch_taking bulk-stale (>=4 leaves) retries unlocked with 0 
   debug_assert(r1_locked_idx_puts == 0, "round 1 locked idx PUTs must be 0, got " + r1_locked_idx_puts.to_string())
   debug_assert(r2_cas_puts == 0 && r2_bundle_puts == 0 && r2_chat_puts == 0,
     "round 2 must do 0 re-uploads, got cas=" + r2_cas_puts.to_string() + " bundle=" + r2_bundle_puts.to_string() + " chat=" + r2_chat_puts.to_string())
-  debug_assert(r2_locked_idx_puts == 1 && r2_locked_leaf_gets == 0,
-    "round 2 must adopt all prewritten leaves (1 C1 PUT, 0 leaf GETs), got puts=" + r2_locked_idx_puts.to_string() + " gets=" + r2_locked_leaf_gets.to_string())
+  debug_assert(r2_locked_idx_puts == 0 && r2_locked_leaf_gets == 0,
+    "round 2 must adopt all prewritten leaves and root (0 C1 PUTs, 0 leaf GETs), got puts=" + r2_locked_idx_puts.to_string() + " gets=" + r2_locked_leaf_gets.to_string())
   let verify = live_ok(rig.cloud().catalog(rig.db, t, "ws", CA_ORIGIN))
   for pair in markers {
     debug_assert(live_ok(verify.get(pair.0)) == Some(pair.1), "concurrent seal marker preserved: " + pair.0)

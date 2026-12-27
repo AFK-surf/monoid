@@ -906,11 +906,7 @@ fn arc_window_row_node(line : view::View, src : sfbase::Source, ws : () -> Strin
     row.on_menu(fn(m) {
       let p = signals::untracked(now)
       sf::menu([
-        Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toTab"), icon="window-dock", fn() {
-          if sfbase::window_take_back(p) {
-            sfbase::window_page_on_top(p)
-          }
-        })),
+        Some(sf::menu_item_of(sf::t("web-pages.remote.arc.toTab"), icon="window-dock", fn() { sfbase::window_take_in(p) |> ignore })),
         Option::None,
         Some(sf::menu_item_of(sf::t("web-pages.remote.live.closeWindow"), icon="close", danger=true, fn() { sfbase::close_standalone_window(wid) })),
       ], from=sf::at_point(m.wx, m.wy))

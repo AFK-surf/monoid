@@ -1,0 +1,165 @@
+// Deterministic zero-sleep unit tests for `S3Client` idempotent single-request retry.
+
+fn sr_target() -> NormalizedS3Target {
+  NormalizedS3Target::{
+    ws: "ws",
+    legacy: true,
+    include_attachments: true,
+    id: "retry-test",
+    name: "retry-test",
+    kind: "s3",
+    endpoint: "http://127.0.0.1:9000",
+    region: "auto",
+    bucket: "bkt",
+    broker_domain: "",
+    broker_token: "",
+    prefix: "p",
+    force_path_style: true,
+    access_key_id: "ak",
+    secret_access_key: "sk",
+    encryption_key: "0000000000000000000000000000000000000000000000000000000000000000",
+    include_transcripts: true,
+  }
+}
+
+test "S3Client retries transient failures on GET, HEAD, LIST, and unconditional PUT with backoff and fresh timestamps" {
+  let target = sr_target()
+  let mut calls = 0
+  let mut now_val = 1000L
+  let sleeps : Array[Int] = []
+  let auth_headers : Array[String] = []
+  let statuses = [503, 429, 500, 200]
+  let client = S3Client::new(
+    target,
+    fn() -> Int64 { now_val },
+    fn(_m : String, _u : String, hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      let i = calls
+      calls = calls + 1
+      auth_headers.push(hs.get("x-amz-date").unwrap_or(""))
+      if i == 0 {
+        return Err("connection reset")
+      }
+      Ok(S3HttpResponse::{ status: statuses[i], headers: Map::new(), body: "ok".to_bytes() })
+    },
+    retry_sleep=Some(fn(ms : Int) -> Bool {
+      sleeps.push(ms)
+      now_val = now_val + 1000L
+      true
+    }),
+  )
+  let body = match client.object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Ok(b) => b
+    Err(_) => panic("GET should succeed after 3 transient failures")
+  }
+  debug_assert(body.to_string() == "ok" && calls == 4, "4 total attempts on GET")
+  debug_assert(sleeps.length() == 3 && sleeps[0] == 100 && sleeps[1] == 250 && sleeps[2] == 600, "backoff schedule")
+  debug_assert(auth_headers[0] != auth_headers[1], "retry re-signs with fresh clock")
+
+  // HEAD and LIST (GET) and unconditional PUT also retry on 502/504.
+  for method_name in ["HEAD", "GET", "PUT"] {
+    let mut n = 0
+    let c = S3Client::new(
+      target,
+      fn() -> Int64 { 1000L },
+      fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+        n = n + 1
+        if n == 1 {
+          Ok(S3HttpResponse::{ status: if method_name == "PUT" { 504 } else { 502 }, headers: Map::new(), body: Bytes::new(0) })
+        } else {
+          Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+        }
+      },
+    )
+    let q : Map[String, String] = Map::new()
+    if method_name == "GET" { q.set("list-type", "2") }
+    let res = c.object_request(method_name, "p/obj", q, if method_name == "PUT" { "abc".to_bytes() } else { Bytes::new(0) })
+    debug_assert(res.is_ok() && n == 2, method_name + " retried once on 502/504")
+  }
+}
+
+test "S3Client never retries cancel, non-transient HTTP, POST, DELETE, or conditional PUT, and does not double-pace" {
+  let target = sr_target()
+
+  // 1. Cancelled request stops immediately after 1 attempt.
+  let mut cancel_calls = 0
+  let cancel_cli = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      cancel_calls = cancel_calls + 1
+      Err("S3 request cancelled")
+    },
+  )
+  match cancel_cli.object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(S3ErrorKind::Cancelled) => debug_assert(cancel_calls == 1, "cancel never retries")
+    _ => panic("expected Cancelled")
+  }
+
+  // 2. Cancellation during retry_sleep aborts retries immediately.
+  let mut sleep_cancel_calls = 0
+  let sleep_cancel_cli = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      sleep_cancel_calls = sleep_cancel_calls + 1
+      Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+    },
+    retry_sleep=Some(fn(_ms : Int) -> Bool { false }),
+  )
+  match sleep_cancel_cli.object_request("GET", "p/k", Map::new(), Bytes::new(0)) {
+    Err(S3ErrorKind::Cancelled) => debug_assert(sleep_cancel_calls == 1, "sleep cancel stops retry loop")
+    _ => panic("expected Cancelled on retry sleep abort")
+  }
+
+  // 3. Non-transient HTTP statuses (401, 403, 404, 409, 412) do not retry.
+  for code in [401, 403, 404, 409, 412] {
+    let mut n = 0
+    let c = S3Client::new(
+      target,
+      fn() -> Int64 { 0L },
+      fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+        n = n + 1
+        Ok(S3HttpResponse::{ status: code, headers: Map::new(), body: Bytes::new(0) })
+      },
+    )
+    let _ = c.object_request("GET", "p/k", Map::new(), Bytes::new(0))
+    debug_assert(n == 1, "status " + code.to_string() + " must not retry")
+  }
+
+  // 4. Conditional PUT (`if-none-match` / `if-match`), POST, and DELETE never retry on 503/network error.
+  let mut cond_calls = 0
+  let cond_cli = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      cond_calls = cond_calls + 1
+      Ok(S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+    },
+  )
+  let _ = cond_cli.put_conditional("p/lock", "v".to_bytes(), None)
+  let _ = cond_cli.object_request("POST", "p/mp", Map::new(), Bytes::new(0))
+  let _ = cond_cli.object_request("DELETE", "p/k", Map::new(), Bytes::new(0))
+  debug_assert(cond_calls == 3, "conditional PUT, POST, and DELETE must execute once each, got " + cond_calls.to_string())
+
+  // 5. Retry on unconditional PUT does not double-charge `pace_body`.
+  let mut pace_bytes = 0
+  let mut put_calls = 0
+  let paced_cli = S3Client::new(
+    target,
+    fn() -> Int64 { 0L },
+    fn(_m : String, _u : String, _hs : Map[String, String], _b : Bytes) -> Result[S3HttpResponse, String] {
+      put_calls = put_calls + 1
+      if put_calls == 1 { Err("timeout") } else { Ok(S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) }) }
+    },
+    pace=Some(S3Pace::{
+      take_wait: fn(n : Int, _c : Double, _at : Double, _r : Array[RttSample]) -> Double { pace_bytes = pace_bytes + n; 0.0 },
+      rate: fn() -> Double { 1000000.0 },
+      now_ms: fn() -> Double { 0.0 },
+      rtts: fn() -> Array[RttSample] { [] },
+      sleep: fn(_ms : Double) -> Bool { true },
+    }),
+  )
+  let payload = "hello-retry-pace".to_bytes()
+  debug_assert(paced_cli.object_request("PUT", "p/paced", Map::new(), payload).is_ok(), "paced PUT succeeds on retry")
+  debug_assert(put_calls == 2 && pace_bytes == payload.length(), "pace charged once for " + payload.length().to_string() + ", got " + pace_bytes.to_string())
+}

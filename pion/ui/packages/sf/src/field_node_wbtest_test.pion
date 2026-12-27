@@ -227,3 +227,42 @@ test "field_node: its label tapped while what is typed in is disabled, the focus
   t.tap_text("名字")
   if !(collections::opt_map(t.focused(), fn(s) { s.label }) == None) { panic("assert_eq failed at field_node_wbtest.mbt:176") }
 }
+
+///|
+test "input_node with room for more lines (`most`): empty and of one line it is a one-line field's height; two pasted, or Shift+Enter, are kept and it grows, up to `most`; Enter gives them up" {
+  for case in [(0, false), (2, false), (0, true)] {
+    let (platform, small) = case
+    let (one, many) = (ui::Field::new(), ui::Field::new())
+    let said : Array[String] = []
+    let t = field_node_case(platform=platform, fn(b) {
+      b.gap(.Is(12.0)) |> ignore
+      input_node(b, one, placeholder="名字", small=small) |> ignore
+      input_node(b, many, placeholder="备注", small=small, most=3, submitted=fn(w) { said.push(w) }) |> ignore
+    })
+    let frame_h = fn(label : String) {
+      // (its field and the room its frame has round it)
+      let (_, y, _, h) = t.get(.TextField, label=label).rect
+      (y, h)
+    }
+    let (_, h0) = frame_h("名字")
+    let (y1, h1) = frame_h("备注")
+    if h0 != h1 { panic("platform \{platform}: one line \{h1} tall, a one-line field \{h0}") }
+    many.focus()
+    t.draw()
+    t.paste("甲\n乙")
+    t.run_for(ui::move_most_ms)
+    if many.text() != "甲\n乙" { panic("platform \{platform}: pasted: " + many.text()) }
+    let (y2, h2) = frame_h("备注")
+    if (h2 - 2.0 * h1).abs() > 0.5 || (y2 - y1).abs() > 0.5 { panic("platform \{platform}: two lines at \{y2} \{h2} tall, one at \{y1} \{h1}") }
+    t.key(ui::key_enter, mods=ui::mod_shift_key)
+    t.type_text("丙")
+    t.key(ui::key_enter, mods=ui::mod_shift_key)
+    t.type_text("丁")
+    t.run_for(ui::move_most_ms)
+    let (_, h4) = frame_h("备注")
+    if (h4 - 3.0 * h1).abs() > 0.5 { panic("platform \{platform}: four lines \{h4} tall, one \{h1}") }
+    t.key(ui::key_enter)
+    if said != ["甲\n乙\n丙\n丁"] { panic("platform \{platform}: Enter: " + said.join("|")) }
+    if !(t.audit() == []) { panic("platform \{platform}: " + t.audit().join("; ")) }
+  }
+}

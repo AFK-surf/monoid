@@ -1,0 +1,317 @@
+// Dedicated-host cleanup for stale Chromium/Chrome DeferredBrowserMetrics `.pma` files.
+// Runs only when the host role is Dedicated; Personal hosts make zero $HOME or /proc calls.
+
+import "base_codec"
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+let BROWSER_METRICS_IDLE_MS : Int64 = station_jobs::HOUR_MS
+let BROWSER_METRICS_MAX_DELETE : Int = 4096
+let BROWSER_METRICS_MAX_FDS : Int = 131072
+
+struct PosixLstat {
+  kind : String
+  mtime_ms : Int64
+  dev : String
+  ino : String
+  uid : Int64
+}
+
+fn parse_posix_lstat(raw : String) -> Option[PosixLstat] {
+  let parts = raw.split("|")
+  if parts.length() < 8 { return None }
+  let mtime_ms = base_codec::parse_int64_str(parts[3])?
+  let uid = base_codec::parse_int64_str(parts[7])?
+  Some(PosixLstat::{ kind: parts[0], mtime_ms, dev: parts[4], ino: parts[5], uid })
+}
+
+// Accepts both POSIX (8 fields) and Windows (6 fields, uid = -1) `station_sys::lstat_raw` output.
+fn parse_lstat_any(raw : String) -> Option[PosixLstat] {
+  let parts = raw.split("|")
+  if parts.length() < 6 { return None }
+  let mtime_ms = base_codec::parse_int64_str(parts[3])?
+  let uid = if parts.length() >= 8 { base_codec::parse_int64_str(parts[7])? } else { -1L }
+  Some(PosixLstat::{ kind: parts[0], mtime_ms, dev: parts[4], ino: parts[5], uid })
+}
+
+fn strip_trailing_slashes_keep_root(path : String) -> String {
+  let mut end = path.length()
+  while end > 1 && path.code_unit_at(end - 1) == 47 {
+    end -= 1
+  }
+  path.slice(0, end)
+}
+
+fn verified_owned_dir(
+  path : String,
+  my_uid : Int64,
+  require_dev : Option[String],
+  lstat_fn : (String) -> Option[String],
+  real_fn : (String) -> Option[String],
+) -> Option[PosixLstat] {
+  if !safe_absolute(path) { return None }
+  let st = parse_posix_lstat(lstat_fn(path)?)?
+  if st.kind != "dir" || st.uid != my_uid { return None }
+  if let Some(d) = require_dev {
+    if st.dev != d { return None }
+  }
+  if real_fn(path) != Some(path) { return None }
+  Some(st)
+}
+
+fn is_browser_metrics_pma(name : String) -> Bool {
+  if !safe_entry_name(name) { return false }
+  if !name.ends_with(".pma") { return false }
+  name.starts_with("BrowserMetrics-") || name.starts_with("DeferredBrowserMetrics-")
+}
+
+/// Injectable OS ports for deterministic unit tests of `DeferredBrowserMetrics` cleanup.
+pub struct BrowserMetricsPorts {
+  pub os_name : () -> String
+  pub env_get : (String) -> Option[String]
+  pub current_uid : () -> Int
+  pub proc_dir : String
+  pub list_dir : (String) -> Option[Array[String]]
+  pub readlink : (String) -> Option[String]
+  pub lstat_raw : (String) -> Option[String]
+  pub lstat_raw_err : (String) -> Result[String, Int]
+  pub stat_raw_err : (String) -> Result[String, Int]
+  pub realpath : (String) -> Option[String]
+  pub unlink : (String) -> Bool
+}
+
+pub fn BrowserMetricsPorts::system() -> BrowserMetricsPorts {
+  BrowserMetricsPorts::{
+    os_name: fn() -> String { station_sys::os_name() },
+    env_get: fn(k : String) -> Option[String] { station_sys::env_get(k) },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    proc_dir: "/proc",
+    list_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
+    readlink: fn(p : String) -> Option[String] { station_sys::readlink(p) },
+    lstat_raw: fn(p : String) -> Option[String] { station_sys::lstat_raw(p) },
+    lstat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::lstat_raw_err(p) },
+    stat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::stat_raw_err(p) },
+    realpath: fn(p : String) -> Option[String] { station_sys::realpath(p) },
+    unlink: fn(p : String) -> Bool { station_sys::unlink(p) },
+  }
+}
+
+fn bm_candidate_dirs(home : String, include_env_xdg : Bool, my_uid : Int64, ports : BrowserMetricsPorts) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  let cfg_bases : Array[String] = []
+  let add_cfg = fn(raw_cfg : String) -> Unit {
+    let trimmed = strip_trailing_slashes_keep_root(raw_cfg.trim())
+    if !safe_absolute(trimmed) || cfg_bases.contains(trimmed) { return }
+    cfg_bases.push(trimmed)
+  }
+  let norm_home = strip_trailing_slashes_keep_root(home.trim())
+  if safe_absolute(norm_home) {
+    if let Some(real_home) = (ports.realpath)(norm_home) {
+      if verified_owned_dir(real_home, my_uid, None, ports.lstat_raw, ports.realpath).is_some() {
+        add_cfg(real_home + "/.config")
+      }
+    }
+  }
+  if include_env_xdg {
+    if let Some(xdg) = (ports.env_get)("XDG_CONFIG_HOME") {
+      add_cfg(xdg)
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  for cfg in cfg_bases {
+    let cfg_st = match verified_owned_dir(cfg, my_uid, None, ports.lstat_raw, ports.realpath) {
+      Some(st) => st
+      None => continue
+    }
+    for browser in ["google-chrome", "chromium"] {
+      let bdir = cfg + "/" + browser
+      if verified_owned_dir(bdir, my_uid, Some(cfg_st.dev), ports.lstat_raw, ports.realpath).is_none() { continue }
+      let mdir = bdir + "/DeferredBrowserMetrics"
+      if verified_owned_dir(mdir, my_uid, Some(cfg_st.dev), ports.lstat_raw, ports.realpath).is_none() { continue }
+      if !seen.contains(mdir) {
+        seen.set(mdir, true)
+        out.push((mdir, cfg_st.dev))
+      }
+    }
+  }
+  out
+}
+
+struct BmCandidate {
+  path : String
+  dev : String
+  ino : String
+}
+
+struct OpenBrowserMetrics {
+  paths : Map[String, Bool]
+  inodes : Map[String, Bool]
+}
+
+fn collect_stale_browser_metrics(
+  t : host_runtime::CancelToken,
+  dirs : Array[(String, String)],
+  my_uid : Int64,
+  now : Int64,
+  is_dedicated : () -> Bool,
+  ports : BrowserMetricsPorts,
+) -> Array[BmCandidate] {
+  let out : Array[BmCandidate] = []
+  let mut checked = 0
+  for pair in dirs {
+    let (mdir, dev) = pair
+    if host_runtime::cancelled(t) || !is_dedicated() { break }
+    let entries = match (ports.list_dir)(mdir) { Some(xs) => xs; None => continue }
+    for name in entries {
+      if checked % 64 == 0 && (host_runtime::cancelled(t) || !is_dedicated()) { return out }
+      checked += 1
+      if !is_browser_metrics_pma(name) { continue }
+      let path = mdir + "/" + name
+      let st = match (ports.lstat_raw)(path) {
+        Some(raw) => match parse_posix_lstat(raw) { Some(s) => s; None => continue }
+        None => continue
+      }
+      if st.kind != "file" || st.uid != my_uid || st.dev != dev { continue }
+      if now - st.mtime_ms < BROWSER_METRICS_IDLE_MS { continue }
+      out.push(BmCandidate::{ path, dev: st.dev, ino: st.ino })
+    }
+  }
+  out
+}
+
+fn is_regular_proc_target(cleaned : String) -> Bool {
+  cleaned.starts_with("/") &&
+  !cleaned.starts_with("/proc/") &&
+  !cleaned.starts_with("/sys/") &&
+  (!cleaned.starts_with("/dev/") || cleaned.starts_with("/dev/shm/"))
+}
+
+fn collect_open_browser_metrics(
+  t : host_runtime::CancelToken,
+  my_uid : Int64,
+  cand_paths : Map[String, Bool],
+  cand_inodes : Map[String, Bool],
+  ports : BrowserMetricsPorts,
+) -> Option[OpenBrowserMetrics] {
+  let pids = (ports.list_dir)(ports.proc_dir)?
+  let paths : Map[String, Bool] = Map::new()
+  let inodes : Map[String, Bool] = Map::new()
+  let mut pid_seen = 0
+  let mut fd_seen = 0
+  for pid in pids {
+    if pid_seen % 64 == 0 && host_runtime::cancelled(t) { return None }
+    pid_seen += 1
+    if !is_ascii_digits(pid) { continue }
+    let pdir = ports.proc_dir + "/" + pid
+    let pid_st = match (ports.lstat_raw_err)(pdir) {
+      Ok(raw) => match parse_posix_lstat(raw) { Some(s) => s; None => return None }
+      Err(-2) => continue
+      Err(_) => return None
+    }
+    let fd_dir = pdir + "/fd"
+    // Scan readable fds regardless of UID; only fail closed on unreadable own-UID fds.
+    let fds = match (ports.list_dir)(fd_dir) {
+      Some(xs) => xs
+      None => match (ports.lstat_raw_err)(fd_dir) {
+        Err(-2) => continue
+        _ => {
+          if pid_st.uid == my_uid { return None }
+          continue
+        }
+      }
+    }
+    for fd in fds {
+      fd_seen += 1
+      if fd_seen > BROWSER_METRICS_MAX_FDS { return None }
+      let fd_path = fd_dir + "/" + fd
+      let target = match (ports.readlink)(fd_path) {
+        Some(v) => v
+        None => match (ports.lstat_raw_err)(fd_path) {
+          Err(-2) => continue
+          _ => return None
+        }
+      }
+      let cleaned = if target.ends_with(" (deleted)") {
+        target.slice(0, target.length() - 10)
+      } else {
+        target
+      }
+      if cand_paths.contains(cleaned) {
+        paths.set(cleaned, true)
+      }
+      // Stat every regular-file fd so hardlink aliases outside DeferredBrowserMetrics are caught.
+      if is_regular_proc_target(cleaned) {
+        match (ports.stat_raw_err)(fd_path) {
+          Ok(raw) => match parse_lstat_any(raw) {
+            Some(st) => {
+              let id = st.dev + ":" + st.ino
+              if cand_inodes.contains(id) { inodes.set(id, true) }
+            }
+            None => return None
+          }
+          Err(-2) => ()
+          Err(_) => {
+            if pid_st.uid == my_uid { return None }
+          }
+        }
+      }
+    }
+  }
+  Some(OpenBrowserMetrics::{ paths, inodes })
+}
+
+fn clean_browser_metrics_with(
+  t : host_runtime::CancelToken,
+  home : String,
+  now : Int64,
+  is_dedicated : () -> Bool,
+  include_env_xdg : Bool,
+  ports : BrowserMetricsPorts,
+) -> Int {
+  if host_runtime::cancelled(t) || !is_dedicated() { return 0 }
+  if (ports.os_name)() != "linux" { return 0 }
+  let my_uid = (ports.current_uid)().to_int64()
+  let dirs = bm_candidate_dirs(home, include_env_xdg, my_uid, ports)
+  if dirs.length() == 0 { return 0 }
+  let cands = collect_stale_browser_metrics(t, dirs, my_uid, now, is_dedicated, ports)
+  if cands.length() == 0 { return 0 }
+  let cand_paths : Map[String, Bool] = Map::new()
+  let cand_inodes : Map[String, Bool] = Map::new()
+  for c in cands {
+    cand_paths.set(c.path, true)
+    cand_inodes.set(c.dev + ":" + c.ino, true)
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return 0 }
+  let open = match collect_open_browser_metrics(t, my_uid, cand_paths, cand_inodes, ports) {
+    Some(m) => m
+    None => return 0
+  }
+  let mut deleted = 0
+  for c in cands {
+    if deleted >= BROWSER_METRICS_MAX_DELETE { break }
+    if host_runtime::cancelled(t) || !is_dedicated() { break }
+    let id = c.dev + ":" + c.ino
+    if open.paths.contains(c.path) || open.inodes.contains(id) { continue }
+    let fresh = match (ports.lstat_raw)(c.path) {
+      Some(raw) => match parse_posix_lstat(raw) { Some(s) => s; None => continue }
+      None => continue
+    }
+    if fresh.kind != "file" || fresh.uid != my_uid || fresh.dev != c.dev || fresh.ino != c.ino { continue }
+    if now - fresh.mtime_ms < BROWSER_METRICS_IDLE_MS { continue }
+    if (ports.unlink)(c.path) {
+      deleted += 1
+    }
+  }
+  deleted
+}
+
+fn clean_browser_metrics_if_present(
+  t : host_runtime::CancelToken,
+  home : String,
+  now : Int64,
+  is_dedicated : () -> Bool,
+  include_env_xdg : Bool,
+) -> Int {
+  clean_browser_metrics_with(t, home, now, is_dedicated, include_env_xdg, BrowserMetricsPorts::system())
+}

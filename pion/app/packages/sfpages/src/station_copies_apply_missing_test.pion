@@ -1,0 +1,66 @@
+test "backup page syncs a partially covered S3 target to missing stations via copies.syncS3 without re-entering secrets" {
+  for pair in [(390.0, 2), (1280.0, 0)] {
+    let (w, platform) = pair
+    let at = "\{dmath::format_double_shortest(w)} platform \{platform}"
+    let calls : Array[(String, codec::Json)] = []
+    let t = setting_tester(.Backup, w, platform=platform, mode="settings-backup", h=2600.0, over=fn(s) {
+      sfbase::Source::{ ..s, call: fn(name, params, done) {
+        if name == "copies.syncS3" {
+          calls.push((name, params))
+          done(Ok(settings::obj([("ok", codec::Json::Array([settings::str("st2")])), ("failed", codec::Json::Array([]))])))
+          return
+        }
+        (s.call)(name, params, done)
+      } }
+    })
+    t.run_for(ui::move_most_ms)
+    if !(t.find("仅 Willow 已配置（1/2 台在线）") is Some(_)) {
+      panic("expected partial S3 coverage note: \{at}")
+    }
+    let apply_btn = sf::t("web-pages.backup.s3.applyMissing", args=[("n", "1")])
+    if !(t.query(.Button, label=apply_btn) is Some(_)) {
+      panic("expected apply-to-missing button: \{at}")
+    }
+    if !(t.audit() == []) {
+      panic("audit failed on backup page \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+    if !(t.squeeze_faults() == []) {
+      panic("squeeze faults on backup page \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+
+    t.click(.Button, label=apply_btn)
+    presented_in(t)
+    if !(t.find(sf::t("web-pages.backup.s3.applyMissingTitle", args=[("name", "Cloudflare R2")])) is Some(_)) {
+      panic("expected apply-to-missing confirm title: \{at}")
+    }
+    // Must not ask the user to re-enter secrets.
+    if t.query(.TextField, label=sf::t("web-pages.stations.copies.s3FieldSecretKey")) is Some(_) {
+      panic("sync confirm dialog must not ask for secret key: \{at}")
+    }
+    t.click(.Button, label=sf::t("web-pages.backup.s3.applyMissingSubmit"))
+    presented_in(t)
+    if calls.length() != 1 {
+      panic("expected one copies.syncS3 call, got \{calls.length()}: \{at}")
+    }
+    let req = calls[0].1
+    if settings::text(Some(req), "station") != "ws1/st1" {
+      panic("expected holder station ws1/st1, got \{settings::text(Some(req), "station")}: \{at}")
+    }
+    if settings::text(Some(req), "id") != "r2-1" {
+      panic("expected target id r2-1, got \{settings::text(Some(req), "id")}: \{at}")
+    }
+    let targets = match settings::field(Some(req), "targets") {
+      Some(codec::Json::Array(arr)) => arr
+      _ => []
+    }
+    if targets.length() != 1 || match targets[0] { String(s) => s != "st2"; _ => true } {
+      panic("expected targets [st2]: \{at}")
+    }
+    if !(t.audit() == []) {
+      panic("audit failed after sync \{at}: \{repr_array(collections::arr_map(t.audit(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+    if !(t.squeeze_faults() == []) {
+      panic("squeeze faults after sync \{at}: \{repr_array(collections::arr_map(t.squeeze_faults(), fn(e) { utf16::debug_quote(e) }))}")
+    }
+  }
+}

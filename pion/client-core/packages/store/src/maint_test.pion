@@ -72,7 +72,7 @@ test "a large log's index is never forced however often interrupted or left, and
     }
   }
   maint_must(maint_is_small_index(THREAD_UNREAD_NAME) && maint_is_small_index(THREAD_LISTED_ID_NAME) && maint_is_small_index(SESSION_LISTED_KEY_NAME), "the small tables' indexes")
-  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user"] {
+  for name in ["entry_n", "entry_edit", "entry_person", "letter_n", "transcript_n", "said_station_at", "said_at", "slack_said_at", "slack_said_user", "file_kept_used", FILE_KEPT_SIZE_INDEX_NAME] {
     maint_must(!maint_is_small_index(name), "a large log's: " + name)
   }
 }
@@ -110,6 +110,12 @@ test "a task runs once those it runs after are done" {
   small.set("log.index:entry_edit", true)
   small.set("index:thread_unread", true)
   maint_must(maint_next_of(["log.index:entry_edit", "index:thread_unread", "chat.derive"], small) == -1, "a small index holds them back")
+  let fk_skip : Map[String, Bool] = Map::new()
+  fk_skip.set("log.index:file_kept_size", true)
+  maint_must(maint_next_of(["log.index:file_kept_size", "entry.span"], fk_skip) == 1, "entry.span does not wait on file_kept_size")
+  let en_skip : Map[String, Bool] = Map::new()
+  en_skip.set("log.index:entry_n", true)
+  maint_must(maint_next_of(["log.index:entry_n", "entry.span"], en_skip) == -1, "entry.span still waits on entry_n")
 }
 
 test "the register is maintenance.json's and its kept counts read back" {
@@ -117,7 +123,7 @@ test "the register is maintenance.json's and its kept counts read back" {
   for s in maint_specs() {
     names.push(s.name)
   }
-  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "index.counted", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "opened.layout", "letter.layout", "session.detailMeta", "session.jobCols", "shared.reword", "shared.marks", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
+  maint_must(names == ["jobs.prune", "files.trim", "index", "log.index", "moved.listed", "chat.derive", "chat.folders", "chat.counts", "chat.remake", "chat.tags", "chat.running", "index.counted", "session.connect", "session.connect.active", "entry.things", "entry.span", "entry.media", "entry.person", "said.fill", "slack.fill", "slack.who", "slack.identity", "slack.bot", "chat.opened", "opened.layout", "letter.layout", "session.detailMeta", "session.jobCols", "shared.reword", "shared.marks", "md.copy", "md.swap", "log.bytes", "room.keep", "md.upgrade", "chat.find", "usage.rollup", "room.vacuum", "room.trim"], "names")
   let job_cols = spec_or_panic("session.jobCols")
   maint_must(!job_cols.whole && job_cols.never && !job_cols.recurring && job_cols.after == [] && job_cols.n == 16 && job_cols.least == 1, "bounded session.jobCols backfill")
   let counted = spec_or_panic(maint_chat_index_task("chat_at_work"))

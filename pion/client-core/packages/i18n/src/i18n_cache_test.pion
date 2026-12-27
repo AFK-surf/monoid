@@ -137,18 +137,18 @@ fn ask_catalog(rounds : Int) -> String {
       if lookup_catalog_template(Lang::Zh, k.0, true) != Some(k.2) {
         return k.0 + " zh"
       }
-      if !catalog_has(k.0) || lookup_catalog_en_texts(k.0).length() != 1 {
+      if !catalog_has(k.0) || lookup_catalog_texts(k.0).length() != 1 {
         return k.0 + " not held"
       }
     }
     if lookup_catalog_template(Lang::En, "core-views.agent.running", true) != Some("1 job running") ||
     lookup_catalog_template(Lang::En, "core-views.agent.running", false) != Some("{n} jobs running") ||
-    lookup_catalog_en_texts("core-views.agent.running").length() != 2 {
+    lookup_catalog_texts("core-views.agent.running").length() != 2 {
       return "plural words"
     }
     if catalog_has("core-views.no.such.threaded.key") ||
     lookup_catalog_template(Lang::Ko, "core-views.no.such.threaded.key", false) is Some(_) ||
-    lookup_catalog_en_texts("core-views.no.such.threaded.key").length() != 0 {
+    lookup_catalog_texts("core-views.no.such.threaded.key").length() != 0 {
       return "a missing key found"
     }
     if code_names("station.move.why.turnLate").length() != 2 {

@@ -115,8 +115,9 @@ test "transcript history projects only the unseen suffix and resets for a differ
   let _ = compare(next, "zh")
 }
 
-// A step selects an entry, a replacement in the current prefix or a language
-// change. The small pool reuses IDs and includes both halves of a script.
+// A step selects an entry, a replacement in the current prefix, a language
+// change or what a turn's steps told. The small pool reuses IDs and includes
+// both halves of a script.
 fn tl_choices() -> Array[base_codec::Json] {
   let script = hst_timeline("Read", "{}", true, false)
   [
@@ -128,8 +129,22 @@ fn tl_choices() -> Array[base_codec::Json] {
   ]
 }
 
+fn tl_told() -> Array[String] {
+  [
+    "{\"kind\":\"start\",\"id\":\"a\",\"step\":\"tool\",\"tool\":\"Read\",\"input\":\"{}\"}",
+    "{\"kind\":\"start\",\"id\":\"b\",\"step\":\"tool\",\"tool\":\"Edit\",\"input\":\"\"}",
+    "{\"kind\":\"start\",\"id\":\"start\",\"step\":\"tool\",\"tool\":\"station_task\",\"input\":\"Build\"}",
+    "{\"kind\":\"start\",\"id\":\"post\",\"step\":\"tool\",\"tool\":\"chat_post\"}",
+    "{\"kind\":\"end\",\"id\":\"a\"}", "{\"kind\":\"end\",\"id\":\"b\"}", "{\"kind\":\"end\",\"id\":\"post\"}",
+    "{\"kind\":\"phase\",\"phase\":\"responding\"}", "{\"kind\":\"phase\",\"phase\":\"working\"}",
+    "{\"kind\":\"start\",\"id\":\"m\",\"step\":\"thinking\"}",
+  ]
+}
+
 fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
   let entries = tl_choices()
+  let told = tl_told()
+  let view = LiveView::new()
   let log = TimelineLog::new(17)
   let model : Array[base_codec::Json] = []
   let stations = [("s", "Maple")]
@@ -138,7 +153,9 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
   let mut lang = "en"
   for i in 0..<steps.length() {
     let (choice, replace) = steps[i]
-    if choice == entries.length() {
+    if choice > entries.length() {
+      apply_step(view, lv_test_json(told[choice - entries.length() - 1]), i.to_double(), 17 + model.length())
+    } else if choice == entries.length() {
       lang = if lang == "en" { "zh" } else { "en" }
     } else {
       let at = if replace < 0 || model.length() == 0 { model.length() } else { replace % model.length() }
@@ -149,9 +166,9 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
     let live = base_codec::json_obj([("first", base_codec::json_int(17)), ("timeline", base_codec::json_arr(model))])
     // Alternate which reader advances the shared task names first.
     let first = if i % 2 == 0 { Some(log.card(no_agent, empty, stations, lang)) } else { None }
-    let got = log.activity(stations, lang).0
-    let want = history_activity_timeline(model, stations, lang)
-    if got.call != want.call || got.replying != want.replying || got.last_at != want.last_at {
+    let got = log.activity(stations, lang, calls=view.calls).0
+    let want = history_activity_timeline(model, stations, lang, from=17, calls=view.calls)
+    if got.call != want.call || got.replying != want.replying || got.reply_since != want.reply_since || got.last_at != want.last_at {
       return Some(prop::failure("activity", "differs from full pairing", step_index=i))
     }
     let card = match first { Some(c) => c; None => log.card(no_agent, empty, stations, lang) }
@@ -165,8 +182,8 @@ fn tl_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
 test "transcript activity and recent lines match full reads after mixed edits and appends" {
   prop::check_commands("timeline projections", prop::config(48), fn(rng : prop::Rng) -> Array[(Int, Int)] {
     let steps : Array[(Int, Int)] = []
-    let choices = tl_choices().length() + 1
-    for _ in 0..<24 {
+    let choices = tl_choices().length() + 1 + tl_told().length()
+    for _ in 0..<36 {
       steps.push((rng.below(choices), if rng.below(5) == 0 { rng.below(24) } else { -1 }))
     }
     steps

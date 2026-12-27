@@ -147,6 +147,184 @@ test "handover marks pending messages before and after ANALYZE and without the i
   db.close()
 }
 
+/// Chat chat:s of `db` is st-b's now, as a hand-over there leaves it here.
+fn ho_left(db : sql_db::Db) -> Unit {
+  ho_check(db.exec("UPDATE sessions SET ws='handed:w1' WHERE key='chat:s';INSERT INTO handed_over(session,station,ws,at) VALUES('chat:s','st-b','w1',1)").is_ok(), "handed over")
+}
+
+test "a chat handed over takes along what was put aside, as it is, and asks for it no more here" (w : World) {
+  station_sys::set_world(w)
+  let data = ch_upkeep_tmpdir("aside")
+  let schema = fn() -> sql_db::Db {
+    let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+    ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+    db
+  }
+  let state = fn(db : sql_db::Db) -> String {
+    match db.first("SELECT group_concat(v,', ') AS v FROM (SELECT n || CASE WHEN delivered_at IS NULL THEN ' waits' WHEN delivered_at<0 THEN ' aside' ELSE ' given' END AS v FROM deliveries ORDER BY n)", []) { Ok(Some(r)) => row_text(r, "v"); _ => panic("no row") }
+  }
+  let (a, b) = (schema(), schema())
+  ho_check(a.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:s','chat','thread','claude','cc','/a','t',1,1,'w1');INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:s');INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','p','given',1),(1,2,'message','1.2','person','p','aside',2),(1,3,'message','1.3','person','p','waits',3);INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:s',5),(1,2,'chat:s',-1),(1,3,'chat:s',NULL)").is_ok(), "seed")
+  let mut came = station_store::HandoverImportState::new("st-a", "/a", "/b", "coming:w1", here_station=Some("st-b"))
+  for page in [("sessions", base_codec::json_str("chat:s")), ("threads", base_codec::json_int(1)), ("entries", base_codec::json_int(1)), ("deliveries", base_codec::json_str("chat:s"))] {
+    let (table, of) = page
+    let rows = match station_store::chat_page(a, table, of) { Ok(r) => r; Err(e) => panic(table + ": " + e.message) }
+    came = match station_store::import_rows_tx(b, came, table, rows) { Ok(v) => v.1; Err(e) => panic(table + ": " + e.message) }
+  }
+  ho_check(state(b) == "2 aside, 3 waits", "there: " + state(b))
+  let o = HandOut::{ data, here: "st-a", home: "w1", id: "ho-aside", to: "st-b", to_name: "B", ws: "w1", keys: ["chat:s"], lang: config_lang(w, data), stopped_for: "", no_history: true }
+  let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: base_codec::json_null(), given: [] }
+  ho_left(a)
+  ho_check(given_there(w, o, a, sent).is_ok() && state(a) == "1 given, 2 given, 3 given", "here: " + state(a))
+  // (told so once more as it is on its way back here, or here again)
+  for back in ["UPDATE sessions SET ws='coming:w1' WHERE key='chat:s'", "UPDATE sessions SET ws='w1' WHERE key='chat:s';DELETE FROM handed_over"] {
+    ho_check(a.exec(back + ";UPDATE deliveries SET delivered_at=NULL WHERE n=3").is_ok(), back)
+    ho_check(given_there(w, o, a, sent).is_ok() && state(a) == "1 given, 2 given, 3 waits", back + ": what it brought along stays: " + state(a))
+  }
+  a.close()
+  b.close()
+  ch_upkeep_cleanup(data)
+}
+
+/// The rows of `tables` of chat chat:s taken from `from`, station `by`, into `to`, as its hand-over sends them.
+fn ho_taken(from : sql_db::Db, to : sql_db::Db, by : String, tables : Array[String]) -> station_store::HandoverImportState {
+  let mut came = station_store::HandoverImportState::new(by, "/" + by, "/here", "coming:w1", here_station=Some(if by == "st-a" { "st-b" } else { "st-a" }))
+  let thread = match from.first("SELECT id FROM threads WHERE home='chat:s'", []) { Ok(Some(r)) => sql_db::row_val(r, "id"); _ => panic("no thread") }
+  for table in tables {
+    if table == "letter_deliveries" {
+      let rows = match from.all("SELECT thread,n,session FROM letter_deliveries WHERE delivered_at IS NULL", []) { Ok(r) => r; Err(e) => panic(e.message) }
+      let took = to.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { for made in letters_for(t, came, rows)? { came.added_rows.push((table, made)) }; Ok(()) })
+      ho_check(took.is_ok(), table)
+      continue
+    }
+    let of = if table == "threads" || table == "entries" || table == "letters" { thread } else { base_codec::json_str("chat:s") }
+    let rows = match station_store::chat_page(from, table, of) { Ok(r) => r; Err(e) => panic(table + ": " + e.message) }
+    came = match station_store::import_rows_tx(to, came, table, rows) { Ok(v) => v.1; Err(e) => panic(table + ": " + e.message) }
+  }
+  came
+}
+
+/// What chat:s was said, its letter and its turns, as `db` has them.
+fn ho_says(db : sql_db::Db) -> String {
+  let how = "CASE WHEN delivered_at IS NULL THEN 'waits' WHEN delivered_at<0 THEN 'aside' ELSE 'given' END"
+  match db.first(
+    "SELECT (SELECT group_concat(v,', ') FROM (SELECT n || ' ' || " + how + " AS v FROM deliveries WHERE session='chat:s' ORDER BY n)) || '; letter ' ||" +
+    " (SELECT " + how + " FROM letter_deliveries WHERE session='chat:s') || '; ' || (SELECT group_concat(v,', ') FROM (SELECT id || ' ' || COALESCE(detail,outcome) AS v FROM turns WHERE session_key='chat:s' ORDER BY started_at)) AS v",
+    [],
+  ) { Ok(Some(r)) => row_text(r, "v"); Ok(None) => "none"; Err(e) => panic(e.message) }
+}
+
+test "a chat handed over and back goes on here as it did there: what waits, what was put aside and a wait given up; a way back called off leaves it as it was" (w : World) {
+  station_sys::set_world(w)
+  for called_off in [false, true] {
+    let data = ch_upkeep_tmpdir("back")
+    let schema = fn() -> sql_db::Db {
+      let db = match sql_db::Db::create("") { Ok(d) => d; Err(e) => panic(e.message) }
+      ho_check(station_store::init_schema(db, wait_ms=1).is_ok(), "schema")
+      db
+    }
+    let (a, b) = (schema(), schema())
+    let run = fn(db : sql_db::Db, sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) } }
+    let all = ["sessions", "threads", "entries", "letters", "turns", "deliveries", "letter_deliveries"]
+    run(a, "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:s','chat','thread','claude','cc','/a','t',1,1,'w1');INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(1,'chat','CHAT','1',1,'chat:s')")
+    run(a, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','1.1','person','p','one',1),(1,2,'message','1.2','person','p','two',2),(1,3,'message','1.3','person','p','three',3),(1,4,'message','1.4','person','p','four',4)")
+    run(a, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','x','a letter',4,'{}');INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'chat:s')")
+    run(a, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:s',9),(1,2,'chat:s',-5),(1,3,'chat:s',NULL),(1,4,'chat:s',NULL)")
+    // (the first turn was about another chat's thread, which this hand-over does not name)
+    run(a, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(2,'chat','CHAT','2',1,'chat:o')")
+    run(a, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome,detail,about_thread,about_n,about_ts) VALUES('t1','chat:s',2,'message',1,5,'completed',NULL,2,7,'2.7'),('t2','chat:s',1,'message',6,7,'waiting','network: gone',1,3,'1.3')")
+    // (its thread is another one there)
+    run(b, "INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'chat','CHAT','9',1)")
+    let _ = ho_taken(a, b, "st-a", all)
+    ho_check(ho_says(b) == "2 aside, 3 waits, 4 waits; letter waits; t1 completed, t2 network: gone", "there: " + ho_says(b))
+    let o = HandOut::{ data, here: "st-a", home: "w1", id: "ho-back", to: "st-b", to_name: "B", ws: "w1", keys: ["chat:s"], lang: config_lang(w, data), stopped_for: "", no_history: true }
+    let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: base_codec::json_null(), given: [base_codec::json_arr([base_codec::json_int(1), base_codec::json_int(1), base_codec::json_str("chat:s")])] }
+    ho_left(a)
+    ho_check(given_there(w, o, a, sent).is_ok(), "gone")
+    let gone = ho_says(a)
+    ho_check(gone == "1 given, 2 given, 3 given, 4 given; letter given; t1 completed, t2 network: gone", "gone from here: " + gone)
+    // (there: one given, then the wait given up, what waited put aside with it)
+    run(b, "UPDATE deliveries SET delivered_at=CASE n WHEN 3 THEN 20 ELSE -7 END WHERE delivered_at IS NULL;UPDATE turns SET outcome='failed',detail='other: stopped while waiting' WHERE id='t2'")
+    let came = ho_taken(b, a, "st-b", all)
+    ho_check(ho_says(a) == "1 given, 2 aside, 3 given, 4 aside; letter waits; t1 completed, t2 other: stopped while waiting", "back: " + ho_says(a))
+    let mut changed = 0
+    for r in came.before_rows { if r.0 == "turns" { changed += 1 } }
+    ho_check(changed == 1, "one turn went on there: " + changed.to_string())
+    let about = match a.first("SELECT group_concat(v,', ') AS v FROM (SELECT id || ' ' || thread || ' ' || about_thread || ' ' || about_n || ' ' || about_ts AS v FROM turns ORDER BY started_at)", []) { Ok(Some(r)) => row_text(r, "v"); _ => "" }
+    ho_check(about == "t1 2 2 7 2.7, t2 1 1 3 1.3", "about what they were: " + about)
+    if called_off {
+      ho_check(a.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, came) }).is_ok(), "called off")
+      ho_check(ho_says(a) == gone, "called off: " + ho_says(a))
+    }
+    a.close()
+    b.close()
+    ch_upkeep_cleanup(data)
+  }
+}
+
+test "what was given or put aside where a chat went stays so, there and back: what is sent again once it is shown changes nothing of it" (w : World) {
+  station_sys::set_world(w)
+  let (here, there) = (hrb_tmpdir("again-here"), hrb_tmpdir("again-there"))
+  let (a, b) = (hrb_init_station(here), hrb_init_station(there))
+  let key = "chat:s"
+  let run = fn(db : sql_db::Db, sql : String) -> Unit { match db.exec(sql) { Ok(_) => (); Err(e) => panic(e.message + ": " + sql) } }
+  hrb_seed_chat(a, here, key)
+  for n in 1..<5 { hrb_insert_entry(a, n, "said " + n.to_string()) }
+  run(a, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','x','a letter',4,'{}');INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'chat:s')")
+  run(a, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(1,1,'chat:s',9),(1,2,'chat:s',-5),(1,3,'chat:s',NULL),(1,4,'chat:s',NULL)")
+  run(a, "INSERT INTO turns(id,session_key,thread,kind,started_at,ended_at,outcome) VALUES('t1','chat:s',1,'message',1,5,'completed')")
+  let hooks = HandoverHooks::{ hold: fn(_) { true }, release: fn(_) { () }, release_stopped: fn(_) { () }, changed: fn(_) { () } }
+  // (what its station makes of it as soon as it is shown, before what is sent again comes)
+  for way in [
+    (a, here, b, there, "again-1", "UPDATE deliveries SET delivered_at=CASE n WHEN 3 THEN 20 ELSE -7 END WHERE n>2;UPDATE letter_deliveries SET delivered_at=20", "2 aside, 3 given, 4 aside; letter given; t1 completed"),
+    (b, there, a, here, "again-2", "UPDATE deliveries SET delivered_at=30 WHERE n IN (2,4)", "1 given, 2 given, 3 given, 4 given; letter given; t1 completed"),
+  ] {
+    let (from, from_data, to, to_data, id, since, stands) = way
+    ho_check(station_sys::mkdir_p(from_data + "/replica/handover/out"), "where it is noted")
+    let ins = hrb_ins(to_data)
+    let _ = hrb_begin(w, ins, from_data, id, key)
+    let mut shown = false
+    let mut lost = true
+    let mut unkept = false
+    let step = fn(name : String) -> Unit { match read_meta(w, to_data, id) { Some(m) => ho_check(save_meta(to_data, id, with_step(m, name)).is_ok(), id + ": " + name); None => panic(id + ": no step") } }
+    let ask = fn(req : base_codec::Json, body : Option[String]) -> Result[base_codec::Json, String] {
+      // (that all of it came: not heard at first, so all that waited is sent again)
+      if lost && jget(req, "done") is Bool(true) { return Err("not heard") }
+      let rows = unkept && jstr(req, "method") == "handover.rows"
+      if rows { step("coming") }
+      let answer = ins.answer_from(w, "st-a", "w1", base_codec::json_stringify(hrb_wrap(id, req)), body)?
+      if rows { step("shown") }
+      if jstr(req, "method") == "handover.show" && !shown { shown = true; run(to, since) }
+      Ok(answer)
+    }
+    let sent = Sent::{ entries: Map::new(), letters: Map::new(), usage: Map::new(), counts: counts_zero(), given: [] }
+    match send_rows(from, [key], true, true, true, sent, false, ask, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ": " + e) }
+    ho_left(from)
+    let o = HandOut::{ data: from_data, here: "st-a", home: "w1", id, to: "st-b", to_name: "B", ws: "w1", keys: [key], lang: hrb_words(), stopped_for: "", no_history: true }
+    ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ": to be asked again")
+    ho_check(shown && ho_says(to) == stands, id + ": " + ho_says(to))
+    // (nor where the store has it shown and its step was not kept, as a stop between the two leaves it)
+    unkept = true
+    ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ", its step not kept: to be asked again")
+    ho_check(ho_says(to) == stands, id + ", its step not kept: " + ho_says(to))
+    // (nor as another hand-over brings it here once more)
+    run(to, "UPDATE sessions SET ws='coming:w1' WHERE key='chat:s'")
+    ho_check(after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) is Err("not heard"), id + ", its step not kept, on its way again: to be asked again")
+    ho_check(ho_says(to) == stands, id + ", its step not kept, on its way again: " + ho_says(to))
+    unkept = false
+    lost = false
+    match after_gone(w, o, hooks, from, true, true, sent, ask, None, rows_body=true) { Ok(_) => (); Err(e) => panic(id + ", on its way again: " + e) }
+    ho_check(ho_says(to) == stands, id + ", on its way again: " + ho_says(to))
+    run(to, "UPDATE sessions SET ws='w1' WHERE key='chat:s'")
+    // (said on there: what was put aside first waits again)
+    run(to, "UPDATE deliveries SET delivered_at=NULL WHERE n=2")
+  }
+  a.close()
+  b.close()
+  hrb_cleanup(here)
+  hrb_cleanup(there)
+}
+
 test "hand_chat_out refuses to overwrite an existing handed_over row at commit time" (w : World) {
   station_sys::set_world(w)
   let data = ch_upkeep_tmpdir("no-overwrite")

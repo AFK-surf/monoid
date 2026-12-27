@@ -78,7 +78,7 @@ test "encrypted browser renewal extends via idle timeout, deduplicates members, 
   let owner = test_seed32(81)
   let (st, _, device, signer) = test_make_signed_genesis("w1", "sub_alice", "alice@example.com", station, owner)
   let priv_key = test_seed32(95)
-  let pub_key = match crypto::x25519_public_key(priv_key) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
+  let pub_key = match crypto::x25519_public_key(priv_key) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(crypto::crypto_error_message(e)) }
   let cert = test_sign_vault_record(form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w1")), ("device", form::Json::Str(device)),
     ("box", form::Json::Str(pub_key)), ("at", form::Json::Num(100.0)),

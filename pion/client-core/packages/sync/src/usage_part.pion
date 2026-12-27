@@ -256,7 +256,7 @@ fn up_coalesce(a : Option[base_codec::Json], b : Option[base_codec::Json]) -> Op
 }
 
 fn up_row_tokens(r : base_codec::Json) -> Double {
-  up_num(r, "input") + up_num(r, "cacheRead") + up_num(r, "cacheWrite") + up_num(r, "output")
+  up_num(r, "input") + up_num(r, "cacheRead") + up_num(r, "cacheWrite") + up_num(r, "output") + up_num(r, "unattributed")
 }
 
 /// Trim a held usage document forward to a new 60-day start (`from`, ms) across midnight rollover

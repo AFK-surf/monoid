@@ -353,7 +353,7 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
     // its ground as nav_ground_by has it: the pointer's eased in and out, the selected one's while its chat is in view
     // (taken for another chat as it comes to show (archive_pane_node's reused): its ground as were it made for that one,
     // at once, not easing from the one it was)
-    let hover = motion::hover_fade_keyed(row, key, fn() { sf::lit_node(row) }, duration_ms=sf::dur_ms, loc="src/sfdesk/archive_side_node.pion@stillfail")
+    let hover = motion::hover_fade_keyed(row, key, fn() { sf::lit_in_node(row) }, duration_ms=sf::dur_ms, loc="src/sfdesk/archive_side_node.pion@stillfail")
     let chosen = motion::hover_fade_keyed(row, key, on, duration_ms=sf::dur_ms, loc="src/sfdesk/archive_side_node.pion@stillfail")
     let ground = fn() {
       let p = t().p
@@ -369,7 +369,11 @@ fn archive_row_side_node(parent : view::View, src : sfbase::Source, tips : sf::T
     sf::list_row_node(row, at, ground=ground, high=true, end_room=fn() { if over() { sf::row_keys_room(keys_n()) } else { 0.0 } }, end_slot=ui::Space::S4.px(), fn(h) {
       h.box(fn(n) {
         n.grow(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/archive_side_node.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
-        sf::words_node(n, title, fn() { t().chat_list.title }, loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+        let words = sf::words_node(n, title, fn() { t().chat_list.title }, loc="src/sfdesk/archive_side_node.pion@stillfail")
+        if signals::untracked(sf::pointer_rests) {
+          sf::tip_node(tips, words, title, within=true, repeats=true, in_place=at != .Whole, text_style=fn() { t().chat_list.title }, pressed=fn() { row.pressed() }) |> ignore
+          words.cursor(.By(fn() { Some(words.tree.pressed_shape()) }), loc="src/sfdesk/archive_side_node.pion@stillfail") |> ignore
+        }
       }, loc="src/sfdesk/archive_side_node.pion@stillfail")
       |> ignore
       // where it was, by its station's mark

@@ -2584,7 +2584,7 @@ jobs:
   pion-scale-gate:
     needs: [plan]
     if: ${{ !cancelled() && github.ref != 'refs/heads/main' && needs.plan.outputs.pion_scale == 'true' }}
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-24.04-arm
     timeout-minutes: 5
     steps:
       - run: sudo -n sysctl -qw net.ipv4.tcp_syn_retries=3 || true
@@ -2628,9 +2628,9 @@ jobs:
         with:
           path: ~/.cache/stillfail-scale-corpus
           key: ${{ steps.key.outputs.key }}
-      # (a branch saves no CAS: pion-ui.yml's pion-client-core-test, building the same packages, seeds it)
+      # (a branch saves no CAS: pion-ui.yml's pion-client-core-contract, building the same core_gate, seeds it)
       - uses: ./.github/actions/pion-ui
-        with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
+        with: { slot: pion-scale-gate, seed: pion-ui-cas-client-core-contract-linux-arm64-v2-, token: "${{ secrets.PION_TOKEN }}" }
       - name: The root's packages (its lockfile alone, for the corpus's cryptography and the WASM SQLite the gate counts on)
         run: pnpm install --frozen-lockfile --prefer-offline
       # (core_gate built once, then, where main kept none of this key, the corpus made by it: the corpus is made by the
@@ -2850,8 +2850,8 @@ jobs:
       - uses: ./.github/actions/natives
         with: { targets: linux-x64, manifests: "${{ needs.plan.outputs.branch_manifests }}" }
       # (the runs' devices are still.fail's Pion core, e2e/pion-core-driver.ts: pionc at pion/app/TOOLCHAIN and a CAS
-      # seeded from pion-ui.yml's client core, so the stdio driver built below takes what that built; the shell
-      # library it links is the natives', native.ts path)
+      # seeded from pion-ui.yml's scheduled x86_64 pion-client-core-test, which refreshes it three times a day; the
+      # shell library it links is the natives', native.ts path)
       - id: pion-ui
         uses: ./.github/actions/pion-ui
         with: { slot: check-side-core, seed: pion-ui-cas-client-core-linux-x64-v2-, token: "${{ secrets.PION_TOKEN }}" }
@@ -4241,15 +4241,50 @@ jobs:
           hs_out="$RUNNER_TEMP/host-sessions-test.out"
           rm -f "$hs_out"
           test_pid=
+          ram_dev=
+          ram_mounted=0
           cleanup() {
             trap '' INT TERM
             stop_tree "$test_pid" || return 1
-            find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
-            rm -rf "$job_tmp"
+            if [ "$ram_mounted" -eq 1 ]; then
+              diskutil unmount force "$job_tmp" >/dev/null 2>&1 || true
+              ram_mounted=0
+            fi
+            if [ -n "$ram_dev" ]; then
+              hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+              ram_dev=
+            fi
+            if mount | grep -qF " on $job_tmp "; then
+              echo "station-host-macos-sessions: $job_tmp is still mounted; skipping rm -rf" >&2
+            else
+              find "$job_tmp" -type d ! -perm -0700 -exec chmod u+rwx {} \; 2>/dev/null || true
+              rm -rf "$job_tmp"
+            fi
           }
           trap cleanup EXIT
           trap 'exit 130' INT
           trap 'exit 143' TERM
+          # Mount a 2.0 GiB non-journaled HFS+ RAM disk outside /Volumes so SQLite/fsync bursts avoid
+          # APFS metadata lock contention without triggering TCC checks on /Volumes/<disk>.
+          if [ "$(uname -s)" = "Darwin" ] && command -v hdiutil >/dev/null 2>&1 && command -v diskutil >/dev/null 2>&1; then
+            ram_name="sfci$$"
+            raw_dev=$(hdiutil attach -nomount ram://4194304 | awk '{print $1}') || raw_dev=""
+            if [ -n "$raw_dev" ]; then
+              ram_dev="$raw_dev"
+              if diskutil erasevolume HFS+ "$ram_name" "$ram_dev" >/dev/null && diskutil unmount "/Volumes/$ram_name" >/dev/null && diskutil mount -mountPoint "$job_tmp" "$ram_dev" >/dev/null; then
+                ram_mounted=1
+                touch "$job_tmp/.metadata_never_index" 2>/dev/null || true
+                mdutil -i off "$job_tmp" >/dev/null 2>&1 || true
+                echo "station-host-macos-sessions: HFS+ RAM disk $ram_dev at $job_tmp (cpus=$(sysctl -n hw.ncpu 2>/dev/null || echo ?) mem=$(sysctl -n hw.memsize 2>/dev/null || echo ?))"
+                df -h "$job_tmp" || true
+              else
+                echo "station-host-macos-sessions: HFS+ RAM disk setup failed; falling back to $job_tmp" >&2
+                diskutil unmount force "/Volumes/$ram_name" >/dev/null 2>&1 || true
+                hdiutil detach -force "$ram_dev" >/dev/null 2>&1 || true
+                ram_dev=
+              fi
+            fi
+          fi
           export TMPDIR="$job_tmp"
           ( set -o pipefail; PION_NO_PROVENANCE=1 pionc test --json --timings --package host_sessions pion/station-host --jobs 8 ${reach_args[@]+"${reach_args[@]}"} | tee "$hs_out" ) & test_pid=$!
           rc=0
@@ -4956,8 +4991,8 @@ jobs:
 
   # The app for the browser (each of the web's pages: pion/app/scripts/web-app.sh), handed to the static job: the
   # pure-Pion one, built as pion-ui.yml's pion-app-web-build builds it (sparse checkout, actions/node, pionc of
-  # pion/app/TOOLCHAIN, binaryen's wasm-opt and esbuild, the web CAS pion-ui.yml keeps, and scripts/assets reading the
-  # Pion asset packages; zero MoonBit/pnpm).
+  # pion/app/TOOLCHAIN, Binaryen's wasm-opt and wasm-split, esbuild, the web CAS pion-ui.yml keeps, and scripts/assets
+  # reading the Pion asset packages; zero MoonBit/pnpm).
   app-web:
     needs: [plan]
     if: ${{ !cancelled() && !failure() && ((github.ref == 'refs/heads/main' && needs.plan.outputs.web_beta == 'true') || needs.plan.outputs.release_smoke == 'true') }}
@@ -5028,36 +5063,45 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
-      - name: Ensure wasm-opt and esbuild
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
+      - name: Ensure wasm-opt, wasm-split and esbuild
         run: |
           set -eu
           T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ] || [ ! -x "$T/esbuild" ]; then
+          web_tools_ready() {
+            [ -x "$T/wasm-opt" ] && [ "$("$T/wasm-opt" --version)" = "wasm-opt version 134" ] &&
+            [ -x "$T/wasm-split" ] && [ "$("$T/wasm-split" --version)" = "wasm-split version 134" ] &&
+            [ -x "$T/esbuild" ] && [ "$("$T/esbuild" --version)" = "0.24.2" ]
+          }
+          if ! web_tools_ready; then
             mkdir -p "$T"
             D="$RUNNER_TEMP/web-tools"
             mkdir -p "$D"
             curl -fsSL --retry 3 -o "$D/binaryen.tar.gz" \
               https://github.com/WebAssembly/binaryen/releases/download/version_134.a/binaryen-version_134.a-x86_64-linux.tar.gz
             echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
-            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
+            tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt binaryen-version_134.a/bin/wasm-split
             curl -fsSL --retry 3 -o "$D/esbuild.tgz" https://registry.npmjs.org/@esbuild/linux-x64/-/linux-x64-0.24.2.tgz
             echo "aa469e907204bade7c37df6376f7ce3562574e937a61984ba8b89db63e03883a  $D/esbuild.tgz" | sha256sum -c -
             tar -xzf "$D/esbuild.tgz" -C "$D" package/bin/esbuild
-            install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
+            install -m 755 "$D/binaryen-version_134.a/bin/"{wasm-opt,wasm-split} "$T/"
             install -m 755 "$D/package/bin/esbuild" "$T/esbuild"
             rm -rf "$D"
+            web_tools_ready || { echo "::error::Unexpected web build tool version"; exit 1; }
           fi
-          "$T/wasm-opt" --version
-          "$T/esbuild" --version
-          { echo "PION_WASM_OPT=$T/wasm-opt"; echo "ESBUILD=$T/esbuild"; echo "STILLFAIL_WEB_JS_MINIFY=1"; } >> "$GITHUB_ENV"
+          {
+            echo "PION_WASM_OPT=$T/wasm-opt"
+            echo "WASM_SPLIT=$T/wasm-split"
+            echo "ESBUILD=$T/esbuild"
+            echo "STILLFAIL_WEB_JS_MINIFY=1"
+          } >> "$GITHUB_ENV"
       - if: github.ref == 'refs/heads/main' && steps.web-tools.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6
         timeout-minutes: 1
         continue-on-error: true
         with:
           path: ~/.cache/pion-web-tools
-          key: pion-web-tools-linux-x64-binaryen134a-esbuild0.24.2
+          key: pion-web-tools-linux-x64-binaryen134a-split-esbuild0.24.2
       # (pdf-worker.wasm is folio's worker at the revision pion.lock pins, as build-stillfail.sh looks it up, built by
       # this pionc and this wasm-opt alone: a new pin, pionc or wasm-opt is a new key, never an old module)
       - id: pdf-key
@@ -5119,7 +5163,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-ui-git-v8-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}
+          key: pion-ui-git-v8-${{ hashFiles('pion/app/TOOLCHAIN', 'pion/ui/pion.lock', 'pion/app/pion.lock') }}
           restore-keys: |
             pion-ui-git-v8-
       - if: steps.mq-web.outputs.hit != 'true' || steps.pdf-worker.outputs.cache-hit != 'true'
@@ -6812,7 +6856,7 @@ jobs:
         uses: actions/cache/restore@v6
         with:
           path: ~/.cache/pion/git
-          key: pion-updater-git-v1-${{ hashFiles('pion/updater/pion.lock') }}
+          key: pion-updater-git-v1-${{ hashFiles('pion/station/TOOLCHAIN', 'pion/updater/pion.lock') }}
           restore-keys: |
             pion-updater-git-v1-
             pion-station-git-v2-

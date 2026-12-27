@@ -54,14 +54,9 @@ pub fn chat_page_body_node(v : view::View, src : sfbase::Source, r : sfbase::Cha
     sfbase::draft_given(draft)
     true
   })
-  .on_action("composer.file", fn(_) {
-    // (as its ＋ (composer_box_node's `no_files`): offline it waits with the draft and goes up once the station is
-    // reached; not while the chat goes to another station)
-    guard sfbase::chat_view_now(src, r) is Some(cv) && cv.moving is Option::None && !sfbase::chat_move_asked(r.station, r.session) else { return false }
-    pick_files(w)
-    true
-  })
   |> ignore
+  // (as its ＋: composer_box_node's `no_files`)
+  sfbase::menu_action(v, "composer.file", fn() { pick_files(w) }, can=fn() { sfbase::chat_view_now(src, r) is Some(cv) && sfbase::chat_can(r, cv, "composer.file") })
   // its words in pieces picked with the pointer (@ui.words_picked), as the old page's in its frame are (c.selectable):
   // nothing that holds it on any screen says so (a settings page's host does: context_node, made_at), a passage of a
   // message quoted from there (chat_quote_node)

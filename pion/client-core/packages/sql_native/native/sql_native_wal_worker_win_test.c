@@ -109,8 +109,8 @@ static void stub_reset_counts(void) {
     ReleaseSRWLockExclusive(&g_stub_lock);
 }
 
-static void stats_of(int64_t h, int64_t out[12]) {
-    memset(out, 0, sizeof(int64_t) * 12);
+static void stats_of(int64_t h, int64_t out[13]) {
+    memset(out, 0, sizeof(int64_t) * 13);
     CHECK(sqn_wal_stats(h, out) == 0, "sqn_wal_stats failed\n");
 }
 
@@ -161,9 +161,10 @@ int main(void) {
     CHECK(mode1 == SQN_CKPT_PASSIVE, "checkpoint mode must be PASSIVE: %d\n", mode1);
     CHECK(ckpt_tid1 != 0 && ckpt_tid1 != main_tid, "checkpoint must run on worker thread\n");
 
-    int64_t st[12];
+    int64_t st[13];
     stats_of(h, st);
     CHECK(st[4] >= 1 && st[5] >= 1 && st[6] == 0 && st[7] == 0, "unexpected stats after round 1\n");
+    CHECK(sqn_wal_owed_frames(h) == 0, "owed frames must be 0 after whole checkpoint\n");
 
     // Busy backoff exercises win_pthread.h pthread_cond_timedwait on CLOCK_MONOTONIC.
     AcquireSRWLockExclusive(&g_stub_lock);
@@ -207,11 +208,44 @@ int main(void) {
     stats_of(h, st);
     CHECK(st[2] == st[1], "resume(1) must mark whole_at == commits\n");
 
-    // High-water wait completes without deadlock.
+    // High-water wait completes without deadlock, respects fg/bg caps across rounds, skips repeat waits within the
+    // same held round, and reports hw_wait_us in st[12].
+    sqn_wal_set_fg(h, 1);
     g_hook_cb(g_hook_arg, NULL, "main", 12500);
     stats_of(h, st);
     CHECK(st[10] >= 1, "high-water wait should increment hw_waits\n");
     CHECK(sqn_wal_settle(h, 0) == 1, "settle after high water\n");
+    sqn_wal_test_hold(1);
+    cb_h(arg_h, NULL, "main", 2100);
+    sqn_wal_test_hold(-1);
+    CHECK(sqn_wal_owed_frames(h) > 0, "owed frames must be > 0 while held\n");
+    int64_t hw_t0 = now_ns();
+    sqn_wal_set_fg(h, 1);
+    cb_h(arg_h, NULL, "main", 12700);
+    double fg_ms = (double)(now_ns() - hw_t0) / 1e6;
+    stats_of(h, st);
+    int64_t waits_after_fg = st[10], us_after_fg = st[12];
+    cb_h(arg_h, NULL, "main", 12750);
+    stats_of(h, st);
+    CHECK(st[10] == waits_after_fg && st[12] == us_after_fg,
+          "second high-water commit in same round must skip waiting\n");
+    sqn_wal_test_hold(0);
+    CHECK(sqn_wal_settle(h, 0) == 1, "settle after fg round\n");
+    sqn_wal_test_hold(1);
+    cb_h(arg_h, NULL, "main", 2200);
+    sqn_wal_test_hold(-1);
+    hw_t0 = now_ns();
+    sqn_wal_set_fg(h, 0);
+    cb_h(arg_h, NULL, "main", 12800);
+    double bg_ms = (double)(now_ns() - hw_t0) / 1e6;
+    sqn_wal_test_hold(0);
+    CHECK(bg_ms >= 35.0,
+          "expected bounded waits on Windows stub (fg=%.1fms bg=%.1fms)\n", fg_ms, bg_ms);
+    stats_of(h, st);
+    printf("sql_native_wal_worker_win_test: fg=%.2fms bg=%.2fms hw_wait_us=%lld\n", fg_ms, bg_ms, (long long)st[12]);
+    CHECK(st[10] == waits_after_fg + 1 && st[12] > us_after_fg, "bg round must wait again and record hw_wait_us\n");
+    CHECK(sqn_wal_settle(h, 0) == 1, "settle after bounded high water\n");
+    CHECK(sqn_wal_owed_frames(h) == 0, "owed frames must be 0 after settle\n");
 
     // Explicit is_uri=1 sets SQN_OPEN_URI.
     int64_t h2 = sqn_wal_attach(2, "file:///C:/tmp/uri.db?vfs=unix-excl", 1);

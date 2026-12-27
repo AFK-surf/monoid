@@ -1,0 +1,30 @@
+import "host_runtime"
+import "sql_db"
+
+// A move with its files says up to three times that its chat is here (host_upkeep `HandIns` `shown`): as it is shown, as
+// what was said where it was meanwhile comes after it, and once all of it came. What waited for it is begun at the first.
+test "moved again: a turn begun as its chat came goes on as the move says so again; one of no turn, or of a chat gone, ends" (w : World) {
+  for how in ["running", "suspended", "over", "gone"] {
+    bpr_run(w, "moved-again-" + how, ["s1"], fn(s, engine, db, base, told) {
+      let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
+      let came = fn(s : Scope) -> Unit { handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_) { false }) }
+      jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+      br_ready(owner)
+      came(s)
+      let sent = bpr_launched(told)
+      debug_assert(sent.length() == 1 && sent[0].contains("hi") && owner.active.contains("s1"), how + ": begun as it came: " + sent.join("|"))
+      let (run, process) = (owner.active["s1"], pw_warm("claude-s1"))
+      debug_assert(handle_turn_written(db, owner, "s1", run.turn, owner.wall_ms(w)).is_ok(), how + ": given")
+      owner.warm.set("s1", process)
+      if how == "suspended" { owner.failover.pending_afresh_carry.set("s1", ("job", failover_launch(ma_row(db, "SELECT * FROM sessions WHERE key='s1'"), run, [], None))) }
+      if how == "suspended" || how == "over" { let _ = owner.active.remove("s1") }
+      if how == "gone" { jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('s1','st-b','W1',1,1,1)", []) }
+      for again in ["what was said meanwhile came", "all of it came"] {
+        came(s)
+        let goes_on = how == "running" || how == "suspended"
+        debug_assert(host_runtime::cancelled(process.stop) != goes_on && owner.warm.contains("s1") == goes_on && bpr_launched(told).length() == 0, how + ", " + again + ": its process")
+      }
+      run.input.release(w)
+    })
+  }
+}

@@ -21,7 +21,7 @@ export const select = style({
   width: "100%", minHeight: "36px", padding: "7px 16px", border: `1px solid ${vars.lineStrong}`,
   borderRadius: "999px", background: vars.canvas, fontSize: vars.textInput,
   transition: `border-color ${vars.dur} ${vars.easeOut}`, cornerShape: "round", display: "flex",
-  alignItems: "center", justifyContent: "space-between", gap: "8px", textAlign: "left", cursor: "pointer",
+  alignItems: "center", justifyContent: "space-between", gap: "8px", textAlign: "left", cursor: "default",
   selectors: {
     "&:hover": { borderColor: vars.fieldHover },
     "&:focus": { outline: "none", borderColor: vars.fieldHover },
@@ -50,7 +50,7 @@ export const segmentedOption = style({
   display: "grid", placeItems: "center",
   height: "30px", padding: "0 12px", border: "0", borderRadius: "999px", background: "transparent", color: vars.muted,
   whiteSpace: "nowrap",
-  fontSize: vars.textUi, cursor: "pointer", transition: `color ${vars.dur} ${vars.easeOut}`,
+  fontSize: vars.textUi, cursor: "default", transition: `color ${vars.dur} ${vars.easeOut}`,
   selectors: {
     "&:hover:not([data-state=\"on\"]):not(:disabled)": { color: vars.text },
     "&[data-state=\"on\"]": { color: vars.text, fontWeight: "500" },
@@ -65,7 +65,7 @@ export const segmentedLabel = style({ gridArea: "1 / 1" });
 export const segmentedSizer = style({ gridArea: "1 / 1", fontWeight: "500", visibility: "hidden" });
 export const switch_ = style({
   position: "relative", flex: "none", width: "36px", height: "22px", padding: "0", border: "0", borderRadius: "999px",
-  background: vars.lineStrong, cursor: "pointer", transition: `background ${vars.dur} ${vars.easeOut}`,
+  background: vars.lineStrong, cursor: "default", transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: {
     "&[data-state=\"checked\"]": { background: vars.accent },
     "&:disabled": { opacity: ".5", cursor: "default" },
@@ -87,7 +87,7 @@ export const switchThumbSmall = style({
 });
 /** Its switch beside the first line of the words, however many lines they take (22px, the switch's height). */
 export const switchRow = style({ display: "flex", alignItems: "flex-start", gap: "16px", flexShrink: 0 });
-export const switchRowText = style({ flex: "1", minWidth: "0", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "pointer" });
+export const switchRowText = style({ flex: "1", minWidth: "0", display: "grid", gap: "2px", fontSize: vars.textUi, lineHeight: "22px", cursor: "default" });
 /** Its switch as tall as the title's line, so it is centred on that line however many the description takes. */
 export const switchRowBox = style({ flex: "none", height: "22px", display: "flex", alignItems: "center", gap: "8px" });
 /** A line among a panel's lines (an admin's detail): on their ground, as tall as one, 8 between. */
@@ -101,14 +101,14 @@ export const search = style({ position: "relative", minWidth: "0", display: "fle
 export const searchClear = style({
   position: "absolute", right: "6px", top: "50%", transform: "translateY(-50%)", width: "24px", height: "24px",
   display: "grid", placeItems: "center", padding: "0", border: "0", borderRadius: "999px", background: "none",
-  color: vars.subtle, cursor: "pointer", cornerShape: "round", transition: `background ${vars.dur} ${vars.easeOut}`,
+  color: vars.subtle, cursor: "default", cornerShape: "round", transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: { "&:hover": { background: vars.hover, color: vars.text } },
 });
 /** Pills to narrow a list by: one row, wrapping where it is narrow. */
 export const filterPills = style({ display: "flex", gap: "4px", flexWrap: "wrap" });
 export const filterPill = style({
   height: "28px", padding: "0 10px", border: "0", borderRadius: "999px", background: "none", color: vars.muted,
-  fontSize: vars.textUi, display: "inline-flex", alignItems: "center", gap: "6px", cursor: "pointer", cornerShape: "round",
+  fontSize: vars.textUi, display: "inline-flex", alignItems: "center", gap: "6px", cursor: "default", cornerShape: "round",
   transition: `background ${vars.dur} ${vars.easeOut}`,
   selectors: {
     "&:hover": { background: vars.hover },
@@ -279,7 +279,7 @@ export const panelText = style({ paddingInline: TEXT_IN });
 export const panelButton = style({
   display: "inline-flex", alignItems: "center", justifyContent: "center", gap: 4, height: PANEL_PILL, padding: "0 10px", border: 0,
   borderRadius: 999, background: "none", color: vars.text, font: "inherit",
-  fontSize: vars.textMeta, fontWeight: 500, lineHeight: `${PANEL_PILL}px`, textDecoration: "none", whiteSpace: "nowrap", cursor: "pointer", flex: "none",
+  fontSize: vars.textMeta, fontWeight: 500, lineHeight: `${PANEL_PILL}px`, textDecoration: "none", whiteSpace: "nowrap", cursor: "default", flex: "none",
   selectors: {
     "&:hover:not(:disabled)": { background: vars.hover },
     '&[data-tone="accent"]': { color: vars.accentText },

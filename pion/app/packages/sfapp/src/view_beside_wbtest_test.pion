@@ -1616,6 +1616,152 @@ test "大屏: a picture's tab steps to the one after it in its chat and back by 
 }
 
 ///|
+test "大屏: a picture's tab in a window of its own steps there, whatever chat the app's window shows by then: the one after and the one before in that window, nothing put beside a chat; one in the app's window, over the whole of it or beside its chat, taken from there as it is, once what is being drawn on it is answered; one it has not, whatever it asks; one in another window that window's; closed, the picture it shows let go of" {
+  let t = beside_tester()
+  beside_windows(t)
+  let (one, two) = ("界面草图.png", "第二版.png")
+  let chats = collections::arr_map(["s-c1", "s-c2"], fn(s) { sfbase::ChatRef::{ station: "ws1/st1", session: s, title: "", station_name: "Willow" } })
+  // (a terminal's tab open beside that chat too: the made-up core then keeps any tab opened and closed there, where
+  // it knows only a few recorded ones without)
+  sfdesk::side_change(collections::opt_unwrap(beside_src.v), chats[0], "open", Some("terminal:[\"ws1/st1\",\"term-2\",\"~/still.fail\"]"))
+  t.run_for(ui::move_most_ms)
+  // (its picture beside its chat, in front, said there of another size than its message says with `more`, so its tab is
+  // another of the same file; and that tab sent to a window of its own: which)
+  let beside = fn(name : String, more : Double) {
+    let file = made_file(name)
+    sfbase::open_preview("ws1/st1", "s-c1", sfbase::Attachment::{ ..file, size: file.size + more }, steps=.InChat(Some(1.0), "s-c1"), full=false)
+    t.run_for(ui::move_most_ms)
+  }
+  let to_window = fn() -> Int {
+    t.click(.Button, label=sf::t("web-pages.screen.window"))
+    t.run_for(ui::move_most_ms)
+    t.windows_beside()[t.windows_beside().length() - 1].0
+  }
+  let tab_in = fn(wid : Int) -> String {
+    match sfbase::window_here_page(wid) {
+      Some(.SideTab(f)) => f.tab
+      _ => panic("window \{wid} shows no tab")
+    }
+  }
+  let step = fn(wid : Int, way : String) {
+    t.in_window(wid, fn() { t.move_to(480.0, 400.0) })
+    t.run_for(ui::move_most_ms)
+    if !beside_window_press(t, wid, sf::t(way)) { panic("no \{way} in window \{wid}") }
+    t.run_for(ui::move_most_ms)
+  }
+  // (what window `wid` shows, by its page, its title and its bar; the files beside either chat)
+  let shows = fn(at : String, wid : Int, name : String, there : Array[String]) {
+    let named = fn(tab : String) -> Option[String] { collections::opt_map(sfbase::view_tab_file(tab), fn(f) { f.file.name }) }
+    if named(tab_in(wid)) != Some(name) || t.window_title(wid=wid) != name || !beside_window_words(t, wid).contains(name) { panic("\{at}: window \{wid} at \{named(tab_in(wid)).unwrap_or("")}, called \{t.window_title(wid=wid)}, not \{name}") }
+    let files = []
+    for r in chats {
+      let tabs = signals::untracked(fn() { sfdesk::side_now(collections::opt_unwrap(beside_src.v), r).0 })
+      for f in collections::arr_filter_map(tabs, named) { files.push(f) }
+    }
+    if files != there { panic("\{at}: beside the chats [\{files.join(" ")}], not [\{there.join(" ")}]") }
+  }
+  beside(one, 0.0)
+  let wid = to_window()
+  sfbase::open_chat(chats[1])
+  nav_rested(t)
+  // (a dialog open meanwhile in the app's window, which has neither: nothing of it is taken)
+  let come = windows_come()
+  let asked = fn() -> Bool {
+    let there = signals::ref_new(false)
+    t.in_window(0, fn() { there.v = sf::presenting_modal() })
+    there.v
+  }
+  t.in_window(0, fn() { sf::confirm("归档这条对话？", "", "归档", fn() { }) })
+  t.run_for(ui::move_most_ms)
+  if !asked() { panic("no dialog in the app's window") }
+  come.clear()
+  for go in [("web-main.preview.nextKey", two), ("web-main.preview.prevKey", one)] {
+    let (way, name) = go
+    let was = tab_in(wid)
+    step(wid, way)
+    shows("stepped to \{name}", wid, name, [])
+    if t.windows_beside().length() != 1 || sfbase::tab_viewer_held(beside_chat, was) { panic("stepped to \{name}: \{t.windows_beside().length()} windows, what it left kept \{sfbase::tab_viewer_held(beside_chat, was)}") }
+  }
+  if !asked() || !come.is_empty() || !cw_press(t, 0, sf::t("common.cancel")) { panic("stepped: the dialog in the app's window there \{asked()}, to the front \{collections::arr_map(come, fn(w) { w.to_string() }).join(" ")}") }
+  t.run_for(ui::move_most_ms)
+  // the one after in the app's window, over the whole of it (in no panel) or beside its chat: that very viewer the
+  // window's; being marked there, only the app's window to the front, both as they were till that is answered
+  sfbase::open_chat(chats[0])
+  nav_rested(t)
+  for full in [true, false] {
+    let at = if full { "the one over the app's window" } else { "the one beside its chat" }
+    let there = if full { [] } else { [two] }
+    if full {
+      sfbase::open_preview("ws1/st1", "s-c1", made_file(two), steps=.InChat(Some(1.0), "s-c1"), full=true)
+      t.run_for(ui::move_most_ms)
+    } else {
+      beside(two, 1.0)
+    }
+    shows("\{at} open", wid, one, there)
+    let tab = if full { collections::opt_unwrap(sfbase::tab_full.untracked()).tab } else { view_tabs(t)[0] }
+    let viewer = collections::opt_unwrap(sfbase::tab_viewer(beside_chat, tab))
+    t.in_window(0, fn() {
+      viewer.marks_start_here()
+      mark_drawn()
+    })
+    t.run_for(ui::move_most_ms)
+    come.clear()
+    step(wid, "web-main.preview.nextKey")
+    shows("stepped to \{at}, being marked", wid, one, there)
+    if !marked_in(t, 0) || come != [0] { panic("stepped to \{at}, being marked: as it was \{marked_in(t, 0)}, to the front \{collections::arr_map(come, fn(w) { w.to_string() }).join(" ")}") }
+    if !cw_press(t, 0, sf::t("common.cancel")) { panic("\{at}: its marks not answered") }
+    t.run_for(ui::move_most_ms)
+    step(wid, "web-main.preview.nextKey")
+    shows("stepped to \{at}", wid, two, [])
+    if sfbase::tab_full.untracked() is Some(_) || !physical_equal(collections::opt_unwrap(sfbase::tab_viewer(beside_chat, tab_in(wid))), viewer) { panic("\{at}: read again, or there still") }
+    if full {
+      step(wid, "web-main.preview.prevKey")
+      shows("back from \{at}", wid, one, [])
+    }
+  }
+  // the one before in another window: that one to the front, this one as it was
+  beside(one, 1.0)
+  let other = to_window()
+  step(wid, "web-main.preview.prevKey")
+  shows("stepped to one in another window", wid, two, [])
+  shows("stepped to one in another window", other, one, [])
+  if collections::arr_last(t.window_ids_fronted()) != Some(other) { panic("that window not to the front") }
+  // closed by the person, one after the other: what each shows let go of
+  for w in [wid, other] {
+    let tab = tab_in(w)
+    if !sfbase::tab_viewer_held(beside_chat, tab) { panic("window \{w} without its viewer") }
+    t.close_window_beside(w)
+    t.run_for(ui::move_most_ms)
+    let (held, there) = (sfbase::tab_viewer_held(beside_chat, tab), view_tabs(t))
+    if held || !there.is_empty() { panic("window \{w} closed: its picture kept \{held}, beside its chat [\{there.join(" ")}]") }
+  }
+}
+
+///|
+test "大屏: a web service's page in a window of its own, its row pressed in 任务 beside the chat in that chat's own window: the page's window to the front, 任务 as it was, never a second page of it there" {
+  let t = beside_tester(mode="chat-jobs-side")
+  beside_windows(t)
+  let src = collections::opt_unwrap(beside_src.v)
+  let chat = sfbase::chat_ref("ws1/st1", "s-c1")
+  let service = sfbase::Page::SideTab(sfbase::TabFull::{ chat: chat, tab: "service:j-web" })
+  if !sfdesk::tab_window_open(src, chat, "service:j-web") || !sfbase::chat_window_open(src, chat) { panic("no window of its own") }
+  t.run_for(ui::move_most_ms)
+  let own = collections::opt_unwrap(sfbase::chat_window_of(chat.station, chat.session))
+  t.in_window(own, fn() { sfdesk::side_tab_open(src, chat, "jobs") })
+  t.run_for(ui::move_most_ms)
+  let listed = beside_window_words(t, own)
+  if !listed.contains("网页服务") { panic("no 任务 in the chat's window: [\{listed.join(" | ")}]") }
+  let fronted = t.window_ids_fronted().length()
+  t.in_window(own, fn() { t.tap_text("web") })
+  t.run_for(ui::move_most_ms)
+  if collections::arr_last(t.window_ids_fronted()) != signals::untracked(fn() { sfbase::window_showing(service) }) || t.window_ids_fronted().length() == fronted {
+    panic("the page's window not to the front")
+  }
+  let after = beside_window_words(t, own)
+  if after != listed { panic("the chat's window: [\{after.join(" | ")}]") }
+}
+
+///|
 test "大屏: a picture over the whole window alone steps by → there, still over the whole window alone, the panel's tabs never told of either; Escape closes it, nothing left in the panel" {
   let t = beside_tester()
   sfbase::open_preview("ws1/st1", "s-c1", made_file("界面草图.png"), steps=.InChat(Some(1.0), "s-c1"), full=true)

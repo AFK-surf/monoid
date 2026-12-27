@@ -135,7 +135,7 @@ fn chat_agent_prewarm_specs(src : sfbase::Source, here : MessageNodeHere, m : sf
     size=body_size,
     typography=sf::MdTypography::{ ..sf::md_typography_default, prose_scale: sfbase::prose_text_scale(), code_scale: sfbase::code_text_scale(), line_scale: sfbase::prose_line_scale() },
     scale~,
-    paths=m.by.agent != "",
+    paths=m.by.agent.is_some(),
     chat_title=chat_title_of(m),
     chat_agents=linked_agents_of(m),
     station_mark=fn(st) { sfbase::station_mark_for(src, st) },

@@ -164,7 +164,7 @@ fn left_snapshot(key : String, runtime : String, idle_ms : Int64, turn : base_co
 
 // Writes the handover naming `sessions` to `<run>/handover.json`, whole or not at all, 0600, no link followed.
 fn write_handover_file(run : String, sessions : Array[base_codec::Json], account_leases~ : Array[base_codec::Json] = [], owed_ends~ : Array[base_codec::Json] = []) -> Result[Unit, String] {
-  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases, owed_ends: owed_ends })
+  let text = station_sessions_host::encode_handover_json(station_sessions_host::HandoverFile::{ sessions: sessions, kept_sends: [], account_leases: account_leases, owed_ends: owed_ends, notices_kept: true })
   station_sessions_host::validate_handover_file_size(text)?
   // Both processes share a kernel, so rename makes the snapshot visible to the next station.
   // Skip fsync so a journal commit cannot stall shutdown past the watchdog deadline.
@@ -349,9 +349,9 @@ fn pending_notices(n : InboxNotices, workspace~ : (String) -> String = fn(_ : St
     let texts = out.get(c.key).unwrap_or([])
     let (text, error) = match c.done.said_behind() {
       Some(body) => moved_answer(body, workspace(c.key), moved_file(c, at))
-      None => ("The station restarted before it answered. What it did is not known: look before you do it again.", true)
+      None => (CALL_CUT_OFF, true)
     }
-    texts.push(moved_call_said(c, text, error))
+    texts.push(job_runs::notice_with_run(moved_call_said(c, text, error), match c.kept { Some(k) => k.named(); None => "" }))
     out.set(c.key, texts)
   }
   out
@@ -480,6 +480,7 @@ fn hand_over(w : World, data : String, db : sql_db::Db, owner : TurnOwner, hande
   }
   let sessions = handover_sessions(db, data, owner, handed, told, now_ms, watch~)
   watch_sub(watch, SUB_STOP_HANDOVER_WRITE)
+  if let Err(e) = handed_unread_keep(db, owner) { io_eprintln(w, "handover: messages not read not named: " + e.message) }
   let write_ok = match write_handover_file(data + "/run", sessions, account_leases=account_leases, owed_ends~) {
     Ok(_) => true
     Err(e) => { io_eprintln(w, "handover: " + e); false }
@@ -542,12 +543,14 @@ struct ClaimedHandover {
   account_leases : Array[base_codec::Json]
   // The ends of turns the store had not taken (owed_ends.pion).
   owed_ends : Array[base_codec::Json]
+  // It keeps its notices in the store (notices_kept.pion).
+  notices_kept : Bool
   // (run_changed.pion)
   changed_runs : Map[String, RunChanged]
 }
 
 fn ClaimedHandover::none(run : String) -> ClaimedHandover {
-  ClaimedHandover::{ changed_runs: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [] }
+  ClaimedHandover::{ changed_runs: Map::new(), run: run, claimed: "", turns: Map::new(), agents: Map::new(), waiting: Map::new(), mid_waiting: Map::new(), notices: Map::new(), has_snapshot: false, found: false, superseded: [], tools_unheard: Map::new(), tools_restarts: Map::new(), tools_retry_ms: Map::new(), silent_retries: Map::new(), net_waiting: Map::new(), stop_requested: Map::new(), switching: Map::new(), afresh: Map::new(), afresh_pending: Map::new(), runtimes: Map::new(), interrupt_pending: Map::new(), compacting: Map::new(), reopen: Map::new(), account_leases: [], owed_ends: [], notices_kept: false }
 }
 
 // What was handed over taken up: the claimed file and the dead claims it superseded let go.
@@ -855,7 +858,9 @@ fn take_up_notices(db : sql_db::Db, owner : TurnOwner, notices : Map[String, Arr
       // (the job run each carries kept with it, bound to the turn that takes it here)
       let (text, run) = job_runs::notice_run_of(marked)
       if owner.notices.owed_unread(run) { continue }
-      owner.notices.waking = run
+      if owner.notices.kept_unread(key, run, text) { owner.inbox_changed = true; continue }
+      // (one whose row is gone is any other)
+      owner.notices.waking = if run.starts_with(KEPT_RUN) { "" } else { run }
       match owner.notices.push(db, key, text, at) { Ok(true) => owner.inbox_changed = true; _ => () }
       owner.notices.waking = ""
     }
@@ -912,9 +917,10 @@ fn restore_silent_retry_state(owner : TurnOwner, handed : ClaimedHandover) -> Un
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None, db_stop~ : Option[Int64] = None) -> Unit {
   till_stopped(db, db_stop, fn() -> Unit { close_all_orphan_turns(db, owner) })
   restore_silent_retry_state(owner, handed)
-  take_up_notices(db, owner, handed.notices, now)
   restore_waiting_timers(db, owner, handed.waiting, now, now_mono, owed~)
   restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
+  if handed.has_snapshot && !handed.notices_kept { owner.notices.handed_unkept() }
+  take_up_notices(db, owner, handed.notices, now)
   overload_inputs_taken(db, owner)
   for k in handed.tools_restarts.keys() { owner.failover.tools.restarts.set(k, handed.tools_restarts[k]) }
   for k in handed.tools_retry_ms.keys() {
@@ -1035,7 +1041,7 @@ fn claim_handover_file(run : String) -> (ClaimedHandover, Option[String]) {
         let (tu, tr, tm) = handed_tools_state(file.sessions)
         let (sr, nw) = handed_silent_state(file.sessions)
         let (switching, pending, runtimes) = handed_switching(file.sessions)
-        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends }, None)
+        (ClaimedHandover::{ changed_runs: handed_changed_runs(file.sessions), run: run, claimed: claimed, turns: handed_turns(file.sessions), agents: handed_agents(file.sessions), waiting: handed_waiting(file.sessions), mid_waiting: handed_mid_waiting(file.sessions), notices: handed_notices(file.sessions), has_snapshot: true, found: true, superseded: superseded, tools_unheard: tu, tools_restarts: tr, tools_retry_ms: tm, silent_retries: sr, net_waiting: nw, stop_requested: handed_stop_requested(file.sessions), switching: switching, afresh: handed_afresh(file.sessions), afresh_pending: handed_afresh_pending(file.sessions), runtimes: runtimes, interrupt_pending: pending, compacting: handed_compacting(file.sessions), reopen: handed_reopen(file.sessions), account_leases: file.account_leases, owed_ends: file.owed_ends, notices_kept: file.notices_kept }, None)
       }
     }
   }
@@ -1065,6 +1071,17 @@ fn turn_can_be_left_open(db : sql_db::Db, key : String, turn : String) -> Bool {
 
 fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String], now_ms : Int64) -> Unit {
   settle_login_holds_for_handover(db, owner, now_ms, fn(m : host_runtime::Mailbox[String]) -> Unit { match w_opt { Some(w) => m.release(w); None => () } })
+  let pending_keys = owner.failover.turn_ends.pending_connect_settle.keys()
+  for key in pending_keys {
+    match owner.failover.turn_ends.pending_connect_settle.get(key) {
+      Some(p) => {
+        let _ = owner.failover.turn_ends.pending_connect_settle.remove(key)
+        host_runtime::cancel(p.cancel)
+        let _ = finish_with(w_opt, e, db, key, p.run.turn, Some("station stopped"), now_ms, owner=Some(owner))
+      }
+      None => ()
+    }
+  }
   for key in owner.active.keys() {
     match owner.active.get(key) {
       Some(run) if left_turns.get(key) != Some(run.turn) => {
@@ -1116,6 +1133,14 @@ fn finish_remaining_active_stopping(w : World, e : SessionEngine, db : sql_db::D
   finish_remaining_active_stopping_at(Some(w), e, db, owner, left_turns, owner.wall_ms(w))
 }
 
+// `body` with no wait for a locked store, on this connection and the engine's own.
+fn settle_no_wait(e : SessionEngine, db : sql_db::Db, body : () -> Unit) -> Result[Unit, sql_db::SqlError] {
+  let run = fn() -> Result[Unit, sql_db::SqlError] { body(); Ok(()) }
+  station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
+    match e.app.gen().resources.db { Some(own) => station_store::try_now_db(own, run); None => run() }
+  })
+}
+
 // As the station stops, before its handover is written and while the store and the sessions' transport still take
 // writes (hub.ts `handOver` settles its actors first): every warm runner let go, left running (`leave` before `stop`),
 // and waited for a while; what its turn said meanwhile taken in (the input it wrote acknowledged, so the next process
@@ -1130,11 +1155,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   // (an end that still waits for its account's allowance: as it failed, limit_after.pion. Never sent through `box`,
   // which this very thread empties: a full one would hold the stop for good)
   for item in limit_checks_left(owner) { ended.set(item.0, (item.2, item.3)) }
-  for item in stop_kept_left(owner) { ended.set(item.0, (item.1, item.2)) }
+  // (each stands as it came, whatever is heard of its agent since; whether it was over before the stop)
+  let kept : Map[String, Bool] = Map::new()
+  for item in stop_kept_left(owner) { ended.set(item.0, (item.1, item.2)); kept.set(item.0, item.3) }
   let (left, told) = settle_runner_reports(owner, box, wait_ms, fn(req : Request) -> Unit {
     match followed_taken(owner, Some(req)) {
       Some(SteerReceipt(key, turn, seq, receipt)) => match batch_receipt(db, owner, key, turn, seq, receipt, wall_now()) {
-        Err(err) => log_err(err.message)
+        Err(err) => { log_err(err.message); note_owed_steer_receipt(owner, key, turn, seq, receipt, wall_now(), owner.mono_ms()) }
         _ => ()
       }
       Some(WrittenMarks(key, turn, marks, noted)) => { let _ = written_marks_told(db, owner, key, turn, marks, wall_now(), log_err, noted=Some(noted)); noted.close() }
@@ -1143,24 +1170,24 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
           if r.direct_in_flight() {
             r.clear_direct_written()
           } else {
-            match acknowledge(db, owner, key, r, wall_now()) { Err(err) => log_err(err.message); _ => () }
+            match acknowledge(db, owner, key, r, wall_now()) { Err(err) => { log_err(err.message); note_owed_turn_ack(owner, key, turn, OwedAckKind::Written, wall_now(), owner.mono_ms()) }; _ => () }
           }
         }
         _ => ()
       }
-      Some(WordsOut(key, turn)) => match handle_words_out(db, owner, key, turn, wall_now()) { Err(err) => log_err(err.message); _ => () }
+      Some(WordsOut(key, turn)) => match handle_words_out(db, owner, key, turn, wall_now()) { Err(err) => { log_err(err.message); note_owed_turn_ack(owner, key, turn, OwedAckKind::Written, wall_now(), owner.mono_ms()) }; _ => () }
       Some(Read(key, turn)) => match handle_turn_read(db, owner, key, turn, at_ms=wall_now()) {
-        Err(err) => log_err(err.message)
+        Err(err) => { log_err(err.message); note_owed_turn_ack(owner, key, turn, OwedAckKind::Read, wall_now(), owner.mono_ms()) }
         _ => ()
       }
-      Some(SteerRejected(key, turn)) => handle_turn_steer_rejected(owner, key, turn)
+      Some(SteerRejected(key, turn)) => handle_turn_steer_rejected(db, owner, key, turn)
       Some(RuntimeId(key, turn, id)) => match owner.active.get(key) {
         Some(r) if r.turn == turn => runtime_session_opened(db, e, owner, key, id, r.profile, wall_now())
         _ => ()
       }
       // (a turn that ended before its runner was let go ends here; one cut by the letting go is the next process's)
       Some(Ended(key, turn, error, fail_kind)) => match owner.active.get(key) {
-        Some(r) if r.turn == turn => ended.set(key, (error, fail_kind))
+        Some(r) if r.turn == turn && !kept.contains(key) => ended.set(key, (error, fail_kind))
         _ => ()
       }
       Some(WarmClosed(_, _, _)) => ()
@@ -1191,19 +1218,26 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   let handed : Map[String, String] = Map::new()
   // (a place held while what was kept waits for a login is no turn under way: let go of first, claude_handed.pion)
   settle_login_holds_for_handover(db, owner, wall_now(), fn(m : host_runtime::Mailbox[String]) -> Unit { match w_opt { Some(w) => m.release(w); None => () } })
-  for key in owner.active.keys() {
+  let settle = fn(key : String) -> Unit {
     let run = owner.active[key]
     if left.contains(key) && codex_left_runner(told.get(key).unwrap_or("")) == "" && (match ended.get(key) { Some((Some("agent stopped"), _)) => true; _ => false }) {
       let _ = ended.remove(key)
     }
     let ran = ended.contains(key)
+    let was_over = kept.get(key) == Some(true)
     let switched = owner.switching.get(key) == Some(run.turn)
     let clearing = match owner.clearing.get(key) { Some((t, _)) => t == run.turn; None => false }
     // (its agent went as the station stopped: cut by the stop, never a crash of its own, stop_window.pion)
     let mut cut = false
+    // (a store that took no note of what was read, after a whole wait, is not waited for again below: each turn that ends
+    // in a stop waits as long as before, and those rows are left to the next station all the same)
+    let mut noted = false
+    let note = fn() -> Unit { noted = settle_ending_acks(w_opt, db, owner, key, run, wall_now(), owner.mono_ms(), wait=true) }
     let (error, fail_kind) = match ended.get(key) {
       Some(pair) => {
         settle_completed_switch(db, owner, key, run.turn, pair.0)
+        // (first: a state said before what was read since is none it ends in)
+        note()
         let (gone, said, kind) = settled_end(db, owner, key, run, pair)
         cut = gone
         if cut { match cut_words_out(db, owner, key, run, pair.0, wall_now()) { Err(err) => log_err(err.message); _ => () } }
@@ -1213,10 +1247,9 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         if (run.has_steer_written() || run.queue.written.length() > 0) && !run.reminder_hides() {
           match db.first("SELECT runtime FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
             Ok(Some(r)) if text_column(r, "runtime") != "vibe" => {
-              // A surviving runner keeps its stdin. A next host from before cannot recover
-              // reads for these writes. Never include the queued, unwritten input.
+              // (never the queued, unwritten input)
               if run.queue.written.length() > 0 {
-                match commit_read_steers(db, owner, key, run, wall_now(), read=false) {
+                match unread_left(db, owner, key, run, wall_now()) {
                   Err(err) => log_err(err.message)
                   _ => ()
                 }
@@ -1231,13 +1264,14 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
             _ => ()
           }
         }
-        handed.set(key, run.turn); continue
+        handed.set(key, run.turn); return
       }
-      None => { host_runtime::cancel(run.stop); (Some("station stopped"), TurnFailKind::Other) }
+      None => { host_runtime::cancel(run.stop); note(); (Some("station stopped"), TurnFailKind::Other) }
     }
     // (over here: what its process was not said to have read waits again, a turn taken up having had it as delivered, its
     // rows left for the next station, which gives it once that process is over: written_steers.pion `written_steers_left`)
-    match written_steers_back(db, key, run.turn, held=true) { Ok(_) => (); Err(err) => log_err("handover: messages not read not given back: " + err.message) }
+    let back = fn() -> Result[Unit, sql_db::SqlError] { written_steers_back(db, key, run.turn, held=true) }
+    match if noted { back() } else { station_store::try_now_db(db, back) } { Ok(_) => (); Err(err) => log_err("handover: messages not read not given back: " + err.message) }
     if owner.stopping.get(key) == Some(run.turn) {
       host_runtime::cancel(run.stop)
       let _ = told.remove(key)
@@ -1257,7 +1291,8 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         if left_running { let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)]) }
       } else {
         let now = wall_now()
-        match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true, owe=false) {
+        if was_over && !run.compact && !session_archived(db, key) { let (state, words) = stopped_opener_state(db, key, run.turn); e.owed.tells(run.turn, state, words, now) }
+        match finish_stopped_with(w_opt, e, db, owner.data, key, run.turn, now, say=true, owe=was_over) {
           Ok(_) => {
             owner.active_drop(key)
             sync_owner_read_procs(owner)
@@ -1268,7 +1303,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
           Err(why) => log_err("handover: a stopped turn under way not ended: " + why)
         }
       }
-      continue
+      return
     }
     if is_aborted_recovery_open(db, owner, key, run, error) || (cut && !is_unstarted_input(db, owner, key, run, error) && turn_can_be_left_open(db, key, run.turn)) {
       owner.active_drop(key)
@@ -1277,14 +1312,14 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
       match w_opt { Some(w) => run.input.release(w); None => () }
       let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(true)])
       match leave_to_next(db, key, run.turn, words_unread(owner, key, run)) { Err(err) => log_err(err.message); _ => () }
-      continue
+      return
     }
     if is_unstarted_input(db, owner, key, run, error) {
       match end_unstarted(w_opt, e, db, owner, key, run.turn, wall_now()) {
         Ok(_) => ()
         Err(why) => log_err("handover: a turn not begun not ended: " + why)
       }
-      continue
+      return
     }
     // (a compaction keeps no turn: it is ended as one, its session idle and its chat told, never handed over unended)
     if run.compact {
@@ -1292,11 +1327,29 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
         Ok(_) => if error.is_none() { owner.active_drop(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key) }
         Err(why) => log_err("handover: a compaction under way not ended: " + why)
       }
-      continue
+      return
     }
-    match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), ran=ran, group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind, owner=Some(owner), owe=true) {
+    // (what the leader of a chat whose turn was over is told is kept with its end, and told by the next station)
+    let opener = if was_over { Some(fn(_ : String, _ : String, _ : String, _ : String) -> Unit { () }) } else { None }
+    match finish_with(w_opt, e, db, key, run.turn, error, wall_now(), ran=ran, opener~, opener_said=gave_up_kept(owner, key, run.turn), group_bridge=Some(owner.group_bridge), data=owner.data, fail_kind=fail_kind, owner=Some(owner), owe=true) {
       Ok(_) => if error.is_none() { owner.active_drop(key); sync_owner_read_procs(owner); wake_turn_waiters(owner, key); arm_waiting_after_turn(db, owner, key, run.turn, owner.mono_ms()) }
       Err(why) => log_err("handover: a turn under way not ended: " + why)
+    }
+  }
+  for key in owner.active.keys() {
+    if kept.get(key) != Some(true) { settle(key); continue }
+    let turn = owner.active[key].turn
+    let _ = settle_no_wait(e, db, fn() -> Unit { settle(key) })
+    // (its end handed on: nothing is left of it to end here)
+    match (e.owed.by.get(key), owner.active.get(key)) {
+      (Some(o), Some(run)) if o.turn == turn && run.turn == turn => {
+        owner.active_drop(key)
+        sync_owner_read_procs(owner)
+        wake_turn_waiters(owner, key)
+        match w_opt { Some(w) => run.input.release(w); None => () }
+        arm_waiting_after_turn(db, owner, key, turn, owner.mono_ms())
+      }
+      _ => ()
     }
   }
   let unstarted = unstarted_launches(db, owner)
@@ -1320,6 +1373,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   match w_opt { Some(w) => settle_auth_recheck_for_handover(w, e, db, owner); None => () }
   // (what is still owed after this goes in handover.json)
   let _ = settle_owed_acks(w_opt, db, owner, owner.mono_ms(), all=true)
+  owner.notices.save_kept()
   settle_owed_ends(w_opt, e, db, owner, owner.mono_ms(), all=true, lengths~)
   (handed, told)
 }

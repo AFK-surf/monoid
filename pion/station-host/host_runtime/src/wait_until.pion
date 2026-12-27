@@ -61,9 +61,9 @@ fn wait_on_gate(gate : Channel[Unit], left : Option[Int64]) -> Unit {
 
 // Sample the stop before the read, so the read includes anything already
 // queued when the stop was observed. A queued value also wins over a close.
-fn[T : Send] WaitChan::poll(self : WaitChan[T], stop : CancelToken, expired : Bool) -> Option[Waited[T]] {
+fn[T : Send] poll_wait(stop : CancelToken, expired : Bool, take : () -> Result[Option[T], Unit]) -> Option[Waited[T]] {
   let stopped = cancelled(stop)
-  match self.queue.try_recv() {
+  match take() {
     Ok(Some(v)) => Some(Waited::Got(v))
     Ok(None) => Some(Waited::Closed)
     Err(_) => if stopped { Some(Waited::Stopped) } else if expired { Some(Waited::Late) } else { None }
@@ -77,21 +77,24 @@ fn[T : Send] WaitChan::receive(
   park~ : (Channel[Unit], Option[Int64]) -> Unit = wait_on_gate,
   now~ : () -> Int64 = fn() { clock_monotonic_us() },
 ) -> Waited[T] {
+  let take = fn() { self.queue.try_recv() }
   let start = if timeout.is_some() { now() } else { 0L }
   let expired = fn() -> Bool { match timeout { Some(ms) => ms <= (now() - start) / 1000L; None => false } }
   while true {
-    if let Some(result) = self.poll(stop, expired()) { return result }
+    if let Some(result) = poll_wait(stop, expired(), take) { return result }
     let gate : Channel[Unit] = Channel::new(1)
     self.waiters.with_lock(fn(waiters) { waiters.push(gate) })
     attach_gate(stop, gate)
     // Check again after registration. A send, close or stop that missed our
     // gate is visible here. Anything later closes the gate, even before park.
-    let ready = self.poll(stop, expired())
+    let ready = poll_wait(stop, expired(), take)
     if ready.is_none() {
       // Another receiver may take the message first. Charge every wake to the
       // same budget. Subtract elapsed milliseconds so a large timeout fits.
       let left = match timeout { Some(ms) => Some(ms - (now() - start) / 1000L); None => None }
-      park(gate, left)
+      // On macOS the deadline clock includes system sleep, but the relative channel wait can pause.
+      // Check again within a second of waking. An untimed wait still sleeps until signalled.
+      park(gate, match left { Some(ms) if ms > 1000L => Some(1000L); _ => left })
     }
     detach_gate(stop, gate)
     remove_gate(self.waiters, gate)

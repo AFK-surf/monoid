@@ -339,16 +339,9 @@ fn s3_replica_bytes(path : String) -> Result[Bytes, S3Failure] {
   match read_own(path, PLACE_MOST) {
     Ok(Some(bytes)) => Ok(bytes)
     Ok(None) => Err(s3_failed("The local copy changed before it could be sent"))
-    Err(_) => Err(s3_failed("Cannot read a file from the local copy"))
-  }
-}
-
-fn s3_file_bytes(path : String, hash : String) -> Result[Option[Bytes], S3Failure] {
-  match read_verified_own(path, hash, PLACE_MOST) {
-    Ok(Some(bytes)) => Ok(Some(bytes))
-    Ok(None) => Ok(None)
-    Err(e) if e.starts_with("a link") || e.starts_with("not a file") || e.starts_with("hash mismatch") => Ok(None)
-    Err(_) => Err(s3_failed("Cannot read a file from the local copy"))
+    Err(e) if e == "too large" => Err(s3_failed("Cannot read a file from the local copy (reason=oversized)"))
+    Err(e) if e.starts_with("unreadable:") => Err(s3_failed("Cannot read a file from the local copy (reason=unreadable)"))
+    Err(_) => Err(s3_failed("Cannot read a file from the local copy (reason=read_error)"))
   }
 }
 
@@ -357,6 +350,8 @@ fn level_s3(
   sources : (Array[String]) -> Result[Map[String,String], String],
   published : (Int64) -> Unit,
   retire_older_gens : Bool = false,
+  published_partial : Option[(Int64) -> Unit] = None,
+  on_oversized : (String) -> Unit = fn(_) {},
 ) -> Result[Int, S3Failure] {
   let head = station_replica::Head::{..input,files:input.attachments(true)}
   let selected = input.attachments(level.client.target.include_attachments)
@@ -407,10 +402,23 @@ fn level_s3(
   let send = fn(item : (String, String)) -> Result[Unit, S3Failure] {
     if host_runtime::cancelled(level.stop) { return Err(s3_failed("S3 backup cancelled")) }
     let (hash, tag) = item
-    let found = match paths.get(hash) { Some(path) => s3_file_bytes(path, hash)?; None => None }
+    let is_chunk = chunks.contains(hash)
+    if !is_chunk && head.files.get(hash).unwrap_or(0L) > PLACE_MOST.to_int64() {
+      on_oversized(hash)
+      missing += 1
+      return Ok(())
+    }
+    let found = match paths.get(hash) {
+      Some(path) => {
+        let (v, miss_r) = s3_try_read_chunk(path, hash)?
+        if v is None && !is_chunk && miss_r == "oversized" { on_oversized(hash) }
+        v
+      }
+      None => None
+    }
     let bytes = match found {
       Some(b) => b
-      None if chunks.contains(hash) => return Err(s3_failed("A transcript chunk in the local copy is unavailable or changed"))
+      None if is_chunk => return Err(s3_failed("A transcript chunk in the local copy is unavailable or changed"))
       None => { missing += 1; return Ok(()) }
     }
     let (stored,payload) = if head.files.contains(hash) {
@@ -436,7 +444,7 @@ fn level_s3(
   let publish_partial = lacking_transcripts.length() > 0 && (match known.head { Some(h) => h.to < head.to; None => true })
   if publish_partial {
     level.put_head(station_replica::partial_head(head, held_transcripts, tf), known)?
-    published(head.to)
+    match published_partial { Some(f) => f(head.to); None => published(head.to) }
   }
   for item in lacking_transcripts { send(item)? }
   let full = match known.head {
@@ -479,6 +487,10 @@ fn level_s3(
     None
   }
   drop_and_prune_s3(level, head, known, tx, chunks, verified_tags)?
-  published(head.to)
+  if head.partial {
+    match published_partial { Some(f) => f(head.to); None => published(head.to) }
+  } else {
+    published(head.to)
+  }
   Ok(missing)
 }

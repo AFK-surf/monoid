@@ -45,7 +45,7 @@ fn rd_asks_before(r : sfbase::ChatRef, v : codec::Json) -> Array[String] {
   let faces = collections::arr_map(settings::items(Some(v), "people"), fn(p) { sfbase::person_of(p).picture })
   for m in settings::items(Some(v), "messages") {
     if !["agent", "station", "ember", "stillfail"].contains(settings::text(Some(m), "authorKind")) {
-      faces.push(sfbase::by_of(Some(m)).picture)
+      faces.push(sfbase::by_of(Some(m)).picture.unwrap_or(""))
     }
   }
   let seen : collections::OrderedMap[String, Bool] = collections::ordered_map_new()

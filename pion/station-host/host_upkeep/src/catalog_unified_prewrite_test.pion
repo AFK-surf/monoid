@@ -457,7 +457,7 @@ test "wave8b: catalog_access cross-op flush, shutdown flush, and error-path head
   let send_err = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     let key = dcu_url_key(rig.target.bucket, url)
     if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
-      pw_puts_err.push(key)
+      if !pw_puts_err.contains(key) { pw_puts_err.push(key) }
       if pw_puts_err.length() == 17 { return Err("simulated prewritten C1 PUT failure") }
     }
     if method == "PUT" && key.contains("/objects/head/") {

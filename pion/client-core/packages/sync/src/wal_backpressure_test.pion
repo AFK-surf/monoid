@@ -1,0 +1,245 @@
+// Tests WAL backpressure in `ClientCore::maint_turn` and ensures `letter.layout` interleaved with foreground writes
+// keeps the WAL file well below 64 MiB when drained on kick.
+
+import "base_codec"
+import "effect"
+import "shell"
+import "sql"
+import "sqlite_ffi"
+import "sqlite_shell"
+import "store"
+
+fn wbp_must(cond : Bool, what : String) -> Unit {
+  if !cond {
+    panic("wal_backpressure: " + what)
+  }
+}
+
+fn wbp_drv_install(d : W198Drv, owed : Array[Int], kicks : Array[Int], fg_seen : Array[Bool], on_kick : () -> Unit) -> Unit {
+  let cols = sql::SqlCols::{
+    count: fn(_h : Int64) -> Int { d.active_stmt[0].column_count() },
+    kind: fn(_h : Int64, i : Int) -> Int { d.active_stmt[0].column_type(i) },
+    int64: fn(_h : Int64, i : Int) -> Int64 { d.active_stmt[0].column_int64(i) },
+    double: fn(_h : Int64, i : Int) -> Double { d.active_stmt[0].column_double(i) },
+    text: fn(_h : Int64, i : Int) -> String { unsafe { d.active_stmt[0].column_text_with(i, d.col_len) } },
+  }
+  let drv = sql::SqlDriver::{
+    open: fn(_dir : String, _name : String) -> Result[Int, shell::ShellError] { Ok(1) },
+    attach: fn(_p : String, _c : Bool, _w : Int) -> Result[Int, shell::ShellError] { Err(shell::ShellError::{ message: "unsupported" }) },
+    delete_db: fn(_dir : String, _name : String) -> Result[Unit, shell::ShellError] { Ok(()) },
+    close: fn(_id : Int) -> Unit {},
+    exec: fn(_id : Int, q : String) -> Result[Unit, shell::ShellError] {
+      d.calls += 1L
+      match d.db.exec(q) { Ok(_) => Ok(()); Err(e) => Err(shell::ShellError::{ message: e.message }) }
+    },
+    run: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Int, shell::ShellError] {
+      d.calls += 1L
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      for i in 0..<ps.length() {
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+      }
+      let rc = st.step()
+      let ch = d.db.changes()
+      if rc == sqlite_ffi::SQLITE_DONE {
+        w198_drv_keep(d, q, st, pr)
+        Ok(ch)
+      } else {
+        let msg = d.db.errmsg()
+        let _ = st.finalize()
+        Err(shell::ShellError::{ message: msg })
+      }
+    },
+    all: fn(_id : Int, q : String, ps : Array[sql::SqlParam], _b : Option[sql::Budget]) -> Result[Array[Array[base_codec::Json]], shell::ShellError] {
+      d.calls += 1L
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      for i in 0..<ps.length() {
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+      }
+      let n = st.column_count()
+      let out : Array[Array[base_codec::Json]] = []
+      while true {
+        let rc = st.step()
+        if rc == sqlite_ffi::SQLITE_ROW {
+          let row : Array[base_codec::Json] = []
+          for i in 0..<n { row.push(unsafe { w198_drv_col_json(st, i, d.col_len) }) }
+          out.push(row)
+        } else if rc == sqlite_ffi::SQLITE_DONE {
+          break
+        } else {
+          let msg = d.db.errmsg()
+          let _ = st.finalize()
+          return Err(shell::ShellError::{ message: msg })
+        }
+      }
+      w198_drv_keep(d, q, st, pr)
+      Ok(out)
+    },
+    query_each: fn(_id : Int, q : String, ps : Array[sql::SqlParam], on_row : (sql::SqlRow) -> Bool, _b : Option[sql::Budget]) -> Result[Unit, shell::ShellError] {
+      d.calls += 1L
+      let (st, pr) = match w198_drv_take(d, q) { Ok(v) => v; Err(e) => return Err(e) }
+      for i in 0..<ps.length() {
+        let rc = w198_drv_bind(st, i + 1, ps[i])
+        if rc != sqlite_ffi::SQLITE_OK { let _ = st.finalize(); return Err(shell::ShellError::{ message: d.db.errmsg() }) }
+      }
+      d.active_stmt = [st]
+      let row = sql::SqlRow::standing(st.handle, cols)
+      while true {
+        let rc = st.step()
+        if rc == sqlite_ffi::SQLITE_ROW {
+          if !on_row(row) { break }
+        } else if rc == sqlite_ffi::SQLITE_DONE {
+          break
+        } else {
+          let msg = d.db.errmsg()
+          d.active_stmt = []
+          let _ = st.finalize()
+          return Err(shell::ShellError::{ message: msg })
+        }
+      }
+      d.active_stmt = []
+      w198_drv_keep(d, q, st, pr)
+      Ok(())
+    },
+    in_transaction: fn(_id : Int) -> Result[Bool, shell::ShellError] { Ok(!d.db.autocommit()) },
+    begin: fn(_id : Int, _b : sql::Budget) -> Result[Unit, shell::ShellError] {
+      match d.db.exec("BEGIN IMMEDIATE") { Ok(_) => Ok(()); Err(e) => Err(shell::ShellError::{ message: e.message }) }
+    },
+    end: fn(_id : Int, commit : Bool) -> Result[base_codec::Json, shell::ShellError] {
+      match d.db.exec(if commit { "COMMIT" } else { "ROLLBACK" }) {
+        Ok(_) => Ok(base_codec::json_obj([("steps", base_codec::json_int(0))]))
+        Err(e) => Err(shell::ShellError::{ message: e.message })
+      }
+    },
+    meter: fn(_take : Bool) -> Result[base_codec::Json, shell::ShellError] { Ok(base_codec::json_obj([])) },
+    total: fn() -> (Int64, Int64) { (d.calls, 0L) },
+    cache_misses: fn() -> Int64 { d.db.cache_misses() },
+    turn_top: fn(_ms : Int64) -> base_codec::Json { base_codec::json_obj([("top", base_codec::json_arr([]))]) },
+    open_wal_bytes: fn(_id : Int) -> Int64 { 0L },
+    set_wal_fg: fn(_id : Int, fg : Bool) -> Unit { fg_seen.push(fg) },
+    wal_owed_frames: fn(_id : Int) -> Int { owed[0] },
+    wal_kick: fn(_id : Int) -> Unit {
+      kicks[0] += 1
+      on_kick()
+    },
+  }
+  sql::register_native_driver(Some(drv))
+}
+
+fn wbp_core(rt : effect::Runtime, path : String, owed : Array[Int], kicks : Array[Int], fg_seen : Array[Bool], on_kick : () -> Unit) -> (ClientCore, W198Drv) {
+  sqlite_shell::seed_empty_account_file(path)
+  let drv = w198_drv_new(path)
+  wbp_drv_install(drv, owed, kicks, fg_seen, on_kick)
+  let sh = shell::Shell::with_hooks(
+    rt,
+    0L,
+    fn(_id : Int64, _op : String, _args : base_codec::Json, _bytes : Option[Bytes]) -> Unit {},
+    fn(_op : String, _args : base_codec::Json) -> shell::AskResult {
+      shell::AskResult::Err(shell::ShellError::{ message: "wbp: unexpected shell ask" })
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+    fn(_ms : Int64) -> Option[Bytes] { None },
+    direct_sql_dir=Some("/wbp-test"),
+  )
+  let h = match store::open_account_db(sh, "wbp") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic("wbp: open: " + e.message)
+  }
+  let core = ClientCore::new(OPS_WS, DL_ST, rt, h.db, FileStation::new().transport(), fn() -> Unit {})
+  let _ = core.set_db_account_sub("u-alice")
+  (core, drv)
+}
+
+test "WAL backpressure defers bulk write maintenance 200ms, kicks worker, and resumes once drained" {
+  let rt = effect::Runtime::new()
+  let path = w198_tmpdir() + "/wbp-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let owed : Array[Int] = [2500]
+  let kicks : Array[Int] = [0]
+  let fg_seen : Array[Bool] = []
+  let (core, drv) = wbp_core(rt, path, owed, kicks, fg_seen, fn() -> Unit {})
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("room.trim", MaintJob::Trim))
+  let now = rt.now() + store::MAINT_IDLE_MS + 1000L
+  let q = maint_quiet_of(rt.now(), true, false)
+  let delay = core.maint_turn(now, Some(q), true)
+  wbp_must(delay == Some(200L), "expected 200ms deferral while owed >= 2000")
+  wbp_must(kicks[0] == 1, "expected one wal_kick")
+  wbp_must(core.maint_last_step_name() == "", "bulk job must not step while backpressured")
+  wbp_must(fg_seen.length() > 0 && fg_seen[fg_seen.length() - 1], "maint_turn synced fg=true")
+
+  // Draining WAL resumes bulk maintenance immediately; non-bulk work is never blocked by owed >= 2000.
+  core.maint_add(maint_task("usage.rollup", MaintJob::UsageRollup))
+  let delay2 = core.maint_turn(now + 10L, Some(q), true)
+  wbp_must(core.maint_last_step_name() == "usage.rollup", "non-bulk job runs while room.trim yields")
+  let _ = delay2
+  owed[0] = 0
+  let _ = core.maint_turn(now + 20L, Some(q), true)
+  wbp_must(core.maint_last_step_name() == "room.trim", "bulk job resumes immediately after WAL drains")
+
+  // Owed chat.find bypasses bulk backpressure.
+  core.maint.pending = []
+  owed[0] = 2500
+  core.station_searches.find_owed = true
+  core.maint_add(maint_task("chat.find", MaintJob::ChatFind))
+  let _ = core.maint_turn(now + 30L, Some(q), true)
+  wbp_must(core.maint_last_step_name() == "chat.find", "owed chat.find proceeds during backpressure")
+
+  core.db.close()
+  w198_drv_close(drv)
+  sql::register_native_driver(None)
+  for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
+}
+
+test "WAL backpressure keeps letter.layout interleaved with foreground writes under 64 MiB" {
+  let rt = effect::Runtime::new()
+  let path = w198_tmpdir() + "/wbp-ll-" + unsafe { w198_getpid() }.to_string() + "-" + clock_monotonic_us().to_string() + ".db"
+  let owed : Array[Int] = [0]
+  let kicks : Array[Int] = [0]
+  let fg_seen : Array[Bool] = []
+  let drv_ref : Array[W198Drv] = []
+  let on_kick = fn() -> Unit {
+    if drv_ref.length() > 0 {
+      let _ = drv_ref[0].db.exec("PRAGMA wal_checkpoint(TRUNCATE)")
+    }
+    owed[0] = 0
+  }
+  let (core, drv) = wbp_core(rt, path, owed, kicks, fg_seen, on_kick)
+  drv_ref.push(drv)
+  match drv.db.exec("CREATE TABLE IF NOT EXISTS wbp_fg (k INTEGER PRIMARY KEY, v BLOB)") {
+    Ok(_) => ()
+    Err(e) => panic("wbp create: " + e.message)
+  }
+  core.maint.pending = []
+  core.maint.begun = true
+  core.maint_add(maint_task("letter.layout", MaintJob::LetterLayout))
+  let q = maint_quiet_of(rt.now(), true, false)
+  let body = Bytes::new(3500)
+  let mut peak_wal = 0L
+  let mut round = 0
+  while round < 40 {
+    let now = rt.now() + store::MAINT_IDLE_MS + round.to_int64() * 250L
+    if core.maint.pending.length() == 0 {
+      core.maint_add(maint_task("letter.layout", MaintJob::LetterLayout))
+    }
+    // Foreground write batch pushing owed frames past the backpressure threshold every few rounds.
+    let _ = core.db.exec("BEGIN IMMEDIATE")
+    for j in 0..<250 {
+      let _ = core.db.run_typed("INSERT OR REPLACE INTO wbp_fg (k, v) VALUES (?, ?)", params=[sql::SqlParam::Int(round * 250 + j), sql::SqlParam::Blob(body)])
+    }
+    let _ = core.db.exec("COMMIT")
+    owed[0] += 300
+    let _ = core.maint_turn(now, Some(q), true)
+    let sz = w198_file_bytes(path + "-wal")
+    if sz > peak_wal { peak_wal = sz }
+    round += 1
+  }
+  wbp_must(kicks[0] >= 3, "backpressure kicked WAL checkpoint across repeated write bursts")
+  wbp_must(peak_wal > 0L && peak_wal <= 64L * 1024L * 1024L, "WAL peak out of range (0 < peak <= 64 MiB): " + peak_wal.to_string())
+
+  core.db.close()
+  w198_drv_close(drv)
+  sql::register_native_driver(None)
+  for end in ["", "-wal", "-shm"] { let _ = unsafe { w198_unlink((path + end).as_cstr()) } }
+}

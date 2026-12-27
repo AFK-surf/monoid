@@ -740,9 +740,10 @@ fn wide_people(parent : view::View, src : sfbase::Source, people : Array[sfbase:
 /// - Right segment(s) (Agent): pointer hover opens the pure Agent card (`sfpages::agent_card_node`); click / tap and
 ///   touch hold open it held, as the Station's is. Its execution history opens beside the chat from the card's own row
 ///   (`side_tab_open`), which closes the card first.
-/// - With 实验性功能's `agentClickModel` on (`sfbase::agent_click_model_feature`): no rest opens an Agent's card, and
-///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`); while it works,
-///   a stop segment follows it in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
+/// - With 经典模式's `agentClickModel` on (`sfbase::classic_on_station`): no rest opens an Agent's card, and
+///   click / tap and touch hold open its model picker above it (`sfpages::open_session_model_picker`).
+/// - With 经典模式's `workingStop` on (`sfbase::classic_on_station`): while an Agent works, a stop segment follows it
+///   in the same capsule behind a hairline (`wide_agent_stop_segment`), gone as it rests.
 fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sfbase::ChatRef, group : sfpages::StationAgentGroup, station_now : () -> Option[sfbase::Station], via : () -> String, is_offline : () -> Bool, is_updating : () -> Bool, offline_note : () -> String, badge_of : (Int, String) -> () -> String, marked_of : (String) -> () -> Bool, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let n = group.agents.length()
@@ -752,7 +753,8 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   t.fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
   // (the segments by their places: the station 0, each agent 1..n; a hairline hides while an adjacent segment is lit)
   let segs = sf::Segments::new()
-  let click_model = fn() { sfbase::agent_click_model_feature.get() }
+  let click_model = fn() { sfbase::classic_on_station(r.station, "agentClickModel") }
+  let working_stop = fn() { sfbase::classic_on_station(r.station, "workingStop") }
   t.show(at_once=true, fn() { station_now() is Some(_) }, fn(p) {
     p.row(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fills_across(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").fits(.Is(true), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").shrink(.Is(1.0), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").min_height(.Is(Some(30.0)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     p.box(fn(sp) {
@@ -789,10 +791,10 @@ fn wide_station_agents_capsule(parent : view::View, src : sfbase::Source, r : sf
   // (an agent's stop segment, while it shows: its place among the segments past every agent's)
   let stop_at = fn(i : Int) { n + 1 + i }
   for i, a in group.agents {
-    let stops = fn() { click_model() && sfpages::agent_stoppable(src, r, a.key) }
+    let stops = fn() { working_stop() && sfpages::agent_stoppable(src, r, a.key) }
     if i > 0 {
       let before = group.agents[i - 1].key
-      sf::segment_rule_node(t, segs, fn() { if click_model() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
+      sf::segment_rule_node(t, segs, fn() { if working_stop() && sfpages::agent_stoppable(src, r, before) { (stop_at(i - 1), i + 1) } else { (i, i + 1) } }, loc="src/sfdesk/chat_bar_wide_node.pion@stillfail") |> ignore
     }
     // (said by its name and its speed, as its half shows them; one the core names no way yet, by what it runs as)
     let said = fn() {
@@ -1175,10 +1177,13 @@ fn wide_bar_keys(e : view::View, src : sfbase::Source, r : sfbase::ChatRef, view
 /// - Left: frequent controls (segmented Station | Agent capsule via `wide_station_agents_capsule`, or `wide_station_tag` when no agent)
 /// - Right: live/active controls (Active Jobs, Driven Screen, Led Sub-chats) under a single `show` so ordinary chats
 ///   with none pay at most one idle slot node. Popovers for Jobs and Sub-chats anchor upward (`side=Top`).
-fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool) -> Unit {
+/// `front`: the tab in front beside the chat, its agent's name marked of several: the first window's panel's, but in a
+/// chat's window of its own that window's.
+fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::ChatRef, tips : sf::TipLayer, stint : () -> Int, side_pane? : Bool, front? : () -> String) -> Unit {
   let side_pane = side_pane.unwrap_or(false)
   let own_ = own_here()
   let view = fn() { sfbase::chat_view_now(src, r) }
+  let front = front.unwrap_or(fn() { collections::opt_map(view(), fn(v) { side_of(v, r).1 }).unwrap_or("") })
   let station_held = sfbase::chat_station_held(src, r)
   let station = fn() { station_held.get() }
   let station_key = fn() {
@@ -1306,15 +1311,7 @@ fn wide_composer_bar_node(o : view::View, src : sfbase::Source, r : sfbase::Chat
             }
           }
         }
-        let marked_of = fn(key : String) {
-          fn() {
-            let front = match view() {
-              Some(v) => side_of(v, r).1
-              Option::None => ""
-            }
-            agents().length() > 1 && front == key
-          }
-        }
+        let marked_of = fn(key : String) { fn() { agents().length() > 1 && front() == key } }
         wide_station_agents_capsule(k, src, r, group, station, via_now, is_offline, is_updating, offline_note, badge_of, marked_of, tips, stint, side_pane=side_pane)
       }
     }

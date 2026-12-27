@@ -73,3 +73,555 @@ test "a file's card's name cut short is reported in a column too narrow for it; 
     if !((w, collections::opt_unwrap(card.v).words_cut_now()) == (w, w < 200.0)) { panic("assert_eq failed at tip_repeats_node_wbtest.mbt:70") }
   }
 }
+
+///|
+/// A clipped 180pt sidebar with two 32pt rows inside a scrolling column and a full-window TipLayer.
+fn in_place_tip_scene(words : String, comma : Bool, dark? : Bool, vw? : Double, pad_top? : Double, top_covered? : Double, anchor_x? : Double, anchor_w? : Double, text_style? : () -> ui::TextStyle) -> (ui::Tester, signals::Ref[Int], signals::Ref[Int]) {
+  let dark = dark.unwrap_or(false)
+  let vw = vw.unwrap_or(640.0)
+  let pad_top = pad_top.unwrap_or(0.0)
+  let top_covered = top_covered.unwrap_or(0.0)
+  let anchor_x = anchor_x.unwrap_or(0.0)
+  let anchor_w = anchor_w.unwrap_or(180.0)
+  let row_clicks = signals::ref_new(0)
+  let bg_clicks = signals::ref_new(0)
+  let t = ui::Tester::new(fn(_c) { }, w=vw, h=240.0, dark=dark, platform=0, loc="src/controls/tip_repeats_node_wbtest.mbt:76:11-76:69@ui")
+  t.check_looks(false)
+  set_comma_look(comma)
+  set_dark(Some(dark))
+  ui::set_tree_theme(ui_theme_now)
+  let ts = match text_style {
+    Some(f) => f
+    Option::None => fn() { ui::text_style(size=.Ui, color=.Fg, leading=.L6, wrap=false, w=.Full, tabular=false) }
+  }
+  ui::set_view_app(fn(root) {
+    ui::set_tree_theme(ui_theme_now)
+    let layer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let tips = TipLayer::new(fn() { layer.v })
+    // Full-window background target to verify overhang clicks pass through the expanded tooltip.
+    root.box(fn(bg) {
+      bg.over(.Is(true)).row(.Is(true)).padding(.Is((200.0, pad_top, 0.0, 0.0))) |> ignore
+      bg.box(fn(hit) {
+        hit.width(.Is(Some(if vw > 200.0 { vw - 200.0 } else { 40.0 }))).height(.Is(Some(32.0))).says(.Is(Some(view::said(.Button, label="bg-hit")))) |> ignore
+        presses_node(hit, fn() { bg_clicks.v = bg_clicks.v + 1 })
+      })
+      |> ignore
+    })
+    |> ignore
+    root.box(fn(col) {
+      if anchor_x > 0.0 {
+        col.offset(.Is((anchor_x, 0.0))) |> ignore
+      }
+      col.width(.Is(Some(anchor_w))).height(.Is(Some(120.0))).clips(.Is(true)) |> ignore
+      col.scrolls(view::Scroll::list(), top_covered=fn() { top_covered }, fn(side) {
+        if pad_top > 0.0 {
+          side.padding(.Is((0.0, pad_top, 0.0, 0.0))) |> ignore
+        }
+        side.box(fn(r1) {
+          r1.row(.Is(true)).width(.Is(Some(anchor_w))).height(.Is(Some(32.0))).padding(.Is((if anchor_x > 0.0 { 0.0 } else { 24.0 }, 6.0, if anchor_x > 0.0 { 0.0 } else { 8.0 }, 6.0))).lines_up(.Is(Some(.Middle))).says(.Is(Some(view::said(.Button, label="row-1")))) |> ignore
+          presses_node(r1, fn() { row_clicks.v = row_clicks.v + 1 })
+          r1.box(fn(n) {
+            n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+            let w = styled_words(n, fn() { words }, ts)
+            tip_node(tips, w, fn() { words }, within=true, repeats=true, in_place=true, text_style=ts, optical_ink=comma, pressed=fn() { r1.pressed() }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        side.box(fn(r2) {
+          r2.row(.Is(true)).width(.Is(Some(anchor_w))).height(.Is(Some(32.0))).padding(.Is((if anchor_x > 0.0 { 0.0 } else { 24.0 }, 6.0, if anchor_x > 0.0 { 0.0 } else { 8.0 }, 6.0))).lines_up(.Is(Some(.Middle))).says(.Is(Some(view::said(.Button, label="row-2")))) |> ignore
+          presses_node(r2, fn() { })
+          r2.box(fn(n) {
+            n.grow(.Is(1.0)).shrink(.Is(1.0)).basis(.Is(Some(0.0))).min_width(.Is(Some(0.0))) |> ignore
+            let w = styled_words(n, fn() { words + " 第二行" }, ts)
+            tip_node(tips, w, fn() { words + " 第二行" }, within=true, repeats=true, in_place=true, text_style=ts, pressed=fn() { r2.pressed() }) |> ignore
+          })
+          |> ignore
+        })
+        |> ignore
+        // Spacer so the column can scroll row 1 out of view.
+        side.box(fn(sp) { sp.height(.Is(Some(300.0))) }) |> ignore
+      })
+      |> ignore
+    })
+    |> ignore
+    layer.v = Some(root.box(fn(l) { l.over(.Is(true)) |> ignore }))
+  })
+  t.draw()
+  (t, row_clicks, bg_clicks)
+}
+
+///|
+/// Returns the word drawn in `after` that was not already at the same slot in `before` inside `rect`.
+fn new_word_in(before : Array[(String, Double, Double, Double, Double, Double)], after : Array[(String, Double, Double, Double, Double, Double)], rect : (Double, Double, Double, Double), prefix : String) -> (String, Double, Double, Double, Double, Double) {
+  let used = collections::arr_makei(before.length(), fn(_) { false })
+  let mut found : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in after {
+    if !w.0.starts_with(prefix) || w.1 < rect.0 - 1.0 || w.1 > rect.0 + rect.2 + 1.0 || w.2 < rect.1 - 1.0 || w.2 > rect.1 + rect.3 + 1.0 {
+      continue
+    }
+    let mut matched_old = false
+    for i in 0..<before.length() {
+      if !used[i] && before[i].0 == w.0 && (before[i].1 - w.1).abs() < 0.2 && (before[i].2 - w.2).abs() < 0.2 && (before[i].3 - w.3).abs() < 0.2 && (before[i].4 - w.4).abs() < 0.2 {
+        used[i] = true
+        matched_old = true
+        break
+      }
+    }
+    if !matched_old {
+      found = Some(w)
+      break
+    }
+  }
+  match found {
+    Some(w) => w
+    Option::None => panic("missing newly drawn tooltip word starting with \{prefix}")
+  }
+}
+
+///|
+test "in_place tip aligns with anchor, escapes parent clip, clears row 2, passes clicks through, and hides on scroll out" {
+  let words = "一段足够长用于测试侧边栏截断标题原位向右展开且不会遮挡下一行的标题文案"
+  for comma in [true, false] {
+    let (t, row_clicks, bg_clicks) = in_place_tip_scene(words, comma, pad_top=24.0)
+    let r1 = t.get(.Button, label="row-1").rect
+    let r2 = t.get(.Button, label="row-2").rect
+    let mut anchor_word : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+    for w in t.words() {
+      if w.0.starts_with("一段足够长") && w.2 >= r1.1 - 1.0 && w.2 <= r1.1 + r1.3 {
+        anchor_word = Some(w)
+        break
+      }
+    }
+    let aw = match anchor_word { Some(w) => w, Option::None => panic("missing anchor word") }
+    let before_words = t.words()
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip = t.get(.Tooltip, label=words).rect
+    let pad_l = tip_in_place_pad_l()
+    let pad_y = tip_in_place_pad_y()
+    if (tip.0 - (aw.1 - pad_l)).abs() > 0.5 || (tip.1 - (aw.2 - pad_y)).abs() > 0.5 {
+      panic("tip origin (\{tip.0}, \{tip.1}) != expected (\{aw.1 - pad_l}, \{aw.2 - pad_y}) comma=\{comma}")
+    }
+    if tip.0 + tip.2 <= 180.0 + 10.0 {
+      panic("tip right \{tip.0 + tip.2} stayed clipped inside 180pt sidebar comma=\{comma}")
+    }
+    if tip.1 + tip.3 > r2.1 + 0.1 {
+      panic("tip bottom \{tip.1 + tip.3} overlapped row 2 top \{r2.1} comma=\{comma}")
+    }
+    let tw = new_word_in(before_words, t.words(), tip, "一段足够长")
+    if (tw.1 - aw.1).abs() > 0.5 || (tw.2 - aw.2).abs() > 0.5 {
+      panic("tip text (\{tw.1}, \{tw.2}) != anchor text (\{aw.1}, \{aw.2}) comma=\{comma}")
+    }
+    if tw.3 <= aw.3 + 1.0 || tw.5 < 0.99 {
+      panic("tip text did not expand cleanly: tw.w=\{tw.3} aw.w=\{aw.3} tw.a=\{tw.5} comma=\{comma}")
+    }
+    // Warmup handoff to row 2 must open immediately with no vertical slide from row 1.
+    let r2_y = r2.1 + 6.0
+    t.move_to(aw.1 + 10.0, r2_y + 10.0)
+    t.run_for_exact(20.0)
+    let tip2 = t.get(.Tooltip, label=words + " 第二行").rect
+    if (tip2.1 - (r2_y - pad_y)).abs() > 0.5 {
+      panic("tip2 y \{tip2.1} slid instead of pinning to \{r2_y - pad_y} comma=\{comma}")
+    }
+    // Clicks through the open tip reach row 1 and the background control under the overhang.
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_settled_ms)
+    let tip_reopen = t.get(.Tooltip, label=words).rect
+    let overhang_x = tip_reopen.0 + tip_reopen.2 - 20.0
+    t.tap(overhang_x, aw.2 + aw.4 / 2.0)
+    t.frame()
+    if bg_clicks.v != 1 {
+      panic("click on tip overhang did not pass through to bg-hit comma=\{comma}")
+    }
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    t.tap(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.frame()
+    if row_clicks.v != 1 {
+      panic("click on tip over row 1 did not reach row 1 comma=\{comma}")
+    }
+    // Leave row 1 so the press-shut latch clears, reopen the tip, then scroll row 1 out of view.
+    t.move_to(10.0, 220.0)
+    t.frame()
+    t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    if t.query(.Tooltip, label=words) is Option::None {
+      panic("tip did not open before scroll comma=\{comma}")
+    }
+    t.wheel(90.0, 60.0, 200.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("tip stayed visible after anchor scrolled out of viewport comma=\{comma}")
+    }
+    t.dispose()
+  }
+  set_comma_look(false)
+}
+
+///|
+/// Returns every visible glyph drawn in `after` within `[y0, y1]` that did not already exist in `before`, without pre-filtering X.
+fn new_visible_glyphs(before : Array[(Int, Double, Double, Double, Double, Double)], after : Array[(Int, Double, Double, Double, Double, Double)], y0 : Double, y1 : Double) -> Array[(Int, Double, Double, Double, Double, Double)] {
+  let used = collections::arr_makei(before.length(), fn(_) { false })
+  let added : Array[(Int, Double, Double, Double, Double, Double)] = []
+  for g in after {
+    if (g.0 != 1 && g.0 != 7) || g.5 <= 0.5 || g.2 < y0 || g.2 > y1 {
+      continue
+    }
+    let mut matched = false
+    for i in 0..<before.length() {
+      if !used[i] && before[i].0 == g.0 && before[i].5 > 0.5 && (before[i].1 - g.1).abs() < 0.05 && (before[i].2 - g.2).abs() < 0.05 && (before[i].3 - g.3).abs() < 0.05 && (before[i].4 - g.4).abs() < 0.05 {
+        used[i] = true
+        matched = true
+        break
+      }
+    }
+    if !matched {
+      added.push(g)
+    }
+  }
+  added
+}
+
+///|
+test "in_place tip stays single-line with ellipsis inside window right margin across Comma and Glass themes" {
+  let words = "超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试超长标题测试"
+  let vw = 420.0
+  let pad_l = tip_in_place_pad_l()
+  let pad_y = tip_in_place_pad_y()
+  for comma in [true, false] {
+    for dark in [false, true] {
+      let (t, _, _) = in_place_tip_scene(words, comma, dark=dark, vw=vw, pad_top=24.0)
+      let r1 = t.get(.Button, label="row-1").rect
+      let r2 = t.get(.Button, label="row-2").rect
+      let mut anchor_word : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+      for w in t.words() {
+        if w.0.starts_with("超长标题") && w.2 >= r1.1 - 1.0 && w.2 <= r1.1 + r1.3 {
+          anchor_word = Some(w)
+          break
+        }
+      }
+      let aw = match anchor_word { Some(w) => w, Option::None => panic("missing anchor word") }
+      let before_words = t.words()
+      let before_drawn = t.drawn_order()
+      t.move_to(aw.1 + 10.0, aw.2 + aw.4 / 2.0)
+      t.run_for(tip_delay_ms + tip_settled_ms)
+      let tip = t.get(.Tooltip, label=words).rect
+      if (tip.0 - (aw.1 - pad_l)).abs() > 0.5 {
+        panic("ultra-long tip drifted left: tip.x=\{tip.0}, expected=\{aw.1 - pad_l} comma=\{comma} dark=\{dark}")
+      }
+      if (tip.1 - (aw.2 - pad_y)).abs() > 0.5 {
+        panic("ultra-long tip drifted vertically: tip.y=\{tip.1}, expected=\{aw.2 - pad_y} comma=\{comma} dark=\{dark}")
+      }
+      if tip.0 + tip.2 > vw - tip_in_place_right_margin + 0.5 {
+        panic("ultra-long tip overflowed margin: right=\{tip.0 + tip.2}, limit=\{vw - tip_in_place_right_margin} comma=\{comma} dark=\{dark}")
+      }
+      if tip.3 > 28.5 {
+        panic("ultra-long tip wrapped beyond single line: h=\{tip.3} comma=\{comma} dark=\{dark}")
+      }
+      if tip.1 + tip.3 > r2.1 + 0.1 {
+        panic("ultra-long tip overlapped row 2: bottom=\{tip.1 + tip.3} r2.top=\{r2.1} comma=\{comma} dark=\{dark}")
+      }
+      let tw = new_word_in(before_words, t.words(), tip, "超长标题")
+      if tw.3 <= aw.3 + 1.0 || tw.0 != words {
+        panic("ultra-long tip word mismatch: tw.w=\{tw.3} aw.w=\{aw.3} comma=\{comma} dark=\{dark}")
+      }
+      // Collect every newly drawn glyph in the row band without pre-filtering X, then assert all stay within the bubble and extend past the anchor.
+      let added_glyphs = new_visible_glyphs(before_drawn, t.drawn_order(), tip.1 - 1.0, tip.1 + tip.3 + 1.0)
+      if added_glyphs.length() == 0 {
+        panic("ultra-long tip rendered no new glyphs comma=\{comma} dark=\{dark}")
+      }
+      let mut min_glyph_x = 1.0e9
+      let mut max_glyph_x = 0.0
+      let mut max_glyph_r = 0.0
+      for g in added_glyphs {
+        if g.1 < min_glyph_x { min_glyph_x = g.1 }
+        if g.1 > max_glyph_x { max_glyph_x = g.1 }
+        if g.1 + g.3 > max_glyph_r { max_glyph_r = g.1 + g.3 }
+      }
+      if min_glyph_x < tip.0 - 0.5 || max_glyph_r > tip.0 + tip.2 + 0.5 {
+        panic("ultra-long tip glyph escaped bubble: min_x=\{min_glyph_x} max_r=\{max_glyph_r} bubble=[\{tip.0},\{tip.0 + tip.2}] comma=\{comma} dark=\{dark}")
+      }
+      if max_glyph_x <= aw.1 + aw.3 + 1.0 {
+        panic("ultra-long tip glyphs did not extend past anchor: max_x=\{max_glyph_x} anchor_right=\{aw.1 + aw.3} comma=\{comma} dark=\{dark}")
+      }
+      t.dispose()
+    }
+  }
+  set_comma_look(false)
+  set_dark(Some(false))
+}
+
+///|
+test "in_place tip respects narrow right room without drifting left and refuses to open when no room exists" {
+  let words = "右边缘窄余量测试标题一定要截断得非常长才会超出右侧剩余宽度"
+  let vw = 420.0
+  let pad_l = tip_in_place_pad_l()
+  // Anchor at x=330, w=50 (40pt to window right): inner_room=420-330-12-10=68 > 50+1=51 -> opens within [324, 408].
+  let (t, _, _) = in_place_tip_scene(words, true, vw=vw, pad_top=24.0, anchor_x=330.0, anchor_w=50.0)
+  let r1 = t.get(.Button, label="row-1").rect
+  let before_drawn = t.drawn_order()
+  t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  let tip = t.get(.Tooltip, label=words).rect
+  if tip.0 < 330.0 - pad_l - 0.5 {
+    panic("narrow-room tip drifted left over icon area: tip.x=\{tip.0}")
+  }
+  if tip.0 + tip.2 > vw - tip_in_place_right_margin + 0.5 {
+    panic("narrow-room tip overflowed right margin: right=\{tip.0 + tip.2}")
+  }
+  if tip.3 > 28.5 {
+    panic("narrow-room tip wrapped: h=\{tip.3}")
+  }
+  let added_narrow = new_visible_glyphs(before_drawn, t.drawn_order(), tip.1 - 1.0, tip.1 + tip.3 + 1.0)
+  if added_narrow.length() == 0 {
+    panic("40pt-margin tip rendered no new glyphs")
+  }
+  let mut min_narrow_x = 1.0e9
+  let mut max_narrow_x = 0.0
+  let mut max_narrow_r = 0.0
+  for g in added_narrow {
+    if g.1 < min_narrow_x { min_narrow_x = g.1 }
+    if g.1 > max_narrow_x { max_narrow_x = g.1 }
+    if g.1 + g.3 > max_narrow_r { max_narrow_r = g.1 + g.3 }
+  }
+  if min_narrow_x < tip.0 - 0.5 || max_narrow_r > tip.0 + tip.2 + 0.5 || max_narrow_x <= r1.0 + r1.2 + 1.0 {
+    panic("40pt-margin tip glyphs wrong: count=\{added_narrow.length()} min_x=\{min_narrow_x} max_x=\{max_narrow_x} max_r=\{max_narrow_r} anchor_r=\{r1.0 + r1.2} bubble=[\{tip.0},\{tip.0 + tip.2}]")
+  }
+  t.dispose()
+  // Anchor at x=352, w=50 (18pt to window right, matching right-edge same-station row): inner_room=420-352-12-10=46 <= 51 -> refuses to open.
+  let (t2, _, _) = in_place_tip_scene(words, true, vw=vw, pad_top=24.0, anchor_x=352.0, anchor_w=50.0)
+  let r1_2 = t2.get(.Button, label="row-1").rect
+  t2.move_to(r1_2.0 + 15.0, r1_2.1 + r1_2.3 / 2.0)
+  t2.run_for(tip_delay_ms + tip_settled_ms)
+  if !(t2.query(.Tooltip, label=words) is Option::None) {
+    panic("in_place tip opened with only 18pt right margin (inner_room <= alw + 1)")
+  }
+  t2.dispose()
+  set_comma_look(false)
+}
+
+///|
+test "in_place tip dismisses cleanly without ghosting when window resizes wider or narrower" {
+  let words = "窗口缩放测试标题确保加宽时不左移盖住左侧图标缩窄时不露出底字尾巴"
+  let pad_l = tip_in_place_pad_l()
+  for comma in [true, false] {
+    let (t, _, _) = in_place_tip_scene(words, comma, vw=420.0, pad_top=24.0, anchor_x=330.0, anchor_w=50.0)
+    let r1 = t.get(.Button, label="row-1").rect
+    t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip0 = t.get(.Tooltip, label=words).rect
+    if tip0.0 < 330.0 - pad_l - 0.5 || tip0.0 + tip0.2 > 420.0 - tip_in_place_right_margin + 0.5 {
+      panic("initial resize tip out of bounds: (\{tip0.0}, \{tip0.0 + tip0.2}) comma=\{comma}")
+    }
+    // Widen 420 -> 480: tip closes immediately with zero alpha ghosting.
+    t.resize(480.0, 240.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("in_place tip stayed open after widening window comma=\{comma}")
+    }
+    // Re-enter at 480: opens cleanly with updated room and no left drift.
+    t.move_to(10.0, 220.0)
+    t.frame()
+    t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip_wide = t.get(.Tooltip, label=words).rect
+    if (tip_wide.0 - (330.0 - pad_l)).abs() > 0.5 || tip_wide.0 + tip_wide.2 > 480.0 - tip_in_place_right_margin + 0.5 {
+      panic("widened tip misaligned: x=\{tip_wide.0} right=\{tip_wide.0 + tip_wide.2} comma=\{comma}")
+    }
+    if tip_wide.2 <= tip0.2 + 20.0 {
+      panic("widened tip did not grow with window: w0=\{tip0.2} w_wide=\{tip_wide.2} comma=\{comma}")
+    }
+    // Narrow 480 -> 420: tip closes immediately with zero stale narrow leftover.
+    t.resize(420.0, 240.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("in_place tip stayed open after narrowing window comma=\{comma}")
+    }
+    // Re-enter at 420: opens cleanly within [324, 408].
+    t.move_to(10.0, 220.0)
+    t.frame()
+    t.move_to(r1.0 + 15.0, r1.1 + r1.3 / 2.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let tip_narrow = t.get(.Tooltip, label=words).rect
+    if (tip_narrow.0 - (330.0 - pad_l)).abs() > 0.5 || tip_narrow.0 + tip_narrow.2 > 420.0 - tip_in_place_right_margin + 0.5 {
+      panic("narrowed tip misaligned: x=\{tip_narrow.0} right=\{tip_narrow.0 + tip_narrow.2} comma=\{comma}")
+    }
+    t.dispose()
+  }
+  set_comma_look(false)
+}
+
+///|
+test "in_place tip aligns flush below top_covered and hides on half-row or full scroll-out" {
+  let words = "贴近顶栏的截断标题展开时不得下移也不得在半行状态下残留显示"
+  let top_covered = 40.0
+  let pad_y = tip_in_place_pad_y()
+  // Row 1 is 32pt tall with 6pt top padding and 20pt line -> text y=46 -> bubble top=42 (flush just below 40).
+  let (t, _, _) = in_place_tip_scene(words, true, pad_top=40.0, top_covered=top_covered)
+  let r1 = t.get(.Button, label="row-1").rect
+  let r2 = t.get(.Button, label="row-2").rect
+  let mut anchor_word : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0.starts_with("贴近顶栏") && w.2 >= r1.1 - 1.0 && w.2 <= r1.1 + r1.3 {
+      anchor_word = Some(w)
+      break
+    }
+  }
+  let aw = match anchor_word { Some(w) => w, Option::None => panic("missing anchor word") }
+  // First verify exact flush alignment right below top_covered (scroll 2pt so bubble top == 40.0).
+  t.wheel(90.0, 60.0, 2.0)
+  t.frame()
+  let mut flush_aw : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0.starts_with("贴近顶栏") && w.2 >= top_covered - 2.0 && w.2 <= top_covered + 20.0 {
+      flush_aw = Some(w)
+      break
+    }
+  }
+  let faw = match flush_aw { Some(w) => w, Option::None => panic("missing flush anchor word") }
+  t.move_to(faw.1 + 10.0, faw.2 + faw.4 / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  let tip = t.get(.Tooltip, label=words).rect
+  if (tip.1 - (faw.2 - pad_y)).abs() > 0.5 {
+    panic("tip shifted near top_covered: tip.y=\{tip.1}, expected=\{faw.2 - pad_y}, aw0.y=\{aw.2}, r2.y=\{r2.1}")
+  }
+  if tip.1 + tip.3 > (r2.1 - 2.0) + 0.1 {
+    panic("flush tip overlapped row 2: bottom=\{tip.1 + tip.3}, r2=\{r2.1 - 2.0}")
+  }
+  // Scroll 12pt more while open so top half sits under top_covered: hides on that frame.
+  t.wheel(90.0, 60.0, 12.0)
+  t.frame()
+  if !(t.query(.Tooltip, label=words) is Option::None) {
+    panic("tip stayed visible after scrolling half-row under top_covered")
+  }
+  // Leave and re-hover the half-row: refuses to open.
+  t.move_to(10.0, 220.0)
+  t.frame()
+  t.move_to(faw.1 + 10.0, top_covered + 10.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  if !(t.query(.Tooltip, label=words) is Option::None) {
+    panic("tip opened while half-row sat under top_covered")
+  }
+  // Full scroll-out stays hidden.
+  t.wheel(90.0, 60.0, 120.0)
+  t.frame()
+  if !(t.query(.Tooltip, label=words) is Option::None) {
+    panic("tip appeared after full scroll-out")
+  }
+  t.dispose()
+  set_comma_look(false)
+}
+
+///|
+test "in_place tip shows and dismisses at full opacity without words_over faults" {
+  let words = "即显即隐测试标题确保零半透明帧零空白帧且通过叠字门禁"
+  for comma in [true, false] {
+    let (t, _, _) = in_place_tip_scene(words, comma, pad_top=24.0)
+    t.check_looks(true)
+    let r1 = t.get(.Button, label="row-1").rect
+    let before_words = t.words()
+    t.move_to(r1.0 + 34.0, r1.1 + r1.3 / 2.0)
+    t.frame()
+    t.run_for_exact(tip_delay_ms + 20.0)
+    let tip = t.get(.Tooltip, label=words).rect
+    let tw = new_word_in(before_words, t.words(), tip, "即显即隐")
+    let max_ground_at = fn(rect : (Double, Double, Double, Double)) -> (Double, Array[String]) {
+      let mut best = -1.0
+      let matched : Array[String] = []
+      for d in t.drawn_order() {
+        if d.0 != 1 && d.0 != 7 && (d.1 - rect.0).abs() < 2.0 && (d.2 - rect.1).abs() < 2.0 && (d.3 - rect.2).abs() < 2.0 && (d.4 - rect.3).abs() < 2.0 {
+          matched.push("k=\{d.0}:a=\{d.5}")
+          if d.5 > best { best = d.5 }
+        }
+      }
+      (best, matched)
+    }
+    let (ground_open, matched_open) = max_ground_at(tip)
+    if tw.5 <= 0.99 || (comma && ground_open <= 0.99) || (!comma && ground_open <= 0.45) {
+      panic("expected instant opacity for in_place tip, got ground=\{ground_open} text=\{tw.5} comma=\{comma} matched=[\{matched_open.join(", ")}]")
+    }
+    // Glass draws a translucent surface (alpha ~128/255) at rest; verify open alpha already equals settled alpha (zero fade-in).
+    t.run_for(tip_settled_ms)
+    let (ground_settled, matched_settled) = max_ground_at(tip)
+    if (ground_open - ground_settled).abs() > 0.01 {
+      panic("in_place tip surface faded instead of showing at settled opacity: open=\{ground_open} settled=\{ground_settled} comma=\{comma} open=[\{matched_open.join(", ")}] settled=[\{matched_settled.join(", ")}]")
+    }
+    // Leave dismisses immediately with zero leave fade frames.
+    t.move_to(10.0, 220.0)
+    t.frame()
+    if !(t.query(.Tooltip, label=words) is Option::None) {
+      panic("in_place tip stayed open after pointer left comma=\{comma}")
+    }
+    t.dispose()
+  }
+  set_comma_look(false)
+}
+
+///|
+test "in_place isolates text_style and preserves custom muted ink color" {
+  let words = "样式隔离测试标题确保普通气泡不受影响且原位展开保留弱化色"
+  let big_style = fn() { ui::text_style(size=.Heading, color=.Muted, leading=.L6, wrap=false, w=.Full, tabular=false) }
+  // 1. Plain tip (in_place=false) ignores text_style and matches baseline Meta/400 height.
+  let plain_h = fn(pass_style : Bool) -> Double {
+    let t = ui::Tester::new(fn(_c) { }, w=400.0, h=200.0, platform=0, loc="src/controls/tip_repeats_node_wbtest.pion@ui")
+    t.check_looks(false)
+    set_comma_look(true)
+    set_dark(Some(false))
+    ui::set_tree_theme(ui_theme_now)
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(ui_theme_now)
+      let layer : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+      let tips = TipLayer::new(fn() { layer.v })
+      root.box(fn(b) {
+        b.width(.Is(Some(80.0))).height(.Is(Some(32.0))).says(.Is(Some(view::said(.Button, label="plain-btn")))) |> ignore
+        presses_node(b, fn() { })
+        if pass_style {
+          tip_node(tips, b, fn() { words }, in_place=false, text_style=big_style) |> ignore
+        } else {
+          tip_node(tips, b, fn() { words }, in_place=false) |> ignore
+        }
+      })
+      |> ignore
+      layer.v = Some(root.box(fn(l) { l.over(.Is(true)) |> ignore }))
+    })
+    t.draw()
+    let k = t.get(.Button, label="plain-btn").rect
+    t.move_to(k.0 + 10.0, k.1 + 10.0)
+    t.run_for(tip_delay_ms + tip_settled_ms)
+    let h = t.get(.Tooltip, label=words).rect.3
+    t.dispose()
+    h
+  }
+  let h_base = plain_h(false)
+  let h_styled = plain_h(true)
+  if (h_base - h_styled).abs() > 0.5 {
+    panic("in_place=false leaked text_style: base_h=\{h_base} styled_h=\{h_styled}")
+  }
+  // 2. in_place=true with muted ink keeps the muted glyph color instead of library_theme().p.text.
+  let muted_style = fn() { ui::text_style(size=.Ui, color=.Muted, leading=.L6, wrap=false, w=.Full, tabular=false) }
+  let (t, _, _) = in_place_tip_scene(words, true, dark=false, pad_top=24.0, text_style=muted_style)
+  let r1 = t.get(.Button, label="row-1").rect
+  let expected_rgb = ((ui::style_ink(muted_style()) >> 8) & 0xFFFFFFL)
+  let text_rgb = ((library_theme().p.text >> 8) & 0xFFFFFFL)
+  if expected_rgb == text_rgb {
+    panic("test setup error: muted RGB equals default text RGB")
+  }
+  let before_glyphs = t.drawn_glyphs()
+  t.move_to(r1.0 + 34.0, r1.1 + r1.3 / 2.0)
+  t.run_for(tip_delay_ms + tip_settled_ms)
+  let tip = t.get(.Tooltip, label=words).rect
+  let mut matched_muted = 0
+  for g in t.drawn_glyphs() {
+    if g.0 >= tip.0 + tip.2 - 120.0 && g.0 <= tip.0 + tip.2 && g.1 >= tip.1 - 1.0 && g.1 <= tip.1 + tip.3 + 1.0 {
+      if ((g.2 >> 8) & 0xFFFFFFL) == expected_rgb {
+        matched_muted += 1
+      }
+    }
+  }
+  if matched_muted == 0 || t.drawn_glyphs().length() <= before_glyphs.length() {
+    panic("in_place tip did not preserve muted ink RGB \{expected_rgb}: matched=\{matched_muted}")
+  }
+  t.dispose()
+  set_comma_look(false)
+}

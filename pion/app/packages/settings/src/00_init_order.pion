@@ -128,7 +128,7 @@ let experimental_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
 let classic_chosen : sf::LiveMap[String, Bool] = sf::LiveMap::new()
 
-let classic_ids : Array[String] = ["autoScroll", "composerOpen", "escStop", "instantReply", "modelInstant", "stopOnEmpty", "workingStop"]
+let classic_ids : Array[String] = ["agentClickModel", "autoScroll", "composerOpen", "escStop", "instantReply", "modelInstant", "stopOnEmpty", "workingStop"]
 
 // origin: fixture.mbt:558:1:30:30
 let fx_drive_kept : Double = 40370176.0
@@ -333,6 +333,7 @@ let fx_claude_max : signals::Ref[Bool] = signals::ref_new(false)
 // origin: fixture.mbt:626:1:37:49
 let fx_colab_profiles : signals::Ref[Bool] = signals::ref_new(false)
 let fx_acp_profile : signals::Ref[Bool] = signals::ref_new(false)
+let fx_runtime_sse_profile : signals::Ref[Bool] = signals::ref_new(false)
 let fx_mistral_profiles : signals::Ref[Bool] = signals::ref_new(false)
 let fx_mistral_login : signals::Ref[Bool] = signals::ref_new(false)
 
@@ -571,6 +572,9 @@ let chosen_epoch : signals::Ref[Int] = signals::ref_new(0)
 // Set while a call whose answer the process reads (not a window's: home.pion's prefs.set) is asked, for the source
 // that routes answers to the window that asked them (sfbase's shell_answers) to give it even once that window closed
 pub let answer_process : signals::Ref[Bool] = signals::ref_new(false)
+
+// A reply still updates the process after its window closes. The toast and haptic belonged to that window.
+pub let answer_window_gone : signals::Ref[Bool] = signals::ref_new(false)
 
 let typo_chosen : sf::LiveMap[String, codec::Json] = sf::LiveMap::new()
 
@@ -867,11 +871,13 @@ let machine_sessions_asked : collections::OrderedMap[String, Bool] = collections
 
 // origin: run_more.mbt:59:1:37:37
 fn machine_offer_box() -> ui::Style {
-  css_kept("row px=S2_5 py=S1 gap=S1_5 align=ACenter radius=Full hovered{bg=Hover}")
+  style_kept("machine_offer_box", fn() {
+    ui::css("row px=S2_5 py=S1 gap=S1_5 align=AFirstLine radius=Full hovered{bg=Hover}").then(ui::style(mx=sf::room_of(-ui::Space::S2_5.px())))
+  })
 }
 
 // origin: run_more.mbt:63:1:43:43
-let machine_offer_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=false)
+let machine_offer_words : ui::TextStyle = ui::text_style(size=.Ui, leading=.L5, color=.Muted, wrap=true)
 
 // origin: run_more.mbt:67:1:47:47
 let machine_offer_words_lit : ui::TextStyle = machine_offer_words.then(ui::text_style(color=.Fg))

@@ -653,7 +653,7 @@ fn typed_parts(content : Option[js_json::JValue]) -> String {
       for i in 0..<blocks.length() {
         match jv_string_of(jv_get(Some(blocks[i]), "text")) {
           Some(raw) => {
-            match typed(raw) {
+            match typed(task_ends_untagged(raw)) {
               Some(t) => {
                 if hist_trim(t) != "" && !injected(t) && !wrapped(t) {
                   out.push(t)

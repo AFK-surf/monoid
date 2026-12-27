@@ -41,16 +41,19 @@ fn CodexLink::over(self : CodexLink, io : AgentIo, link : RunnerSocket) -> Agent
       went
     },
     read: fn() -> Result[AgentOutput, String] {
-      let got = (io.read)()
-      match got {
-        Ok(Closed) => { self.lost = true; self.closed = true }
-        // (what came could not be acknowledged)
-        Err(_) if link.broke.is_some() => self.lost = true
-        _ => ()
-      }
-      got
+      self.observed(link, (io.read)())
     },
   }
+}
+
+fn CodexLink::observed(self : CodexLink, link : RunnerSocket, got : Result[AgentOutput, String]) -> Result[AgentOutput, String] {
+  match got {
+    Ok(Closed) => { self.lost = true; self.closed = true }
+    // (what came could not be acknowledged)
+    Err(_) if link.broke.is_some() => self.lost = true
+    _ => ()
+  }
+  got
 }
 
 // Whether something said into the turn may have been read by Codex, which did not say so. (What certainly never arrived

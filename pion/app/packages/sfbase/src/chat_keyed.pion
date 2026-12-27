@@ -503,6 +503,7 @@ fn chat_head_same(a : ChatView, b : ChatView) -> Bool {
   physical_equal(a.elsewhere, b.elsewhere) &&
   a.more == b.more &&
   a.newer == b.newer &&
+  a.room == b.room &&
   a.first_entry == b.first_entry &&
   a.last_entry == b.last_entry &&
   a.older == b.older &&

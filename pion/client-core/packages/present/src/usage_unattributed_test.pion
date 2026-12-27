@@ -1,0 +1,184 @@
+// Tests for `usage_of` when a runtime reports total tokens without full input/output breakdown.
+
+import "base_codec"
+
+fn uua_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("usage_unattributed_test: " + msg)
+  }
+}
+
+test "usage_of shows total/unattributed tokens cleanly without fake $0 and keeps normal usage unchanged" {
+  // 1. Pure totalTokens: 144 (unpricedCalls == modelCalls == 1)
+  let pure_u = base_codec::json_obj([
+    ("modelCalls", base_codec::json_num(1.0)),
+    ("inputTokens", base_codec::json_num(0.0)),
+    ("cachedTokens", base_codec::json_num(0.0)),
+    ("outputTokens", base_codec::json_num(0.0)),
+    ("unattributedTokens", base_codec::json_num(144.0)),
+    ("totalTokens", base_codec::json_num(144.0)),
+    ("breakdownKnown", base_codec::json_bool(false)),
+    ("cost", base_codec::json_num(0.0)),
+    ("unpricedCalls", base_codec::json_num(1.0)),
+  ])
+  let (rows_p, line_p, _, _, cost_p) = usage_of(pure_u, "en")
+  let lp = line_p.unwrap_or("")
+  uua_must(lp.contains("144") && !lp.contains("input 0") && !lp.contains("$0"), "pure total en line: " + lp)
+  uua_must(cost_p == Some("Model not priced"), "pure total unpriced label")
+  let rp = match rows_p { Some(r) => r.items; None => [] }
+  let mut saw_total_row = false
+  let mut saw_unattr_row = false
+  for item in rp {
+    if item.label == "Total tokens" && item.value == "144" { saw_total_row = true }
+    if item.label == "Unattributed" && item.value == "144" { saw_unattr_row = true }
+  }
+  uua_must(saw_total_row && saw_unattr_row, "pure total rows show Total tokens & Unattributed")
+
+  // 2. Partial breakdown (input=5, output=7, unattributed=132, total=144)
+  let part_u = base_codec::json_obj([
+    ("modelCalls", base_codec::json_num(1.0)),
+    ("inputTokens", base_codec::json_num(5.0)),
+    ("cachedTokens", base_codec::json_num(0.0)),
+    ("outputTokens", base_codec::json_num(7.0)),
+    ("unattributedTokens", base_codec::json_num(132.0)),
+    ("totalTokens", base_codec::json_num(144.0)),
+    ("breakdownKnown", base_codec::json_bool(false)),
+    ("cost", base_codec::json_num(0.0)),
+    ("unpricedCalls", base_codec::json_num(1.0)),
+  ])
+  let (rows_m, line_m, _, _, _) = usage_of(part_u, "zh")
+  let lm = line_m.unwrap_or("")
+  uua_must(lm.contains("5") && lm.contains("7") && lm.contains("132"), "partial zh line: " + lm)
+  let rm = match rows_m { Some(r) => r.items; None => [] }
+  let mut saw_m_unattr = false
+  for item in rm {
+    if item.label == "未拆分" && item.value == "132" { saw_m_unattr = true }
+  }
+  uua_must(saw_m_unattr, "partial zh rows include 未拆分 132")
+
+  // 3. Normal breakdown without unattributedTokens stays 100% unchanged.
+  let norm_u = base_codec::json_obj([
+    ("modelCalls", base_codec::json_num(2.0)),
+    ("inputTokens", base_codec::json_num(1000.0)),
+    ("cachedTokens", base_codec::json_num(500.0)),
+    ("outputTokens", base_codec::json_num(200.0)),
+    ("cost", base_codec::json_num(0.5)),
+    ("unpricedCalls", base_codec::json_num(0.0)),
+  ])
+  let (rows_n, line_n, _, _, cost_n) = usage_of(norm_u, "en")
+  let rn = match rows_n { Some(r) => r.items; None => [] }
+  let ln = line_n.unwrap_or("")
+  uua_must(rn.length() == 6 && !ln.contains("unattributed") && cost_n == Some("$0.50"), "normal en unchanged: " + ln)
+}
+
+test "client usage view, rollup, and CSV propagate 452 tokens / 3 unpriced calls without fake $0" {
+  // Exact 4-turn matrix matching station `readops_usage`:
+  // 1) pure total=144 (cost null)
+  // 2) in=5, total=144 -> unattr=139, unattrCalls=1, cost=0.00005
+  // 3) in=5, out=7, total=144 -> unattr=132, unattrCalls=1, cost=0.00019
+  // 4) in=8, out=12, total=20 -> unattr=0, unattrCalls=0, cost=0.00032
+  let mk = fn(sess : String, inp : Double, out : Double, cost : base_codec::Json, unattr : Double, ucalls : Double) {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("day", base_codec::json_str("2026-12-26")),
+      ("session", base_codec::json_str(sess)),
+      ("thread", base_codec::json_num(1.0)),
+      ("person", base_codec::json_str("lin@example.com")),
+      ("profile", base_codec::json_str("p1")),
+      ("runtime", base_codec::json_str("acp")),
+      ("model", base_codec::json_str("priced-m")),
+      ("calls", base_codec::json_num(1.0)),
+      ("input", base_codec::json_num(inp)),
+      ("cacheRead", base_codec::json_num(0.0)),
+      ("cacheWrite", base_codec::json_num(0.0)),
+      ("output", base_codec::json_num(out)),
+      ("cost", cost),
+    ]
+    if unattr > 0.0 || ucalls > 0.0 {
+      fs.push(("unattributed", base_codec::json_num(unattr)))
+      fs.push(("unattributedCalls", base_codec::json_num(ucalls)))
+    }
+    base_codec::json_obj(fs)
+  }
+  let doc = base_codec::json_obj([
+    ("from", base_codec::json_num(1798243200000.0)),
+    ("to", base_codec::json_num(1798329600000.0)),
+    ("rows", base_codec::json_arr([
+      mk("s-pure", 0.0, 0.0, base_codec::json_null(), 144.0, 1.0),
+      mk("s-in", 5.0, 0.0, base_codec::json_num(0.00005), 139.0, 1.0),
+      mk("s-inc", 5.0, 7.0, base_codec::json_num(0.00019), 132.0, 1.0),
+      mk("s-ok", 8.0, 12.0, base_codec::json_num(0.00032), 0.0, 0.0),
+    ])),
+    ("threads", base_codec::json_obj([("1", base_codec::json_obj([("title", base_codec::json_str("Demo")), ("surface", base_codec::json_str("chat")), ("home", base_codec::json_str("s-pure"))]))])),
+    ("people", base_codec::json_obj([])),
+    ("profiles", base_codec::json_obj([("p1", base_codec::json_obj([("name", base_codec::json_str("P1")), ("billing", base_codec::json_str("api"))]))])),
+  ])
+  let sum = uv_new_sum()
+  let pure_sum = uv_new_sum()
+  for row in cj_arr(doc, "rows") {
+    let (c, _, calls, inp, cr, cw, out, unattr, ucalls) = uv_row_values(row)
+    uv_sum_add_values(sum, c, calls, inp, cr, cw, out, unattributed=unattr, unattributed_calls=ucalls)
+    if cj_string(row, "session") == Some("s-pure") {
+      uv_sum_add_values(pure_sum, c, calls, inp, cr, cw, out, unattributed=unattr, unattributed_calls=ucalls)
+    }
+  }
+  uua_must(sum.calls == 4.0 && uv_sum_tokens(sum) == 452.0 && sum.unattributed == 415.0 && sum.unpriced == 3.0, "sum 452 tokens / 3 unpriced, got tok=" + uv_sum_tokens(sum).to_string() + " unpriced=" + sum.unpriced.to_string())
+  uua_must(uv_sum_cost_text(pure_sum, "en") == "Unpriced" && !uv_sum_cost_text(pure_sum, "en").contains("$0"), "pure 144 row shows unpriced, not $0: " + uv_sum_cost_text(pure_sum, "en"))
+  uua_must(uv_sum_cost_text(sum, "en").starts_with("≥"), "partial total prefixed with ≥: " + uv_sum_cost_text(sum, "en"))
+  // Rollup preserves 452 tokens and 3 unpriced calls via lossless 8/16-element tuples.
+  let ro = match build_usage_rollup(doc, 0, days=7) { Some(r) => r; None => panic("expected rollup") }
+  uua_must(is_usage_rollup(ro), "rollup with unattributed is structurally valid")
+  let rsum = uv_new_sum()
+  match cj_get(cj_at(ro, "dayTotals"), "2026-12-26") {
+    Some(v) => uv_add_rollup_sum(rsum, v)
+    None => panic("missing rollup dayTotals")
+  }
+  uua_must(uv_sum_tokens(rsum) == 452.0 && rsum.unpriced == 3.0 && rsum.unattributed == 415.0, "rollup dayTotals exact 452 / 3")
+  let rrow_sum = uv_new_sum()
+  for rr_j in cj_arr(ro, "rows") {
+    match rr_j { base_codec::Json::Arr(xs) => uv_add_rollup_row_sum(rrow_sum, xs); _ => () }
+  }
+  uua_must(uv_sum_tokens(rrow_sum) == 452.0 && rrow_sum.unpriced == 3.0 && rrow_sum.unattributed == 415.0, "rollup rows exact 452 / 3")
+  // CSV bucket totals include unattributed tokens and unpriced calls.
+  let b = ucsv_new_bucket()
+  for row in cj_arr(doc, "rows") {
+    let (c, _, calls, inp, cr, cw, out, unattr, ucalls) = uv_row_values(row)
+    ucsv_add(b, c, calls, inp, cr, cw, out, "api", unattributed=unattr, unattributed_calls=ucalls)
+  }
+  let csv_line = ucsv_format_row("summary", "all", "All", "api", b)
+  uua_must(csv_line.contains(",4,3,18,0,0,19,452,"), "csv summary includes 4 calls, 3 unpriced, 452 total tokens: " + csv_line)
+}
+
+test "usage_recap_view includes total.unattributed in tokens_text" {
+  let doc = base_codec::json_obj([
+    ("year", base_codec::json_int(2026)),
+    ("from", base_codec::json_num(1767225600000.0)),
+    ("to", base_codec::json_num(1798761600000.0)),
+    ("tz", base_codec::json_int(0)),
+    ("reading", base_codec::json_bool(false)),
+    (
+      "total",
+      base_codec::json_obj([
+        ("cost", base_codec::json_num(0.0004)),
+        ("priced", base_codec::json_bool(true)),
+        ("unpriced", base_codec::json_bool(true)),
+        ("calls", base_codec::json_num(4.0)),
+        ("input", base_codec::json_num(18.0)),
+        ("cacheRead", base_codec::json_num(0.0)),
+        ("cacheWrite", base_codec::json_num(0.0)),
+        ("output", base_codec::json_num(19.0)),
+        ("unattributed", base_codec::json_num(415.0)),
+      ]),
+    ),
+    ("days", base_codec::json_arr([base_codec::json_arr([base_codec::json_str("2026-12-26"), base_codec::json_num(0.0004), base_codec::json_num(4.0), base_codec::json_num(452.0), base_codec::json_int(1)])])),
+    ("models", base_codec::json_arr([base_codec::json_obj([("model", base_codec::json_str("priced-m")), ("cost", base_codec::json_num(0.0004)), ("priced", base_codec::json_bool(true)), ("unpriced", base_codec::json_bool(true)), ("calls", base_codec::json_num(4.0)), ("tokens", base_codec::json_num(452.0))])])),
+    ("chats", base_codec::json_arr([])),
+  ])
+  let v = usage_recap_view(
+    [UsageRecapSource::{ station: "ws/s1", online: true, doc: Some(doc), refused_404: false, failed: false, loading: false }],
+    2026,
+    1798286400000L,
+    0,
+    "en",
+  )
+  uua_must(v.tokens_text == "452", "usage_recap_view tokens_text should include total.unattributed (452), got " + v.tokens_text)
+}

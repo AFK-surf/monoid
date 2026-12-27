@@ -11,3 +11,24 @@ test "MAR counts final model calls once, splits writes and leaves summary contex
   debug_assert(c.context == Some(1040.0) && c.output == 40.0 && c.gen_ms == 65.0)
   debug_assert(calls[1].id == "mar:summary" && calls[1].context.is_none())
 }
+
+/// A transcript's line: `event` of the model call `call`, `tier` what its usage says of the tier it was asked on.
+fn mar_call_line(at : String, event : String, call : String, tier : String) -> String {
+  let usage = "\"usage\":{\"input_tokens\":10,\"cached_input_tokens\":0,\"cache_write_tokens\":0,\"cache_write_long_tokens\":0,\"output_tokens\":4,\"model\":\"gpt-6.3-astra\",\"call_id\":\"" + call + "\",\"purpose\":\"conversation\",\"at_ms\":12345,\"gen_ms\":65" + tier + "}"
+  "{\"event_id\":\"" + at + "\",\"schema_version\":1,\"batch_index\":0,\"batch_count\":1,\"event\":{\"type\":\"" + event + "\"," + (if event == "StepFailed" { "\"error\":{" + usage + "}" } else { usage }) + "}}\n"
+}
+
+test "MAR counts a call as Fast where its own usage says it was asked on that tier, once however it ended" {
+  let state = CallState::{model:None,codex_id:None,window:None,speed:speed_of(None),codex_fast:false}
+  let fast = ",\"service_tier\":\"priority\""
+  let lines = mar_call_line("0000000000000100","StepCompleted","whole",fast) +
+  mar_call_line("0000000000000200","StepFailed","failed",fast) +
+  mar_call_line("0000000000000300","StepInterrupted","stopped",fast) +
+  mar_call_line("0000000000000400","TurnFinished","stopped",fast) +
+  // (Standard, and every call written before MAR ran Fast, says no tier)
+  mar_call_line("0000000000000500","StepCompleted","unsaid","") +
+  mar_call_line("0000000000000600","StepCompleted","other",",\"service_tier\":\"default\"")
+  let said : Array[String] = []
+  for c in calls_of("mar",lines.to_bytes(),false,state) { said.push(c.id + (if c.fast { " fast" } else { "" })) }
+  debug_assert(said.join(", ") == "mar:whole fast, mar:failed fast, mar:stopped fast, mar:unsaid, mar:other")
+}

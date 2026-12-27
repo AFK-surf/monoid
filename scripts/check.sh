@@ -1242,6 +1242,9 @@ if part ts; then
   if [ $tests_ran = 0 ] && touches '^pion/app/(scripts/(web-words|word-tables)|web/words)\.mjs$|^pion/app/packages/(sfbase|settings)/src/words_tables\.pion$|^test/web-words\.test\.ts$'; then
     step "the web's words: a file a language, and how the page fetches them" node --test test/web-words.test.ts
   fi
+  if [ $tests_ran = 0 ] && touches '^(web/src/Sidebar\.css\.ts|cloud/src/page\.ts|website/(css/(00-base|10-page)\.css|stillfail/styles\.css)|test/web-cursor-hygiene\.test\.ts)$'; then
+    step "hover-bg controls keep default cursor across web, cloud and website" node --test test/web-cursor-hygiene.test.ts
+  fi
   # core-alloc-gate's budgets file is one sorted line a budget, as pion/client-core/scripts/alloc-budget.mjs writes it,
   # and the script takes no argument it does not know (neither needs pionc).
   if touches '^pion/client-core/(test/core-alloc-budget\.(txt|mjs)|scripts/alloc-budget\.mjs|test/core-alloc-gate\.test\.mjs)$'; then

@@ -19,12 +19,12 @@ import "view"
 ///|
 /// Each chat window's panel: the chat it is beside (sfpages' chat_key) and its tabs, in order, and the one in front, by
 /// the window's id (0: a run of its own that is the chat's window, sfapp's lone_tree).
-// kept across runs: each entry let go as its window's chat is (window_side_node)
+// kept across runs: each entry let go as its window's chat is (window_side_made)
 // monoid-process-global: keyed by each chat window's id itself, each entry its own window's
 let window_sides : collections::OrderedMap[Int, (String, signals::Signal[(Array[String], String)])] = collections::ordered_map_new()
 
 ///|
-/// The panel of the window of its own chat `r` is in, made with it (window_side_node), where what asks is in that
+/// The panel of the window of its own chat `r` is in, made with it (window_side_made), where what asks is in that
 /// window (a press there, at its cause: ui's current window): None where the chat is in none (its panel the first
 /// window's), or where another window asks (a file's window giving its tab back to the first's), in this run or a run
 /// of its own.
@@ -97,6 +97,17 @@ fn window_side_open(src : sfbase::Source, r : sfbase::ChatRef, tab : String) -> 
 }
 
 ///|
+/// Chat `r`'s panel in the window that asks changed (side_change's `action`s): the chat's window of its own's, else the
+/// first window's, which the core keeps (side_change).
+fn side_change_here(src : sfbase::Source, r : sfbase::ChatRef, action : String, tab : Option[String]) -> Unit {
+  match (window_side_for(r), action, tab) {
+    (Some((_, side)), "open", Some(t)) => window_side_open_in(src, r, side, t)
+    (Some((_, side)), _, _) => window_side_change(side, action, tab)
+    (None, _, _) => side_change(src, r, action, tab)
+  }
+}
+
+///|
 fn window_side_open_in(src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tab : String) -> Unit {
   let open = fn() { window_side_change(side, "open", Some(tab)) }
   if side_history_tab(tab) {
@@ -133,11 +144,8 @@ fn window_side_ms(w : Double) -> Double {
 }
 
 ///|
-/// Window `wid`'s panel for chat `r`, made with its chat in `p` (the window's row, after the chat's column `col`):
-/// beside the chat in a window as wide as a page beside a chat (side_both_least), its column opening as wide as the
-/// panel; else over the chat from its end, a drawer. Its bar its front tab's title and its close; under it the tab's
-/// body, the first window's panel's (side_tab_body_node).
-fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, wid : Int, tips : sf::TipLayer) -> Unit {
+/// Window `wid`'s panel for chat `r`, nothing open in it, for as long as `p` (the window's row) lives.
+fn window_side_made(p : view::View, r : sfbase::ChatRef, wid : Int) -> signals::Signal[(Array[String], String)] {
   let side : signals::Signal[(Array[String], String)] = signals::signal(([], ""), same=fn(a, b) { a == b })
   window_sides.set(wid, (sfpages::chat_key(r), side))
   p.owns(fn() {
@@ -147,6 +155,15 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, w
     }
   })
   |> ignore
+  side
+}
+
+///|
+/// Chat `r`'s panel `side` in its window (window_side_made), made with its chat in `p` (the window's row, after the
+/// chat's column `col`): beside the chat in a window as wide as a page beside a chat (side_both_least), its column
+/// opening as wide as the panel; else over the chat from its end, a drawer. Its bar its front tab's title and its close;
+/// under it the tab's body, the first window's panel's (side_tab_body_node).
+fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, side : signals::Signal[(Array[String], String)], tips : sf::TipLayer) -> Unit {
   let open = fn() { side.get().0.length() > 0 }
   let close = fn() { window_side_change(side, "clear", Option::None) }
   let pane = fn() { p.window_w() }
@@ -190,6 +207,10 @@ fn window_side_node(p : view::View, src : sfbase::Source, r : sfbase::ChatRef, w
   let spec = sf::DrawerSpec::{ ..sf::DrawerSpec::default(), side: .Trailing, width: side_over_w }
   sf::drawer_node(p, fn() { open() && narrow() }, fn() { sf::t("web-pages.chat.closePanel") }, close, fn(d) {
     d.min_height(.Is(Some(0.0)), loc="src/sfdesk/window_side.pion@stillfail") |> ignore
+    // (over all else of the window, under which no key is taken: the panel's own keys taken here too, the one that
+    // opened it closing it)
+    chat_does(d, src, r, "chat.history", fn(cv) { history_toggle(src, r, cv) })
+    side_tab_keys(d, src, r)
     // (where the drawer comes to the window's start, its bar's words past a Mac's three buttons: its left edge as
     // drawer_node lays it out (as wide as it is asked, less the window's room after its inset each side, its inset
     // from the window's end), less the room the bar and its title keep before its words, side_bar_look's and

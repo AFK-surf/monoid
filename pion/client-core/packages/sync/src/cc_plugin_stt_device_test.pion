@@ -1,5 +1,5 @@
 // `plugin.stt.device.*` (cc_plugin_stt_device.pion): refused as `unsupported` where the host runs no provider on this
-// device (as `client/core-ts` refuses all three), its params checked as a station session's are, and what no session
+// device, even when signed out, its params checked as a station session's are, and what no session
 // holds refused; a device session's topic names no station.
 
 import "base_codec"
@@ -19,7 +19,7 @@ fn sdv_wire(core : ClientCore, msg : String) -> String {
   }
 }
 
-fn sdv_core() -> ClientCore {
+fn sdv_core(signed_in~ : Bool = true) -> ClientCore {
   let rt = effect::Runtime::new()
   let sim = SimAccountDb::new(rt)
   let db = match sql::Sql::open(sim.sh, "acct-stt-device") {
@@ -28,20 +28,32 @@ fn sdv_core() -> ClientCore {
   }
   let station = SimStation::new(rt)
   let core = ClientCore::new("ws-sdv", "ws-sdv/st1", rt, db, station.transport(), fn() -> Unit {})
-  core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  if signed_in {
+    core.set_viewer("alice@example.com", sub="u-alice", role="owner", device_id="dev-1")
+  }
   core
 }
 
 let sdv_sha : String = "3b5c07cf5e9fed3a49660ab37e591f482fe75583f2910eed8e0e22b4e9233b25"
 
-test "plugin.stt.device: none run here is unsupported, as the TypeScript core says of all three" {
-  let core = sdv_core()
-  let start = sdv_wire(core, "{\"id\":1,\"call\":\"plugin.stt.device.start\",\"params\":{\"workspace\":\"ws-sdv\",\"station\":\"st1\",\"id\":\"monoid.example.stt-stream\",\"sha256\":\"" + sdv_sha + "\",\"encoding\":\"pcm_s16le\"}}")
-  sdv_must(start.contains("\"code\":\"unsupported\""), "start: " + start)
-  let audio = sdv_wire(core, "{\"id\":2,\"call\":\"plugin.stt.device.audio\",\"params\":{\"workspace\":\"ws-sdv\",\"station\":\"st1\",\"sessionId\":\"stt-0123456789abcdef01234567\",\"seq\":0,\"audioBase64\":\"AAAA\",\"durationMs\":20}}")
-  sdv_must(audio.contains("\"code\":\"unsupported\""), "audio: " + audio)
-  let end = sdv_wire(core, "{\"id\":3,\"call\":\"plugin.stt.device.end\",\"params\":{\"workspace\":\"ws-sdv\",\"station\":\"st1\",\"sessionId\":\"stt-0123456789abcdef01234567\",\"reason\":\"commit\"}}")
-  sdv_must(end.contains("\"code\":\"unsupported\""), "end: " + end)
+test "plugin.stt.device: without a device host all six calls are unsupported even when signed out" {
+  let provider = "\"id\":\"monoid.example.stt-stream\""
+  let session = "\"station\":\"st1\",\"sessionId\":\"stt-0123456789abcdef01234567\""
+  for signed_in in [true, false] {
+    let core = sdv_core(signed_in~)
+    for i, call in [
+      ("start", provider + ",\"station\":\"st1\",\"sha256\":\"" + sdv_sha + "\",\"encoding\":\"pcm_s16le\""),
+      ("audio", session + ",\"seq\":0,\"audioBase64\":\"AAAA\",\"durationMs\":20"),
+      ("end", session + ",\"reason\":\"commit\""),
+      ("secretStatus", provider + ",\"keys\":[\"api_key\"]"),
+      ("setSecret", provider + ",\"key\":\"api_key\",\"value\":\"test\""),
+      ("clearSecret", provider + ",\"key\":\"api_key\""),
+    ] {
+      let (name, params) = call
+      let said = sdv_wire(core, "{\"id\":" + (i + 1).to_string() + ",\"call\":\"plugin.stt.device." + name + "\",\"params\":{\"workspace\":\"ws-sdv\"," + params + "}}")
+      sdv_must(said.contains("\"code\":\"unsupported\""), name + (if signed_in { " signed in: " } else { " signed out: " }) + said)
+    }
+  }
 }
 
 test "plugin.stt.device: its params are checked as a station session's, and what no session holds is refused" {

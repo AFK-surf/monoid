@@ -58,6 +58,11 @@ pub fn PluginTools::new(data : String, box : SyncBox) -> PluginTools {
   PluginTools::{ data, box, kv: Mutex::new(Map::new()), chat_kv: Mutex::new(true), chats: ChatsGone::new(), tally: DiskTally::new(), signals: SignalStore::new(), heard: None, stt: SttHub::new(), bound: ChatHub::new() }
 }
 
+/// Connects a non-blocking overview-dirty signal channel fired when plugins change on this station.
+pub fn PluginTools::mark_overview_with(self : PluginTools, marks : host_runtime::BoundedChan[Bool]) -> Unit {
+  self.box.mark_overview_with(marks)
+}
+
 // What a test listening hears of op `op`'s request (`req`, as the plugin is handed it).
 fn PluginTools::hear(self : PluginTools, op : Int, req : proto::Json) -> Unit {
   match self.heard {

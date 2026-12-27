@@ -9,6 +9,7 @@ extern "C" fn ww_settle(h : Int64, retries : Int) -> Int = "sqn_wal_settle"
 extern "C" fn ww_stats(h : Int64, out : Ptr) -> Int = "sqn_wal_stats"
 extern "C" fn ww_threads() -> Int = "sqn_wal_threads"
 extern "C" fn ww_fail(what : Int) -> Unit = "sqn_wal_test_fail"
+extern "C" fn ww_hold(point : Int) -> Unit = "sqn_wal_test_hold"
 extern "C" fn ww_system(cmd : Ptr) -> Int = "system"
 extern "C" fn ww_pause(h : Int64) -> Int = "sqn_wal_pause"
 extern "C" fn ww_resume(h : Int64, whole : Int) -> Int = "sqn_wal_resume"
@@ -43,9 +44,9 @@ fn ww_without(r : Rig) -> Unit {
   let _ = ok(sql::delete_db(r.sh, "acct"))
 }
 
-/// The worker's count `i` for slot `h` (frames, commits, whole at, given back, runs, wholes, the hook's own, fallen back).
+/// The worker's count `i` for slot `h` (frames, commits, whole at, given back, runs, wholes, the hook's own, fallen back, partials, busies, hw waits, wal gen, hw wait us).
 fn ww_stat(h : Int64, i : Int) -> Int64 {
-  let out = unsafe { ptr_alloc(96L) }
+  let out = unsafe { ptr_alloc(104L) }
   must(unsafe { ww_stats(h, out) } == 0, "stats of a slot held")
   let v = unsafe { ptr_read_i64(out, i.to_int64() * 8L) }
   unsafe { ptr_free(out) }
@@ -233,7 +234,7 @@ fn ww_said(w : base_codec::Json, k : String) -> Option[Int64] {
   match base_codec::json_get(w, k) { Some(base_codec::Json::Num(d, _)) => Some(d.to_int64()); _ => None }
 }
 
-let WW_COUNTS : Array[String] = ["walWorkerRuns", "walWorkerWholes", "walWorkerHookCkpts", "walWorkerFallback", "walWorkerPartials", "walWorkerHwWaits"]
+let WW_COUNTS : Array[String] = ["walWorkerRuns", "walWorkerWholes", "walWorkerHookCkpts", "walWorkerFallback", "walWorkerPartials", "walWorkerHwWaits", "walWorkerHwWaitMs"]
 
 test "a turn's slowest commit says its WAL worker: its counts where it has one, why none where it has none" {
   force_wal_worker(true)
@@ -249,6 +250,7 @@ test "a turn's slowest commit says its WAL worker: its counts where it has one, 
     for k in WW_COUNTS { must(ww_said(w, k) is Some(n) && n >= 0L, k + " said: " + text) }
     must(ww_said(w, "walWorkerRuns") == Some(ww_stat(h, 4)) && ww_stat(h, 4) > 0L, "its runs as the worker counts them: " + text)
     must(ww_said(w, "walWorkerWholes") == Some(ww_stat(h, 5)) && ww_said(w, "walWorkerHwWaits") == Some(ww_stat(h, 10)), "its counts by slot: " + text)
+    must(ww_said(w, "walWorkerHwWaitMs") == Some(ww_stat(h, 12) / 1000L), "hw wait ms matches slot: " + text)
     must(ww_said(w, "walWorkerFallback") == Some(0L), "not fallen back: " + text)
     must(ww_said(w, "walSqliteVer").is_none() && ww_said(w, "walWorkerCan").is_none(), "no why where it has one: " + text)
     db.close()
@@ -272,4 +274,91 @@ test "a turn's slowest commit says its WAL worker: its counts where it has one, 
   db.close()
   let _ = ok(sql::delete_db(r.sh, "plain"))
   r.done()
+}
+
+fn ww_put_timed_commit(db : sql::Sql, from : Int, n : Int) -> Int64 {
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let body = Bytes::new(3500)
+  for i in 0..<n {
+    let _ = ok(db.run_typed("INSERT OR REPLACE INTO t (k, v) VALUES (?, ?)", params=[sql::SqlParam::Int(from + i), sql::SqlParam::Blob(body)]))
+  }
+  let t0 = clock_monotonic_us()
+  let _ = ok(db.exec("COMMIT"))
+  (clock_monotonic_us() - t0) / 1000L
+}
+
+test "high-water commits honor fg and bg wait caps, report walWorkerHwWaitMs, and reopening >= 8 MiB WAL wakes the worker" {
+  force_wal_worker(true)
+  if !ww_can() {
+    force_wal_worker(false)
+    return
+  }
+  let r = rig()
+  let (db, h) = ww_open(r, "hwcap")
+  let _ = ww_wal_said(r)
+  // Pre-fill past high water while paused so the timed commit below measures only a 10-row commit.
+  must(unsafe { ww_pause(h) } == 0, "pause before fg prefill")
+  ww_put(db, 0, 12050)
+  unsafe { ww_hold(1) }
+  must(unsafe { ww_resume(h, 0) } == 0, "resume wakes fg round")
+  unsafe { ww_hold(-1) }
+  must(db.wal_owed_frames() > 0, "owed frames positive while worker is held")
+  // Foreground default cap (8 ms) on a small 10-row commit.
+  let runs1 = ww_stat(h, 4)
+  let fg_ms = ww_put_timed_commit(db, 13000, 10)
+  let waits1 = ww_stat(h, 10)
+  let wait_us1 = ww_stat(h, 12)
+  must(ww_stat(h, 4) == runs1 && waits1 == 1L && wait_us1 > 0L, "fg high-water commit waited " + fg_ms.to_string() + "ms waits=" + waits1.to_string() + " us=" + wait_us1.to_string())
+  // A second high-water commit in the same held round skips waiting immediately.
+  let _ = ww_put_timed_commit(db, 13020, 10)
+  must(ww_stat(h, 10) == waits1 && ww_stat(h, 12) == wait_us1, "same-round commit skipped wait")
+  unsafe { ww_hold(0) }
+  must(unsafe { ww_settle(h, 0) } == 1, "worker completed fg round after hold release")
+  must(db.wal_owed_frames() == 0, "owed frames cleared to 0 after fg whole checkpoint")
+
+  // Next round (runs advanced): background cap (50 ms) waits once again on a small 10-row commit.
+  must(unsafe { ww_pause(h) } == 0, "pause before bg prefill")
+  ww_put(db, 20000, 12050)
+  db.set_wal_fg(false)
+  unsafe { ww_hold(1) }
+  must(unsafe { ww_resume(h, 0) } == 0, "resume wakes bg round")
+  unsafe { ww_hold(-1) }
+  let runs2 = ww_stat(h, 4)
+  let bg_ms = ww_put_timed_commit(db, 33000, 10)
+  let waits2 = ww_stat(h, 10)
+  let wait_us = ww_stat(h, 12)
+  must(bg_ms >= 40L && ww_stat(h, 4) == runs2, "bg high-water commit waited " + bg_ms.to_string() + "ms")
+  must(waits2 == waits1 + 1L && wait_us >= wait_us1 + 40000L, "bg hw_wait_us recorded: " + wait_us.to_string())
+  let w = ww_wal_said(r)
+  must(ww_said(w, "walWorkerHwWaitMs") == Some(wait_us / 1000L), "walWorkerHwWaitMs exported: " + base_codec::json_stringify(w))
+  unsafe { ww_hold(0) }
+  must(unsafe { ww_settle(h, 0) } == 1, "worker completed after hold release")
+  must(db.wal_owed_frames() == 0, "owed frames cleared to 0 after whole checkpoint")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "hwcap"))
+
+  // Copy an uncheckpointed >= 8 MiB WAL snapshot and verify reopen wakes the worker with zero commits.
+  let (src, sh) = ww_open(r, "inhsrc")
+  must(unsafe { ww_pause(sh) } == 0, "pause src worker")
+  ww_put(src, 0, 2100)
+  let src_db = r.dir + "/databases/inhsrc.db"
+  let dst_db = r.dir + "/databases/inhdst.db"
+  let wal_sz = file_size(src_db + "-wal")
+  must(wal_sz >= 2000L * 4096L, "source WAL >= 8 MiB: " + wal_sz.to_string())
+  let cp_cmd = "cp '" + src_db + "' '" + dst_db + "' && cp '" + src_db + "-wal' '" + dst_db + "-wal'"
+  must(unsafe { ww_system(cp_cmd.as_cstr()) } == 0, "copy snapshot")
+  let _ = cp_cmd.length()
+  must(unsafe { ww_resume(sh, 0) } == 0, "resume src worker")
+  src.close()
+  let _ = ok(sql::delete_db(r.sh, "inhsrc"))
+
+  let dst = ok(sql::Sql::open(r.sh, "inhdst"))
+  let dh = wal_worker_of(dst.id)
+  must(dh > 0L, "dst worker attached")
+  must(unsafe { ww_settle(dh, 0) } == 1, "inherited WAL drained with zero commits")
+  must(ww_stat(dh, 4) >= 1L && ww_stat(dh, 5) >= 1L && ww_stat(dh, 1) == 0L, "worker ran whole with 0 commits")
+  dst.close()
+  let _ = ok(sql::delete_db(r.sh, "inhdst"))
+  r.done()
+  force_wal_worker(false)
 }

@@ -523,9 +523,48 @@
   let next = 1;
   const say = (data) => native.marked(JSON.stringify(data));
   const box = (r) => ({ x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height) });
+  const inPage = (el) => el?.isConnected && el.getRootNode() === document;
+  // Keep a mark on a button the person picked, even through a rename.
+  // An automatic replacement holds the mark only under the selected ID.
+  const attached = (m) => {
+    if (inPage(m.picked) && m.picked.id === m.id) m.el = m.picked;
+    return inPage(m.el) && (m.el === m.picked || m.el.id === m.id) ? m.el : null;
+  };
+  const release = (el, picked) => {
+    for (const m of marks) {
+      // If the person marks both buttons separately, each keeps its own
+      // mark. An automatic handoff still has to follow the next redraw.
+      if (m.picked === el) m.picked = picked ? attached(m) : null;
+      if (m.el === el) m.el = null;
+    }
+  };
+  const current = (m, seen) => {
+    const live = attached(m);
+    // The same redraw can reuse the original and put a copy in its place.
+    if (!m.sample || live?.id === m.id || seen?.has(m)) return live;
+    const [copy, other] = document.querySelectorAll("#" + CSS.escape(m.id));
+    if (copy && !other && copy.isEqualNode(m.sample)) {
+      // If this was another marked button, let its mark move first.
+      // A cycle of renames leaves each mark on its own button.
+      const owner = marks.find((x) => attached(x) === copy);
+      if (owner) {
+        seen ??= new Set();
+        seen.add(m);
+      }
+      if (!owner || current(owner, seen) !== copy) {
+        release(copy, false);
+        m.el = copy;
+        return copy;
+      }
+    }
+    if (live) return live; // A rename alone keeps the mark on the original.
+    if (m.el !== m.picked) m.el = null;
+    m.sample = null; // Keep the saved box without searching again on every frame.
+    return null;
+  };
   let told = "";
   const draw = () => {
-    const at = marks.map((m) => ({ n: m.n, ...box(m.el.isConnected ? m.el.getBoundingClientRect() : m.rect) }));
+    const at = marks.map((m) => ({ n: m.n, ...box(current(m)?.getBoundingClientRect() ?? m.rect) }));
     const now = JSON.stringify([innerWidth, innerHeight, at]);
     if (now !== told) { told = now; say({ event: "at", at, width: innerWidth, height: innerHeight }); }
   };
@@ -538,14 +577,20 @@
     return svg && svg !== el ? svg : el;
   };
   const pick = (el) => {
-    const had = marks.find((m) => m.el === el);
+    const had = marks.find((m) => current(m) === el);
     if (had) { say({ event: "focus", n: had.n }); return; }
+    release(el, true);
     const r = el.getBoundingClientRect();
     const n = next++;
-    marks.push({ n, el, rect: r });
+    const css = selector(el);
+    const id = el.id && css === "#" + CSS.escape(el.id) ? el.id : null;
+    // Both the original and its replacements can change. Keep the comparison
+    // in a document that does not run the page's custom element constructors.
+    const sample = id ? document.implementation.createHTMLDocument().importNode(el, true) : null;
+    marks.push({ n, el, rect: r, id, sample, picked: el });
     say({ event: "picked", mark: {
       n, path: location.pathname + location.search + location.hash, viewport: { width: innerWidth, height: innerHeight },
-      label: label(el), kind: kindOf(el), selector: selector(el), text: words(el), rect: box(r),
+      label: label(el), kind: kindOf(el), selector: css, text: words(el), rect: box(r),
       page: box(new DOMRect(r.left + scrollX, r.top + scrollY, r.width, r.height)), component: component(el),
     } });
     wake();
@@ -573,16 +618,31 @@
     async place(n, center) {
       const m = marks.find((x) => x.n === n);
       if (!m) return null;
+      let el = current(m);
+      const beforeY = scrollY;
+      const abort = () => {
+        if (center) scrollTo({ left: scrollX, top: beforeY, behavior: "instant" });
+        return null;
+      };
       if (center) {
-        const r = m.el.isConnected ? m.el.getBoundingClientRect() : m.rect;
+        const r = el?.getBoundingClientRect() ?? m.rect;
         scrollTo({ left: scrollX, top: Math.max(0, r.top + scrollY + r.height / 2 - innerHeight / 2), behavior: "instant" });
       }
-      const entry = m.el.isConnected ? await measure(m.el) : null;
-      if (!marks.includes(m)) return null;
-      // A re-render may replace the node. Use the saved box in that case.
-      const live = entry && m.el.isConnected;
-      const r = live ? entry.boundingClientRect : m.rect;
-      const clip = live ? entry.intersectionRect : r;
+      // A redraw can replace even the replacement. Stop the capture if no
+      // measurement settles, so we never box a different button on a busy page.
+      let r = m.rect, clip = r;
+      for (let attempt = 0; el; attempt++) {
+        if (attempt === 3) return abort();
+        const entry = await measure(el);
+        if (!marks.includes(m)) return abort();
+        const now = current(m);
+        if (now === el) {
+          r = entry.boundingClientRect;
+          clip = entry.intersectionRect;
+          break;
+        }
+        el = now;
+      }
       // The app needs the vertical bounds to decide whether to center the mark.
       const rect = clip.width > 0 && clip.height > 0 ? { ...box(r), x: clip.left, width: clip.width } : undefined;
       return JSON.stringify({ ...box(r), width: innerWidth, scrollY, rect });
