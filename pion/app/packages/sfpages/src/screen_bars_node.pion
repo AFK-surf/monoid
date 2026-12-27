@@ -21,11 +21,13 @@ import "view"
 /// the ink at 10% under it while `lit` (the keyboard up, 控制, 全屏), the hover's under the hand; pressed, `press`. The
 /// node (what a panel it opens stands beside). In a pane's own bar (ScreenPage's `tab_pads`, 远程's), a bar's key: 32,
 /// its icon 16, its corner the window's where it stands there (sf's bar_keys_link), as a page's bar's keys. `busy` (one
-/// that does a thing, no toggle): what it does is under way, a spinner in its icon's place, pressed by nothing.
-fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool, busy? : () -> Bool) -> view::View {
+/// that does a thing, no toggle): what it does is under way, a spinner in its icon's place, pressed by nothing. `going`:
+/// that spinner for what was set going in the panel it opens, opened all the same.
+fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, side? : Double, in_bar? : Bool, busy? : () -> Bool, going? : () -> Bool) -> view::View {
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let side = match side { Some(x) => x, None => round_side }
   let in_bar = match in_bar { Some(x) => x, None => false }
+  let at_work = if busy is Some(_) { busy } else { going }
 
   sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, press, fn(v) {
     let pane = in_bar && pg.tab_pads is Some(_) && side == round_side
@@ -51,7 +53,7 @@ fn screen_round_node(parent : view::View, pg : ScreenPage, icon : () -> String, 
     let across = if pane { round_bar_icon } else { round_icon }
     let ink = fn() { ui::tree_theme().color(.Fg) }
     let mark = sf::icon_node(v, "", across, .By(ink), name_now=icon, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    if busy is Some(b) { sf::icon_at_work_node(v, mark, across, ink, b, loc="src/sfpages/screen_bars_node.pion@stillfail") }
+    if at_work is Some(b) { sf::icon_at_work_node(v, mark, across, ink, b, loc="src/sfpages/screen_bars_node.pion@stillfail") }
     sf::tip_node(pg.tips, v, label) |> ignore
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
 }

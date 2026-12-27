@@ -34,7 +34,8 @@ import "view"
 
 ///|
 /// What the viewer keeps of a view beside the session: the frame's zoom, the trackpad's pointer, the modifiers held,
-/// 全屏 and its folded tools, the press under way. What its nodes read of it is a signal, told as it changes.
+/// 全屏 and its folded tools, the press under way, and in which window one of 调试's panels was last closed for what was
+/// pressed in it, the how manieth (`panel_done`). What its nodes read of it is a signal, told as it changes.
 // (address_field, stage_node, drops_card, tray_node, deck_node and mouse_pair: its tests alone read them, what the address bar holds and where
 // the stage, the files' panel and the mouse's buttons are)
 // mbt-attr: #warnings("-unused_field")
@@ -80,6 +81,7 @@ struct ScreenUi {
   asked_panel : signals::Signal[String]
   mut native_panel : Option[(String, Int, Bool)]
   panels_told : signals::Signal[Int]
+  panel_done : signals::Signal[(Int, Int)]
   address_asked : signals::Signal[Int]
   mut address_done : Int
   mut address_field : Option[ui::Field]
@@ -177,6 +179,7 @@ fn screen_ui(key : String) -> ScreenUi {
         asked_panel: signals::signal(""),
         native_panel: Option::None,
         panels_told: signals::signal(0),
+        panel_done: signals::signal((0, 0)),
         address_asked: signals::signal(0),
         address_done: 0,
         address_field: Option::None,
@@ -601,6 +604,11 @@ pub fn screen_pane_node(v : view::View, src : sfbase::Source, at : sfbase::Scree
         .Upright => screen_upright_look(p, pg)
       }
     }, loc="src/sfpages/screen_view.pion@stillfail")
+    // (one of 调试's panels closed here for what was pressed in it: a second press as quick is that one's still)
+    let here = ui::reactive_window_id()
+    let (again, soon) = root.holds_for(ui::double_tap_ms, later=true)
+    root.reacts(fn() { u.panel_done.get() }, fn(at) { if at.0 == here { again() } }, at_start=false)
+    debug_second_press_node(root, again, soon)
     // its tips, over all of it
     root.box(fn(t) {
       t.over(.Is(true), loc="src/sfpages/screen_view.pion@stillfail") |> ignore

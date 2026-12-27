@@ -428,10 +428,11 @@ fn sim_device_shadow(u : ScreenUi) -> (Double, Double, Int64) {
 
 ///|
 /// A 32×32 round icon button inside a 36pt liquid glass pill (wide simulator top bar or narrow mouse bottom pill).
-/// `busy`: as screen_round_node's.
-fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, danger? : Bool, busy? : () -> Bool) -> view::View {
+/// `busy`, `going`: as screen_round_node's.
+fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String, label : () -> String, press : (view::View) -> Unit, lit? : () -> Bool, danger? : Bool, busy? : () -> Bool, going? : () -> Bool) -> view::View {
   let lit = match lit { Some(x) => x, None => fn() { false } }
   let danger = match danger { Some(x) => x, None => false }
+  let at_work = if busy is Some(_) { busy } else { going }
 
   sf::action_box_node(parent, label, on?=if busy is Some(_) { Option::None } else { Some(lit) }, busy?=busy, press, fn(v) {
     sf::style_node(v, fn() { sim_pill_btn() }, in_row=true, loc="src/sfpages/screen_debug.pion@stillfail")
@@ -448,7 +449,7 @@ fn sim_pill_icon_node(parent : view::View, pg : ScreenPage, icon : () -> String,
     sf::bar_pill_key_press_node(v, on=sf::at_rest(busy))
     let ink = fn() { if danger && lit() { sf::theme().p.red } else { ui::tree_theme().color(.Fg) } }
     let mark = sf::icon_node(v, "", round_bar_icon, .By(ink), name_now=icon, loc="src/sfpages/screen_debug.pion@stillfail")
-    if busy is Some(b) { sf::icon_at_work_node(v, mark, round_bar_icon, ink, b, loc="src/sfpages/screen_debug.pion@stillfail") }
+    if at_work is Some(b) { sf::icon_at_work_node(v, mark, round_bar_icon, ink, b, loc="src/sfpages/screen_debug.pion@stillfail") }
     sf::tip_node(pg.tips, v, label) |> ignore
   }, loc="src/sfpages/screen_debug.pion@stillfail")
 }
@@ -577,9 +578,9 @@ let debug_keys_narrow : Double = 344.0
 ///|
 /// Under the picture on a narrow page, in `bar`: the device's buttons while it is driven, and what debugs an app for
 /// one who may: its picture, 重启 App (the app last started again, at one press: what is restarted over and over while
-/// debugging; another: 调试's), and 调试, the panel of the rest: turning while what was asked in it is on its way, lit while
-/// it is open or 录屏 is going. On a mouse pointer (narrow workbench or side panel), grouped cleanly inside a single
-/// liquid glass pill; on touch, full 40pt finger targets.
+/// debugging; another: 调试's), and 调试, the panel of the rest: turning while what was asked in it is on its way, opened
+/// meanwhile too, lit while it is open or 录屏 is going. On a mouse pointer (narrow workbench or side panel), grouped
+/// cleanly inside a single liquid glass pill; on touch, full 40pt finger targets.
 fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
@@ -603,7 +604,7 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
           k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(2.0), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
           sim_pill_icon_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
           sim_pill_icon_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b)) }, busy=debug_doing(s, ["screen.relaunch"])) |> ignore
-          sim_pill_icon_node(k, pg, fn() { "bug" }, fn() { sf::t("web-pages.screen.debug.pane") }, fn(b) { debug_open(s, u, .Node(b)) }, lit=fn() { debug_recording(d) }, busy=debug_sent(s)) |> ignore
+          sim_pill_icon_node(k, pg, fn() { "bug" }, fn() { sf::t("web-pages.screen.debug.pane") }, fn(b) { debug_open(s, u, .Node(b)) }, lit=fn() { debug_recording(d) }, going=debug_sent(s)) |> ignore
         }, loc="src/sfpages/screen_debug.pion@stillfail")
       }, loc="src/sfpages/screen_debug.pion@stillfail")
       |> ignore
@@ -618,7 +619,7 @@ fn debug_tools_node(bar : view::View, pg : ScreenPage) -> Unit {
     k.row(.Is(true), loc="src/sfpages/screen_debug.pion@stillfail").lines_up(.Is(Some(.Middle)), loc="src/sfpages/screen_debug.pion@stillfail").gap(.Is(ui::Space::S2.px()), loc="src/sfpages/screen_debug.pion@stillfail") |> ignore
     screen_round_node(k, pg, fn() { "camera" }, fn() { sf::t("web-pages.screen.device.shot") }, fn(_) { debug_shot(s, d) }, busy=debug_doing(s, ["screen.screenshot"])) |> ignore
     screen_round_node(k, pg, fn() { "refresh" }, fn() { sf::t("web-pages.screen.debug.relaunch") }, fn(b) { debug_restart_pressed(s, u, .Node(b)) }, busy=debug_doing(s, ["screen.relaunch"])) |> ignore
-    screen_round_node(k, pg, fn() { "bug" }, fn() { sf::t("web-pages.screen.debug.pane") }, fn(b) { debug_open(s, u, .Node(b)) }, lit=fn() { debug_recording(d) }, busy=debug_sent(s)) |> ignore
+    screen_round_node(k, pg, fn() { "bug" }, fn() { sf::t("web-pages.screen.debug.pane") }, fn(b) { debug_open(s, u, .Node(b)) }, lit=fn() { debug_recording(d) }, going=debug_sent(s)) |> ignore
   }, loc="src/sfpages/screen_debug.pion@stillfail")
 }
 
@@ -853,7 +854,7 @@ fn debug_relaunch(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
 /// `app` taken off the device: none of its apps as that is done, and those it has asked for again, whatever came of it.
 fn debug_uninstall(s : ScreenSess, d : DebugLogs, app : DebugApp) -> Unit {
   debug_act(s, d, "screen.uninstall", [("app", codec::Json::String(app.id))], sf::t("web-pages.screen.debug.uninstalled", args=[("name", app.name)]), took=fn(ok) {
-    if ok { d.has_apps(collections::arr_filter(d.apps.untracked().unwrap_or([]), fn(a) { a.id != app.id })) }
+    if ok && d.apps.untracked() is Some(all) { d.has_apps(collections::arr_filter(all, fn(a) { a.id != app.id })) }
     debug_apps_ask(s, d)
   })
 }
@@ -1350,9 +1351,10 @@ fn debug_doing(s : ScreenSess, ops : Array[String], of? : (String, String)) -> (
 /// Whether something 调试's panel was closed for is on its way: a link to be opened, a notification, a place, an app to
 /// be taken off, a face or a finger held to the device. What opened the panel turns meanwhile; 重启 App has its own key.
 fn debug_sent(s : ScreenSess) -> () -> Bool {
-  let on = debug_about(s)
-  let held = [debug_about(s, of=("what", "match")), debug_about(s, of=("what", "nomatch"))]
-  fn() {
-    sfbase::core_doing(s.src, ["screen.openUrl", "screen.push", "screen.location", "screen.uninstall"], on) || collections::arr_any(held, fn(h) { sfbase::core_doing(s.src, ["screen.biometrics"], h) })
-  }
+  let asked = [
+    debug_doing(s, ["screen.openUrl", "screen.push", "screen.location", "screen.uninstall"]),
+    debug_doing(s, ["screen.biometrics"], of=("what", "match")),
+    debug_doing(s, ["screen.biometrics"], of=("what", "nomatch")),
+  ]
+  fn() { collections::arr_any(asked, fn(one) { one() }) }
 }

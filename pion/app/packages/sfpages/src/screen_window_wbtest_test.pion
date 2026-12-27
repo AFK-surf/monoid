@@ -550,6 +550,33 @@ test "a device in two windows, asked for something in one: the panel that was as
 }
 
 ///|
+test "a device in two windows, 调试's panel closed in one for what was pressed in it: pressed at once in the other, a tool does there what it does" {
+  aw_words()
+  for at_first in [true, false] {
+    let ways = rs_ways()
+    let r = window_rig(doing=ways.told)
+    simulator_live(r)
+    window_twice(r)
+    let wid = window_rested(r)
+    rs_kept(r, ways, ["screen.relaunch", "screen.screenshot"])
+    let (here, there) = if at_first { (0, wid) } else { (wid, 0) }
+    let tapped = fn(w : Int, name : String) {
+      r.t.in_window(w, fn() {
+        let (x, y, wide, high) = rs_key(r, name).rect
+        r.t.tap(x + wide / 2.0, y + high / 2.0)
+      })
+    }
+    r.t.in_window(here, fn() { rs_press(r, rs_word("relaunch")) })
+    tapped(here, "Other")
+    // (as quick after it there, taken for the first's: 调试's own test)
+    tapped(here, tr("web-pages.screen.device.shot"))
+    let shots = r.told("screen.screenshot").length()
+    tapped(there, tr("web-pages.screen.device.shot"))
+    if r.told("screen.relaunch").length() != 1 || (shots, r.told("screen.screenshot").length()) != (0, 1) { panic("closed in the first \{at_first}: \{r.told("screen.relaunch").length()} started again, 截图 asked for \{shots} times there, \{r.told("screen.screenshot").length()} with the other's") }
+  }
+}
+
+///|
 test "the window of its own has no way back; 控制中心's 断开 closes the window, not the run, its view let go of" {
   let r = window_rig()
   let key = screen_key("ws-1/st-1", "browser:tab-1")

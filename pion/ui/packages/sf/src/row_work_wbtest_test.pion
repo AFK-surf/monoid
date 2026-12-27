@@ -384,9 +384,9 @@ test "a row that says something at its end only once what it asked for is there:
 }
 
 ///|
-test "a panel's row, what it set going on its way: a ring in its icon's place, else in that of its end's icon, of what it is at now or in room kept for it at its end; nothing else in it moves on any frame, pressed by nothing meanwhile" {
+test "a panel's row, what it set going on its way: a ring in its icon's place, else in that of its end's icon, of what it is at now or in room kept for it at its end; nothing else in it moves on any frame, pressed by nothing meanwhile, but where that was asked in what it opens" {
   let faults : Array[String] = []
-  let kinds = [("icon", "icon"), ("icon, noted", "icon"), ("icon, filled", "icon"), ("a menu's", "icon"), ("noted", "said"), ("noted, cut", "said"), ("noted, end", "end"), ("opens, noted, cut", "end"), ("bare", "bare")]
+  let kinds = [("icon", "icon"), ("icon, noted", "icon"), ("icon, filled", "icon"), ("a menu's", "icon"), ("noted", "said"), ("noted, cut", "said"), ("noted, end", "end"), ("opens, noted, cut", "end"), ("opens still", "end"), ("opens still, icon", "icon"), ("bare", "bare")]
   for c in [(false, 0, 1.0), (true, 0, 1.0), (true, 2, 1.3)] {
     let (comma, platform, fs) = c
     for k in kinds {
@@ -410,6 +410,8 @@ test "a panel's row, what it set going on its way: a ring in its icon's place, e
               "noted, cut" => panel_row_node(panel, title, press, note=fn() { rw_long }, note_cut=true, busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
               "noted, end" => panel_row_node(panel, title, press, note=fn() { "Fast" }, end="chevron-right", busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
               "opens, noted, cut" => panel_row_opens_node(panel, title, fn(_) { press() }, note=fn() { rw_long }, note_cut=true, busy?=works, loc="src/controls/row_work_wbtest_test.pion@ui")
+              "opens still" => panel_row_opens_node(panel, title, fn(_) { press() }, going?=works, loc="src/controls/row_work_wbtest_test.pion@ui")
+              "opens still, icon" => panel_row_opens_node(panel, title, fn(_) { press() }, icon=fn() { "plus" }, going?=works, loc="src/controls/row_work_wbtest_test.pion@ui")
               _ => panel_row_node(panel, title, press, busy?=works, disabled?=refuses, loc="src/controls/row_work_wbtest_test.pion@ui")
             }
             panel_row_node(panel, fn() { "Below" }, fn() { }, note=fn() { "End" }, loc="src/controls/row_work_wbtest_test.pion@ui")
@@ -454,9 +456,11 @@ test "a panel's row, what it set going on its way: a ring in its icon's place, e
           rw_works(t, busy, None, (x - 7.0, y - 7.0, 14.0, 14.0), (x, y), None, tag, faults)
         }
       }
+      // (what was asked in what it opens on its way, no work of its own: opened meanwhile too)
+      let opens = if kind.starts_with("opens still") { 1 } else { 0 }
       busy.set(true)
       t.click(.Button, label=label)
-      if pressed.v != 0 { faults.push("\{tag}: at work, pressed") }
+      if pressed.v != opens { faults.push("\{tag}: at work, pressed \{pressed.v} times, not \{opens}") }
       busy.set(false)
       t.run_for(300.0)
       pressed.v = 0
