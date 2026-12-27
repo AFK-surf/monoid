@@ -343,9 +343,15 @@ fn opened_notice_record(db : sql_db::Db, cloud : base_codec::Json, ws : String, 
       Ok(())
     })?
   }
-  // (a chat has several rows as it moves: led while any of them says so)
+  // (a chat has several rows as it moves: led while any of them says so, `OPENED_LED_FIRST`)
   let mut led = sql_db::row_val(row,"led")
-  for r in rows { if led is Num(n,_) && n == 0.0 { led = sql_db::row_val(r,"led") } }
+  for r in rows {
+    match sql_db::row_val(r,"led") {
+      Num(n,_) if n == 1.0 => { led = sql_db::row_val(r,"led"); break }
+      Null => led = base_codec::json_null()
+      _ => ()
+    }
+  }
   let out = Map::new()
   out.set("child_station",base_codec::json_str(now_station))
   out.set("title",sql_db::row_val(row,"title"))
@@ -455,7 +461,8 @@ fn peer_owed_at(db : sql_db::Db, cloud : base_codec::Json, ws : String, ask : ba
   let told = fn(yes : Bool) -> Result[base_codec::Json,sql_db::SqlError] { Ok(base_codec::json_obj([("told",base_codec::json_bool(yes))])) }
   if owed_moved_on(db,home,ws,ask)? is Some(answer) { return Ok(answer) }
   if field(ask,"id") == "" { return Err(reject("id is required")) }
-  let row = match db.first("SELECT o.title,o.link,o.led FROM opened_chats o JOIN sessions s ON s.key=o.parent WHERE o.parent=?1 AND o.child=?2 AND o.parent_station='' AND COALESCE(s.ws,?4)=?3 ORDER BY (o.led IS NULL OR o.led!=0) DESC,o.created_at,o.rowid LIMIT 1",[
+  // (its leader is here, whatever station a row from before names)
+  let row = match db.first("SELECT o.title,o.link,o.led FROM opened_chats o JOIN sessions s ON s.key=o.parent WHERE o.parent=?1 AND o.child=?2 AND COALESCE(s.ws,?4)=?3 ORDER BY "+job_runs::OPENED_LED_FIRST+",o.created_at,o.rowid LIMIT 1",[
     base_codec::json_str(parent),base_codec::json_str(child),base_codec::json_str(ws),base_codec::json_str(home),
   ])? {
     Some(r) => r

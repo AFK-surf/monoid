@@ -204,11 +204,15 @@ pub fn opener_owed_gone(on : RunsDb, parent : String) -> Result[Int, sql_db::Sql
   done(on, "UPDATE opener_owed SET stage='read',words='',turn='',name='',written=0 WHERE parent=?1 AND stage='owed' AND NOT EXISTS (SELECT 1 FROM opened_chats o WHERE o.parent=?1 AND o.child=opener_owed.child AND o.parent_station<>'')", [base_codec::json_str(parent)])
 }
 
-/// Chat `child`, come here, is led by whom its rows say: any other is owed nothing more of it. (Rows put in as it came
-/// change no leader by themselves: `OPENER_OWED_LET_GO_DDL`.)
-pub fn opener_owed_led_since(on : RunsDb, child : String) -> Result[Int, sql_db::SqlError] {
-  done(on, "UPDATE opener_owed SET stage='read',words='',turn='',name='',written=0 WHERE stage='owed' AND child=?1 AND EXISTS (SELECT 1 FROM opened_chats WHERE child_station='' AND child=?1) AND NOT EXISTS (SELECT 1 FROM opened_chats o WHERE o.child=?1 AND o.parent=opener_owed.parent AND (o.led IS NULL OR o.led!=0))", [base_codec::json_str(child)])
+/// Chat `key` is here now, as one led or as a leader: who leads none of a chat by any row of it here is owed nothing more of
+/// it. (Rows put in as a chat came change no leader by themselves: `OPENER_OWED_LET_GO_DDL`.)
+pub fn opener_owed_led_since(on : RunsDb, key : String) -> Result[Int, sql_db::SqlError] {
+  done(on, "UPDATE opener_owed SET stage='read',words='',turn='',name='',written=0 WHERE stage='owed' AND (child=?1 OR parent=?1) AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child=opener_owed.child) AND NOT EXISTS (SELECT 1 FROM opened_chats o WHERE o.child=opener_owed.child AND o.parent=opener_owed.parent AND (o.led IS NULL OR o.led!=0))", [base_codec::json_str(key)])
 }
+
+/// Of several rows `o` of `opened_chats` that name one leader of one chat, the one that says most of whether it leads: led,
+/// then opened by it and never said, then let go of.
+pub let OPENED_LED_FIRST : String = "(o.led IS 1) DESC,(o.led IS NULL) DESC"
 
 /// Whether `parent` leads chat `child` still, by any row of it here. A chat no row here is of went on: it does.
 pub fn opener_owed_leads(on : RunsDb, parent : String, child : String) -> Result[Bool, sql_db::SqlError] {

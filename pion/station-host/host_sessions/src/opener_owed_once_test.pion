@@ -329,7 +329,7 @@ fn on_child_goes(from : OoStation, to : OoStation) -> Unit {
   to.chat("c")
   let row = match from.db.first("SELECT * FROM opened_chats WHERE child_station='' AND child='c'", []) { Ok(Some(r)) => handoff_row_to_json(r); _ => panic("no row") }
   debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c", row, from.name, to.name, "") }).is_ok(), "comes")
-  debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "c", from.name) }).is_ok(), "is here")
+  debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, "c") }).is_ok(), "is here")
 }
 
 test "opener_owed: one asked over as its chat comes is owed here no more once that is answered" (w : World) {

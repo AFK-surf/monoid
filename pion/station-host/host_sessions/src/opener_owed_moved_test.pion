@@ -43,7 +43,7 @@ test "opener_owed: a leader handed to another station hears there what it had ye
     b.remote.tell_owed()
     debug_assert(oo_carry(b, d) == 0 && b.owes() == "c:t1:all_done", when + ", in between: " + b.owes())
     jno_must_run(d.db, "UPDATE sessions SET ws=NULL WHERE key='p'", [])
-    debug_assert(d.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "p", "st-b") }).is_ok(), "activated")
+    debug_assert(d.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, "p") }).is_ok(), "activated")
     handle_native_chat_activate_done(w, b.db, b.owner, b.remote, b.data, "p", OO_WS, OO_WS, "st-d", 2L, 2L, "", true, None, 99L)
     debug_assert(b.owes() == "c:t1:all_done", when + ", its new station has yet to answer: " + b.owes())
     b.remote.tell_owed()

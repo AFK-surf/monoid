@@ -54,17 +54,24 @@ enum LeaderAt {
   LeaderOn(String)
   // (going to another station or coming here, neither done nor given up: told once it is)
   LeaderMoving
-  // (archived, deleted, or its thread taken up elsewhere by another chat)
+  // (archived or deleted here)
   LeaderGone
+  // (nothing here says: it was never here, or left without a word of where to)
+  LeaderUnknown
 }
 
 fn leader_at(db : sql_db::Db, key : String, home : String, ws : String) -> LeaderAt {
   match local_opener_move(db,key,home,ws) { Ok(Some(st)) => return LeaderOn(st); Err(_) => return LeaderMoving; Ok(None) => () }
-  match db.first("SELECT ("+INBOX_SESSION_LIVE+") AS live,s.archived_at IS NULL AND COALESCE(s.ws,'') NOT LIKE 'handed:%' AS moving FROM sessions s WHERE s.key=?1",[base_codec::json_str(key)]) {
+  match db.first("SELECT CASE WHEN "+INBOX_SESSION_LIVE+" THEN 'here' WHEN COALESCE(s.ws,'') LIKE 'handed:%' THEN '' WHEN s.archived_at IS NULL THEN 'moving' ELSE 'gone' END AS said FROM sessions s WHERE s.key=?1",[base_codec::json_str(key)]) {
     Err(_) => LeaderMoving
-    Ok(None) => LeaderGone
-    Ok(Some(r)) => if sql_db::row_val(r,"live") is Num(n,_) && n == 1.0 { LeaderHere } else if sql_db::row_val(r,"moving") is Num(n,_) && n == 1.0 { LeaderMoving } else { LeaderGone }
+    Ok(None) => LeaderUnknown
+    Ok(Some(r)) => match text_column(r,"said") { "here" => LeaderHere; "moving" => LeaderMoving; "gone" => LeaderGone; _ => LeaderUnknown }
   }
+}
+
+// The workspace leader `key` left here in, `home` where it did not.
+fn leader_left_ws(db : sql_db::Db, key : String, home : String) -> String {
+  match db.first("SELECT ws FROM handed_over WHERE session=?1",[base_codec::json_str(key)]) { Ok(Some(r)) => optional(text_column(r,"ws")).unwrap_or(home); _ => home }
 }
 
 fn owes_through(notes : Array[InboxNotice]) -> Array[OwedToOpener] {
@@ -314,7 +321,7 @@ fn owed_row_text(row : Map[String,base_codec::Json], child : String, title : Str
 fn Remoting::tell_from_afar(self : Remoting, parent : String, child : String, again : Bool) -> Bool {
   let home = field(self.cloud_state(),"workspace")
   // (as its leader's own row says it, where there are several)
-  let row = match self.db.first("SELECT o.parent_station,o.title,o.link,o.led,COALESCE((SELECT h.ws FROM handed_over h WHERE h.session=?1),(SELECT h.ws FROM handed_over h WHERE h.session=?2),?3) AS ws FROM (SELECT 1) LEFT JOIN opened_chats o ON o.parent=?1 AND o.child=?2 ORDER BY (o.led IS NULL OR o.led!=0) DESC,o.parent_station='' DESC LIMIT 1",[
+  let row = match self.db.first("SELECT o.parent IS NOT NULL AS known,o.parent_station,o.title,o.link,o.led,COALESCE((SELECT h.ws FROM handed_over h WHERE h.session=?1),(SELECT h.ws FROM handed_over h WHERE h.session=?2),?3) AS ws FROM (SELECT 1) LEFT JOIN opened_chats o ON o.parent=?1 AND o.child=?2 ORDER BY "+job_runs::OPENED_LED_FIRST+",o.parent_station='' DESC LIMIT 1",[
     base_codec::json_str(parent),base_codec::json_str(child),base_codec::json_str(home),
   ]) {
     Ok(Some(r)) => r
@@ -322,15 +329,20 @@ fn Remoting::tell_from_afar(self : Remoting, parent : String, child : String, ag
   }
   let ws = text_column(row,"ws")
   let at = text_column(row,"parent_station")
-  let there = match leader_at(self.db,parent,home,ws) { LeaderOn(_) | LeaderGone if at != "" => LeaderOn(at); there => there }
+  // (where it went from here is later than what a chat's row says of it)
+  let there = match leader_at(self.db,parent,home,ws) { LeaderUnknown if at != "" => LeaderOn(at); there => there }
+  let known = sql_db::row_val(row,"known") is Num(n,_) && n == 1.0
+  let lead = match sql_db::row_val(row,"led") { Num(n,_) => n; _ => -1.0 }
   for owed in self.owed_standing(parent,child,false) {
     let id = job_runs::opener_owed_id_of(owed)
+    // (told no such thing of a chat it does not lead, as one here is not)
+    if known && (lead == 0.0 || (field(owed,"state") == OPENER_COMPACT_FAILED && lead != 1.0)) { let _ = self.owed_struck(parent,child,id); continue }
     match there {
       LeaderMoving => ()
       LeaderHere => if !self.notices.holds(parent,id) {
         self.notify_owed(parent,owed_row_text(row,child,"","",owed),OwedToOpener::{child,parent,owed},again)
       }
-      LeaderGone => { let _ = self.owed_struck(parent,child,id) }
+      LeaderGone | LeaderUnknown => { let _ = self.owed_struck(parent,child,id) }
       LeaderOn(st) => {
         let title = text_column(row,"title")
         let link = text_column(row,"link")
@@ -343,7 +355,16 @@ fn Remoting::tell_from_afar(self : Remoting, parent : String, child : String, ag
           for f in owed_carried(owed) { fields.push(f) }
           base_codec::json_obj(fields)
         }
-        let moved = fn(to : String, hops : Int) -> Result[(String,Int),String] { if hops >= OPENER_MOVED_HOPS || to == field(self.cloud_state(),"station") { Err("its leader is moving") } else { Ok((to,hops)) } }
+        let moved = fn(to : String, hops : Int) -> Result[(String,Int),String] {
+          if hops >= OPENER_MOVED_HOPS { return Err("its leader is moving") }
+          if to != field(self.cloud_state(),"station") { return Ok((to,hops)) }
+          match leader_at(self.db,parent,home,ws) {
+            LeaderOn(st) => Ok((st,hops))
+            // (seen to as it stands here)
+            LeaderHere | LeaderGone => Err("")
+            _ => Err("its leader is moving")
+          }
+        }
         if self.ask_owed(parent,child,ws,owed,st,0,request,moved,again,fn(why : String) -> Unit {
           io_eprintln(self.world(),"the leader of " + child + ", moved, is not told of its turn " + owed_turn(id) + ": " + why)
         }) { return true }
@@ -370,11 +391,12 @@ fn Remoting::owe_here(self : Remoting, note : OpenerNotice, home : String, owed 
 
 fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes : OwedToOpener, again : Bool) -> Unit {
   let id = owes.id()
+  let home = field(self.cloud_state(),"workspace")
   let said = opener_owed_text(text,id,owed_more(owes.owed),again=owed_again_said(owes.owed) || (again && !self.notices.unread.contains(id)))
   match self.notices.push(self.db,parent,said,remote_now(),owes=Some(owes)) {
     Ok(true) => self.notified = true
     // (its leader is archived, and hears nothing more; one that moves is told where it is then)
-    Ok(false) => if leader_at(self.db,parent,"","") is LeaderGone { let _ = self.owed_struck(parent,owes.child,id) }
+    Ok(false) => match leader_at(self.db,parent,home,leader_left_ws(self.db,parent,home)) { LeaderGone | LeaderUnknown => { let _ = self.owed_struck(parent,owes.child,id) }; _ => () }
     Err(e) => { self.notices.look = true; io_eprintln(self.world(),"could not queue station notice: " + e.message) }
   }
 }
@@ -457,7 +479,11 @@ fn Remoting::ask_opener(self : Remoting, note : OpenerNotice, station : String, 
   let moved = fn(to : String, h : Int) -> Result[(String,Int),String] {
     let mut there : Result[(String,Int),String] = Err("")
     step_follow_opener(self.db,note,field(self.cloud_state(),"workspace"),at,to,h,
-      fn(n : OpenerNotice, home : String) -> Unit { self.events.changed([comma_session_row(n.child)]); self.owe_here(n,home,owed,again,refused) },
+      fn(n : OpenerNotice, home : String) -> Unit {
+        self.events.changed([comma_session_row(n.child)])
+        // (it was here, and went on or is not shown yet)
+        match leader_at(self.db,n.parent,home,n.workspace) { LeaderOn(_) | LeaderMoving => there = Err("its leader is moving"); _ => self.owe_here(n,home,owed,again,refused) }
+      },
       fn(n : OpenerNotice, st : String, hs : Int) -> Unit {
         self.events.changed([comma_session_row(n.child)])
         match opener_remote_check(n,hs) { Some(why) => refused(why); None => there = Ok((st,hs)) }
@@ -519,7 +545,7 @@ fn Remoting::tell_owed(self : Remoting) -> Unit {
   self.owed_looked = true
   for key in self.notices.pending.keys() { if !self.reads_here(key) { self.notices.let_go_owed(key) } }
   // (what a station from before kept its own way, not moved as this one started: its store was locked)
-  match station_store::opener_owed_ready(self.db) { Ok(_) => (); Err(e) => io_eprintln(self.world(),"what leaders were owed before is not told yet: " + e.message) }
+  if !self.owed_ready { match station_store::opener_owed_ready(self.db) { Ok(_) => self.owed_ready = true; Err(e) => io_eprintln(self.world(),"what leaders were owed before is not told yet: " + e.message) } }
   match job_runs::opener_owed_waiting(job_runs::RunsDb::of(self.db)) {
     Ok(pairs) => { for p in pairs { self.send_owed(p.0,p.1,again~) } }
     Err(e) => io_eprintln(self.world(),"what leaders are owed is not read: " + e.message)

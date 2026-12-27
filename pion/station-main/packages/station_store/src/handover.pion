@@ -1650,6 +1650,10 @@ fn import_opened_row(
     }
   }
   if child_station.length() == 0 && coming(child) {
+    // (one of when it was here before says nothing of who leads it since)
+    if before("child_station = '' AND child = ?1", [base_codec::json_str(child)])? {
+      let _ = db.run("DELETE FROM opened_chats WHERE child_station = '' AND child = ?1", [base_codec::json_str(child)])?
+    }
     if parent_station.length() == 0 {
       copy.set("parent_station", base_codec::json_str(from))
     } else if ours(parent_station) {

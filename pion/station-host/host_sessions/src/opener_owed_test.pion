@@ -2,6 +2,7 @@
 import "base_codec"
 import "host_mesh"
 import "sql_db"
+import "station_store"
 import "station_sys"
 
 let OO_WS : String = "ws-1"
@@ -383,7 +384,7 @@ test "opener_owed: a chat that comes to its leader's station keeps what the lead
   ])
   debug_assert(b.db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] { handoff_chat_put_opened(t, "c", row, "st-a", "st-b", "") }).is_ok(), "staged")
   tell("t2")
-  debug_assert(b.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { handoff_chat_home_opened(t, "c", "st-a") }).is_ok(), "activated")
+  debug_assert(b.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::opened_chats_here(t, "c") }).is_ok(), "activated")
   debug_assert(b.owes() == "c:t1:all_done,t2:all_done", "what it left owed there is that station's to tell: " + b.owes())
   b.reads("p")
   debug_assert(b.owes() == "", "struck off where it is now: " + b.owes())

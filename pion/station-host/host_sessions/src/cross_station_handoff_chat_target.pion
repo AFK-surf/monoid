@@ -31,7 +31,7 @@ fn handoff_json_i64(obj : base_codec::Json, key : String, fallback : Int64) -> I
 /// names the opener's station (`from` for one that was `from`'s own, '' for this one's) and this station's `link`; a row of
 /// a chat it opened names where that chat is (`from` for one on `from`). What this station already kept of either (its
 /// own opener's row naming `from`, a chat here opened by it) is changed only as the chat is activated here
-/// (`handoff_chat_home_opened`), so a staging given up leaves them as they were.
+/// (station_store `opened_chats_here`), so a staging given up leaves them as they were.
 fn handoff_chat_put_opened(
   t : sql_db::Db,
   session_key : String,
@@ -67,25 +67,6 @@ fn handoff_chat_put_opened(
     child,
     true,
   )
-}
-
-/// As the chat handed here from `from` becomes this station's (`session_key`): the row this station kept of it as its
-/// opener (naming `from`) gives way to the one that came, now its own (`''`), and the chats here it opened name it as
-/// this station's (store/handover.ts `importRows`, FB-109).
-fn handoff_chat_home_opened(t : sql_db::Db, session_key : String, from : String) -> Result[Unit, sql_db::SqlError] {
-  let k = base_codec::json_str(session_key)
-  if from != "" {
-    let _ = t.run_opened_view_child(
-      "DELETE FROM opened_chats WHERE child_station=?1 AND child=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child_station='' AND o.child=?2 AND o.parent_station='' AND o.parent=opened_chats.parent)",
-      [base_codec::json_str(from), k],
-      session_key,
-      true,
-    )?
-  }
-  // (left every entry at once: these children were kept as a remote parent's, so no touch of `session_key` finds them)
-  let _ = t.run("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND parent=?1 AND parent_station<>''", [k])?
-  let _ = job_runs::opener_owed_led_since(job_runs::RunsDb::of(t), session_key)?
-  Ok(())
 }
 
 /// Inserts a single lightweight chat table row into target thread `tid` / session `session_key` using `INSERT OR IGNORE`
@@ -611,7 +592,7 @@ fn handoff_chat_activate_db(
       Ok(n) => { if n > 0 { cleared_moved = true } }
       Err(e) => return Err(e.message)
     }
-    match handoff_chat_home_opened(t, session_key, field(prop(meta, "origin"), "station")) {
+    match station_store::opened_chats_here(t, session_key) {
       Ok(_) => ()
       Err(e) => return Err(e.message)
     }

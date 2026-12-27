@@ -65,7 +65,11 @@ test "opener_owed: a row of the chat from before that led nobody costs its leade
   debug_assert(oo_carry(c, a) == 1, "taken")
   a.opened("", "c", "", "p")
   jno_must_run(a.db, "UPDATE opened_chats SET led=0 WHERE child_station=''", [])
+  let own = fn() -> String { ot_said(a.db, "SELECT CAST(led AS TEXT) AS said FROM opened_chats WHERE child_station=''") }
+  on_comes(c, a, false)
+  debug_assert(own() == "0", "given up, as it was: " + own())
   on_comes(c, a, true)
+  debug_assert(own() == "1", "as the chat says it now: " + own())
   a.looks()
   debug_assert(a.owes() == "c:t1:all_done" && a.heard("p").length() == 1, a.owes() + a.heard("p").join("|"))
   a.turn_reads("p1")
@@ -155,7 +159,7 @@ test "opener_owed: a chat back at a station, led by another since, leaves the le
     let (c, a, g) = on_three(w)
     let row = match c.db.first("SELECT * FROM opened_chats WHERE child='c'", []) { Ok(Some(r)) => handoff_row_to_json(r); _ => panic("no row") }
     let back = with_key(row, "parent", base_codec::json_str(led_by))
-    debug_assert(c.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { let _ = handoff_chat_put_opened(t, "c", back, g.name, c.name, "")?; handoff_chat_home_opened(t, "c", g.name) }).is_ok(), "comes")
+    debug_assert(c.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { let _ = handoff_chat_put_opened(t, "c", back, g.name, c.name, "")?; station_store::opened_chats_here(t, "c") }).is_ok(), "comes")
     debug_assert(c.owes() == (if led_by == "p" { "c:t1:all_done" } else { "" }), led_by + ": " + c.owes())
     for s in [a, c, g] { s.close() }
   }
@@ -275,8 +279,18 @@ test "opener_owed: what a station from before kept is taken over once, as it sto
   for t in ["t1", "t2", "t3", "t4", "t5"] { stages.push(a.stage(t + ":all_done")) }
   debug_assert(stages.join(",") == "read,passed,owed,owed,none", stages.join(","))
   debug_assert(ot_said(a.db, "SELECT words AS said FROM opener_owed WHERE id='t3:all_done'") == "words of t3", "not written over")
+  // One gone on from here that it took back since is owed again as it had it; not one it had no later than that.
+  for over in [1, 2, 3] {
+    jno_must_run(a.db, "DELETE FROM opener_owed", [])
+    jno_must_run(a.db, "INSERT INTO opener_owed(parent,child,id,stage,state,words,at,over,tries) VALUES('p','c','t1:all_done','passed','all_done','',1,2,2),('p','c','t2:all_done','read','all_done','',1,2,0)", [])
+    let back = "{\"id\":\"t1:all_done\",\"state\":\"all_done\",\"words\":\"words of t1\",\"at\":7,\"tries\":1,\"again\":1,\"over\":" + over.to_string() + "}"
+    jno_must_run(a.db, "UPDATE opened_chats SET owed=?1", [base_codec::json_str("[" + back + "," + back.replace("t1:", "t2:") + "]")])
+    ready()
+    let said = ot_said(a.db, "SELECT stage||','||words||','||at||','||over||','||tries||','||again AS said FROM opener_owed WHERE id='t1:all_done'")
+    debug_assert(said == (if over == 3 { "owed,words of t1,7,3,2,1" } else { "passed,,1,2,2,0" }) && a.stage("t2:all_done") == "read", over.to_string() + ": " + said)
+  }
   // What cannot be read is let go of, and of a chat led by nobody nothing is owed.
-  for left in [("not json", 1), (list, 0)] {
+  for left in [("not json", 1), ("\"str\"", 1), ("123", 1), ("null", 1), ("{\"id\":\"t1:all_done\"}", 1), ("[123,\"str\",[1],{\"id\":\"\"}]", 1), (list, 0)] {
     jno_must_run(a.db, "DELETE FROM opener_owed", [])
     jno_must_run(a.db, "UPDATE opened_chats SET owed=?1,led=?2", [base_codec::json_str(left.0), base_codec::json_int(left.1)])
     ready()

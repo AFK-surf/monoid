@@ -54,23 +54,30 @@ fn opener_owed_told_before(t : sql_db::Db, ws : String, parent : String, child :
 
 /// Makes `opener_owed` where the store lacks it, and moves to it what a station from before kept in the rows of
 /// `opened_chats` (`owed`). Only as the sessions actor starts, or once it runs: a station that knows the column alone may
-/// write it until then. What is known here already stays as it is, read or gone on: such a station may have run since.
+/// write it until then. What is known here already stays as it is, read or gone on, for such a station may have run since;
+/// but one gone on from here that it took back (`over`: by more than had it then) is owed again.
 pub fn opener_owed_ready(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   ensure_opener_owed(db)?
   if !db.has_schema("table", "opened_chats")? || !db.has_column("opened_chats", "owed")? { return Ok(()) }
   if db.first("SELECT 1 FROM opened_chats WHERE owed IS NOT NULL LIMIT 1", [])?.is_none() { return Ok(()) }
-  let has = fn(name : String) -> String { "COALESCE(json_extract(j.value,'$." + name + "'),0)" }
-  let to = fn(name : String) -> String { "COALESCE(json_extract(j.value,'$.given." + name + "'),json_extract(j.value,'$.written." + name + "')" }
+  let has = fn(name : String) -> String { "COALESCE(json_extract(j.one,'$." + name + "'),0)" }
+  let to = fn(name : String) -> String { "COALESCE(json_extract(j.one,'$.given." + name + "'),json_extract(j.one,'$.written." + name + "')" }
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     let _ = t.run(
-      "INSERT OR IGNORE INTO opener_owed(parent,child,id,stage,state,words,at,more,over,tries,again,turn,name,given_at,written)" +
-      " SELECT o.parent,o.child,json_extract(j.value,'$.id'),'owed',COALESCE(json_extract(j.value,'$.state'),''),COALESCE(json_extract(j.value,'$.words'),'')," +
+      "INSERT INTO opener_owed(parent,child,id,stage,state,words,at,more,over,tries,again,turn,name,given_at,written)" +
+      " SELECT j.parent,j.child,json_extract(j.one,'$.id'),'owed',COALESCE(json_extract(j.one,'$.state'),''),COALESCE(json_extract(j.one,'$.words'),'')," +
       has("at") + "," + has("more") + "," + has("over") + "," + has("tries") + "," + has("again") + "," +
       to("turn") + ",'')," + to("name") + ",'')," + to("at") + ",0)," +
-      "json_type(j.value,'$.given') IS NULL AND json_type(j.value,'$.written') IS NOT NULL" +
-      " FROM opened_chats o, json_each(CASE WHEN json_valid(o.owed) THEN o.owed ELSE '[]' END) j" +
-      " WHERE o.owed IS NOT NULL AND (o.led IS NULL OR o.led!=0) AND COALESCE(json_extract(j.value,'$.id'),'')!='' AND COALESCE(json_extract(j.value,'$.parent'),o.parent)=o.parent" +
-      " ORDER BY o.rowid,j.key",
+      "json_type(j.one,'$.given') IS NULL AND json_type(j.one,'$.written') IS NOT NULL" +
+      // (what is no list of objects is let go of: it would end the whole statement)
+      " FROM (SELECT o.parent,o.child,o.rowid AS row,e.key AS nth,CASE e.type WHEN 'object' THEN e.value ELSE '{}' END AS one" +
+      " FROM opened_chats o, json_each(CASE WHEN json_valid(o.owed) THEN o.owed ELSE '[]' END) e" +
+      " WHERE o.owed IS NOT NULL AND (o.led IS NULL OR o.led!=0)) j" +
+      " WHERE COALESCE(json_extract(j.one,'$.id'),'')!='' AND COALESCE(json_extract(j.one,'$.parent'),j.parent)=j.parent" +
+      " ORDER BY j.row,j.nth" +
+      " ON CONFLICT(parent,child,id) DO UPDATE SET stage='owed',state=excluded.state,words=excluded.words,at=excluded.at,more=excluded.more,over=excluded.over," +
+      "tries=MAX(opener_owed.tries,excluded.tries),again=MAX(opener_owed.again,excluded.again),turn=excluded.turn,name=excluded.name,given_at=excluded.given_at,written=excluded.written" +
+      " WHERE opener_owed.stage='passed' AND excluded.over>opener_owed.over",
       [],
     )?
     let _ = t.run("UPDATE opened_chats SET owed=NULL WHERE owed IS NOT NULL", [])?
