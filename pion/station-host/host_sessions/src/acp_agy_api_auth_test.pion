@@ -56,7 +56,7 @@ test "acp_exchange authenticates agy API-provider profiles before session/new an
   let res1 = acp_exchange(None, p1, spec1, rdl_prompt_json("hi"), input1, stop1)
   let _ = cp1.close()
   debug_assert(res1.is_ok(), "google agy turn should succeed: " + match res1 { Ok(_) => "ok"; Err(e) => e })
-  let stdin_g = match station_sys::read_file_strict(log_g) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_g = read_text_strict(log_g)
   debug_assert(stdin_g.contains("\"method\":\"authenticate\"") && stdin_g.contains("\"methodId\":\"gemini-api-key\""), "sent gemini-api-key authenticate")
   debug_assert(stdin_g.index_of("\"method\":\"authenticate\"") < stdin_g.index_of("\"method\":\"session/new\""), "authenticate preceded session/new")
 
@@ -118,7 +118,7 @@ test "acp_exchange authenticates agy API-provider profiles before session/new an
   let res2 = acp_exchange(None, p2, spec2, rdl_prompt_json("hi"), input2, stop2)
   let _ = cp2.close()
   debug_assert(res2.is_ok(), "vertex agy turn should succeed: " + match res2 { Ok(_) => "ok"; Err(e) => e })
-  let stdin_v = match station_sys::read_file_strict(log_v) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let stdin_v = read_text_strict(log_v)
   debug_assert(stdin_v.contains("\"method\":\"authenticate\"") && stdin_v.contains("\"methodId\":\"agent-platform\""), "sent agent-platform authenticate")
 
   // 3. Subscription profile (no GEMINI_API_KEY / AGY_ADC_AUTH) skips `authenticate`,

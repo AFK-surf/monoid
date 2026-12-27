@@ -1,0 +1,30 @@
+import "ui"
+
+// Native hosts have the files before any page opens.
+pub fn install_preview_assets() -> Unit {
+  ()
+}
+
+fn preview_page_script() -> String {
+  page_bridge_js + "\n" + page_js
+}
+
+fn preview_viz_files() -> VizFiles {
+  VizFiles::{ css: viz_css, bridge: viz_bridge, components: viz_components, icons: viz_icons }
+}
+
+fn preview_viz_reply(_reply : ui::SiteReply, serve : () -> Unit) -> Unit {
+  serve()
+}
+
+fn preview_viz_missing() -> Bool {
+  false
+}
+
+fn preview_viz_ready() -> Option[Bool] {
+  Some(true)
+}
+
+fn preview_viz_retry() -> Unit {
+  ()
+}

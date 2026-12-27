@@ -1230,7 +1230,7 @@ fn file_content_node(parent : view::View, src : sfbase::Source, station : String
   let beside = match beside { Some(v) => v, None => Option::None }
   let bar = match bar { Some(v) => v, None => Option::None }
 
-  let loaded = sfbase::viz_load_node(parent, src, station, key, path)
+  let loaded = sfbase::viz_load_node(parent, src, station, key, path, frame=name)
   // (a window of its own's bar over what is said while it is not read: `bar`; read, its page's own bar the window's)
   let barred = fn(b : view::View) {
     match bar {

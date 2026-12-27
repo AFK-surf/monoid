@@ -1884,7 +1884,7 @@ test("pion/app/web/stillfail_web.mjs never calls r.clone(), retries transient fe
   const dir = mkdtempSync(join(tmpdir(), "sf-stillfail-web-mjs-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "stillfail_web.mjs"), readFileSync(new URL("../pion/app/web/stillfail_web.mjs", import.meta.url), "utf8"));
-  writeFileSync(join(dir, "pion_wasm_rt_web.mjs"), `export function createPionRuntime() { return { imports: {}, bindExports() {} }; }\n`);
+  writeFileSync(join(dir, "pion_wasm_rt_web.mjs"), `export function createPionRuntime() { return { imports: { pion_rt: {} }, bindExports() {} }; }\n`);
   writeFileSync(join(dir, "pion_host_bridge.mjs"), `export function attachHostBridge() { return { enter(fn) { fn(); }, dead() { return null; } }; }\n`);
   writeFileSync(join(dir, "pion_mbcore_bridge.mjs"), `export function attachMbcoreBridge() {} export function carryAssets() {}\n`);
   writeFileSync(join(dir, "words.mjs"), readFileSync(new URL("../pion/app/web/words.mjs", import.meta.url), "utf8"));

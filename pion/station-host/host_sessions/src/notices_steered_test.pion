@@ -1,0 +1,212 @@
+// The station's own notices written into a turn under way (notices_kept.pion, owed_written.pion), on each runtime that
+// says what it read: read, never told again, on whichever station; unread, or never taken, told again.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+import "station_sys"
+
+let NS_TOLD : String = "a job is over"
+
+fn ns_waiting(n : InboxNotices) -> String {
+  let out : Array[String] = []
+  for note in n.pending.get(WS_KEY).unwrap_or([]) { out.push(note.said()) }
+  out.join("|")
+}
+
+fn ns_keeps(owner : TurnOwner, db : sql_db::Db) -> Unit { debug_assert(owner.notices.keep_in(db).is_ok(), "kept") }
+
+// Written into turn "t" of `runtime`, whose first message it has not read: the notice, with a letter unless `alone`.
+fn ns_written(w : World, tag : String, runtime : String, alone : Bool) -> (String, sql_db::Db, TurnOwner) {
+  let (dir, db, owner, _) = hu_written(w, "notice-" + tag, runtime)
+  ns_keeps(owner, db)
+  if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L) }
+  debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true), "told")
+  debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), "written")
+  debug_assert(wm_taken(owner.active[WS_KEY]).contains(NS_TOLD), "written")
+  (dir, db, owner)
+}
+
+fn ns_took(runtime : String) -> BatchReceipt { if runtime == "claude" { BatchReceipt::Wrote } else { BatchReceipt::Took("42") } }
+
+// Turn "t" is over, and what is left of it looked at.
+fn ns_over(db : sql_db::Db, owner : TurnOwner, how : UnreadTurn) -> Unit {
+  owed_read_by(None, db, owner, WS_KEY, "t", how)
+  let _ = owner.notices.kept_look(db)
+}
+
+test "notices steered: one read after any number of clean updates is not told again as its turn ends, one unread is" (w : World) {
+  station_sys::set_world(w)
+  for runtime in HU_RUNTIMES {
+    for alone in [true, false] {
+      for updates in [0, 1, 2] {
+        for read in [true, false] {
+          let what = runtime + (if alone { ", alone" } else { ", with a letter" }) + ", " + updates.to_string() + " updates, read " + read.to_string() + ": "
+          let (dir, db, first) = ns_written(w, "over", runtime, alone)
+          debug_assert(batch_receipt(db, first, WS_KEY, "t", 2, ns_took(runtime), 2130L).is_ok(), what + "taken")
+          let mut owner = first
+          for _ in 0..<updates {
+            reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime))
+            let (next, run) = if runtime == "claude" { wm_next(w, dir, db) } else { wo_next(w, dir, db, runtime) }
+            ns_keeps(next, db)
+            let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
+            let _ = written_marks_told(db, next, WS_KEY, "t", "", 2350L, wm_log)
+            let _ = next.notices.kept_look(db)
+            debug_assert(ns_waiting(next.notices) == "" && !wm_taken(run).contains(NS_TOLD), what + "not told beside the turn that has it")
+            owner = next
+          }
+          let run = owner.active[WS_KEY]
+          if read {
+            let seq = run.queue.written[run.queue.written.length() - 1].seq
+            debug_assert(batch_receipt(db, owner, WS_KEY, "t", seq, hu_read(runtime), 2400L).is_ok(), what + "read")
+          }
+          ns_over(db, owner, UnreadEnded)
+          let left = ns_waiting(owner.notices)
+          debug_assert(if read { left == "" && nk_rows(db) == 0 } else { left.ends_with(NS_TOLD) && nk_rows(db) == 1 }, what + left)
+          ws_close(dir, db)
+        }
+      }
+    }
+  }
+}
+
+// The runner's marks of turn "t" as the station went: what the agent was written under "42" named `read`.
+fn ns_marks(mark : String, read : Bool) -> String { wm_marks([if read { mark_read(mark) } else { mark }]) }
+
+test "notices steered: one read while no station followed its turn is not told again, one unread is waited for, and told again if it never is" (w : World) {
+  station_sys::set_world(w)
+  for runtime in WO_RUNTIMES {
+    for alone in [true, false] {
+      for killed in [true, false] {
+        // (Vibe's goes with the batches it was written: vibe_handover.pion)
+        if runtime == "vibe" && !killed { continue }
+        for when in ["before", "after", "never"] {
+          let read = when == "before"
+          let what = runtime + (if alone { ", alone" } else { ", with a letter" }) + (if killed { ", killed" } else { ", updated" }) + ", read " + when + ": "
+          let (dir, db, owner, _) = hu_written(w, "notice-away", runtime)
+          ns_keeps(owner, db)
+          if !alone { dreg_insert_incoming(db, WS_KEY, true, 101, "a letter", 2110L) }
+          debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true) && pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), what + "written")
+          let raw = wm_taken(owner.active[WS_KEY])
+          debug_assert(steer_mark(raw) != "", what + "its runner names it")
+          let mark = mark_known(steer_mark(raw), "42", text=if runtime == "codex" { codex_text_name(wo_text(raw)) } else { "" })
+          debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Took("42"), 2130L).is_ok(), what + "taken")
+          if !killed { reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime)) }
+          let (next, run) = wo_next(w, dir, db, runtime)
+          ns_keeps(next, db)
+          let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
+          let _ = written_marks_told(db, next, WS_KEY, "t", ns_marks(mark, read), 2350L, wm_log)
+          let _ = next.notices.kept_look(db)
+          debug_assert(ns_waiting(next.notices) == "" && !wm_taken(run).contains(NS_TOLD), what + "not told beside the turn that has it")
+          if !read { debug_assert(run.queue.in_flight_as("42") > 0, what + "waited for") }
+          if when == "after" {
+            debug_assert(batch_receipt(db, next, WS_KEY, "t", run.queue.in_flight_as("42"), wo_read(runtime), 2400L).is_ok(), what + "read later")
+          }
+          ns_over(db, next, UnreadEnded)
+          let left = ns_waiting(next.notices)
+          debug_assert(if when == "never" { left.ends_with(NS_TOLD) && !left.contains("|") && nk_rows(db) == 1 } else { left == "" && nk_rows(db) == 0 }, what + left)
+          if !alone { debug_assert((dreg_stamp_of(db, WS_KEY, true, "a letter") == -1L) == (when == "never"), what + "the letter goes with it") }
+          ws_close(dir, db)
+        }
+      }
+    }
+  }
+}
+
+test "notices steered: of two after an update, the one read alone is not told again" (w : World) {
+  station_sys::set_world(w)
+  for runtime in ["codex", "mar"] {
+    let (dir, db, owner) = ns_written(w, "two", runtime, true)
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 2, BatchReceipt::Took("42"), 2130L).is_ok())
+    debug_assert(owner.notices.push(db, WS_KEY, "another job is over", 2140L) is Ok(true) && pt_deliver(w, db, owner, WS_KEY, [], [], 2150L).is_ok())
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 3, BatchReceipt::Took("43"), 2160L).is_ok())
+    reconcile_claimed_handover(db, hu_over(w, dir, db, owner, runtime))
+    let (next, run) = wo_next(w, dir, db, runtime)
+    ns_keeps(next, db)
+    let _ = unread_taken_up(db, next.notices, WS_KEY, run, wm_log)
+    debug_assert(batch_receipt(db, next, WS_KEY, "t", run.queue.in_flight_as("42"), hu_read(runtime), 2400L).is_ok())
+    ns_over(db, next, UnreadEnded)
+    debug_assert(ns_waiting(next.notices) == NK_AGAIN + "another job is over" && nk_rows(db) == 1, runtime + ": " + ns_waiting(next.notices))
+    ws_close(dir, db)
+  }
+}
+
+test "notices steered: a number of its process before says nothing of another turn's" {
+  let db = notices_store()
+  let n = nk_open(db)
+  nk_written(db, n)
+  let next = nk_open(db)
+  insert_turn(db, "t2", 1250L)
+  debug_assert(owed_read_named(db, next, "live", "t2", "u1", 1300L, numbered=true).is_ok() && nk_row(db, "turn='t1' AND written=1"), "the number of another process")
+  debug_assert(owed_read_named(db, next, "live", "t1", "u1", 1300L, numbered=true).is_ok() && nk_row(db, "turn='t1' AND written=0"), "its own")
+  db.close()
+}
+
+test "notices steered: one refused, or that never went out, was not written into the turn" (w : World) {
+  station_sys::set_world(w)
+  for runtime in ["claude", "codex", "mar", "vibe", "hermes"] {
+    for how in ["refused", "never went out"] {
+      let what = runtime + ", " + how + ": "
+      let dir = fo_temp("notice-refused")
+      let db = hr_open_db(dir)
+      let owner = wt_test_owner(dir)
+      dreg_seed_base(db, WS_KEY, "t")
+      let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue(runtime) }
+      owner.active.set(WS_KEY, run)
+      ns_keeps(owner, db)
+      debug_assert(owner.notices.push(db, WS_KEY, NS_TOLD, 2110L) is Ok(true), "told")
+      if how == "never went out" { run.input.stop() }
+      debug_assert(pt_deliver(w, db, owner, WS_KEY, [], [], 2120L).is_ok(), "written")
+      if how == "refused" {
+        debug_assert(nk_row(db, "turn='t' AND written=1"), what + "written")
+        if run.queue.numbered { debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Rejected, 2130L).is_ok()) } else { handle_turn_steer_rejected(db, owner, WS_KEY, "t") }
+      }
+      debug_assert(nk_row(db, "turn IS NULL AND written=0 AND name IS NULL"), what + "that turn has none of it")
+      ns_over(db, owner, UnreadStopped)
+      debug_assert(ns_waiting(owner.notices) == NS_TOLD && nk_rows(db) == 1, what + ns_waiting(owner.notices))
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "notices steered: one whose job's run could not be bound to the turn is handed to it once it can" {
+  let db = notices_store()
+  let n = nk_open(db)
+  debug_assert(db.exec("INSERT INTO job_runs(id,job_id,trigger_kind,started_at,outcome) VALUES('r1','j','schedule',900,'running')").is_ok(), "run")
+  n.waking = "r1"
+  nk_push(db, n, NS_TOLD)
+  n.waking = ""
+  insert_turn(db, "t1", 1100L)
+  let pending = PendingInput::{ deliveries: [], choices: [], widgets: [], moved: false, notices_upto: 99L, newest: "" }
+  debug_assert(db.exec("CREATE TEMP TRIGGER refused BEFORE UPDATE ON job_runs BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+  debug_assert(commit_pending_input(db, n, "live", pending, 1200L, turn="t1") is Err(_), "refused")
+  debug_assert(nk_waiting(n) == NS_TOLD && !n.given.contains("live"), "it waits, and no turn has it")
+  debug_assert(db.exec("DROP TRIGGER refused").is_ok() && commit_pending_input(db, n, "live", pending, 1200L, turn="t1").is_ok(), "bound")
+  debug_assert(nk_waiting(n) == "" && n.given["live"].length() == 1 && nk_row(db, "turn='t1' AND tries=1"), "handed once")
+  db.close()
+}
+
+test "notices steered: what a turn had before a station from before took over is not told after it" {
+  let db = notices_store()
+  let first = nk_open(db)
+  nk_written(db, first)
+  nk_turn_over(db, "t1", "", 1400L)
+  let next = nk_open(db)
+  restore_handed(db, nk_owner(next), ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: false }, 2000L, 10L)
+  debug_assert(!next.kept_look(db) && nk_waiting(next) == "" && nk_rows(db) == 0, nk_waiting(next))
+  db.close()
+}
+
+test "notices steered: a call's answer told where its chat went is kept here no more" (w : World) {
+  let dir = mf_dir(w, "{\"profiles\":[]}")
+  let db = mf_db(dir)
+  let owner = wt_test_owner(dir)
+  ns_keeps(owner, db)
+  let _ = mf_running(owner, "claude")
+  let (done, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
+  let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
+  debug_assert(nk_rows(db) == 1, "kept while it goes on")
+  debug_assert(done.send(mf_answer("the log", false)) && db.exec("INSERT INTO handed_over(session,station,ws) VALUES('chat:a','st-b','w1')") is Ok(_))
+  debug_assert(!tell_moved_calls(w, db, owner) && owner.notices.moved.length() == 0)
+  debug_assert(nk_rows(db) == 0, "told there: a start after it says nothing here")
+  db.close()
+}

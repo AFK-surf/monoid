@@ -229,7 +229,7 @@ test "cmft_turn_tokens group 2: steer rejection + cmft_wake_replayed preserves s
   debug_assert(cmft_call_headers(owner, key, conn, "im_api.internal.task.create", args_b, true).is_err(), "unconfirmed B fails closed")
 
   // Steer rejected -> B stays in `staged` for Turn 2, `run.steerable = false`, and `cmft_wake_replayed` does NOT promote B into Turn 1.
-  handle_turn_steer_rejected(owner, key, "turn-1")
+  handle_turn_steer_rejected(db, owner, key, "turn-1")
   debug_assert(!run.steerable && run.pending is None, "steer rejected clears pending and disables steerable")
   debug_assert(owner.cmft.staged.contains(key), "steer rejection keeps B in staged for Turn 2")
   debug_assert(cmft_inbound_delivery_pending(db, key, "frame-B"), "B remains pending in SQLite for Turn 2")

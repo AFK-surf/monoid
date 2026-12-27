@@ -64,7 +64,7 @@ fn vr_sign_reset(
   let digest = crypto::sha256(canon.to_bytes())
   let sig_b = match crypto::ed25519_sign(seed, vr_concat("stillfail-vault-reset/1\x00".to_bytes(), digest)) {
     Ok(s) => s
-    Err(e) => panic(e)
+    Err(e) => panic(crypto::crypto_error_message(e))
   }
   let body = form::Json::Obj([
     ("v", form::Json::Num(1.0)),

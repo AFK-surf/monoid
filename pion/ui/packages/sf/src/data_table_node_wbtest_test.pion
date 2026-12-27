@@ -119,6 +119,93 @@ test "data_table_node Card virtual_rows: hugs few rows, scrolls internally on ma
 }
 
 ///|
+// As on the accounts page, closing the menu and filtering the rows share one transition.
+fn dt_filter_table(count : Int, next : Int) -> (ui::Tester, () -> Unit, signals::Ref[Int]) {
+  let rows = fn(n : Int) { collections::arr_makei(n, fn(i) { "row-\{i}" }) }
+  let keys = signals::signal(rows(count))
+  let made = signals::ref_new(0)
+  presenters_reset()
+  let t = ui::Tester::new(fn(_) { }, w=960.0, h=560.0, platform=0, loc="src/controls/data_table_node_wbtest_test.pion:128@ui")
+  ui::set_view_app(fn(root) {
+    root.transitions_only() |> ignore
+    button_opens_node(root, fn() { "Filter" }, fn(b) {
+      menu([Some(menu_item_of("Apply", fn() { keys.set(rows(next)) }))], from=.Node(b))
+    }) |> ignore
+    root.box(fn(col) {
+      col.width(.Is(Some(640.0))).height(.Is(Some(420.0))) |> ignore
+      data_table_node(col, fn(dt) {
+        dt.head(fn(h) { h.col(fn() { "Name" }) })
+        dt.virtual_rows(fn() { keys.get() }, fn(r, k) {
+          made.v += 1
+          r.cell(fn(c) { words_node(c, fn() { k }, fn() { desk_muted }) |> ignore })
+        }, est=44.0)
+      }) |> ignore
+    }) |> ignore
+    presented_nodes(root)
+  }, theme=ui_theme_now)
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let filter = fn() {
+    t.click(.Button, label="Filter")
+    t.run_for(ui::move_most_ms)
+    made.v = 0
+    t.click(.MenuItem, label="Apply")
+    if keys.untracked().length() != next { panic("the menu did not apply the filter") }
+  }
+  (t, filter, made)
+}
+
+///|
+test "data_table_node filtering out an unseen row keeps the first visible row and builds no extra rows" {
+  for n in [60, 500] {
+    let (t, filter, made) = dt_filter_table(n, n - 1)
+    let rect = t.get(.Table).rect
+    let first = fn() -> String {
+      let mut top = rect.1 + rect.3
+      let mut name = ""
+      for w in t.words() {
+        if w.0.starts_with("row-") && w.2 + w.4 > rect.1 + dt_head_card_min_h && w.2 < top {
+          top = w.2
+          name = w.0
+        }
+      }
+      name
+    }
+    let initial = first()
+    t.wheel(rect.0 + 100.0, rect.1 + 120.0, 800.0)
+    t.run_for(ui::move_most_ms * 2.0)
+    let before = first()
+    if before == "" || before == initial { panic("expected a different first row after scrolling") }
+    filter()
+    let end = t.time() + ui::move_most_ms
+    while t.time() < end {
+      t.frame()
+      let now = first()
+      if now != before || made.v != 0 {
+        panic("\{n} rows: first \{before} -> \{now}, built \{made.v} extra rows")
+      }
+    }
+    t.dispose()
+  }
+}
+
+///|
+test "data_table_node filtering resizes a short table smoothly even when the new rows need to scroll" {
+  for change in [(4, 2), (2, 60)] {
+    let (count, next) = change
+    let (t, filter, _) = dt_filter_table(count, next)
+    let height = fn() { t.get(.Table).rect.3 }
+    let before = height()
+    filter()
+    let heights = sample_live_frames(t, height)
+    heights.insert(0, before)
+    assert_smooth_monotonic(heights, "table height for \{count} -> \{next} rows")
+    if (height() > before) != (next > count) { panic("table resized in the wrong direction") }
+    t.dispose()
+  }
+}
+
+///|
 test "data_table_node Plain rows renders non-virtualized rows and empty state" {
   let keys : signals::Signal[Array[String]] = signals::signal(["alpha", "beta"])
   let t = ui::Tester::new(fn(_) { }, w=500.0, h=400.0, platform=0, loc="src/controls/data_table_node_wbtest.mbt:141:11-141:68@ui")

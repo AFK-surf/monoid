@@ -186,7 +186,7 @@ fn rail_card_stations(src : sfbase::Source) -> Array[(String, String, String)] {
 ///|
 /// Words of `size` and `weight`, a line `line` high, on one line where `one`, figures each as wide (`tabular`).
 fn rail_card_look(size : Double, line : Double, weight : Int, one : Bool, lines? : Int) -> view::WordsLook {
-  view::WordsLook::{ size: size, weight: weight, line: line, wrap: !one, tracking: view::letters_own, balance: false, max_lines: lines.unwrap_or(0), diagonal_fractions: false, tabular: Some(true) }
+  view::WordsLook::{ size: size, weight: weight, line: line, wrap: !one, tracking: view::letters_own, balance: false, max_lines: lines.unwrap_or(0), diagonal_fractions: false, pretty: false, tabular: Some(true) }
 }
 
 ///|

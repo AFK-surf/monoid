@@ -1,0 +1,284 @@
+// Exercise the receiver between the SQLite commit and the write of the shown step.
+import "base_codec"
+import "crypto"
+import "host_shim"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+fn hsa_sql(dir : String, sql : String) -> Unit {
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] { db.exec(sql) })
+}
+
+fn hsa_meta(w : World, dir : String) -> base_codec::Json {
+  match read_meta(w, dir, "h-1") { Some(m) => m; None => panic("no h-1") }
+}
+
+fn hsa_refused(ins : HandIns, reply : Result[base_codec::Json, String], key : String = "shownAlready") -> Unit {
+  match reply {
+    Err(e) => hsa_check(e == why_in(ins.lang, key, []), e)
+    Ok(j) => panic("accepted after show: " + base_codec::json_stringify(j))
+  }
+}
+
+fn hsa_late_files(w : World, method : String) -> Unit {
+  host_shim::set_world(w)
+  let dir = hsa_station(method)
+  let ins = hsa_ins(dir, [])
+  hsa_lost_step(w, ins, true)
+  // The sender can still write the inbox. It must not replace a newer file or prune an extra one.
+  let put = fn(body : String) -> String {
+    let name = crypto::sha256_hex(body.to_bytes())
+    match hsa_reply(w, ins, "handover.put", more=",\"name\":" + rrs_q(name), raw=Some(body)) {
+      Ok(_) => name
+      Err(e) => panic(e)
+    }
+  }
+  let room = "/a/sessions/chat/c1"
+  let list = put("{\"path\":\"" + room + "/workspace/note.txt\",\"hash\":" + rrs_q(put("old")) + ",\"size\":3,\"mode\":420,\"mtimeMs\":1700000000000}\n")
+  let carry = put("{\"v\":2,\"dataDir\":\"/a\",\"sessions\":[{\"key\":\"chat:c1\",\"room\":\"" + room + "\",\"workspace\":\"" + room + "/workspace\",\"list\":" + rrs_q(list) + ",\"files\":1,\"bytes\":3}],\"gits\":[]}")
+  let m = hsa_meta(w, dir)
+  base_codec::json_obj_set(obj_fields(m), "carry", base_codec::json_str(carry))
+  hsa_check(save_meta(dir, "h-1", m).is_ok(), "saved the last copy")
+  let at = dir + "/sessions/chat/c1/workspace/"
+  rrs_put(at + "note.txt", "new".to_bytes())
+  rrs_put(at + "extra.txt", "mine".to_bytes())
+  for step in ["coming", "shown"] {
+    hsa_check(jstr(hsa_meta(w, dir), "step") == step, step)
+    let reply = hsa_reply(w, ins, method, more=",\"carry\":" + rrs_q(carry))
+    hsa_check(htr_read(at + "note.txt") == "new" && htr_read(at + "extra.txt") == "mine", method + " changed the live workspace")
+    hsa_refused(ins, reply)
+    hsa_recovered(w, ins)
+  }
+  hsa_cleanup(dir)
+}
+
+test "handover committed show refuses a late place" (w : World) {
+  hsa_late_files(w, "handover.place")
+}
+
+test "handover committed show refuses a late prune" (w : World) {
+  hsa_late_files(w, "handover.prune")
+}
+
+fn hsa_old_show(w : World, startup : Bool) -> Unit {
+  station_sys::set_world(w)
+  for rows in [true, false] {
+    let dir = hsa_station("upgrade")
+    let ins = hsa_ins(dir, [])
+    hsa_lost_step(w, ins, rows)
+    ins.release_all_update_holds()
+    // A host from before the marker. Its undo log still names the visible chat.
+    hsa_sql(dir, if rows { "UPDATE handover_in SET ctx=json_remove(ctx,'$.shown','$.back')" } else { "DELETE FROM handover_in" })
+    let again = hsa_ins(dir, [])
+    if startup {
+      again.settle(w)
+    } else {
+      again.ensure_indexed(w)
+      hsa_check(again.in_index.with_lock(fn(idx) { idx.coming.contains("h-1") }), "old step loaded")
+      hsa_refused(again, hsa_reply(w, again, "handover.drop"), key="shownHere")
+    }
+    hsa_recovered(w, again)
+    hsa_check(again.in_index.with_lock(fn(idx) { idx.shown_by_key.get("chat:c1").unwrap_or([]) == ["h-1"] }), "in the index for the next arrival")
+    hsa_cleanup(dir)
+  }
+}
+
+test "handover committed show before upgrade survives drop" (w : World) {
+  hsa_old_show(w, false)
+}
+
+test "handover committed show before upgrade is indexed at startup" (w : World) {
+  hsa_old_show(w, true)
+}
+
+test "handover committed show before upgrade protects all keys when only the last is live" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("many")
+  let ins = hsa_ins(dir, [])
+  hsa_ask(w, ins, "handover.begin", more=",\"keys\":[\"chat:c2\",\"chat:c1\"],\"dataDir\":\"/a\"")
+  hsa_rows(w, ins)
+  hsa_sql(dir, "UPDATE sessions SET ws=NULL")
+  hsa_refused(ins, hsa_reply(w, ins, "handover.drop"), key="shownHere")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null", "visible chat kept")
+  hsa_check(ins.in_index.with_lock(fn(idx) { idx.shown_by_key.contains("chat:c1") && idx.shown_by_key.contains("chat:c2") }), "both keys protected")
+  hsa_cleanup(dir)
+}
+
+fn hsa_next(w : World, ins : HandIns) -> Unit {
+  hsa_sql(ins.data, "UPDATE sessions SET ws='handed:w1'; INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:c1','st-c','w1',1,2,3000)")
+  hsa_ask(w, ins, "handover.begin", id="h-2", more=",\"keys\":[\"chat:c1\"],\"dataDir\":\"/a\"")
+  hsa_rows(w, ins, id="h-2")
+  hsa_check(hsa_one(ins.data, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "\"coming:w1\"", "h-2 partly in")
+}
+
+test "handover committed show cannot finish a newer handover of the same key" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("replay")
+  let calls : Array[String] = []
+  let ins = hsa_ins(dir, [], calls=calls)
+  hsa_lost_step(w, ins, true, stopped=true)
+  forget_arrived(dir, ["chat:c1"])
+  (ins.release)("chat:c1")
+  // h-1 was unreadable when h-2 began. Its sender retries after the file is readable again.
+  let path = in_meta(dir, "h-1")
+  hsa_check(station_sys::rename(path, path + "-saved"), "hide h-1")
+  hsa_next(w, ins)
+  hsa_check(station_sys::rename(path + "-saved", path), "restore h-1")
+  hsa_ask(w, ins, "handover.show")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "\"coming:w1\"", "h-1 exposed h-2")
+  hsa_check(hsa_one(dir, "SELECT station AS v FROM handed_over") == "\"st-c\"", "newer route kept")
+  hsa_check(calls == ["hold", "release"] && arrived_stopped(dir).length() == 0, "h-1 did not stop h-2")
+  hsa_ask(w, ins, "handover.show", id="h-2")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "null", "h-2 can show itself")
+  hsa_cleanup(dir)
+}
+
+test "handover committed show is repaired and recycled on a new begin" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("recycle")
+  let ins = hsa_ins(dir, [])
+  hsa_lost_step(w, ins, true)
+  hsa_next(w, ins)
+  let m = hsa_meta(w, dir)
+  hsa_check(jstr(m, "step") == "recycled" && num64(jget(m, "shownAt")) > 0L, "h-1 repaired then recycled")
+  hsa_check(hsa_one(dir, "SELECT id AS v FROM handover_in") == "\"h-2\"", "only the newer import remains")
+  hsa_check(ins.taking_snapshot() == [("st-a", "w1", "h-2")], "only h-2 accepts pages")
+  hsa_ask(w, ins, "handover.show")
+  hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "\"coming:w1\"", "h-2 still coming")
+  hsa_ask(w, ins, "handover.drop", id="h-2")
+  hsa_cleanup(dir)
+}
+
+test "handover committed show finishes done even if the first step was lost" (w : World) {
+  station_sys::set_world(w)
+  for retry in [true, false] {
+    let dir = hsa_station("done")
+    let ins = hsa_ins(dir, [])
+    if retry { hsa_lost_step(w, ins, true) } else { hsa_not_kept(dir); hsa_rows(w, ins) }
+    hsa_ask(w, ins, "handover.show", more=",\"done\":true")
+    let m = hsa_meta(w, dir)
+    hsa_check(jstr(m, "step") == "done" && num64(jget(m, "shownAt")) > 0L, "recorded shown and done")
+    hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM handover_in") == "0", "released the import")
+    hsa_check(ins.taking_snapshot().length() == 0, "takes no more pages")
+    let reply = match hsa_reply(w, ins, "handover.held") { Ok(j) => j; Err(e) => panic(e) }
+    hsa_check(jtrue(reply, "done") && jtrue(reply, "shown"), "acknowledged the last show")
+    hsa_cleanup(dir)
+  }
+}
+
+test "handover committed show keeps the marker if done cannot save the shown step" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("done-retry")
+  let ins = hsa_ins(dir, [])
+  hsa_lost_step(w, ins, true)
+  let incoming = handover_dir(dir) + "/in"
+  let m = hsa_meta(w, dir)
+  hsa_check(station_sys::rename(incoming, incoming + "-saved"), "block the repair")
+  let result = ins.show(w, "h-1", m, true, [], None)
+  hsa_check(station_sys::rename(incoming + "-saved", incoming), "restore the inbox")
+  hsa_check(result.is_err() && jstr(hsa_meta(w, dir), "step") == "coming", "no premature acknowledgement")
+  hsa_check(hsa_one(dir, "SELECT json_type(ctx,'$.shown') AS v FROM handover_in") == "\"true\"", "marker still protects the chat")
+  hsa_refused(ins, hsa_reply(w, ins, "handover.drop"), key="shownHere")
+  hsa_recovered(w, ins)
+  hsa_cleanup(dir)
+}
+
+let HSA_LATE : String = ",\"page\":\"p2\",\"table\":\"entries\",\"rows\":[{\"thread\":9,\"n\":1,\"ts\":\"1.1\",\"author\":\"lin@example.com\",\"author_kind\":\"person\",\"text\":\"late\",\"kind\":\"message\",\"at\":2,\"attachments\":\"[]\"}]"
+
+test "handover committed show without a mapping refuses late entries" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("no-pages")
+  let ins = hsa_ins(dir, [])
+  hsa_lost_step(w, ins, false)
+  hsa_refused(ins, hsa_reply(w, ins, "handover.rows", more=HSA_LATE))
+  hsa_recovered(w, ins)
+  hsa_sql(dir, "UPDATE handover_in SET ctx='{}'")
+  hsa_refused(ins, hsa_reply(w, ins, "handover.rows", more=HSA_LATE))
+  hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM entries") == "0", "no entry without a mapping")
+  hsa_cleanup(dir)
+}
+
+test "handover committed show with only a thread list cannot silently skip an entry" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("empty-state")
+  let ins = hsa_ins(dir, [])
+  hsa_shown(w, dir, ins)
+  hsa_sql(dir, "UPDATE handover_in SET ctx='{\"shown\":true,\"threads\":[\"9\"]}'")
+  hsa_refused(ins, hsa_reply(w, ins, "handover.rows", more=HSA_LATE))
+  hsa_check(hsa_one(dir, "SELECT json_type(ctx,'$.page') AS v FROM handover_in") == "null", "no false receipt")
+  hsa_cleanup(dir)
+}
+
+test "handover committed show repeats the saved return when already shown on disk" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("back")
+  let back : Array[String] = []
+  let ins = hsa_ins(dir, back)
+  hsa_lost_step(w, ins, true)
+  hsa_ask(w, ins, "handover.show")
+  back.clear()
+  hsa_ask(w, ins, "handover.show")
+  hsa_ask(w, ins, "handover.show", more=",\"done\":true")
+  hsa_check(back == ["chat:c1", ""], "only the final acknowledgement omits the return")
+  hsa_cleanup(dir)
+}
+
+test "handover committed show preserves a Node import and uses its mapping for a late entry" (w : World) {
+  station_sys::set_world(w)
+  let dir = hsa_station("node")
+  let ins = hsa_ins(dir, [])
+  hsa_not_kept(dir)
+  hsa_rows(w, ins)
+  hsa_sql(dir, "INSERT INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(77,'chat','CHAT','c1',1,'chat:c1'); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(77,'chat:c1','chat',1)")
+  let raw = "{\"from\":\"st-a\",\"fromData\":\"/a\",\"toData\":" + rrs_q(dir) + ",\"ws\":\"coming:w1\",\"threads\":{\"9\":{\"id\":77,\"fresh\":false}},\"made\":{\"sessions\":[{\"key\":\"chat:c1\",\"before\":null}]},\"counts\":{}}"
+  hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::save_handover_in(db, "h-1", raw) })
+  hsa_ask(w, ins, "handover.show")
+  hsa_check(hsa_one(dir, "SELECT json_remove(ctx,'$.shown','$.back') AS v FROM handover_in") == rrs_q(raw), "Node fields intact")
+  hsa_check(hsa_one(dir, "SELECT json_type(ctx,'$.shown') AS v FROM handover_in") == "\"true\"", "Node import marked shown")
+  hsa_ask(w, ins, "handover.rows", more=HSA_LATE)
+  hsa_ask(w, ins, "handover.rows", more=HSA_LATE)
+  hsa_check(hsa_one(dir, "SELECT COUNT(*) AS v FROM entries WHERE thread=77 AND text='late'") == "1", "entry mapped exactly once")
+  hsa_cleanup(dir)
+}
+
+test "handover committed show refuses unreadable JSON or a non-boolean marker" (w : World) {
+  station_sys::set_world(w)
+  for raw in ["{", "{\"shown\":\"true\"}", "{\"shown\":null}"] {
+    let dir = hsa_station("bad-marker")
+    let ins = hsa_ins(dir, [])
+    hsa_lost_step(w, ins, true)
+    hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::save_handover_in(db, "h-1", raw) })
+    for method in ["handover.held", "handover.drop", "handover.show", "handover.prune"] {
+      hsa_check(hsa_reply(w, ins, method).is_err(), method + " ignored the broken marker")
+    }
+    ins.settle(w)
+    hsa_check(hsa_one(dir, "SELECT ctx AS v FROM handover_in") == rrs_q(raw), "record retained for repair")
+    hsa_check(jstr(hsa_meta(w, dir), "step") == "coming", "no decision without a readable marker")
+    hsa_check(htr_read(dir + "/sessions/chat/c1/workspace/work.txt") == "keep me", "no file undo")
+    hsa_cleanup(dir)
+  }
+}
+
+test "handover committed show stays indexed when startup cannot save the step" (w : World) {
+  station_sys::set_world(w)
+  // The receiver must be able to read the metadata but not create the replacement file.
+  if station_sys::os_name() == "win32" || station_sys::geteuid() == 0 { return }
+  let dir = hsa_station("read-only")
+  let ins = hsa_ins(dir, [])
+  hsa_lost_step(w, ins, true)
+  let incoming = handover_dir(dir) + "/in"
+  hsa_check(station_sys::chmod(incoming, 365), "read-only inbox")
+  let again = hsa_ins(dir, [])
+  again.settle(w)
+  hsa_check(again.taking_snapshot() == [("st-a", "w1", "h-1")], "still indexed")
+  hsa_check(again.in_index.with_lock(fn(idx) { idx.shown_by_key.contains("chat:c1") && !idx.is_coming("chat:c1") }), "indexed as shown")
+  again.recycle_for_keys(w, ["chat:c1"])
+  hsa_check(station_sys::chmod(incoming, 448), "writable inbox")
+  hsa_check(jstr(hsa_meta(w, dir), "step") == "coming", "old step remains")
+  hsa_check(hsa_one(dir, "SELECT json_type(ctx,'$.shown') AS v FROM handover_in") == "\"true\"", "retained the marker until the repair succeeds")
+  hsa_check(fs_exists(w, incoming + "/h-1/made.txt"), "kept the file record")
+  again.settle(w)
+  hsa_recovered(w, again)
+  hsa_cleanup(dir)
+}

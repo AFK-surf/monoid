@@ -35,7 +35,6 @@ export const FEATURES = {
   telegram: { stage: "experimental", workspace: true },
   inbox: { stage: "experimental" },
   remoteWorkspace: { stage: "experimental" },
-  agentClickModel: { stage: "experimental" },
   monoidLink: { stage: "experimental", betaOnly: true },
   backupSlowTiming: { stage: "beta" },
   stationBackupSlowTiming: { stage: "beta", station: true },

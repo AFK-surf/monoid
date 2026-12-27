@@ -71,6 +71,7 @@ fn request_name(req : Request) -> String {
     Request::Compacted(_, _) => "Compacted"
     Request::ToolsLost(_, _, _) => "ToolsLost"
     Request::StationNotice(_, _) => "StationNotice"
+    Request::WorkspaceOver(_, _) => "WorkspaceOver"
     Request::MoveResult(_, _, _) => "MoveResult"
     Request::TellFixed => "TellFixed"
     Request::RemoteJobNotice(_, _) => "RemoteJobNotice"

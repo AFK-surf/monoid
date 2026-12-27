@@ -658,7 +658,7 @@ fn viz_full_node(n : view::View, src : Source, full : VizFull, sides : () -> (Do
     viz_close_full()
     true
   })
-  let load = viz_load_node(n, src, full.station, full.key, full.path)
+  let load = viz_load_node(n, src, full.station, full.key, full.path, frame=full.name)
   // (its file not read: said so, and closed, at the moment that is known; a link's wait is said under its words)
   n.reacts(fn() { load() is Some(Err(_)) }, fn(failed) {
     if failed {

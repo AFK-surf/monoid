@@ -222,7 +222,7 @@ test "settings: 经典模式 sits after 快捷键 and before 本机缓存, shows
     }
     cl_must(cl_top(t, "经典模式") < cl_top(t, "本机缓存"), at + ": before 本机缓存")
     cl_must(cl_top(t, "本机缓存") < cl_top(t, "实验性功能"), at + ": 实验性功能 invariant kept")
-    cl_must(t.find("已开 2 项") is Option::None && t.find("已开 7 项") is Option::None, at + ": no count when off")
+    cl_must(t.find("已开 2 项") is Option::None && t.find("已开 8 项") is Option::None, at + ": no count when off")
     cl_set(t, src, ["stopOnEmpty", "escStop"], true)
     cl_must(t.find("已开 2 项") is Some(_), at + ": two on")
     cl_set(t, src, ["stopOnEmpty"], false)
@@ -249,9 +249,10 @@ test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individu
     let faults_on = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
     cl_must(faults_on.is_empty(), at + ": audit faults (all on):\n" + faults_on.join("\n"))
     cl_must(calls.length() == before_all + 1, at + ": master toggle sends one prefs.set")
-    for id in ["stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply", "modelInstant"] {
+    for id in ["agentClickModel", "stopOnEmpty", "escStop", "composerOpen", "autoScroll", "workingStop", "instantReply", "modelInstant"] {
       cl_must(cl_kept(src, id), at + ": all on kept " + id)
     }
+    cl_must(sfbase::classic_on_station_now("", "agentClickModel"), at + ": agentClickModel signal on")
     cl_must(sfbase::classic_on_station_now("", "stopOnEmpty"), at + ": stopOnEmpty signal on")
     cl_must(sfbase::classic_on_station_now("", "escStop"), at + ": escStop signal on")
     cl_must(sfbase::classic_on_station_now("", "composerOpen"), at + ": composerOpen signal on")
@@ -262,34 +263,34 @@ test "settings-classic: renders cleanly at 320/390/600/1280 and toggles individu
     t.click(.Switch, label="空输入时发送键变为停止")
     t.run_for(ui::move_most_ms)
     let faults_mix = collections::arr_filter(t.audit(), fn(f) { !f.contains("ui/src/controls/edge_node.mbt:37, in what was asked for at stillfail/src/sfdesk/pane_view.pion") })
-    cl_must(faults_mix.is_empty(), at + ": audit faults (partial 6):\n" + faults_mix.join("\n"))
+    cl_must(faults_mix.is_empty(), at + ": audit faults (partial 7):\n" + faults_mix.join("\n"))
     cl_must(!cl_kept(src, "stopOnEmpty") && cl_kept(src, "escStop"), at + ": single off leaves others on")
-    cl_must(settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 6, at + ": partial count is 6")
+    cl_must(settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 7, at + ": partial count is 7")
     t.click(.Switch, label="全部开启")
     t.run_for(ui::move_most_ms)
-    cl_must(cl_kept(src, "stopOnEmpty") && settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 7, at + ": all re-enabled")
+    cl_must(cl_kept(src, "stopOnEmpty") && settings::classic_count_from(src.topic("prefs", collections::ordered_map_new()).get().value) == 8, at + ": all re-enabled")
     t.click(.Switch, label="全部开启")
     t.run_for(ui::move_most_ms)
     cl_must(settings::field(src.topic("prefs", collections::ordered_map_new()).get().value, "classic") is Option::None, at + ": all off omits classic")
     if w == 320.0 {
-      for _ in 0..<10 {
-        match t.query(.Switch, label="模型选择器实时生效") {
+      for _ in 0..<12 {
+        match t.query(.Switch, label="点击 Agent 直接切换模型") {
           Some(n) => if n.rect.1 >= 80.0 && n.rect.1 + n.rect.3 <= h - 24.0 { break }
           Option::None => ()
         }
         t.drag(160.0, 480.0, 160.0, 100.0, steps=12)
         t.run_for(ui::move_most_ms)
       }
-      cl_must(t.query(.Switch, label="模型选择器实时生效") is Some(_), "320: bottom switch reachable by scrolling")
-      t.click(.Switch, label="模型选择器实时生效")
+      cl_must(t.query(.Switch, label="点击 Agent 直接切换模型") is Some(_), "320: bottom switch reachable by scrolling")
+      t.click(.Switch, label="点击 Agent 直接切换模型")
       t.run_for(ui::move_most_ms)
-      cl_must(cl_kept(src, "modelInstant"), "320: scrolled bottom switch toggles on")
+      cl_must(cl_kept(src, "agentClickModel"), "320: scrolled bottom switch toggles on")
     }
   }
 }
 
 test "settings search finds 经典模式 switches and navigates to Route::Classic" {
-  for words in ["空输入时发送键变为停止", "按 Esc 停止当前任务", "运行状态行常显停止按钮", "模型选择器实时生效"] {
+  for words in ["空输入时发送键变为停止", "按 Esc 停止当前任务", "运行状态行常显停止按钮", "模型选择器实时生效", "点击 Agent 直接切换模型"] {
     let t = cl_search_tester(390.0, 2)
     t.tap_text("搜索设置")
     t.type_text(words)
@@ -756,7 +757,7 @@ test "classic multi-account: Settings Classic page and station queries isolate A
     tree=fn(root) {
       ui::set_tree_theme(sf::ui_theme_now)
       root.reacts(fn() { ver.get() }, fn(_) { sfbase::features_from_prefs(prefs_val()) })
-      sfpages::classic_node(root, core, cur_here, on_back=fn() { }, frame=frame)
+      sfpages::classic_node(root, core, cur_here, on_back=fn() { }, frame=frame, width=fn() { 1280.0 })
     },
     w=1280.0,
     h=900.0,
@@ -791,7 +792,7 @@ test "classic multi-account: Settings Classic page and station queries isolate A
   cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "workingStop"), "A unaffected by remote push on B")
   cl_must(!sfbase::classic_on_station_now("ws-a/st-a", "modelInstant"), "A unaffected by remote push on B")
 
-  // Switch back to A and toggle escStop on.
+  // Switch back to A and toggle escStop and agentClickModel on.
   on_b.set(false)
   t.run_for(ui::move_most_ms)
   t.click(.Switch, label="按 Esc 停止当前任务")
@@ -801,6 +802,20 @@ test "classic multi-account: Settings Classic page and station queries isolate A
   cl_must(sfbase::classic_on_station_now("ws-a/st-a", "escStop"), "A escStop on")
   cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "escStop"), "B escStop still off")
   cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "B workingStop preserved")
+  for _ in 0..<6 {
+    match t.query(.Switch, label="点击 Agent 直接切换模型") {
+      Some(n) => if n.rect.1 >= 80.0 && n.rect.1 + n.rect.3 <= 900.0 - 24.0 { break }
+      Option::None => ()
+    }
+    t.wheel(640.0, 500.0, 1200.0)
+    t.run_for(ui::move_most_ms)
+  }
+  t.click(.Switch, label="点击 Agent 直接切换模型")
+  t.run_for(ui::move_most_ms)
+  cl_must(prefs_calls.length() == 3, "third prefs.set for A")
+  cl_must(settings::text(Some(prefs_calls[2]), "account") == "acct-a", "prefs.set targets acct-a for agentClickModel")
+  cl_must(sfbase::classic_on_station_now("ws-a/st-a", "agentClickModel"), "A agentClickModel on")
+  cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "agentClickModel"), "B agentClickModel unaffected by A")
 
   // Transient pending owner disables writes on the Settings Classic page without leaking to another account.
   sfbase::workspace_owner_set("ws-b", "\u{3}pending")
@@ -809,11 +824,13 @@ test "classic multi-account: Settings Classic page and station queries isolate A
   cl_must(!sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "pending owner hides B workingStop")
   t.click(.Switch, label="运行状态行常显停止按钮")
   t.run_for(ui::move_most_ms)
-  cl_must(prefs_calls.length() == 2, "pending owner disables Classic switch writes")
+  cl_must(prefs_calls.length() == 3, "pending owner disables Classic switch writes")
   sfbase::workspace_owner_set("ws-b", "acct-b")
   t.run_for(ui::move_most_ms)
   cl_must(sfbase::classic_on_station_now("ws-b/st-b", "workingStop"), "restored owner shows B workingStop again")
 
   cl_must(!sfbase::classic_on_account("\u{3}revoked", "workingStop"), "revoked sentinel returns false")
   cl_must(!sfbase::classic_on_account("\u{3}pending", "workingStop"), "pending sentinel returns false")
+  cl_must(!sfbase::classic_on_account("\u{3}revoked", "agentClickModel"), "revoked sentinel returns false for agentClickModel")
+  cl_must(!sfbase::classic_on_account("\u{3}pending", "agentClickModel"), "pending sentinel returns false for agentClickModel")
 }

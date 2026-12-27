@@ -130,9 +130,9 @@ fn suite_accounts_console_live(w : World) -> Unit {
     let r1 = host_sessions::check_profile_full(w, check_stop, dir, p1, true)
     rig_assert(w5_json_str(r1, "state") == "ok", "renewed profile check state=ok, got " + base_codec::json_stringify(r1))
     rig_assert(token_calls.load() == 1, "expected 1 console token renewal call, got " + token_calls.load().to_string())
-    let raw_home1 = match station_sys::read_file_strict(home + "/opencode-console.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_home1 = match station_sys::read_file_strict(home + "/opencode-console.json") { Ok(b) => b.to_string(); Err(_) => panic("read renewed opencode-console.json") }
     rig_assert(raw_home1.contains("\"access\":\"st_2\"") && raw_home1.contains("\"refresh\":\"rt_2\""), "opencode-console.json rotated: " + raw_home1)
-    let raw_cfg1 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_cfg1 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json after token renewal") }
     rig_assert(raw_cfg1.contains("\"key\":\"st_2\""), "config.json updated to st_2: " + raw_cfg1)
 
     // 2. Config-failure recovery: fresh home token st_3 synced to config.json WITHOUT calling /auth/device/token again.
@@ -141,7 +141,7 @@ fn suite_accounts_console_live(w : World) -> Unit {
     let r2 = host_sessions::check_profile_full(w, check_stop, dir, p2, true)
     rig_assert(w5_json_str(r2, "state") == "ok", "config-failure recovery state=ok, got " + base_codec::json_stringify(r2))
     rig_assert(token_calls.load() == 1, "recovery must NOT spend refresh token again, got " + token_calls.load().to_string())
-    let raw_cfg2 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_cfg2 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json after recovery") }
     rig_assert(raw_cfg2.contains("\"key\":\"st_3\""), "config.json recovered to st_3: " + raw_cfg2)
 
     // 3. Write-race guard: manual key edit (login:false) is never overwritten by console renewal.
@@ -150,7 +150,7 @@ fn suite_accounts_console_live(w : World) -> Unit {
     let r3 = host_sessions::check_profile_full(w, check_stop, dir, p3, true)
     rig_assert(w5_json_str(r3, "state") == "ok", "manual key profile check ok, got " + base_codec::json_stringify(r3))
     rig_assert(token_calls.load() == 1, "manual key profile must not call console renewal")
-    let raw_cfg3 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+    let raw_cfg3 = match station_sys::read_file_strict(dir + "/config.json") { Ok(b) => b.to_string(); Err(_) => panic("read config.json after manual key edit") }
     rig_assert(raw_cfg3.contains("\"key\":\"sk-manual\""), "manual key preserved: " + raw_cfg3)
 
     host_runtime::cancel(http_stop)
@@ -278,7 +278,7 @@ fn suite_accounts_kimi_live(w : World) -> Unit {
     let r1 = host_sessions::check_profile_full(w, check_stop, dir, prof, true)
     rig_assert(w5_json_str(r1, "state") == "ok", "kimi check_profile_full state=ok, got " + base_codec::json_stringify(r1))
     rig_assert(refresh_calls.load() == 1, "expected 1 kimi refresh call, got " + refresh_calls.load().to_string())
-    let tok_after = match station_sys::read_file_strict(home + "/kimi-code.token") { Ok(b) => b.to_string().trim(); Err(e) => panic(e) }
+    let tok_after = match station_sys::read_file_strict(home + "/kimi-code.token") { Ok(b) => b.to_string().trim(); Err(_) => panic("read renewed kimi-code.token") }
     rig_assert(tok_after == "ka_2", "kimi-code.token rotated to ka_2, got " + tok_after)
 
     // 2. Live HTTP check_quota_full reads ka_2 and parses /coding/v1/usages -> state:"ok" with usedPercent:25 window.

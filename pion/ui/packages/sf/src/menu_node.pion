@@ -1643,7 +1643,7 @@ fn menu_confirm_level_node(parent : view::View, lv_title : String, c : MenuConfi
                 wrap: false,
                 tracking: view::letters_own,
                 balance: false,
-                max_lines: 0, diagonal_fractions: false, tabular: Option::None
+                max_lines: 0, diagonal_fractions: false, pretty: false, tabular: Option::None
               }, loc="src/controls/menu_node.pion@ui")
               .ink(.By(fn() {
                 let th = theme()

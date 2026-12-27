@@ -657,6 +657,8 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
     room.height(.By(fn() { Some(sf::viewer_bar_h_now()) }), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
     sf::viewer_bar_node(room, // (alone in a window of its own, nowhere to go back to: its window's close and 控制中心's 断开 close it)
       fn() { if pg.lone { "" } else { sf::t("common.back") } }, fn() { pg.said_title() }, line, fn() { "" }, fn() { false }, fn(_) { 1.0 }, fn() { 0.0 }, fn() { p.window_w() }, ink, fn(r, corner) {
+        // These tools stay in the bar. Use their current widths and gaps instead of the minimum for a row that drops tools.
+        r.fits(.Is(false), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
         // how the view goes, while the link is poor
         r.show(at_once=true, fn() { s.phase_now() == "live" && net_poor(s) }, fn(k) { net_chip_node(k, pg) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         r.show(at_once=true, fn() { desktop_picker_shown(s) }, fn(k) {
@@ -666,10 +668,13 @@ fn screen_viewer_bar_node(p : view::View, pg : ScreenPage) -> Unit {
         }, loc="src/sfpages/screen_bars_node.pion:desktop-show")
         // 调试 drawer toggle for a wide simulator
         r.show(at_once=true, fn() { sim_wide() && settings::flag(s.state_now(), "debug") }, fn(k) { sim_debug_toggle_node(k, pg, corner=corner) }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        // (组合键 while driving: the keyboard has the rest)
-        r.show(at_once=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
-          let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "keycap", label: sf::t("web-pages.screen.combos"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          t.on_press(fn() { keys_open(s, u, .Node(t)) }) |> ignore
+        // On the first live frame the keys must already take presses. While live, a change of control can bring
+        // both the keys and the microphone back together. Give both their space along the row as they come and go.
+        r.show(contents=true, fn() { s.phase_now() == "live" }, fn(live) {
+          live.show(along_row=true, fn() { s.driving_now() && !s.simulator() }, fn(k) {
+            let t = sf::tool_node(k, fn() { sf::ToolSaid::{ icon: "keycap", label: sf::t("web-pages.screen.combos"), on: false, disabled: false } }, ink, corner, fn() { }, tip=pg.tips, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            t.on_press(fn() { keys_open(s, u, .Node(t)) }) |> ignore
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         }, loc="src/sfpages/screen_bars_node.pion@stillfail")
         // (whole window or a window of its own: another of the station's screens, its browser or a terminal of it, in
         // its place)

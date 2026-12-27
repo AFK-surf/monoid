@@ -1,0 +1,64 @@
+import "hostapi"
+import "signals"
+import "ui"
+
+extern "C" fn web_preview_want() -> Unit = "mb_stillfail_web_preview_want"
+
+// monoid-process-global: the tab shares the same visualization files across frames
+let preview_viz : PreviewAsset = PreviewAsset::new(fn() { unsafe { web_preview_want() } })
+
+/// Listen for a reply at boot. Only an HTML preview asks for the file.
+pub fn install_preview_assets() -> Unit {
+  ui::on_message("asset:preview-viz.txt", preview_received)
+}
+
+fn preview_received(stale : String, bytes : Option[Bytes]) -> Unit {
+  let asset = preview_viz
+  guard asset.pending else { return }
+  asset.take(bytes)
+  if stale == "true" {
+    // Let a failed full-screen frame close and report its read error first.
+    ui::after_frame(fn() {
+      toast_later(tr("android-misc.updates.card.ready"), action=tr("web-main.staleBuild.reloadPage"), run=fn() { ui::update_apply("") })
+    })
+  }
+  hostapi::request_frame()
+}
+
+fn preview_page_script() -> String {
+  // The browser frame uses its own socket and annotation scripts (cloud/src/preview.ts).
+  // Its pages have no native bridge. Keep the language prefix from page_script_served.
+  ""
+}
+
+fn preview_viz_files() -> VizFiles {
+  let p = preview_viz.parts
+  VizFiles::{ css: p[0], bridge: p[1], components: p[2], icons: p[3] }
+}
+
+fn preview_viz_missing() -> Bool {
+  preview_viz.parts.is_empty()
+}
+
+fn preview_viz_ready() -> Option[Bool] {
+  preview_viz.read()
+}
+
+fn preview_viz_retry() -> Unit {
+  preview_viz.retry()
+}
+
+// A file served as a site embeds the visualization under the page's CSP.
+fn preview_viz_reply(reply : ui::SiteReply, serve : () -> Unit) -> Unit {
+  let gone = signals::ref_new(false)
+  reply.when_gone(fn() { gone.v = true })
+  preview_viz.wait(fn(ok) {
+    if gone.v { return }
+    if ok {
+      serve()
+    } else {
+      reply.head(503, [("Cache-Control", "no-store")])
+      reply.end()
+    }
+  })
+}

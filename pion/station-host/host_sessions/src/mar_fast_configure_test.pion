@@ -602,6 +602,7 @@ test "mar fast: implicit runtime inference honors runtimeOrder, keeps pinned/poo
 }
 
 test "mar fast: unified runtime re-inference holds runtime across settings, tool, and peer under enforce policy and pool updates" (w : World) {
+  station_sys::set_world(w)
   let mk_cfg = fn(profiles_json : String) -> base_codec::Json {
     sched_j("{\"profiles\":[" + profiles_json + "]}")
   }

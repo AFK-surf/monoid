@@ -168,8 +168,10 @@ pub enum Request {
   Compacted(String,String)
   // An ACP runtime's station MCP tool failed as unreachable (`parse_acp` `toolsLost`): (key, turn, why).
   ToolsLost(String,String,String)
-  // A word of the station's for a session's agent from another thread (a workspace over its limit): an inbox notice.
+  // A word of the station's for a session's agent from another thread: an inbox notice.
   StationNotice(String,String)
+  // The same of a workspace over its limit, which is measured again after a restart: not kept.
+  WorkspaceOver(String,String)
   // Tool calls that went to the background were answered (message_first.pion).
   CallsBack
   // What the thread of a session's monoid.link room says (link_rooms.pion).

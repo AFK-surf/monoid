@@ -656,7 +656,7 @@ fn update_job_state_once(
   db : sql_db::Db, id : String, state : String, pgid : Option[Int64],
   exit_code : Option[Int64], ended_at : Option[Int64], ran_at : Option[Int64],
   restarts : Option[Int64], token : Option[String], process_started_at : Option[Int64],
-  queued : Option[Int64], started_at : Option[Int64],
+  queued : Option[Int64], started_at : Option[Int64], also : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]],
 ) -> Result[Bool, sql_db::SqlError] {
   db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     if pgid.is_none() {
@@ -680,21 +680,23 @@ fn update_job_state_once(
         _ => ()
       }
     }
+    match also { Some(f) if updated > 0 => f(t)?; _ => () }
     Ok(updated > 0)
   })
 }
 
+/// `also`: what is written with it, where the job is known.
 pub fn update_job_state(
   db : sql_db::Db, id : String, state : String, pgid : Option[Int64],
   exit_code : Option[Int64], ended_at : Option[Int64], ran_at : Option[Int64] = None,
   restarts : Option[Int64] = None, token : Option[String] = None, process_started_at : Option[Int64] = None,
-  queued : Option[Int64] = None, started_at : Option[Int64] = None,
+  queued : Option[Int64] = None, started_at : Option[Int64] = None, also~ : Option[(sql_db::Db) -> Result[Unit, sql_db::SqlError]] = None,
 ) -> Result[Bool, sql_db::SqlError] {
-  match update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at) {
+  match update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at, also) {
     Ok(v) => Ok(v)
     Err(e) if e.message.contains("ran_at") => {
       ensure_job_ran_at_column(db)?
-      update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at)
+      update_job_state_once(db, id, state, pgid, exit_code, ended_at, ran_at, restarts, token, process_started_at, queued, started_at, also)
     }
     Err(e) => Err(e)
   }

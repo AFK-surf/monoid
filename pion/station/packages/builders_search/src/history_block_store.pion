@@ -9,6 +9,7 @@
 //
 // Never a wrong answer:
 // - Old `format = 1` / `format = 2` files fail header validation as `Wrong` -> `Useless` and are deleted on load.
+// - Legacy `.zst` `format = 3` files lacking `BLOCK_FILTER_HDR_ZST_V2` (8L) are retired as `Useless` on load; plain `.jsonl` `format = 3` filters are kept with zero rebuilds.
 // - A stamp other than the transcript's now is no filter (`Changed`).
 // - A file that cannot be read, or a block / chunk table that is short or fails its CRC, is no filter (`Missing`).
 // - A block not read for want of time or past `BLOCK_FILTER_MOST_READS` says "may be there".
@@ -909,10 +910,13 @@ fn block_filter_head_of(about : () -> Option[(Int64, Int64)], read : (Bytes) -> 
   if chunks < 1 || chunks > BLOCK_FILTER_MAX_CHUNKS || mask_width != block_filter_mask_width(chunks) {
     return BlockFilterHeadRead::Wrong
   }
-  if total_entries < 0L || total_entries > BLOCK_FILTER_MAX_ENTRY_IDX || (header_flags & 7L) != header_flags {
+  if total_entries < 0L || total_entries > BLOCK_FILTER_MAX_ENTRY_IDX || (header_flags & 15L) != header_flags {
     return BlockFilterHeadRead::Wrong
   }
-  if (header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L && (mtime & 1L) != 0L {
+  if (header_flags & BLOCK_FILTER_HDR_ZST_V2) != 0L && (mtime & 1L) == 0L {
+    return BlockFilterHeadRead::Wrong
+  }
+  if (header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L && (mtime & 1L) != 0L && (header_flags & BLOCK_FILTER_HDR_ZST_V2) == 0L {
     return BlockFilterHeadRead::Wrong
   }
   let expected_off = need.to_int64() + blocks.to_int64() * (block_len + BLOCK_FILTER_CRC_BYTES).to_int64()

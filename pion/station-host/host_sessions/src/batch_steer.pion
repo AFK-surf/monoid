@@ -7,8 +7,8 @@ struct WrittenInput {
   // Its own notices are those after this one: those before were given with a write before it, or had been.
   notices_after : Int64
   text : String
-  // What its agent knows it by, "" not known: a Claude Code the name it went under (written_ids.pion), and what a leader is
-  // owed in it is known by that (owed_written.pion); a Codex or MAR the number it took it under (written_marks.pion).
+  // What its agent knows it by, "" not known: a Claude Code the name it went under (written_ids.pion), a Codex or MAR the
+  // number it took it under (written_marks.pion). What the station said in it is known by that too (owed_written.pion).
   id : String
 }
 
@@ -53,9 +53,6 @@ fn steer_queue(runtime : String = "") -> SteerQueue {
   SteerQueue::{ enabled, numbered, codex: runtime == "codex", exact: runtime == "claude", apart: runtime == "claude" || runtime == "codex" || runtime == "mar", seq: 0, asking: false, said: false, read: 0, echoes: Map::new(), untold: false, read_seq: None, text: "", id: "", notices_after: 0L, written: [], calls: [], lost: "" }
 }
 
-// The name what a leader is owed in `b` went under. (A number of a Codex or MAR is given again by its next process.)
-fn SteerQueue::owed_name(self : SteerQueue, b : WrittenInput) -> String { if self.exact { b.id } else { "" } }
-
 fn SteerQueue::was_read(self : SteerQueue, seq : Int) -> Bool { seq <= self.read || self.echoes.contains(seq) }
 
 fn SteerQueue::heard_read(self : SteerQueue) -> Unit { self.untold = true; self.read_seq = None }
@@ -86,8 +83,8 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let snap_notices = owner.notices.snapshot_through(key, p.notices_upto, after~)
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
-    if let Err(e) = owed_read_named(db, key, r.turn, q.owed_name(b), at) { failure = Some(e); rest.push(b); continue }
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=q.owed_name(b)) {
+    if let Err(e) = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact) { failure = Some(e); rest.push(b); continue }
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }) {
       Ok(v) => v
       Err(e) => {
         failure = Some(e)
@@ -213,8 +210,9 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       if seq != q.seq { return Ok(false) }
       if let Some(p) = r.pending {
         let kept = if q.exact { written_steers_keep(db, key, turn, p) } else { Ok(()) }
-        let noted = owner.notices.written_into(db, key, p.notices_upto, q.notices_after, turn, q.id, at)
-        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text, id: match receipt { Took(id) => id; _ => q.id } })
+        let id = match receipt { Took(id) => id; _ => q.id }
+        let noted = owner.notices.written_into(db, key, p.notices_upto, q.notices_after, turn, id, at)
+        q.written.push(WrittenInput::{ seq, pending: p, notices_after: q.notices_after, text: q.text, id })
         r.pending = None
         q.text = ""
         q.message_given()
@@ -227,13 +225,15 @@ fn batch_receipt(db : sql_db::Db, owner : TurnOwner, key : String, turn : String
       // (taken up as written by the station before, then heard refused: it goes back as any refused one, whatever is
       // being written meanwhile)
       let rest : Array[WrittenInput] = []
-      for b in q.written { if b.seq != seq { rest.push(b) } }
+      let mut name = q.id
+      for b in q.written { if b.seq != seq { rest.push(b) } else { name = b.id } }
       if rest.length() < q.written.length() { q.written = rest } else {
         if seq != q.seq || r.pending.is_none() { return Ok(false) }
         r.pending = None
       }
       r.steerable = false
       r.refresh_unread()
+      owner.notices.unread_over(db, key, turn, UnreadNotTaken([name]))?
       return Ok(false)
     }
     Through => if seq > q.read { q.read = seq; q.heard_read() }

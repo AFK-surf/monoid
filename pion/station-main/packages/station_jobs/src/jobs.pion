@@ -287,6 +287,8 @@ pub struct JobManager {
   pub mut on_notify : (String, String) -> Unit
   pub mut on_remote_changed : (JobRecord) -> Unit
   pub mut on_job_changed : (JobRecord) -> Unit
+  /// What its agent is told next of the job that changes (`on_job_changed`), "" for nothing: kept with that change.
+  pub mut telling : String
   /// The product this station is, whose name its own lines in a job's log go under (`note`).
   pub mut said_as : () -> String
   /// A job's environment as its session's member would have it (jobs.ts `withJobGitIdentity`: their Git commit
@@ -380,6 +382,7 @@ pub fn JobManager::new(
     on_notify: on_notify,
     on_remote_changed: on_remote_changed,
     on_job_changed: fn(_j : JobRecord) -> Unit {},
+    telling: "",
     said_as: fn() -> String { "still.fail" }, // brand: until the host says which
     env_for: fn(_s : String, env : Array[String]) -> Array[String] { env },
     fence: None,
@@ -952,6 +955,14 @@ pub fn JobManager::start(
   }
 }
 
+// Its end kept, and its agent told `text` of it.
+fn JobManager::persist_and_tell(self : JobManager, job : JobRecord, text : String) -> Unit {
+  self.telling = text
+  self.persist_job(job)
+  self.telling = ""
+  self.tell_job(job, text)
+}
+
 fn JobManager::tell_job(self : JobManager, job : JobRecord, text : String) -> Unit {
   if station_common::str_has_prefix(job.session, "remote:") {
     (self.on_remote_changed)(job)
@@ -969,6 +980,15 @@ fn JobManager::last_lines(self : JobManager, job : JobRecord) -> String {
     _ => ""
   }
 }
+
+fn ended_said(job : JobRecord) -> String {
+  match job.exit_code {
+    Some(c) => " ended with exit code " + c.to_string()
+    None => " ended with a signal"
+  }
+}
+
+fn JobManager::ended_words(self : JobManager, job : JobRecord) -> String { job_named(job) + ended_said(job) + "." + self.last_lines(job) }
 
 fn is_remote_job(job : JobRecord) -> Bool {
   station_common::str_has_prefix(job.id, "remote_") || station_common::str_has_prefix(job.session, "remote:")
@@ -1083,10 +1103,6 @@ fn JobManager::finalize_job_exit(
     }
     return
   }
-  let said = match exit_code {
-    Some(c) => " ended with exit code " + c.to_string()
-    None => " ended with a signal"
-  }
   match job.port {
     Some(_) => {
       let pause_ms = admit::restart_pause(job.restarts, ran_ms).to_int64()
@@ -1094,15 +1110,13 @@ fn JobManager::finalize_job_exit(
       self.set_state(job, JobState::Queued)
       job.pgid = None
       self.set_restart(job, Some(now_ms + pause_ms))
-      self.persist_job(job)
-      self.tell_job(job, job_named(job) + said + "; the station starts it again" + (if pause_ms == 0L { "" } else { " in " + (pause_ms / 1000L).to_string() + " s" }) + "." + self.last_lines(job))
+      self.persist_and_tell(job, job_named(job) + ended_said(job) + "; the station starts it again" + (if pause_ms == 0L { "" } else { " in " + (pause_ms / 1000L).to_string() + " s" }) + "." + self.last_lines(job))
     }
     None => {
       // (ended by itself, whatever its code: `exited`, as Node's `#jobs` keeps it, the code saying how it went)
       self.set_state(job, JobState::Exited)
       job.pgid = None
-      self.persist_job(job)
-      self.tell_job(job, job_named(job) + said + "." + self.last_lines(job))
+      self.persist_and_tell(job, self.ended_words(job))
     }
   }
 }

@@ -38,6 +38,8 @@ import "view"
 //   already since the press (a transfer's progress) and what the clock rebuilds (a countdown, the next episode at its
 //   end: Tester::clock_came) happen while it is seen; so does its next step told in one frame with a first answer that
 //   changes nothing else (switch_counted_on: numbers alone, in their place, seen running already since the press);
+// - what a chat's row under the still hand says once it is pointed at: the list moves under it after the press, the row
+//   come there asks for its whole self (`chatRow`), and that answer is the pointing's, as any row's pointed at is;
 // - a menu gone as its choice is pressed (switch_uncovered): only where all that comes back is what stood there before
 //   the menu opened, where it stood, and the opener itself in its place under its new name (what follows it in its line
 //   moved along by just as much as that name is wider);
@@ -572,6 +574,13 @@ fn switch_measure(t : ui::Tester, press : () -> Unit, skip : collections::Ordere
     if switch_running(pressed, first_told, later, clock) {
       for id in switch_asked {
         told.set(id, true)
+      }
+    }
+    // (so what a chat's row asks of itself as it comes under the still hand, the list moving there after the press
+    // (sfbase's WholeHeld, its time and day whole): its answer is what pointing at that row shows, not the switch pressed)
+    if !pressed {
+      for id in switch_asked {
+        if collections::ordered_map_get_mapkey(switch_topics, id) is Some(topic) && topic.contains("\"topic\":\"chatRow\"") { told.set(id, true) }
       }
     }
     switch_asked.clear()

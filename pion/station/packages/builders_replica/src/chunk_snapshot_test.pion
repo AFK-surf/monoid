@@ -23,6 +23,10 @@ test "should_snapshot enforces recency window and file/total size bounds" {
   debug_assert(!should_snapshot("/d/a.db", 2048.0, h1, now, 67108864.0, 1024.0), "over total cap skipped")
   debug_assert(should_snapshot("/d/a.db-wal", 1024.0, 0.0, 0.0, 67108864.0, 536870912.0), "zero clock falls back to .db-wal")
   debug_assert(!should_snapshot("/d/a.json", 1024.0, 0.0, 0.0, 67108864.0, 536870912.0), "zero clock skips .json")
+  debug_assert(should_snapshot("/d/active-70m.db", 73400320.0, h1, now, SNAPSHOT_FILE_MAX_BYTES, SNAPSHOT_TOTAL_MAX_BYTES), "70 MiB active .db snapshotted under default cap")
+  debug_assert(should_snapshot("/d/active-555m.jsonl", 581959680.0, h1, now, SNAPSHOT_FILE_MAX_BYTES, SNAPSHOT_TOTAL_MAX_BYTES), "555 MiB active .jsonl snapshotted under default cap")
+  debug_assert(should_snapshot("/d/exact-1g.db", 1073741824.0, h1, now, SNAPSHOT_FILE_MAX_BYTES, SNAPSHOT_TOTAL_MAX_BYTES), "exact 1 GiB active .db snapshotted under default cap")
+  debug_assert(!should_snapshot("/d/over-1g.db", 1073741825.0, h1, now, SNAPSHOT_FILE_MAX_BYTES, SNAPSHOT_TOTAL_MAX_BYTES), "1 GiB + 1 skipped under default cap")
 }
 
 test "is_hot_chunk_source classifies by 24h recency window with fallback for zero clock" {
