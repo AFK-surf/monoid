@@ -517,6 +517,9 @@ pub fn look_lent(v : view::View, look : Look) -> Unit {
 /// page's are whatever the page's width (the old pane bar called them outside the page's look: Wide where none is said).
 pub fn pane_bar_actions_lent(v : view::View) -> Unit {
   look_lent(v, Look::Wide)
+  if comma_look_set.untracked() {
+    v.lends(bar_keys_lent, bar_key_side()) |> ignore
+  }
 }
 
 ///|
@@ -2773,7 +2776,11 @@ pub fn corner_row_node(parent : view::View, words : () -> String, end : (view::V
   // (the card's padding above and below, and at its ends: group_node's, wide_group_node's)
   let pad = if pane { corner_inset } else { list_pad }
   let corner = if pane { card_corner } else { list_card_corner }
-  let want = paint::capsule_in(corner, button_height())
+  let want = if comma_look_set.untracked() {
+    paint::concentric(comma_card_corner, comma_control_corner)
+  } else {
+    paint::capsule_in(corner, button_height())
+  }
   let flush = list_row_flush(parent)
   let extra = if flush { corner_inset } else { dmax(0.0, want - pad) }
   let ends = if wide && pane { wide_pane_ends_now(pad) } else { pad }

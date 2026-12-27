@@ -123,7 +123,15 @@ fn new_side_bar_node(n : view::View, close : () -> Unit, tips : sf::TipLayer, pa
 
   let name = fn() { sf::t("web-pages.chat.files") }
   n.box(fn(bar) {
-    sf::style_node(bar, fn() { side_bar_look_node(tape) }, loc="src/sfdesk/new_side_node.pion@stillfail")
+    sf::style_node(bar, fn() {
+      let base = side_bar_look_node(tape)
+      if tape && sf::comma_look_now() {
+        let top = sf::tape_line_now() - sf::dmax(0.0, (sf::side_tab_side - sf::bar_key_side()) / 2.0)
+        base.then(ui::style(pt=sf::room_of(top)))
+      } else {
+        base
+      }
+    }, loc="src/sfdesk/new_side_node.pion@stillfail")
     // (the desktop app has no title bar: the panel's bar drags the window as the page's does, where nothing in it
     // takes the press)
     bar.shrink(.Is(0.0), loc="src/sfdesk/new_side_node.pion@stillfail").moves_window(.By(ui::window_inset_now)) |> ignore

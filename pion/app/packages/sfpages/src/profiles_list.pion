@@ -288,7 +288,7 @@ pub fn profiles_list_node(v : view::View, core : settings::Core, here : () -> se
       if only == "" {
         profile_share_node(l, core, here, fn() { true }, Some(tips), bar=true, has_pools=fn() { false })
       }
-    }, fn(_) { sf::button_height() })
+    }, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::button_height() } })
     Option::None => ()
   }
   let wait = fn() { settings::field(profiles().value, "wait") }

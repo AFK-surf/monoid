@@ -43,7 +43,7 @@ pub fn icon_button_node(parent : view::View, icon : String, label : () -> String
 /// pressed, where it is placed then.
 
 pub fn icon_button_opens_node(parent : view::View, icon : String, label : () -> String, open : (view::View) -> Unit, size? : Double, loc~ : String = "") -> view::View {
-  let size = match size { Some(v) => v, None => icon_button_side }
+  let size = match size { Some(v) => v, None => parent.lent(bar_keys_lent).unwrap_or(icon_button_side) }
 
   icon_button_by(loc=loc, parent, icon, label, open, Option::None, size, 16.0, Option::None, fn() { false })
 }
