@@ -41,7 +41,7 @@ fn OoStation::begins(self : OoStation, turn : String) -> String {
   let name = og_wire(user_line("the notice"), mark=written_mark(turn, Some(pending), first=true, uuid=written_id_for(self.db, "p", turn, pending, WID_AT)))
   self.owner.active.set("p", Running::{ ..r2_make_run("cc", turn, ["cc"]), pending: Some(pending), queue: SteerQueue::{ ..steer_queue("claude"), id: name } })
   debug_assert(handle_turn_written(self.db, self.owner, "p", turn, WID_AT).is_ok() && self.heard("p").length() == 0, "handed to it")
-  debug_assert(self.owes() == "/c:t1:all_done", "owed till that turn is over: " + self.owes())
+  debug_assert(self.owes() == "c:t1:all_done", "owed till that turn is over: " + self.owes())
   name
 }
 
@@ -72,7 +72,7 @@ test "opener_owed: one read by a turn still under way is not said again as the s
   let a = og_station(w, "st-a")
   let _ = a.begins("p1")
   let b = a.again(w)
-  debug_assert(b.heard("p").length() == 0 && b.owes() == "/c:t1:all_done", "its turn goes on: " + b.heard("p").join("|"))
+  debug_assert(b.heard("p").length() == 0 && b.owes() == "c:t1:all_done", "its turn goes on: " + b.heard("p").join("|"))
   b.owner.active.set("p", r2_make_run("cc", "p1", ["cc"]))
   let _ = actor_handle_ended_with(None, None, b.engine, b.db, b.owner, "p", "p1", None, b.data, 61000L, 10000L)
   debug_assert(b.owes() == "", "read: " + b.owes())
@@ -90,7 +90,7 @@ test "opener_owed: all gone as its reader began, the reader's own file says whet
     let name = a.begins("p1")
     debug_assert(name != "", "named, though no message is in it")
     // (its input was emptied, the model heard nothing)
-    if how.contains("said") { debug_assert(handle_turn_read(a.db, a.owner, "p", "p1", at_ms=WID_AT).is_ok() && a.owes() == "/c:t1:all_done", "owed still: " + a.owes()) }
+    if how.contains("said") { debug_assert(handle_turn_read(a.db, a.owner, "p", "p1", at_ms=WID_AT).is_ok() && a.owes() == "c:t1:all_done", "owed still: " + a.owes()) }
     if file == "had" || file == "never" { wid_file(a.data, wid_answer(1000L) + (if file == "had" { wid_user(name) } else { "" })) }
     if file == "unsure, spoke since" { jno_must_run(a.db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,900,'1.900','message','agent','p','on it',2060)", []) }
     if file == "unsure, wrote to an agent since" {
@@ -101,7 +101,7 @@ test "opener_owed: all gone as its reader began, the reader's own file says whet
     let said = b.heard("p")
     if file == "never" || file == "unsure" {
       debug_assert(said.length() == 1 && said[0].contains("words of t1") && said[0].contains("may have read this already") == (file == "unsure"), file + ": " + said.join("|"))
-      debug_assert(b.owes() == "/c:t1:all_done", file)
+      debug_assert(b.owes() == "c:t1:all_done", file)
     } else {
       debug_assert(said.length() == 0 && b.owes() == "", file + ": " + said.join("|") + b.owes())
     }
@@ -139,7 +139,7 @@ test "opener_owed: what a busy Codex or MAR read is not kept under the number it
       debug_assert(batch_receipt(a.db, a.owner, "p", "p1", run.queue.seq, receipt, WID_AT).is_ok(), runtime)
     }
     debug_assert(run.queue.written.length() == 0 && a.heard("p").length() == 0, runtime + ": read")
-    let given = ot_said(a.db, "SELECT json_extract(owed,'$[0].given.turn')||'/'||json_extract(owed,'$[0].given.name') AS said FROM opened_chats WHERE child='c'")
+    let given = ot_said(a.db, "SELECT turn||'/'||name AS said FROM opener_owed WHERE written=0")
     debug_assert(given == "p1/", runtime + ": " + given)
     a.close()
   }
@@ -240,7 +240,7 @@ test "opener_owed: one steered into its reader's turn is looked for by the name 
     debug_assert(raw.contains("words of t1"), raw)
     let name = og_wire(raw)
     for receipt in [BatchReceipt::Wrote, BatchReceipt::Through] { debug_assert(batch_receipt(a.db, a.owner, "p", "p1", unpack_steer(raw).0, receipt, WID_AT).is_ok()) }
-    debug_assert(a.heard("p").length() == 0 && a.owes() == "/c:t1:all_done", "owed still: " + a.owes())
+    debug_assert(a.heard("p").length() == 0 && a.owes() == "c:t1:all_done", "owed still: " + a.owes())
     wid_file(a.data, wid_answer(1000L) + (if had { wid_queued(name) } else { "" }))
     let b = a.cut(w, "p1")
     let said = b.heard("p")
@@ -260,7 +260,7 @@ fn OoStation::steered(self : OoStation, w : World) -> String {
   let raw = wm_taken(run)
   debug_assert(raw.contains("words of t1"), raw)
   debug_assert(batch_receipt(self.db, self.owner, "p", "p1", unpack_steer(raw).0, BatchReceipt::Wrote, WID_AT).is_ok())
-  debug_assert(self.heard("p").length() == 1 && self.owes() == "/c:t1:all_done", "not read: " + self.owes())
+  debug_assert(self.heard("p").length() == 1 && self.owes() == "c:t1:all_done", "not read: " + self.owes())
   og_wire(raw)
 }
 
@@ -284,7 +284,7 @@ fn OoStation::takes_up(self : OoStation, turn : String) -> (Running, String) {
 // `p` was told once more, and not of it as new.
 fn OoStation::told_again(self : OoStation, what : String) -> Unit {
   let said = self.heard("p")
-  debug_assert(said.length() == 1 && said[0].contains("words of t1") && said[0].contains("may have read this already") && self.owes() == "/c:t1:all_done", what + ": " + said.join("|") + self.owes())
+  debug_assert(said.length() == 1 && said[0].contains("words of t1") && said[0].contains("may have read this already") && self.owes() == "c:t1:all_done", what + ": " + said.join("|") + self.owes())
 }
 
 test "opener_owed: one its busy reader read after an update is struck off, and not said again" (w : World) {
@@ -294,7 +294,7 @@ test "opener_owed: one its busy reader read after an update is struck off, and n
     let name = a.steered(w)
     if !killed { debug_assert(unread_left(a.db, a.owner, "p", a.owner.active["p"], WID_AT).is_ok(), "handed over") }
     let b = a.again(w)
-    debug_assert(b.heard("p").length() == 0 && b.owes() == "/c:t1:all_done", "its turn has it: " + b.heard("p").join("|") + b.owes())
+    debug_assert(b.heard("p").length() == 0 && b.owes() == "c:t1:all_done", "its turn has it: " + b.heard("p").join("|") + b.owes())
     let (run, told) = b.takes_up("p1")
     debug_assert(told == wm_waits(1, name~), "waited for by its name: " + told)
     debug_assert(written_steers_taken_up(b.db, b.owner.notices, "p", run, run.input).is_ok() && wm_taken(run) == "", "once, however often its writes are looked through")
@@ -310,7 +310,7 @@ test "opener_owed: one its reader read, which the store refused to note as the s
   let a = og_station(w, "st-a")
   let name = a.steered(w)
   let was = a.owner.active["p"]
-  debug_assert(a.db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE OF owed ON opened_chats BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+  debug_assert(a.db.exec("CREATE TEMP TRIGGER no_read BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
   debug_assert(batch_receipt(a.db, a.owner, "p", "p1", was.queue.seq, BatchReceipt::Echo, WID_AT) is Err(_) && a.heard("p").length() == 1, "read, not noted")
   debug_assert(unread_left(a.db, a.owner, "p", was, WID_AT) is Err(_) && was.queue.written.length() == 1, "refused again, and in flight")
   debug_assert(a.heard("p").length() == 0, "its process has it, so it is not handed over as new: " + a.heard("p").join("|"))
@@ -341,7 +341,7 @@ test "opener_owed: a turn over after an update with it unread says it again, how
     b.told_again(how)
     // (and by the next station, too)
     let c = b.again(w)
-    debug_assert(c.heard("p").length() == 1 && c.owes() == "/c:t1:all_done", how + ", the next station: " + c.heard("p").join("|"))
+    debug_assert(c.heard("p").length() == 1 && c.owes() == "c:t1:all_done", how + ", the next station: " + c.heard("p").join("|"))
     c.close()
   }
 }
@@ -364,7 +364,7 @@ test "opener_owed: one unread is said again though its reader spoke since, its s
   station_sys::set_world(w)
   for how in ["cut", "never", "never, twice before", "moved"] {
     let a = og_station(w, "st-a")
-    if how.contains("twice") { jno_must_run(a.db, "UPDATE opened_chats SET owed=json_set(owed,'$[0].tries',2) WHERE child='c'", []) }
+    if how.contains("twice") { jno_must_run(a.db, "UPDATE opener_owed SET tries=2", []) }
     let _ = a.steered(w)
     // (of something else, in the turn it was in)
     jno_must_run(a.db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,900,'1.900','message','agent','p','on it',?1)", [sql_db::int64_to_json(WID_AT + 60L)])
@@ -420,7 +420,7 @@ test "opener_owed: one never read by the turn it was written into waits as befor
   a.turn_over()
   debug_assert(a.heard("p").length() == 1 && a.tries() == "0" && a.written() == "", "that turn not counted: " + a.tries() + a.written())
   let b = a.again(w)
-  debug_assert(b.heard("p").length() == 1 && b.owes() == "/c:t1:all_done", "owed still: " + b.owes())
+  debug_assert(b.heard("p").length() == 1 && b.owes() == "c:t1:all_done", "owed still: " + b.owes())
   b.close()
   for had in [true, false] {
     let c = og_station(w, "st-c")
@@ -445,10 +445,10 @@ test "opener_owed: one never read by the turn it was written into waits as befor
 }
 
 // The turn it is written into and unread in.
-fn OoStation::written(self : OoStation) -> String { ot_said(self.db, "SELECT COALESCE(json_extract(owed,'$[0].written.turn'),'') AS said FROM opened_chats WHERE child='c'") }
+fn OoStation::written(self : OoStation) -> String { ot_said(self.db, "SELECT turn AS said FROM opener_owed WHERE stage='owed' AND written=1 ORDER BY at,rowid LIMIT 1") }
 
 // How many turns it was handed to, and the one it is in.
-fn OoStation::tries(self : OoStation) -> String { ot_said(self.db, "SELECT COALESCE(json_extract(owed,'$[0].tries'),0)||COALESCE(json_extract(owed,'$[0].given.turn'),'') AS said FROM opened_chats WHERE child='c'") }
+fn OoStation::tries(self : OoStation) -> String { ot_said(self.db, "SELECT tries||CASE WHEN written=1 THEN '' ELSE turn END AS said FROM opener_owed WHERE stage='owed' ORDER BY at,rowid LIMIT 1") }
 
 test "opener_owed: one said read out of order leaves the other owed, and a receipt after the turn changes nothing" (w : World) {
   station_sys::set_world(w)
@@ -464,7 +464,7 @@ test "opener_owed: one said read out of order leaves the other owed, and a recei
   }
   a.turn_over()
   debug_assert(batch_receipt(a.db, a.owner, "p", "p1", 1, BatchReceipt::Through, 62000L).is_ok())
-  debug_assert(a.owes() == "/c:t1:all_done" && a.tries() == "0" && a.heard("p").length() == 1, "wrong after late ACK " + a.owes() + a.tries())
+  debug_assert(a.owes() == "c:t1:all_done" && a.tries() == "0" && a.heard("p").length() == 1, "wrong after late ACK " + a.owes() + a.tries())
   a.close()
 }
 
@@ -495,7 +495,7 @@ test "opener_owed: a turn over whose end the store did not keep loses nothing" (
   station_sys::set_world(w)
   let a = og_station(w,"st-a")
   let _ = a.steered(w)
-  debug_assert(a.db.exec("CREATE TEMP TRIGGER owed_test_write BEFORE UPDATE OF owed ON opened_chats BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
+  debug_assert(a.db.exec("CREATE TEMP TRIGGER owed_test_write BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok())
   a.turn_over()
   debug_assert(a.db.exec("DROP TRIGGER owed_test_write").is_ok())
   let status = ot_said(a.db, "SELECT outcome AS said FROM turns WHERE id='p1'")
@@ -531,12 +531,11 @@ test "opener_owed: of two written into a turn, only the one its agent read is st
   }
 }
 
-test "opener_owed: one written and unread is owed as ever to a station from before" (w : World) {
+test "opener_owed: one written and unread, that a station from before gave to a turn, is that turn's" (w : World) {
   station_sys::set_world(w)
   let a = og_station(w, "st-a")
   let _ = a.steered(w)
-  // (all it looks at is `given`; what it hands on and reads is struck off here)
-  debug_assert(ot_said(a.db, "SELECT COALESCE(json_type(owed,'$[0].given'),'none') AS said FROM opened_chats WHERE child='c'") == "none")
+  a.before()
   jno_must_run(a.db, "UPDATE turns SET ended_at=61000 WHERE id='p1'", [])
   r2_seed_turn(a.db, "p", "p2", "cc", "input", WID_AT)
   jno_must_run(a.db, "UPDATE opened_chats SET owed=json_set(owed,'$[0].given',json('{\"turn\":\"p2\",\"name\":\"\",\"at\":2100}'),'$[0].tries',1) WHERE child='c'", [])
@@ -567,7 +566,7 @@ test "opener_owed: a station gone as it writes one, between its note of that and
       }
       let name = og_wire(wm_taken(run))
       let b = a.again(w)
-      debug_assert(b.heard("p").length() == 0 && b.owes() == "/c:t1:all_done", "its turn goes on: " + b.heard("p").join("|"))
+      debug_assert(b.heard("p").length() == 0 && b.owes() == "c:t1:all_done", "its turn goes on: " + b.heard("p").join("|"))
       let (next, told) = b.takes_up("p1")
       debug_assert(told == wm_waits(1, name~), "waited for: " + told)
       if reads { debug_assert(batch_receipt(b.db, b.owner, "p", "p1", next.queue.seq, BatchReceipt::Echo, WID_AT).is_ok()) }
@@ -622,7 +621,7 @@ test "opener_owed: a turn that failed with one unread starts no other by itself,
         "limit" => b.turn_over(error=Some("limit: 5-hour limit reached"), kind=TurnFailKind::RateLimit)
         _ => { b.turn_over(w=Some(w), error=Some(AGENT_EXITED), kind=TurnFailKind::Exited); b.looked(); owed_look(b.remote, b.db, b.owner) }
       }
-      debug_assert(b.heard("p").length() == 1 && b.owes() == "/c:t1:all_done", what + ": " + name + b.heard("p").join("|") + b.owes())
+      debug_assert(b.heard("p").length() == 1 && b.owes() == "c:t1:all_done", what + ": " + name + b.heard("p").join("|") + b.owes())
       let newest = pending_newest_for(b.db, b.owner, "p")
       debug_assert(newest is Ok(Some(n)) && b.owner.failed_input.get("p") == Some(n), what + ": held with what failed")
       // (another end since starts it again, with both)
@@ -673,7 +672,7 @@ test "opener_owed: one its runner says was read is read, though the station went
     let b = a.again(w)
     let (run, _) = b.takes_up("p1")
     run.queue.asking = true
-    if refused { debug_assert(b.db.exec("CREATE TEMP TRIGGER no_word BEFORE UPDATE OF owed ON opened_chats BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok()) }
+    if refused { debug_assert(b.db.exec("CREATE TEMP TRIGGER no_word BEFORE UPDATE ON opener_owed BEGIN SELECT RAISE(FAIL,'no write'); END;").is_ok()) }
     let _ = written_marks_told(b.db, b.owner, "p", "p1", wm_marks([mark_read(written_mark("p1", None, uuid=name))]), WID_AT, fn(why : String) -> Unit { debug_assert(refused, why) })
     if refused {
       debug_assert(b.written() == "p1" && b.db.exec("DROP TRIGGER no_word").is_ok(), "not kept yet")
@@ -702,12 +701,12 @@ test "opener_owed: two written into one turn, a station apart, are each known by
     debug_assert(raw.contains("words of t2") && !raw.contains("words of t1"), raw)
     debug_assert(batch_receipt(b.db, b.owner, "p", "p1", 2, BatchReceipt::Wrote, WID_AT + 1L).is_ok())
     if refused { debug_assert(b.db.exec("DROP TRIGGER no_name").is_ok()) }
-    let kept = ot_said(b.db, "SELECT json_extract(owed,'$[0].written.name')||' '||json_extract(owed,'$[1].written.name') AS said FROM opened_chats WHERE child='c'")
+    let kept = ot_said(b.db, "SELECT group_concat(name,' ') AS said FROM (SELECT name FROM opener_owed WHERE stage='owed' AND written=1 ORDER BY at,rowid)")
     debug_assert(og_wire(raw) != name && kept == name + " " + og_wire(raw), "each its own: " + kept)
     debug_assert(batch_receipt(b.db, b.owner, "p", "p1", 1, BatchReceipt::Echo, WID_AT + 2L).is_ok())
     b.turn_over()
     let c = b.again(w)
-    debug_assert(c.owes() == "/c:t2:all_done" && c.heard("p").join("").contains("words of t2"), "the second is owed still: " + c.owes() + c.heard("p").join("|"))
+    debug_assert(c.owes() == "c:t2:all_done" && c.heard("p").join("").contains("words of t2"), "the second is owed still: " + c.owes() + c.heard("p").join("|"))
     c.close()
   }
 }
@@ -717,7 +716,7 @@ test "opener_owed: one written under no name is neither read nor written anew wh
   let a = og_station(w, "st-a")
   let name = a.steered(w)
   // (what it went under was not kept)
-  jno_must_run(a.db, "UPDATE opened_chats SET owed=json_set(owed,'$[0].written.name','') WHERE child='c'", [])
+  jno_must_run(a.db, "UPDATE opener_owed SET name=''", [])
   let b = a.again(w)
   let (run, _) = b.takes_up("p1")
   run.queue.asking = true

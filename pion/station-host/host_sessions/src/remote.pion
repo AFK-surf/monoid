@@ -104,7 +104,7 @@ struct Remoting {
   mut next_place : Int64
   // What the stations chats moved to said of what those left here (moved_rooms.pion).
   moved_words : Map[String, MovedWord]
-  // The chats here whose leader's station is to take what it is owed, and whether that was looked through since the start
+  // The leaders whose station is to take what they are owed of a chat (`owed_key`), and whether that was looked through since the start
   // (opener_owed.pion).
   opener_asks : Map[String, OpenerAsk]
   mut owed_looked : Bool
@@ -785,7 +785,7 @@ fn Remoting::serve(self : Remoting, w : World, s : Scope, engine : SessionEngine
 // remote rooms, views, vault runs and forwards closed.
 fn Remoting::archived(self : Remoting, session : String, db : Option[sql_db::Db] = None, moved~ : Bool = false) -> Unit {
   self.notices.forget_kept(session)
-  if moved { self.notices.look = true } else { let _ = job_runs::opener_owed_gone(owed_rows(self.db, session), session) }
+  if moved { self.notices.look = true } else { let _ = job_runs::opener_owed_gone(job_runs::RunsDb::of(self.db), session) }
   self.notices.forget_calls(session)
   self.close_session(session)
   self.computer_trees.with_lock(fn(items) {

@@ -466,7 +466,7 @@ fn end_cut_off_in_db(db : sql_db::Db, key : String, turn : String, at : Int64, b
     let _ = t.run("UPDATE sessions SET running=0 WHERE key=?1", [base_codec::json_str(key)])?
     match goes_on { Some(unread) => crash_wait_kept(t, key, turn, unread)?; None => () }
     if by_stop { stop_resume_counted(t, key, at)? }
-    match owed { Some(o) => { let _ = job_runs::opener_owe(owed_rows(t, key), "", key, o)? }; None => () }
+    match owed { Some(o) => { let _ = job_runs::opener_owe(job_runs::RunsDb::of(t), key, o)? }; None => () }
     Ok(true)
   })
 }

@@ -3,7 +3,7 @@
 // its turn's end. Handed to a turn it stays, `turn` saying which: that turn over, it was read and goes, unless its agent
 // or this station went with it. Then what the agent itself kept decides, as for any message (written_ids.pion), and
 // where that cannot be told, whether it said anything since (opener_owed.pion `owed_given_over`).
-// - What a chat's leader is owed has its own row (`opened_chats.owed`) and none here.
+// - What a chat's leader is owed is kept apart (job_runs `opener_owed.pion`), never here.
 // - What stands again by itself is told with `kept=false`: a workspace over its limit, a room that rings.
 // - A row nobody named as unread (`take_up_notices`) as the station starts may have been read just before: it says so.
 // - A station from before knows no such row: it is told the notices in the hand-over's own words, as ever. One that

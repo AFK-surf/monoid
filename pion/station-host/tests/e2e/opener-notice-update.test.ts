@@ -19,7 +19,7 @@ async function updated(text: string, update = true) {
   writeDb(data, (db) => db.prepare("INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES('',?,'',?,'drill','Drill',NULL,1,100)").run(led.key, leader.key));
   const prompts = () => linesOf(join(c.out, "prompts.log"));
   const told = () => prompts().filter((l) => /The chat you lead, .+?ended its turn all_done/s.test(l));
-  const owed = () => JSON.parse(readDb(data, (db) => (db.prepare("SELECT owed FROM opened_chats WHERE child = ?").get(led.key) as { owed: string | null }).owed) ?? "[]") as unknown[];
+  const owed = () => readDb(data, (db) => db.prepare("SELECT id FROM opener_owed WHERE stage = 'owed' AND child = ?").all(led.key));
   const say = async (thread: number, text: string) => {
     const r = await http(c.launched[0]!.door, `/admin-api/threads/${thread}/messages`, { body: { text } });
     assert.ok(r.status < 300, r.text);

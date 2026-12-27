@@ -55,9 +55,7 @@ fn handoff_chat_put_opened(
   } else {
     return Ok(0)
   }
-  // (what it left owed here as it went, if it was here before)
-  let was = station_store::opener_owed_kept(t, child_station, child, parent)?
-  let put = t.run_opened_view_link(
+  t.run_opened_view_link(
     "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,state,created_at,opener_title,led) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11)",
     [
       base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent_station),
@@ -68,9 +66,7 @@ fn handoff_chat_put_opened(
     parent,
     child,
     true,
-  )?
-  station_store::opener_owed_take(t, child_station, child, parent, was)?
-  Ok(put)
+  )
 }
 
 /// As the chat handed here from `from` becomes this station's (`session_key`): the row this station kept of it as its
@@ -79,10 +75,6 @@ fn handoff_chat_put_opened(
 fn handoff_chat_home_opened(t : sql_db::Db, session_key : String, from : String) -> Result[Unit, sql_db::SqlError] {
   let k = base_codec::json_str(session_key)
   if from != "" {
-    for r in t.all("SELECT parent FROM opened_chats WHERE child_station='' AND child=?1 AND parent_station=''", [k])? {
-      let parent = text_column(r, "parent")
-      station_store::opener_owed_take(t, "", session_key, parent, station_store::opener_owed_kept(t, from, session_key, parent)?)?
-    }
     let _ = t.run_opened_view_child(
       "DELETE FROM opened_chats WHERE child_station=?1 AND child=?2 AND parent_station='' AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child_station='' AND o.child=?2 AND o.parent_station='' AND o.parent=opened_chats.parent)",
       [base_codec::json_str(from), k],
@@ -92,6 +84,7 @@ fn handoff_chat_home_opened(t : sql_db::Db, session_key : String, from : String)
   }
   // (left every entry at once: these children were kept as a remote parent's, so no touch of `session_key` finds them)
   let _ = t.run("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND parent=?1 AND parent_station<>''", [k])?
+  let _ = job_runs::opener_owed_led_since(job_runs::RunsDb::of(t), session_key)?
   Ok(())
 }
 
@@ -848,6 +841,8 @@ fn handoff_chat_self_activate(
   Ok(())
 }
 
+let HANDOFF_ROW_OWES_NONE : String = "NOT EXISTS (SELECT 1 FROM opener_owed w WHERE w.parent=opened_chats.parent AND w.child=opened_chats.child AND w.stage='owed')"
+
 /// Cleans up an unactivated native chat `prepared` staging on B; if `wasHanded == true` (bounce-back), restores `handed:<ws>`!
 fn handoff_chat_cleanup_prepared(
   db : sql_db::Db,
@@ -912,6 +907,8 @@ fn handoff_chat_cleanup_prepared(
     if handoff_id != "" { let _ = station_sys::unlink(handoff_id_path(data, handoff_id)) }
     return
   }
+  let _ = station_store::ensure_opener_owed(db)
+  let origin = field(prop(meta, "origin"), "station")
   let tid = handoff_json_i64(meta, "thread", 0L)
   let ws_dir = match db.first("SELECT workspace FROM sessions WHERE key=?1", [k]) {
     Ok(Some(r)) => text_column(r, "workspace")
@@ -935,7 +932,10 @@ fn handoff_chat_cleanup_prepared(
     let _ = station_store::delete_session_pins_in_tx(t, k)
     // (what was staged of it alone: nothing here named it before it came)
     let _ = t.run("DELETE FROM session_creators WHERE session_key=?1", [k])
-    let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1", [k], session_key, true)
+    // (but for those that say where a leader still owed something here is: this station had the chat or the leader before,
+    // and tells it there. The leader given up is where it came from.)
+    let _ = t.run_opened_view_child("DELETE FROM opened_chats WHERE child_station='' AND child=?1 AND (parent_station='' OR " + HANDOFF_ROW_OWES_NONE + ")", [k], session_key, true)
+    if origin != "" { let _ = t.run("UPDATE opened_chats SET parent_station=?2 WHERE parent_station='' AND parent=?1 AND NOT " + HANDOFF_ROW_OWES_NONE, [k, base_codec::json_str(origin)]) }
     let _ = t.run_opened_view_parent("DELETE FROM opened_chats WHERE parent_station='' AND parent=?1", [k], session_key, true)
     let _ = t.run("DELETE FROM thread_sessions WHERE session=?1", [k])
     let _ = t.run("DELETE FROM session_stations WHERE session=?1", [k])

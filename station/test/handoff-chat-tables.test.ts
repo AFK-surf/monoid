@@ -45,6 +45,8 @@ const CHAT_LEFT = [
   "plugin_chats",
   // (what this station has yet to tell its agent goes as the chat leaves, host_sessions notices_kept.pion `forget_kept`)
   "station_notices",
+  // (what its leader is owed is told by the station that owes it, job_runs opener_owed.pion)
+  "opener_owed",
 ];
 
 /// The station's own (accounts, jobs, mesh, cloud, connects, people's settings) and what its builders make again of

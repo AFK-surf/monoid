@@ -25,13 +25,13 @@ test("a leader on another station is told of an end though both machines lose po
   writeDb(b.data, (db) => db.prepare("INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES('',?,?,?,'drill','Drill',NULL,1,100)").run(led.key, a.id, leader.key));
   writeDb(a.data, (db) => db.prepare("INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,link,led,created_at) VALUES(?,?,'',?,'drill','Drill',NULL,1,100)").run(b.id, led.key, leader.key));
 
-  const owedOn = (data: string, station: string): { id: string }[] =>
-    readDb(data, (db) => JSON.parse((db.prepare("SELECT owed FROM opened_chats WHERE child_station = ? AND child = ?").get(station, led.key) as { owed: string | null }).owed ?? "[]"));
+  const owedOn = (data: string): Record<string, unknown>[] =>
+    readDb(data, (db) => db.prepare("SELECT * FROM opener_owed WHERE stage = 'owed' AND parent = ? AND child = ?").all(leader.key, led.key) as Record<string, unknown>[]);
   const told = () => linesOf(join(c.out, "prompts.log")).filter((l) => l.startsWith("alpha ") && /The chat you lead, .+?ended its turn all_done/s.test(l));
   const number = (line: string) => /\(Notice ([0-9a-f]{6})\.\)/.exec(line)?.[1];
   const settled = async (times: number) => {
     await given("the leader told", () => told().length >= times, c.logs);
-    await given("nothing owed on either station", () => owedOn(a.data, b.id).length === 0 && owedOn(b.data, "").length === 0, c.logs);
+    await given("nothing owed on either station", () => owedOn(a.data).length === 0 && owedOn(b.data).length === 0, c.logs);
     await idle(a.data, leader.key);
     assert.equal(told().length, times);
   };
@@ -46,7 +46,7 @@ test("a leader on another station is told of an end though both machines lose po
   // Before the answer: the leader's machine is off as the turn ends, then the other goes off too.
   await cut(0);
   await endTurn("first end");
-  assert.equal(owedOn(b.data, "").length, 1, "the end is owed where the chat is");
+  assert.equal(owedOn(b.data).length, 1, "the end is owed where the chat is");
   await cut(1);
   await start(1);
   await start(0);
@@ -59,13 +59,11 @@ test("a leader on another station is told of an end though both machines lose po
   assert.ok(busy.status < 300, busy.text);
   await given("the leader busy", () => linesOf(join(c.out, "prompts.log")).some((l) => l.startsWith("alpha ") && l.includes("hold-this-turn")), c.logs);
   await endTurn("second end");
-  await given("the leader's station owes it now", () => owedOn(a.data, b.id).length === 1 && owedOn(b.data, "").length === 0, c.logs);
-  // (as it was here before that station took it over: `over` counts those that had it)
-  const owed = JSON.stringify(owedOn(a.data, b.id).map((o) => ({ ...o, over: undefined })));
+  await given("the leader's station owes it now", () => owedOn(a.data).length === 1 && owedOn(b.data).length === 0, c.logs);
   await cut(0);
   await cut(1);
   // (as the other machine's disk has it where the answer never reached it)
-  writeDb(b.data, (db) => db.prepare("UPDATE opened_chats SET owed = ? WHERE child_station = '' AND child = ?").run(owed, led.key));
+  writeDb(b.data, (db) => db.prepare("UPDATE opener_owed SET stage = 'owed' WHERE child = ? AND at = (SELECT MAX(at) FROM opener_owed)").run(led.key));
   rmSync(hold);
   assert.ok(!existsSync(hold));
   await start(0);

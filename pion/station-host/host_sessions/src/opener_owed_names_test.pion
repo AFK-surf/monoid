@@ -62,7 +62,7 @@ test "opener_owed: one that went with a message is read by its own name alone, w
 
 test "opener_owed: of two messages with one each, those of the write read are read, once, and a write to the store that fails is made up" (w : World) {
   station_sys::set_world(w)
-  for refuses in ["", "owed ON opened_chats", "delivered_at ON deliveries"] {
+  for refuses in ["", "turn ON opener_owed", "delivered_at ON deliveries"] {
     for refused in [false, true] {
       let a = on_station(w, "st-a")
       dreg_insert_incoming(a.db, "p", false, 101, "first", WID_AT + 1L)
@@ -85,7 +85,7 @@ test "opener_owed: of two messages with one each, those of the write read are re
       debug_assert(b.owner.failover.owed_acks.by.length() == 0, refuses + ": made up")
       debug_assert(on_delivered(b, "first") && !on_delivered(b, "second") && b.tries() == "1p1", refuses + ": the first alone: " + b.tries())
       b.turn_over()
-      debug_assert(b.owes() == "/c:t2:all_done" && b.heard("p").length() == 1 && b.heard("p")[0].contains("words of t2"), refuses + ": " + b.owes() + b.heard("p").join("|"))
+      debug_assert(b.owes() == "c:t2:all_done" && b.heard("p").length() == 1 && b.heard("p")[0].contains("words of t2"), refuses + ": " + b.owes() + b.heard("p").join("|"))
       b.close()
     }
   }

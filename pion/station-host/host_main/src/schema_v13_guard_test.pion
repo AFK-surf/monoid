@@ -382,7 +382,7 @@ test "open_schema_db skips reconcile_core_schema on future user_version above SC
   v13g_cleanup_db(path)
 }
 
-// Frozen 2026-11-27 Node v13 (`fea98115ca6f`) SCHEMA fixture (59 tables, 36 indexes, 50 missing columns on shared tables).
+// Frozen 2026-11-27 Node v13 (`fea98115ca6f`) SCHEMA fixture (59 tables, 36 indexes, 49 missing columns on shared tables).
 let V13G_FEA98115_SCHEMA : String =
 "CREATE TABLE IF NOT EXISTS mesh_relay_tokens ( hash TEXT PRIMARY KEY, scope TEXT NOT NULL, name TEXT NOT NULL, made_by TEXT NOT NULL, expires INTEGER NOT NULL );" +
 "CREATE INDEX IF NOT EXISTS mesh_relay_tokens_scope ON mesh_relay_tokens(scope, expires);" +
@@ -532,7 +532,7 @@ fn v13g_seed_fea98115_db(path : String) -> Unit {
   seed.close()
 }
 
-test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 50 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
+test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 49 missing columns, legacy merged view, default_hidden_asked, and stays write-free on reopen" (w : World) {
   station_sys::set_world(w)
   let path = station_sys::tmpdir() + "/v13-fea98115-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string() + ".db"
   let disk_path = path + ".disk.db"
@@ -570,7 +570,7 @@ test "frozen 2026-11-27 Node v13 (fea98115) fixture reconciles all 50 missing co
       }
     }
   }
-  debug_assert(pre_missing == 50, "expected exactly 50 missing columns on verbatim fea98115 before reconcile, got " + pre_missing.to_string())
+  debug_assert(pre_missing == 49, "expected exactly 49 missing columns on verbatim fea98115 before reconcile, got " + pre_missing.to_string())
 
   match station_store::reconcile_core_schema(db) {
     Ok(ws) => debug_assert(ws.length() == 0, "expected zero warnings from reconcile_core_schema on verbatim fea98115: " + ws.join("; "))
@@ -757,7 +757,7 @@ test "missing columns and stale merged view stop at first SQLITE_BUSY with remai
   v13g_cleanup_db(path)
 }
 
-test "init_schema and ensure_restore_target_schema succeed on frozen fea98115 v13 without opened_chats.owed" (w : World) {
+test "init_schema and ensure_restore_target_schema succeed on frozen fea98115 v13 without opener_owed" (w : World) {
   station_sys::set_world(w)
   let base = station_sys::tmpdir() + "/v13-fea98115-owed-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
   let path_init = base + "-init.db"
@@ -770,14 +770,14 @@ test "init_schema and ensure_restore_target_schema succeed on frozen fea98115 v1
     Ok(d) => d
     Err(e) => panic("attach init fea98115 db: " + e.message)
   }
-  debug_assert(db_init.has_column("opened_chats", "owed") is Ok(false), "fea98115 lacks opened_chats.owed before init_schema")
+  debug_assert(db_init.has_schema("table", "opener_owed") is Ok(false), "fea98115 lacks opener_owed before init_schema")
   match station_store::init_schema(db_init, wait_ms=5000, now_ms=2000L) {
     Ok(13) => ()
     Ok(v) => panic("unexpected init_schema version: " + v.to_string())
     Err(e) => panic("init_schema failed on fea98115: " + e.message)
   }
-  debug_assert(db_init.has_column("opened_chats", "owed") is Ok(true), "init_schema added opened_chats.owed")
-  debug_assert(db_init.has_schema("index", "opened_chats_owed") is Ok(true), "init_schema created opened_chats_owed")
+  debug_assert(db_init.has_schema("table", "opener_owed") is Ok(true), "init_schema added opener_owed")
+  debug_assert(db_init.has_schema("trigger", "opener_owed_let_go") is Ok(true), "init_schema created its trigger")
   debug_assert(
     db_init.first("SELECT key FROM opened_chats WHERE child_station = '' AND child = 's2'", []) is Ok(Some(_)),
     "init_schema preserved opened_chats row",
@@ -794,8 +794,8 @@ test "init_schema and ensure_restore_target_schema succeed on frozen fea98115 v1
     Ok(d) => d
     Err(e) => panic("attach restored fea98115 db: " + e.message)
   }
-  debug_assert(db_restore.has_column("opened_chats", "owed") is Ok(true), "ensure_restore_target_schema added opened_chats.owed")
-  debug_assert(db_restore.has_schema("index", "opened_chats_owed") is Ok(true), "ensure_restore_target_schema created opened_chats_owed")
+  debug_assert(db_restore.has_schema("table", "opener_owed") is Ok(true), "ensure_restore_target_schema added opener_owed")
+  debug_assert(db_restore.has_schema("trigger", "opener_owed_let_go") is Ok(true), "ensure_restore_target_schema created its trigger")
   debug_assert(
     db_restore.first("SELECT key FROM opened_chats WHERE child_station = '' AND child = 's2'", []) is Ok(Some(_)),
     "ensure_restore_target_schema preserved opened_chats row",

@@ -57,8 +57,16 @@ pub let STATION_NOTICES_DDL : String = "CREATE TABLE IF NOT EXISTS station_notic
 // Partial index over live non-empty session workspaces for process argument lookup (`#16705`).
 pub let SESSIONS_LIVE_WORKSPACE_DDL : String = "CREATE INDEX IF NOT EXISTS sessions_live_workspace ON sessions (workspace, key) WHERE archived_at IS NULL AND workspace <> '';"
 
-// Partial index over owed opener notifications for full-queue scans (no table lookup) and per-parent lookups.
-pub let OPENED_CHATS_OWED_DDL : String = "CREATE INDEX IF NOT EXISTS opened_chats_owed ON opened_chats (parent_station, parent, child_station, child) WHERE owed IS NOT NULL;"
+// What the leaders of chats are owed of how the chats' turns ended (job_runs `opener_owed.pion`), by leader, chat and end:
+// where a chat and its leader are (`opened_chats`) says nothing of it.
+pub let OPENER_OWED_DDL : String = "CREATE TABLE IF NOT EXISTS opener_owed (parent TEXT NOT NULL, child TEXT NOT NULL, id TEXT NOT NULL, stage TEXT NOT NULL CHECK (stage IN ('owed', 'passed', 'read')), state TEXT NOT NULL, words TEXT NOT NULL, at INTEGER NOT NULL, more INTEGER NOT NULL DEFAULT 0, over INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, turn TEXT NOT NULL DEFAULT '', name TEXT NOT NULL DEFAULT '', given_at INTEGER NOT NULL DEFAULT 0, written INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (parent, child, id));"
+
+pub let OPENER_OWED_WAITS_DDL : String = "CREATE INDEX IF NOT EXISTS opener_owed_waits ON opener_owed (parent, child) WHERE stage = 'owed';"
+
+// A chat let go of, or given another leader, owes the one before nothing more. Said by the write that does it, whichever
+// station's version makes it: only an `UPDATE` (or a conflict's) that changes who leads. A chat has several rows as it or
+// its leader moves, so not while another row still says that the same one leads it.
+pub let OPENER_OWED_LET_GO_DDL : String = "CREATE TRIGGER IF NOT EXISTS opener_owed_let_go AFTER UPDATE OF led, parent ON opened_chats WHEN (NEW.led IS 0 AND OLD.led IS NOT 0) OR NEW.parent != OLD.parent BEGIN UPDATE opener_owed SET stage = 'read', words = '', turn = '', name = '', written = 0 WHERE parent = OLD.parent AND child = OLD.child AND stage = 'owed' AND NOT EXISTS (SELECT 1 FROM opened_chats o WHERE o.parent = OLD.parent AND o.child = OLD.child AND (o.led IS NULL OR o.led != 0)); END;"
 
 // Unread @-mention marks per lowercased viewer email and thread; cleared on read (n <= read_n) or thread delete.
 pub let THREAD_MENTIONS_DDL : String = "CREATE TABLE IF NOT EXISTS thread_mentions (viewer TEXT NOT NULL, thread INTEGER NOT NULL, n INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (viewer, thread));"
@@ -749,7 +757,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "CREATE TABLE IF NOT EXISTS opened_chats (" +
       "  child_station TEXT NOT NULL, child TEXT NOT NULL, parent_station TEXT NOT NULL, parent TEXT NOT NULL," +
       "  key TEXT NOT NULL, title TEXT, link TEXT, state TEXT, created_at INTEGER NOT NULL," +
-      "  opener_title TEXT, led INTEGER, owed TEXT, PRIMARY KEY (child_station, child)" +
+      "  opener_title TEXT, led INTEGER, PRIMARY KEY (child_station, child)" +
       ");",
     ),
   )
@@ -759,7 +767,9 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "CREATE INDEX IF NOT EXISTS opened_chats_by_key ON opened_chats (parent_station, parent, key, child_station);",
     ),
   )
-  units.push(core_index("opened_chats_owed", OPENED_CHATS_OWED_DDL))
+  units.push(core_table("opener_owed", OPENER_OWED_DDL))
+  units.push(core_index("opener_owed_waits", OPENER_OWED_WAITS_DDL))
+  units.push(core_trigger("opener_owed_let_go", OPENER_OWED_LET_GO_DDL))
   units.push(
     core_table(
       "chat_shares",
