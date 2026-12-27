@@ -517,33 +517,37 @@ export function appWasmSize(name: string): number | null {
   return typeof size === "number" && Number.isFinite(size) && size > 0 ? size : null;
 }
 
+// The hint and the app's fetch must use the same Vite asset URL and request mode.
+export const interLatin = new URL("@fontsource-variable/inter/files/inter-latin-wght-normal.woff2", import.meta.url).href;
+
 /** Start downloads only after the gate selects the app. The ordinary loads handle any failures. */
 export function preloadApp(doc = document): void {
   const wasmHash = appWasmHash("stillfail_web.wasm");
   (globalThis as { __mbWasmHash?: string | undefined }).__mbWasmHash = wasmHash ?? undefined;
-  function hint(name: string, as?: "fetch" | "script"): void {
+  function hint(href: string, as?: "fetch" | "script"): void {
     const link = doc.createElement("link");
     link.rel = as ? "preload" : "modulepreload";
     if (as) link.as = as;
     if (as === "fetch") link.crossOrigin = "anonymous";
-    link.href = appFile(name);
+    link.href = href;
     doc.head.appendChild(link);
   }
   try {
     const app = bootApp();
-    if (app === "stillfail_web.wasm") hint(app, "fetch");
+    if (app === "stillfail_web.wasm") hint(appFile(app), "fetch");
     else void needsWasmReload(location.origin + "/mbui/" + app).then(reload => {
-      if (!reload) hint(app, "fetch");
+      if (!reload) hint(appFile(app), "fetch");
     }).catch(() => { /* The browser can refuse resource hints. */ });
-    hint("host.js", "script");
-    hint("app.js", "script");
-    hint("stillfail_web.mjs");
-    hint("pion_wasm_rt_web.mjs");
-    hint("pion_host_bridge.mjs");
-    hint("pion_mbcore_bridge.mjs");
-    hint("pion_gpu_webgl2.mjs");
-    hint("pdf_provider.mjs");
-    hint("words.mjs");
+    hint(interLatin, "fetch");
+    hint(appFile("host.js"), "script");
+    hint(appFile("app.js"), "script");
+    hint(appFile("stillfail_web.mjs"));
+    hint(appFile("pion_wasm_rt_web.mjs"));
+    hint(appFile("pion_host_bridge.mjs"));
+    hint(appFile("pion_mbcore_bridge.mjs"));
+    hint(appFile("pion_gpu_webgl2.mjs"));
+    hint(appFile("pdf_provider.mjs"));
+    hint(appFile("words.mjs"));
   } catch {
     // The browser can refuse resource hints.
   }

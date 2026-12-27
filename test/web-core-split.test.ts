@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test, { type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
-import { preloadApp } from "../web/src/app/boot.ts";
+import { interLatin, preloadApp } from "../web/src/app/boot.ts";
 import { pageEntries } from "../web/src/app/split-app.ts";
 import { warmAfterView } from "../web/src/app/warm-core.ts";
 import { CoreDownloadError, CoreWasmError, instantiateSplitWasm } from "../web/src/core/core-split.ts";
@@ -146,7 +146,8 @@ test("the page preloads only the selected Wasm and skips a hot part that may nee
     await new Promise<void>(resolve => setImmediate(resolve));
     assert.ok(links.some(link => link.href === appFile("host.js")));
     if (match) assert.deepEqual(calls, [["http://localhost/mbui/stillfail_web.hot.wasm", { cacheName: CORE_RELOAD }]]);
-    return links.filter(link => link.as === "fetch");
+    assert.deepEqual(links.filter(link => link.href === interLatin), [{ ...hint, href: interLatin }]);
+    return links.filter(link => link.as === "fetch" && link.href !== interLatin);
   }
   const hint = { rel: "preload", as: "fetch", crossOrigin: "anonymous" };
   Object.assign(globalThis, { WebAssembly: Object.create(wasm, { Suspending: { value: undefined } }) });
