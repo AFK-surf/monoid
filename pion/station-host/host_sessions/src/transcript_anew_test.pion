@@ -1069,7 +1069,7 @@ test "a transcript written anew: same-size cross-process mark write right after 
     let miss_path = dir + "/missing-" + i.to_string() + ".jsonl"
     let req = base_codec::json_obj([("path", base_codec::json_str(miss_path)), ("runtime", base_codec::json_str("claude"))])
     let _ = builders_search::tail_read(bounded.client, "claude", req, cache=Some(bounded.cache), sep="/", dir=marks)
-    an_expect(bounded.cache.mark_disk_len() <= 32, "mark_disk bounded during negative misses: " + bounded.cache.mark_disk_len().to_string())
+    an_expect(bounded.cache.mark_disk.length() <= 32, "mark_disk bounded during negative misses: " + bounded.cache.mark_disk.length().to_string())
   }
   for i in 0..<45 {
     let p = dir + "/tail-" + i.to_string() + ".jsonl"
@@ -1078,7 +1078,7 @@ test "a transcript written anew: same-size cross-process mark write right after 
     let _ = an_reads(AnReader::new(), tf, marks, "seed mark " + i.to_string())
     let req = base_codec::json_obj([("path", base_codec::json_str(p)), ("runtime", base_codec::json_str("claude"))])
     let _ = builders_search::tail_read(bounded.client, "claude", req, cache=Some(bounded.cache), sep="/", dir=marks)
-    an_expect(bounded.cache.mark_disk_len() <= 32, "mark_disk bounded during tail_read: " + bounded.cache.mark_disk_len().to_string())
+    an_expect(bounded.cache.mark_disk.length() <= 32, "mark_disk bounded during tail_read: " + bounded.cache.mark_disk.length().to_string())
   }
   uc_rm_rf(dir)
 }

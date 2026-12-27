@@ -61,7 +61,7 @@ pub struct TranscriptCache {
   kept : Map[String, Marked]
   kept_order : Array[String]
   on_disk : Map[String, Int64]
-  mark_disk : Map[String, (String, Int, Option[(Int64, Double)], Option[Marked])]
+  pub mark_disk : Map[String, (String, Int, Option[(Int64, Double)], Option[Marked])]
   mark_disk_order : Array[String]
   pub mut mark_disk_reads : Int
   mut unpacked : Option[(String, String, Bytes)]
@@ -77,10 +77,6 @@ pub fn TranscriptCache::new() -> TranscriptCache {
     mark_disk_reads: 0,
     unpacked: None,
   }
-}
-
-pub fn TranscriptCache::mark_disk_len(self : TranscriptCache) -> Int {
-  self.mark_disk.length()
 }
 
 /// The whole of a put-away file, unpacked by `read` where it is not what was unpacked last. Kept only under a stamp: with
