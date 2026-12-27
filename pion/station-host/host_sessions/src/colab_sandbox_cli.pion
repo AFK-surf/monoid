@@ -48,22 +48,60 @@ fn colab_parse_octal_mode(s : String) -> Int {
   base_codec::parse_int64_str(s).unwrap_or(0L).to_int()
 }
 
-fn colab_real_run(w : World, cmd : String, args : Array[String], opts : ColabRunOpts) -> ColabProcResult {
+fn colab_sig_exit_code(name : String) -> Int {
+  match name { "SIGHUP" => 129; "SIGINT" => 130; "SIGTERM" => 143; _ => 128 }
+}
+
+fn colab_drain_sig(pending : Array[String]) -> Option[String] {
+  while true {
+    match host_shim::wait(0L) {
+      None => break
+      Some(Sys(ev_id, bytes)) if ev_id == SBX_SIG_EVENT_ID => match station_sys::decode_sys_event(bytes) {
+        Some(Signal(_, name)) if name == "SIGTERM" || name == "SIGINT" || name == "SIGHUP" => if pending.length() == 0 { pending.push(name) }
+        _ => ()
+      }
+      _ => ()
+    }
+  }
+  if pending.length() > 0 { Some(pending[0]) } else { None }
+}
+
+fn colab_sig_name(sig_opt : Option[Array[String]]) -> String {
+  match sig_opt { Some(p) => colab_drain_sig(p).unwrap_or(""); None => "" }
+}
+
+fn colab_sig_code(sig_opt : Option[Array[String]]) -> Option[Int] {
+  let s = colab_sig_name(sig_opt)
+  if s != "" { Some(colab_sig_exit_code(s)) } else { None }
+}
+
+fn colab_real_run(
+  w : World,
+  cmd : String,
+  args : Array[String],
+  opts : ColabRunOpts,
+  sig_pending~ : Option[Array[String]] = None,
+) -> ColabProcResult {
   let env_set : Map[String, String] = Map::new()
   for kv in opts.env_set { env_set.set(kv.0, kv.1) }
   let is_ignored = opts.stdio is ColabStdio::Ignored
   let is_inherit = opts.stdio is ColabStdio::Inherit
-  let argv : Array[String] = if is_ignored && station_sys::os_name() != "win32" {
-    let wrapped = ["/bin/sh", "-c", "exec \"$@\" </dev/null >/dev/null 2>/dev/null", "sh", cmd]
-    for a in args { wrapped.push(a) }
-    wrapped
-  } else {
-    let direct = [cmd]
-    for a in args { direct.push(a) }
-    direct
+  let is_piped = !is_ignored && !is_inherit
+  let argv = [cmd]
+  for a in args { argv.push(a) }
+  let stdio = if is_ignored { proc::Stdio::Null } else if is_inherit { proc::Stdio::Inherit } else { proc::Stdio::Pipe }
+  // Stay in the caller's process group (`new_process_group: false`) so station SIGTERM stops
+  // `colab new` / `pip` / `venv` together instead of leaving orphaned billing VMs.
+  let popts = proc::SpawnOptions::{
+    ..proc::spawn_options(),
+    env_set: env_set,
+    clear_env: false,
+    stdin: proc::Stdio::Null,
+    stdout: stdio,
+    stderr: stdio,
+    new_process_group: false,
   }
-  let popts = proc::SpawnOptions::{ ..proc::spawn_options(), env_set: env_set, clear_env: false }
-  let child = match proc::child_spawn(w, argv, popts) {
+  let child = match proc::start(w, argv, popts) {
     Ok(c) => c
     Err(e) => {
       return ColabProcResult::{
@@ -75,14 +113,16 @@ fn colab_real_run(w : World, cmd : String, args : Array[String], opts : ColabRun
       }
     }
   }
-  proc::child_close_stdin(w, child)
   let out_buf = StringBuilder::new()
   let err_buf = StringBuilder::new()
-  let mut out_eof = false
-  let mut err_eof = false
+  let mut out_eof = !is_piped
+  let mut err_eof = !is_piped
   let mut timed_out = false
+  let mut got_sig = ""
   let deadline = if opts.timeout_ms > 0L { clock_monotonic_us() / 1000L + opts.timeout_ms } else { 0L }
   while !(out_eof && err_eof) {
+    let sig = colab_sig_name(sig_pending)
+    if sig != "" { got_sig = sig; break }
     if deadline > 0L && clock_monotonic_us() / 1000L >= deadline {
       timed_out = true
       break
@@ -95,46 +135,30 @@ fn colab_real_run(w : World, cmd : String, args : Array[String], opts : ColabRun
     }
     if !err_eof {
       match proc::child_read_stderr_timeout(w, child, 65536, 0) {
-        Ok(Data(b)) => {
-          if is_inherit {
-            let _ = host_shim::write_stderr(b)
-          } else if !is_ignored {
-            err_buf.write_string(b.to_string())
-          }
-        }
+        Ok(Data(b)) => err_buf.write_string(b.to_string())
         Ok(Timeout) => ()
         _ => err_eof = true
       }
     }
     if !out_eof {
       match proc::child_read_stdout_timeout(w, child, 65536, slice_ms) {
-        Ok(Data(b)) => {
-          if is_inherit {
-            let _ = host_shim::write_stdout(b)
-          } else if !is_ignored {
-            out_buf.write_string(b.to_string())
-          }
-        }
+        Ok(Data(b)) => out_buf.write_string(b.to_string())
         Ok(Timeout) => ()
         _ => out_eof = true
       }
     } else if !err_eof {
       match proc::child_read_stderr_timeout(w, child, 65536, slice_ms) {
-        Ok(Data(b)) => {
-          if is_inherit {
-            let _ = host_shim::write_stderr(b)
-          } else if !is_ignored {
-            err_buf.write_string(b.to_string())
-          }
-        }
+        Ok(Data(b)) => err_buf.write_string(b.to_string())
         Ok(Timeout) => ()
         _ => err_eof = true
       }
     }
   }
   let mut waited_status : Option[proc::ExitStatus] = None
-  if !timed_out {
+  if !timed_out && got_sig == "" {
     while waited_status.is_none() {
+      let sig = colab_sig_name(sig_pending)
+      if sig != "" { got_sig = sig; break }
       if deadline > 0L && clock_monotonic_us() / 1000L >= deadline {
         timed_out = true
         break
@@ -146,7 +170,7 @@ fn colab_real_run(w : World, cmd : String, args : Array[String], opts : ColabRun
       }
     }
   }
-  if timed_out {
+  if timed_out || got_sig != "" {
     let _ = proc::child_kill_tree(w, child)
   }
   let final_status = match waited_status {
@@ -154,7 +178,9 @@ fn colab_real_run(w : World, cmd : String, args : Array[String], opts : ColabRun
     None => match proc::child_wait(w, child) { Ok(st) => Ok(st); Err(e) => Err(e.to_string()) }
   }
   proc::child_close(w, child)
-  let (code_opt, err_str) = if timed_out {
+  let (code_opt, err_str) = if got_sig != "" {
+    (None, "killed by signal " + got_sig)
+  } else if timed_out {
     (None, "ETIMEDOUT: " + cmd + " timed out")
   } else {
     match final_status {
@@ -173,14 +199,14 @@ fn colab_real_run(w : World, cmd : String, args : Array[String], opts : ColabRun
   }
 }
 
-fn colab_real_io(w : World, pool : String) -> ColabIo {
+fn colab_real_io(w : World, pool : String, sig_pending~ : Option[Array[String]] = None) -> ColabIo {
   let platform = station_sys::os_name()
   let uid = if colab_is_win(platform) { -1 } else { station_sys::getuid() }
   let pid = host_shim::pid()
   let tmpdir = station_sys::tmpdir()
   let say_fn = fn(s : String) -> Unit { io_eprintln(w, "[colab] " + s) }
   let run_fn = fn(cmd : String, args : Array[String], opts : ColabRunOpts) -> ColabProcResult {
-    colab_real_run(w, cmd, args, opts)
+    colab_real_run(w, cmd, args, opts, sig_pending=sig_pending)
   }
   let alive_fn = fn(p : Int) -> Bool {
     if p <= 0 { return false }
@@ -192,12 +218,24 @@ fn colab_real_io(w : World, pool : String) -> ColabIo {
   let io_ref = ColabIo::{
     now: fn() -> Int64 { clock_now_ms(w) },
     sleep: fn(ms : Int64) -> Unit {
-      if ms > 0L { sleep_ms(w, ms.to_int()) }
+      if ms <= 0L { return }
+      match sig_pending {
+        None => sleep_ms(w, ms.to_int())
+        Some(p) => {
+          let mut left = ms
+          while left > 0L {
+            if colab_drain_sig(p).is_some() { return }
+            let slice = if left > 50L { 50L } else { left }
+            sleep_ms(w, slice.to_int())
+            left = left - slice
+          }
+        }
+      }
     },
     run: run_fn,
     alive: alive_fn,
-    colab: fn(_a : ColabAccount, _vm : Option[String], _args : Array[String]) -> ColabCliResult {
-      ColabCliResult::{ code: 1, out: "" }
+    colab: fn(_a : ColabAccount, _vm : Option[String], _args : Array[String]) -> Result[ColabCliResult, String] {
+      Err("colab io not initialized")
     },
     platform: platform,
     uid: uid,
@@ -208,10 +246,12 @@ fn colab_real_io(w : World, pool : String) -> ColabIo {
   }
   ColabIo::{
     ..io_ref,
-    colab: fn(account : ColabAccount, vm : Option[String], args : Array[String]) -> ColabCliResult {
+    colab: fn(account : ColabAccount, vm : Option[String], args : Array[String]) -> Result[ColabCliResult, String] {
+      let s0 = colab_sig_name(sig_pending)
+      if s0 != "" { return Err("killed by signal " + s0) }
       match colab_sync_keyring(pool, account, io_ref) {
         Ok(_) => ()
-        Err(e) => return ColabCliResult::{ code: 1, out: e }
+        Err(e) => return Err(e)
       }
       let _ = station_sys::mkdir_p(colab_join(platform, [pool, "vms"]))
       let home = colab_cli_home_of(pool, account.id, platform)
@@ -228,11 +268,13 @@ fn colab_real_io(w : World, pool : String) -> ColabIo {
         stdio: ColabStdio::Pipe,
         timeout_ms: 300000L,
       })
+      let s1 = colab_sig_name(sig_pending)
+      if s1 != "" { return Err("killed by signal " + s1) }
       let out = r.stdout + r.stderr
-      ColabCliResult::{
+      Ok(ColabCliResult::{
         code: r.status.unwrap_or(1),
         out: if out != "" { out } else { r.error },
-      }
+      })
     },
   }
 }
@@ -255,7 +297,7 @@ fn colab_ensure_cli(pool : String, io : ColabIo, pythons : Array[String] = COLAB
   let venv = colab_join(io.platform, [pool, "venv"])
   let lock = colab_join(io.platform, [pool, "venv.lock"])
   if station_sys::lstat_raw(lock).is_none() && colab_cli_ready(venv, io) { return Ok(false) }
-  colab_with_dir_lock(lock, 300000L, io, fn() -> Result[Bool, String] {
+  colab_with_dir_lock(lock, 1800000L, io, fn() -> Result[Bool, String] {
     if colab_cli_ready(venv, io) { return Ok(false) }
     let had_colab = station_sys::stat_raw(colab_join(io.platform, [venv, "bin", "colab"])).is_some()
     (io.say)(if had_colab { "rebuilding the Colab CLI venv for " + COLAB_CLI } else { "installing the Colab CLI (once)" })
@@ -275,14 +317,14 @@ fn colab_ensure_cli(pool : String, io : ColabIo, pythons : Array[String] = COLAB
       return Err("the Colab CLI needs Python 3.10 or newer on this station: install it, then start the task again")
     }
     remove_tree_if_exists(venv)
-    let r1 = (io.run)(chosen, ["-m", "venv", venv], ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 300000L })
+    let r1 = (io.run)(chosen, ["-m", "venv", venv], ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 1800000L })
     if r1.status != Some(0) {
       let tail = if r1.error != "" { ": " + r1.error } else { "" }
       return Err(chosen + " -m venv " + venv + " failed" + tail)
     }
     let pip = colab_join(io.platform, [venv, "bin", "pip"])
     let pip_args = ["install", "-q", COLAB_CLI, "keyrings.alt"]
-    let r2 = (io.run)(pip, pip_args, ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 300000L })
+    let r2 = (io.run)(pip, pip_args, ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 1800000L })
     if r2.status != Some(0) {
       let tail = if r2.error != "" { ": " + r2.error } else { "" }
       return Err(pip + " " + pip_args.join(" ") + " failed" + tail)
@@ -493,7 +535,7 @@ fn colab_ensure_node(ssh : Array[String], node_version : String, io : ColabIo) -
   let args : Array[String] = []
   for i in 1..<ssh.length() { args.push(ssh[i]) }
   args.push(script)
-  let r = (io.run)(ssh[0], args, ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 300000L })
+  let r = (io.run)(ssh[0], args, ColabRunOpts::{ env_set: [], stdio: ColabStdio::Inherit, timeout_ms: 1800000L })
   if r.status != Some(0) { return Err("could not put Node on the VM") }
   Ok(())
 }
@@ -522,19 +564,58 @@ fn colab_run_task(w : World, o : base_codec::Json) -> Result[Int, String] {
   }
   let pool = colab_json_str_of(base_codec::json_get(o, "pool").unwrap_or(base_codec::json_null()))
   if pool == "" { return Err("missing Colab pool path") }
-  let io = colab_real_io(w, pool)
-  let _ = colab_ensure_cli(pool, io)?
-  let _ = colab_ensure_key(pool, io)
-  let chat = colab_json_str_of(base_codec::json_get(o, "chat").unwrap_or(base_codec::json_null()))
-  let ws = colab_json_str_of(base_codec::json_get(o, "ws").unwrap_or(base_codec::json_null()))
-  let accounts = colab_parse_accounts(o)
-  let got = colab_acquire(pool, gpu, chat, accounts, io, COLAB_WAIT_MS, ws)?
-  let res = colab_run_acquired(w, o, pool, io, got)
-  colab_release(pool, got.vm, io)
+  let platform = station_sys::os_name()
+  let data = colab_json_str_of(base_codec::json_get(o, "data").unwrap_or(base_codec::json_null()))
+  let root_path = if data != "" { data } else { colab_dirname(platform, pool) }
+  let shell_dir = sandbox_bridge_shell_dir(root_path, station_sys::tmpdir())
+  let _ = station_sys::mkdir_p(shell_dir)
+  // Watch termination signals for the whole run (acquire -> control master -> bridge -> back -> release)
+  // so SIGTERM cannot kill the worker between colab_acquire and colab_release, leaving `holder` stuck.
+  let shim_started = host_shim::start(shell_dir, false)
+  let sig_watching = if shim_started { station_sys::signal_watch(SBX_SIG_EVENT_ID) } else { false }
+  let sig_pending : Array[String] = []
+  let sig_opt : Option[Array[String]] = if sig_watching { Some(sig_pending) } else { None }
+  let io = colab_real_io(w, pool, sig_pending=sig_opt)
+  let res = colab_run_task_body(w, o, gpu, pool, io, shim_started, sig_opt)
+  if sig_watching { let _ = station_sys::signal_unwatch() }
+  if shim_started { host_shim::stop() }
   res
 }
 
-fn colab_run_acquired(w : World, o : base_codec::Json, pool : String, io : ColabIo, got : ColabAcquireResult) -> Result[Int, String] {
+fn colab_run_task_body(
+  w : World,
+  o : base_codec::Json,
+  gpu : String,
+  pool : String,
+  io : ColabIo,
+  shim_owned : Bool,
+  sig_opt : Option[Array[String]],
+) -> Result[Int, String] {
+  match colab_ensure_cli(pool, io) { Ok(_) => (); Err(e) => return match colab_sig_code(sig_opt) { Some(c) => Ok(c); None => Err(e) } }
+  match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
+  let _ = colab_ensure_key(pool, io)
+  match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
+  let chat = colab_json_str_of(base_codec::json_get(o, "chat").unwrap_or(base_codec::json_null()))
+  let ws = colab_json_str_of(base_codec::json_get(o, "ws").unwrap_or(base_codec::json_null()))
+  let got = match colab_acquire(pool, gpu, chat, colab_parse_accounts(o), io, COLAB_WAIT_MS, ws) {
+    Ok(g) => g
+    Err(e) => return match colab_sig_code(sig_opt) { Some(c) => Ok(c); None => Err(e) }
+  }
+  let res = colab_run_acquired(w, o, pool, io, got, shim_owned, sig_opt)
+  colab_release(pool, got.vm, io)
+  match res { Ok(code) => Ok(code); Err(e) => match colab_sig_code(sig_opt) { Some(c) => Ok(c); None => Err(e) } }
+}
+
+fn colab_run_acquired(
+  w : World,
+  o : base_codec::Json,
+  pool : String,
+  io : ColabIo,
+  got : ColabAcquireResult,
+  shim_owned : Bool,
+  sig_opt : Option[Array[String]],
+) -> Result[Int, String] {
+  match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
   let _ = colab_sync_keyring(pool, ColabAccount::{ id: got.account, auth_file: got.auth_file }, io)?
   let sock = colab_ensure_control_master(pool, got.vm, got.account, io)?
   let ssh = colab_ssh_to(pool, got.vm, got.account, sock, io.platform)
@@ -543,6 +624,7 @@ fn colab_run_acquired(w : World, o : base_codec::Json, pool : String, io : Colab
     colab_ensure_node(ssh, colab_node_version_for(o, bridge, io.platform), io)?
     colab_mark_node_ready(pool, got.vm, io)
   }
+  match colab_sig_code(sig_opt) { Some(c) => return Ok(c); None => () }
   let data = colab_json_str_of(base_codec::json_get(o, "data").unwrap_or(base_codec::json_null()))
   let root_path = if data != "" { data } else { colab_dirname(io.platform, pool) }
   let cwd = colab_json_str_of(base_codec::json_get(o, "cwd").unwrap_or(base_codec::json_null()))
@@ -570,7 +652,7 @@ fn colab_run_acquired(w : World, o : base_codec::Json, pool : String, io : Colab
     ("own", base_codec::json_str("all")),
     ("ssh", base_codec::json_arr(ssh_json.copy())),
   ])
-  let code = run_sandbox_bridge(w, bridge, base_codec::json_stringify(run_spec))
+  let code = run_sandbox_bridge_with(w, bridge, base_codec::json_stringify(run_spec), shim_owned)
   let back_sync : Array[base_codec::Json] = []
   match base_codec::json_get(o, "back") {
     Some(Arr(items)) => {
@@ -603,7 +685,7 @@ fn colab_run_acquired(w : World, o : base_codec::Json, pool : String, io : Colab
           Err(e) => (io.say)(e)
         }
       }
-      run_sandbox_bridge(w, bridge, back_json)
+      run_sandbox_bridge_with(w, bridge, back_json, shim_owned)
     }
     if do_back() != 0 {
       (io.say)("bringing the results back failed; once more")
@@ -661,8 +743,13 @@ pub fn run_colab_sandbox(w : World, mode : String, spec_json : String) -> Int {
       }
     }
     let io = colab_real_io(w, pool)
-    let _ = colab_reap(pool, colab_parse_accounts(o), io)
-    return 0
+    match colab_reap(pool, colab_parse_accounts(o), io) {
+      Ok(_) => return 0
+      Err(e) => {
+        io_eprintln(w, "[colab] " + e)
+        return 1
+      }
+    }
   }
   io_eprintln(w, "[colab] colab-sandbox run|reap '<json>'")
   1

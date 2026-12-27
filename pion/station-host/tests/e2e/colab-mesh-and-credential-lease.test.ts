@@ -8,6 +8,7 @@
 //    live `share.lend` over mesh (access token lent, refresh token stays on Host A), real `agy` subprocess
 //    execution on Borrower B, and between-turn `outlived` eviction spawning a fresh `agy` process on a newly lent token.
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { join } from "node:path";
@@ -166,7 +167,66 @@ exit 0
     );
     chmodSync(join(venvBin, "colab"), 0o755);
     const remoteNodeDir = fresh("remote-node");
+    const remoteStore = fresh("remote-store");
+    const backLog = join(fresh("back-log"), "back.jsonl");
     symlinkSync(process.execPath, join(remoteNodeDir, "node"));
+    // Speaks the real sandbox-bridge.mjs wire protocol when `back` runs (`dir === false`),
+    // serving artifacts exclusively from `remoteStore` so Station B's cwd cannot satisfy `back` directly.
+    const backServerJs = join(remoteStore, "back-server.mjs");
+    writeFileSync(
+      backServerJs,
+      `
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { basename, join } from "node:path";
+const T = { prepare: 7, want: 9, synced: 16, manifest: 17, file: 18 };
+const store = process.env.REMOTE_STORE;
+const log = process.env.BACK_LOG;
+const send = (t, s, p = Buffer.alloc(0)) => {
+  const b = typeof p === "string" ? Buffer.from(p) : p;
+  const h = Buffer.alloc(9); h.writeUInt8(t, 0); h.writeUInt32BE(s, 1); h.writeUInt32BE(b.length, 5);
+  process.stdout.write(Buffer.concat([h, b]));
+};
+const packed = (hdr, body) => {
+  const h = Buffer.from(JSON.stringify(hdr));
+  const l = Buffer.alloc(4); l.writeUInt32BE(h.length, 0);
+  return Buffer.concat([l, h, body]);
+};
+let buf = Buffer.alloc(0);
+process.stdin.on("data", (d) => {
+  buf = Buffer.concat([buf, d]);
+  while (buf.length >= 9) {
+    const len = buf.readUInt32BE(5);
+    if (buf.length < 9 + len) break;
+    const type = buf.readUInt8(0);
+    const payload = buf.subarray(9, 9 + len);
+    buf = buf.subarray(9 + len);
+    if (type === T.prepare) {
+      const asked = JSON.parse(payload.toString());
+      const man = {};
+      for (const e of asked.sync ?? []) {
+        const sp = join(store, basename(e.path));
+        if (existsSync(sp)) {
+          const b = readFileSync(sp);
+          man[e.path] = { [e.path]: ["f", b.length, Date.now(), null, false] };
+        } else man[e.path] = {};
+      }
+      send(T.manifest, 0, JSON.stringify(man));
+    } else if (type === T.want) {
+      const req = JSON.parse(payload.toString());
+      const sp = join(store, basename(req.path));
+      if (existsSync(sp)) {
+        const b = readFileSync(sp);
+        appendFileSync(log, JSON.stringify({ path: req.path, bytes: b.length }) + "\\n");
+        send(T.file, 0, packed({ path: req.path, mtime: Date.now(), exec: false }, b));
+      }
+    } else if (type === T.synced) {
+      send(T.synced, 0, Buffer.alloc(0));
+      setTimeout(() => process.exit(0), 20);
+    }
+  }
+});
+`,
+    );
     const fakeSsh = `#!/bin/sh
 case "$1" in
   -O)
@@ -192,7 +252,51 @@ for a do cmd="$a"; done
 case "$cmd" in
   *"command -v node"*) exit 0 ;;
   *"exec node --input-type=module"*)
-    PATH=${JSON.stringify(remoteNodeDir)}:"/usr/bin:/bin" exec /bin/sh -c "$cmd" ;;
+    if [ "\${FAKE_BACK_ONLY:-0}" = "1" ]; then
+      REMOTE_STORE=${JSON.stringify(remoteStore)} BACK_LOG=${JSON.stringify(backLog)} exec ${JSON.stringify(process.execPath)} ${JSON.stringify(backServerJs)}
+    fi
+    # On \`run\`, inject VM-only GPU env vars; on \`back\`, serve artifacts from REMOTE_STORE over wire protocol.
+    REMOTE_STORE=${JSON.stringify(remoteStore)} BACK_LOG=${JSON.stringify(backLog)} NODE_BIN=${JSON.stringify(process.execPath)} BACK_JS=${JSON.stringify(backServerJs)} REMOTE_NODE=${JSON.stringify(remoteNodeDir)} CMD="$cmd" ${JSON.stringify(process.execPath)} -e '
+      const { spawn } = require("node:child_process");
+      const { readFileSync, writeFileSync } = require("node:fs");
+      let buf = Buffer.alloc(0);
+      let child = null;
+      let isBack = false;
+      const startChild = (back) => {
+        isBack = back;
+        if (back) {
+          child = spawn(process.env.NODE_BIN, [process.env.BACK_JS], {
+            stdio: ["pipe", "inherit", "inherit"],
+            env: { ...process.env, REMOTE_STORE: process.env.REMOTE_STORE, BACK_LOG: process.env.BACK_LOG },
+          });
+        } else {
+          child = spawn("/bin/sh", ["-c", process.env.CMD], {
+            stdio: ["pipe", "inherit", "inherit"],
+            env: {
+              ...process.env,
+              PATH: process.env.REMOTE_NODE + ":/usr/bin:/bin",
+              LD_LIBRARY_PATH: "/vm/cuda/lib64",
+              COLAB_VM_GPU_MARKER: "from-vm-only",
+              REMOTE_STORE: process.env.REMOTE_STORE,
+            },
+          });
+        }
+        child.on("close", (code) => process.exit(code ?? 1));
+        child.stdin.write(buf);
+        buf = Buffer.alloc(0);
+      };
+      process.stdin.on("data", (d) => {
+        if (child) { child.stdin.write(d); return; }
+        buf = Buffer.concat([buf, d]);
+        if (buf.length < 9) return;
+        const len = buf.readUInt32BE(5);
+        if (buf.length < 9 + len) return;
+        const asked = JSON.parse(buf.subarray(9, 9 + len).toString());
+        const backOnly = (asked.sync ?? []).some((e) => e.dir === false && e.back !== false);
+        startChild(backOnly);
+      });
+      process.stdin.on("end", () => { if (child) child.stdin.end(); });
+    ' ;;
 esac
 exit 0
 `;
@@ -228,6 +332,8 @@ exit 0
 
     const stB = await launch(b.data, b.app, {
       PATH: pathB,
+      LD_LIBRARY_PATH: "/station/host/lib",
+      COLAB_VM_GPU_MARKER: "from-station-wrong",
       STILLFAIL_MESH_BIND_ADDR: "127.0.0.1:0",
       STILLFAIL_TEST_LOAD_SAMPLE_MS: "200",
     });
@@ -286,13 +392,15 @@ exit 0
     assert.equal(detail.parsed.gpu, "G4");
     assert.equal(detail.parsed.accounts, 1);
 
-    // 2. Dispatch task by short name ("colab-g4") with `back`, verify B spec + back download on A.
+    // 2. Dispatch task by short name ("colab-g4") with `back`, verifying:
+    //    - P0-1: VM-side env (LD_LIBRARY_PATH / COLAB_VM_GPU_MARKER) wins over Station B's env via own: "all".
+    //    - P2-6: task writes to $REMOTE_STORE/out.txt (leaving B cwd/out.txt absent), and `back` transfers it over wire protocol.
     const prep = await mcpCall(stA.door, s1Row.token, "station_task", {
       station: "colab-g4",
       action: "prepare",
       key: "gpu-job-1",
       name: "gpu render",
-      command: "printf 'gpu-result' > out.txt",
+      command: "printf 'gpu-result|LD=%s|M=%s' \"$LD_LIBRARY_PATH\" \"$COLAB_VM_GPU_MARKER\" > \"$REMOTE_STORE/out.txt\"",
       back: ["out.txt"],
     });
     assert.equal(prep.ok, true, prep.raw);
@@ -308,7 +416,10 @@ exit 0
 
     const backFile = join(s1Row.workspace, "station-back", "gpu-job-1", "out.txt");
     await given("back artifact downloaded to Station A", () => existsSync(backFile), both, 25_000);
-    assert.equal(readFileSync(backFile, "utf8"), "gpu-result");
+    assert.equal(readFileSync(backFile, "utf8"), "gpu-result|LD=/vm/cuda/lib64|M=from-vm-only");
+    assert.equal(existsSync(backLog), true, "back wire server served out.txt from separate remote store");
+    const backEntries = readFileSync(backLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(backEntries.some((e) => e.path.endsWith("/out.txt")), true);
 
     const colabCalls = readFileSync(colabLog, "utf8").trim().split("\n");
     assert.equal(colabCalls.length, 1);
@@ -325,7 +436,7 @@ exit 0
       action: "prepare",
       key: "gpu-job-upper",
       name: "gpu upper",
-      command: "printf 'upper-ok' > upper.txt",
+      command: "printf 'upper-ok' > \"$REMOTE_STORE/upper.txt\"",
       back: ["upper.txt"],
     });
     assert.equal(prepUpper.ok, true, prepUpper.raw);
@@ -339,6 +450,8 @@ exit 0
     const upperBack = join(s1Row.workspace, "station-back", "gpu-job-upper", "upper.txt");
     await given("upper back artifact downloaded", () => existsSync(upperBack), both, 25_000);
     assert.equal(readFileSync(upperBack, "utf8"), "upper-ok");
+    const backEntries2 = readFileSync(backLog, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.equal(backEntries2.some((e) => e.path.endsWith("/upper.txt")), true);
 
     // 3. Withholding WS_JOINED on B hides Colab sandboxes from A and refuses new prepare.
     writeFileSync(join(b.data, "config.json"), JSON.stringify(bConfigBase([WS_JOINED])));
@@ -392,7 +505,8 @@ exit 0
       15_000,
     );
 
-    // Revoke Station A from WS_JOINED -> B's roster watcher fires #remote revoke -> running jobs on B drop to 0.
+    // Revoke Station A from WS_JOINED -> B's roster watcher fires #remote revoke -> running jobs on B drop to 0,
+    // VM holder in state.json is released (null), and no lingering colab subprocess remains.
     joinedPeers = [homePeers[1]];
     p.push();
     await given(
@@ -401,6 +515,19 @@ exit 0
       both,
       20_000,
     );
+    await given(
+      "revoke releases VM holder in B colab state.json",
+      () => {
+        const st = readJson(join(b.data, "colab", "state.json"));
+        const vms = Object.values(st?.vms ?? {}) as any[];
+        return vms.length === 1 && vms[0].holder === null;
+      },
+      both,
+      10_000,
+    );
+    const psOut = execFileSync("ps", ["-eo", "pid,args"], { encoding: "utf8" });
+    const leaked = psOut.split("\n").filter((l) => l.includes(join(b.data, "colab", "venv", "bin", "colab")));
+    assert.deepEqual(leaked, [], `unexpected lingering colab subprocesses: ${leaked.join("\n")}`);
 
     // 5. Re-admit A to WS_JOINED and archive s1 on A -> closeSession sends session.close -> B's remote/sessions emptied.
     joinedPeers = [homePeers[0], homePeers[1]];

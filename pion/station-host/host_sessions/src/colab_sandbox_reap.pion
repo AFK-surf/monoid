@@ -43,10 +43,10 @@ fn colab_parse_session_endpoints(out : String) -> Array[String] {
   res
 }
 
-fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Array[String] {
+fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Result[Array[String], String] {
   let list = colab_normalize_accounts(accounts)
   let now = (io.now)()
-  let stop : Array[(String, String, String)] = match colab_locked(pool, io, fn(st) {
+  let stop : Array[(String, String, String)] = colab_locked(pool, io, fn(st) {
     let live_q : Array[base_codec::Json] = []
     for q in st.queue {
       match base_codec::json_get(q, "pid") {
@@ -89,15 +89,26 @@ fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Ar
       out.push((vm, acct_id, state))
     }
     out
-  }) {
-    Ok(xs) => xs
-    Err(_) => return []
-  }
+  })?
   let stopped : Array[String] = []
+  let errs : Array[String] = []
   for item in stop {
     let (vm, account_id, prev_state) = item
     let acct = match colab_find_account(list, account_id) { Some(a) => a; None => continue }
-    let res = (io.colab)(acct, Some(vm), ["stop", "-s", vm])
+    let res = match (io.colab)(acct, Some(vm), ["stop", "-s", vm]) {
+      Ok(r) => r
+      Err(e) => {
+        let _ = colab_locked(pool, io, fn(st) {
+          colab_vm_update(st, vm, fn(fs) {
+            if colab_json_str_of(colab_obj_get(fs, "state").unwrap_or(base_codec::json_null())) == "stopping" {
+              base_codec::json_obj_set(fs, "state", base_codec::json_str(prev_state))
+            }
+          })
+        })
+        errs.push(vm + ": " + e)
+        continue
+      }
+    }
     if res.code != 0 {
       let _ = colab_locked(pool, io, fn(st) {
         colab_vm_update(st, vm, fn(fs) {
@@ -106,6 +117,8 @@ fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Ar
           }
         })
       })
+      let why = colab_tail_chars(res.out.trim(), 200)
+      errs.push("stop " + vm + " failed" + (if why != "" { ": " + why } else { "" }))
       continue
     }
     let _ = station_sys::unlink(colab_vm_file(pool, vm, io.platform))
@@ -123,12 +136,19 @@ fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Ar
     out
   }) {
     Ok(xs) => xs
-    Err(_) => []
+    Err(e) => { errs.push(e); [] }
   }
   for acct in list {
     if !active_accounts.contains(acct.id) { continue }
-    let r = (io.colab)(acct, None, ["sessions"])
-    if r.code != 0 { continue }
+    let r = match (io.colab)(acct, None, ["sessions"]) {
+      Ok(res) => res
+      Err(e) => { errs.push(acct.id + ": " + e); continue }
+    }
+    if r.code != 0 {
+      let why = colab_tail_chars(r.out.trim(), 200)
+      errs.push("sessions " + acct.id + " failed" + (if why != "" { ": " + why } else { "" }))
+      continue
+    }
     let listed = colab_parse_session_endpoints(r.out)
     let _ = colab_locked(pool, io, fn(st) {
       let vm_keys : Array[String] = []
@@ -165,5 +185,5 @@ fn colab_reap(pool : String, accounts : Array[ColabAccount], io : ColabIo) -> Ar
       }
     })
   }
-  stopped
+  if errs.length() > 0 { Err(errs.join("; ")) } else { Ok(stopped) }
 }

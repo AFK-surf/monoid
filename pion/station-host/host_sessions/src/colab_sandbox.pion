@@ -76,7 +76,7 @@ struct ColabIo {
   sleep : (Int64) -> Unit
   run : (String, Array[String], ColabRunOpts) -> ColabProcResult
   alive : (Int) -> Bool
-  colab : (ColabAccount, Option[String], Array[String]) -> ColabCliResult
+  colab : (ColabAccount, Option[String], Array[String]) -> Result[ColabCliResult, String]
   platform : String
   uid : Int
   pid : Int
@@ -578,7 +578,17 @@ fn colab_acquire(
       ColabAcquireStep::Start(vm, acct_id) => {
         let acct = match colab_find_account(list, acct_id) { Some(a) => a; None => ColabAccount::{ id: acct_id, auth_file: "" } }
         (io.say)("starting a " + gpu + " VM on account " + acct_id)
-        let r = (io.colab)(acct, Some(vm), ["new", "-s", vm, "--gpu", gpu])
+        let r = match (io.colab)(acct, Some(vm), ["new", "-s", vm, "--gpu", gpu]) {
+          Ok(res) => res
+          Err(e) => {
+            let _ = colab_locked(pool, io, fn(st) {
+              colab_obj_del(st.vms, vm)
+              colab_set_ticket_starting(st, ticket, false)
+              colab_remove_ticket(st, ticket)
+            })
+            return Err(e)
+          }
+        }
         let ok = r.code == 0 && r.out.contains("READY")
         let lower = station_common::ascii_lower(r.out)
         let no_entitlement = lower.contains("backend rejected accelerator") || lower.contains("quota or entitlement")

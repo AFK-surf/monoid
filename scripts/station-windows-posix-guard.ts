@@ -120,7 +120,7 @@ const ALLOWLIST: Pair[] = [
   // Unix known-root classifier, SSH ControlMaster short-path fallback, and sandbox guest cwd.
   [HOST + "host_sessions/src/colab_sandbox_cli.pion", "tmp"],
   [HOST + "host_sessions/src/local_links.pion", "tmp"],
-  [HOST + "host_sessions/src/sandbox_bridge.pion", "tmp"],
+  [HOST + "host_sessions/src/sandbox_bridge_tx.pion", "tmp"],
 ];
 
 function productionFile(path: string): boolean {

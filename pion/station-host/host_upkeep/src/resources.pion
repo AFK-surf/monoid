@@ -69,7 +69,11 @@ pub fn reap_colab(w : World, t : host_runtime::CancelToken, data : String, profi
   reap_unstarted(w,colab_pool(data))?
   match plan_reap_colab(data,profiles,exe) {
     Some(args) => { let _ = command(w,t,args,600000)?; Ok(()) }
-    None => Ok(())
+    None => if exe == "" && plan_reap_colab(data,profiles,"check").is_some() {
+      Err("station executable unavailable for Colab reap")
+    } else {
+      Ok(())
+    }
   }
 }
 
