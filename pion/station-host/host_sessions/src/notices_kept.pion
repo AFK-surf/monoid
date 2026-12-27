@@ -291,7 +291,7 @@ fn InboxNotices::kept_read_named(self : InboxNotices, db : sql_db::Db, key : Str
     if n.kept is Some(k) && k.written && k.name == name && (!numbered || k.turn == turn) { read.push(n); if n.run != "" { runs.push(n.run) } }
   }
   if read.length() == 0 { return Ok(()) }
-  for n in read { if n.kept is Some(k) { k.to(turn, name, at); self.owe_save(key, n) } }
+  for n in read { if n.kept is Some(k) { k.to(turn, if numbered { "" } else { name }, at); self.owe_save(key, n) } }
   self.save_kept()
   job_runs::job_runs_bind_turn(job_runs::RunsDb::of(db), runs, turn, at)
 }

@@ -79,7 +79,7 @@ fn commit_read_steers(db : sql_db::Db, owner : TurnOwner, key : String, r : Runn
     let bound_runs = owner.notices.runs_through(key, p.notices_upto, after~)
     link_took(owner, key, r.turn, p, false)
     if let Err(e) = owed_read_named(db, owner.notices, key, r.turn, b.id, at, numbered=!q.exact) { failure = Some(e); rest.push(b); continue }
-    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=b.id) {
+    let left = match commit_pending_input(db, owner.notices, key, p, at, turn=r.turn, written=q.exact, after~, name=if q.exact { b.id } else { "" }) {
       Ok(v) => v
       Err(e) => {
         failure = Some(e)

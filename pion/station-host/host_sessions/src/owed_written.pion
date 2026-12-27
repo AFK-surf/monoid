@@ -59,12 +59,13 @@ fn owed_unread_names(db : sql_db::Db, notices : InboxNotices, key : String, turn
 }
 
 /// `key`'s agent said in `turn` that it read what it was written under `name`: that turn's, as if handed to it.
-/// `numbered`: its name is a number, which the next process of a Codex or MAR gives again, so it is this turn's alone.
+/// `numbered`: its name is a number, which the next process of a Codex or MAR gives again, so it is this turn's alone, and
+/// not kept once it was read.
 fn owed_read_named(db : sql_db::Db, notices : InboxNotices, key : String, turn : String, name : String, at : Int64, numbered~ : Bool = false) -> Result[Unit, sql_db::SqlError] {
   if name == "" { return Ok(()) }
   for r in owed_unread_of(db, key)? {
     if field(prop(r.2, "written"), "name") != name || (numbered && owed_written_in(r.2) != turn) { continue }
-    let _ = job_runs::opener_owed_given(owed_rows(db, r.1), r.0, r.1, job_runs::opener_owed_id_of(r.2), turn, name, at)?
+    let _ = job_runs::opener_owed_given(owed_rows(db, r.1), r.0, r.1, job_runs::opener_owed_id_of(r.2), turn, if numbered { "" } else { name }, at)?
   }
   notices.kept_read_named(db, key, turn, name, at, numbered~)
 }
