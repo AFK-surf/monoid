@@ -10,7 +10,7 @@
 // stable one is (web/src/cloud/beta.tsx); what the files call the product before any script runs (the title, the
 // link previews' tags, the manifest's names) says the test channel's name instead, and its icons are the beta apps'
 // (s. on night; design/brand/icon-beta.svg) under the same paths.
-import { hasBrotliCopy } from "./web-assets.ts";
+import { hasBrotliCopy, isSpeechModule } from "./web-assets.ts";
 import { betaOrigin, publicOrigins } from "./compat.ts";
 import { productOf, type Product } from "../../client/i18n/brand.ts";
 import { strictTransport } from "./hsts.ts";
@@ -123,21 +123,22 @@ function pushWords(file: Response, beta: boolean, head = false): Response {
   return file;
 }
 
-/** Vite names its output with an eight-character hash. The app uses one version for the whole package. */
+/** Vite names its output with an eight-character hash. */
 const VITE_ASSET = /^\/assets\/[\w.-]+-[\w-]{8}\.(?:m?js|css|wasm|woff2?|ttf|png|svg|webp)$/;
 
 type AssetFetcher = (request: Request) => Promise<Response> | Response;
 
-const appVersions = new WeakMap<AssetFetcher, string | null>();
+type WebBuild = { appVersion: string | null; wasmHashes: Record<string, unknown> };
+const builds = new WeakMap<AssetFetcher, WebBuild | null>();
 
-async function deployedAppVersion(url: URL, assets: AssetFetcher): Promise<string | null | undefined> {
-  if (appVersions.has(assets)) return appVersions.get(assets)!;
-  const version = await readAppVersion(url, assets);
-  if (version !== undefined) appVersions.set(assets, version);
-  return version;
+async function deployedBuild(url: URL, assets: AssetFetcher): Promise<WebBuild | null | undefined> {
+  if (builds.has(assets)) return builds.get(assets)!;
+  const build = await readBuild(url, assets);
+  if (build !== undefined) builds.set(assets, build);
+  return build;
 }
 
-async function readAppVersion(url: URL, assets: AssetFetcher): Promise<string | null | undefined> {
+async function readBuild(url: URL, assets: AssetFetcher): Promise<WebBuild | null | undefined> {
   let file: Response;
   try {
     file = await assets(new Request(new URL("/build.json", url)));
@@ -160,8 +161,12 @@ async function readAppVersion(url: URL, assets: AssetFetcher): Promise<string | 
   }
   try {
     const parsed: unknown = JSON.parse(text);
-    const version = typeof parsed === "object" && parsed !== null && "appVersion" in parsed ? (parsed as { appVersion?: unknown }).appVersion : null;
-    return typeof version === "string" && version.length > 0 ? version : null;
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const { appVersion, wasmHashes } = parsed as Record<string, unknown>;
+    return {
+      appVersion: typeof appVersion === "string" && appVersion.length ? appVersion : null,
+      wasmHashes: typeof wasmHashes === "object" && wasmHashes !== null ? wasmHashes as Record<string, unknown> : {},
+    };
   } catch {
     return null;
   }
@@ -172,8 +177,14 @@ async function built(url: URL, answer: Response, assets?: AssetFetcher): Promise
   if (!version && !VITE_ASSET.test(url.pathname)) return;
   if (answer.status !== 200 || isHtml(answer.headers)) return;
   if (version && assets) {
-    const current = await deployedAppVersion(url, assets);
-    if (current === undefined || (current !== null && version !== current)) {
+    const build = await deployedBuild(url, assets);
+    const name = url.pathname.slice("/mbui/".length);
+    // An old tab can receive a newer module at the same path. Never keep it under the old hash,
+    // even when a legacy deployment has no hashes. Other files keep their legacy fallback.
+    const stale = isSpeechModule(name)
+      ? !/^[a-f0-9]{64}$/.test(version) || version !== build?.wasmHashes[name]
+      : build === undefined || (build?.appVersion != null && version !== build.appVersion);
+    if (stale) {
       answer.headers.set("cache-control", "no-store");
       return;
     }

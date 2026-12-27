@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -65,6 +66,22 @@ test("the package records the exact uncompressed size of each boot Wasm", async 
     ["app.js", 51], ["assets/core.wasm", 800], ["other.wasm", 42],
   ] as const) writeFileSync(join(dir, name), Buffer.alloc(size));
   assert.deepEqual(appPackage(dir)?.wasmSizes, { "stillfail_web.wasm": 513, "core.wasm": 1216 });
+});
+
+test("build.json pins each optional speech module without counting it as a boot Wasm", async (t) => {
+  const { appPackage, buildJson } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-speech-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const hashes: Record<string, string> = {};
+  for (const provider of ["dashscope", "gemini", "grok"]) {
+    const name = `monoid.stt.${provider}.wasm`;
+    writeFileSync(join(dir, name), provider);
+    hashes[name] = createHash("sha256").update(provider).digest("hex");
+  }
+  writeFileSync(join(dir, "monoid.stt.unknown.wasm"), "other");
+  const app = appPackage(dir)!;
+  assert.deepEqual(JSON.parse(buildJson("0.1.42", null, app)).wasmHashes, hashes);
+  assert.deepEqual(app.wasmSizes, {});
 });
 
 test("buildJson emits appVersion alongside version, build, revision and wasmHashes when app is present", async () => {

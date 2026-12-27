@@ -40,9 +40,13 @@ fn builtin_stt_source(id : String, wanted : String) -> Result[(String, proto::Ma
 }
 
 /// Check the bytes from either host against the manifest that ships in the core.
-fn builtin_stt_checked(manifest : String, m : proto::Manifest, module : Bytes) -> Result[BuiltinStt, (String, String)] {
+fn builtin_stt_checked(manifest : String, m : proto::Manifest, module : Bytes, fetched : Bool = false) -> Result[BuiltinStt, (String, String)] {
   let sha = crypto::sha256_hex(module)
   if sha != m.wasm.sha256 {
+    // A tab left open across a deploy can get the new module for its old URL.
+    if fetched {
+      return Err(("stt_refresh_required", "Refresh the page to use voice input."))
+    }
     return Err(("plugin_refused", "the built-in module of " + m.id + " is not the one its manifest names"))
   }
   Ok(BuiltinStt::{ manifest, module, sha256: sha, granted: proto::full_grants(m) })
@@ -55,13 +59,15 @@ fn builtin_stt_fetch_k(sh : shell::Shell, id : String, wanted : String, k : (Res
     Err(e) => return k(Err(e))
   }
   let url = "/mbui/" + m.id + ".wasm?b=" + m.wasm.sha256
+  // Leave time to open the session before the composer's ten-second audio buffer fills.
+  let within = Some(8000L)
   let _ = sh.rt.fork_quiet_named("stt:module", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
     sh.fetch_k("GET", url, [], None, fn(ex : effect::Exit[shell::FetchResponse]) -> Unit {
       fk(effect::Exit::Succeeded(()))
       match ex {
-        effect::Exit::Succeeded(r) if r.status == 200 && !r.redirected => k(builtin_stt_checked(manifest, m, r.body))
+        effect::Exit::Succeeded(r) if r.status == 200 && !r.redirected => k(builtin_stt_checked(manifest, m, r.body, fetched=true))
         _ => k(Err(("stt_unavailable", "could not load the built-in module of " + id)))
       }
-    }, timeout_ms=Some(20000L), stall_ms=Some(20000L), redirect=Some("error"))
+    }, timeout_ms=within, stall_ms=within, redirect=Some("error"))
   })
 }

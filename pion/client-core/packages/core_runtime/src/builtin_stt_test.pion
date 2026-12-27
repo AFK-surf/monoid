@@ -214,6 +214,9 @@ test "builtin stt: the browser asks for just the selected module and checks the 
     let args = s.asked[0].1
     sth_must(base_codec::json_get(args, "method") is Some(base_codec::Json::Str("GET")), "GET")
     sth_must(base_codec::json_get(args, "redirect") is Some(base_codec::Json::Str("error")), "no redirects")
+    for field in ["timeoutMs", "stallMs"] {
+      sth_must(base_codec::json_get(args, field) is Some(base_codec::Json::Num(n, _)) && n == 8000.0, field + " inside the audio buffer")
+    }
     let url = match base_codec::json_get(args, "url") { Some(base_codec::Json::Str(u)) => u; _ => "" }
     sth_must(url == "/mbui/" + id + ".wasm?b=" + b.sha256, "same origin and pinned: " + url)
     s.sh.answer(s.ids[0], base_codec::json_obj([("status", base_codec::json_int(200))]), bytes=Some(b.module))
@@ -251,7 +254,7 @@ test "builtin stt: unknown or stale pins skip the fetch, missing or damaged modu
     let _ = rt.run_ready()
     sth_must(got.length() == i + 3, "one reply for each request")
     if i == 1 {
-      sth_must(got[i + 2] is Err(("plugin_refused", _)), "the wrong provider's bytes")
+      sth_must(got[i + 2] is Err(("stt_refresh_required", _)), "an old tab cannot run the new bytes")
     } else {
       sth_must(got[i + 2] is Err(("stt_unavailable", _)), "unavailable")
     }

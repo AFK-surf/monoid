@@ -352,6 +352,53 @@ test("versioned /mbui/ assets are immutable only when ?b= matches deployed build
   assert.equal(v3OnV3.headers.get("cache-control"), "public, max-age=31536000, immutable");
 });
 
+test("a built-in speech module is immutable only at its own deployed SHA-256", async () => {
+  const wasmHashes = {
+    "monoid.stt.dashscope.wasm": "a".repeat(64),
+    "monoid.stt.gemini.wasm": "b".repeat(64),
+    "monoid.stt.grok.wasm": "c".repeat(64),
+    "core.wasm": "d".repeat(64),
+  };
+  let reads = 0;
+  const appVersion = "new-build";
+  const assets = (request: Request) => {
+    if (new URL(request.url).pathname === "/build.json") {
+      reads++;
+      return Response.json({ appVersion, wasmHashes });
+    }
+    return new Response("deployed", { headers: { "content-type": "application/wasm" } });
+  };
+  for (const origin of [env.PUBLIC_ORIGIN, env.BETA_ORIGIN]) {
+    for (const [name, hash] of Object.entries(wasmHashes)) {
+      const current = name === "core.wasm" ? appVersion : hash;
+      for (const version of new Set([appVersion, hash, "0".repeat(64), wasmHashes["monoid.stt.gemini.wasm"]])) {
+        const url = `${origin}/mbui/${name}?b=${version}`;
+        const answer = await serveWeb(new Request(url), env, assets);
+        assert.equal(answer.status, 200, url);
+        assert.equal(answer.headers.get("cache-control"), version === current ? "public, max-age=31536000, immutable" : "no-store", url);
+        assert.equal(await answer.text(), "deployed", url);
+      }
+    }
+  }
+  assert.equal(reads, 1);
+});
+
+test("a speech module cannot use the package version or a missing or malformed hash", async () => {
+  const name = "monoid.stt.gemini.wasm";
+  const appVersion = "f".repeat(64);
+  for (const [version, build] of [
+    [appVersion, Response.json({ appVersion })],
+    ["invalid", Response.json({ appVersion, wasmHashes: { [name]: "invalid" } })],
+    [appVersion, new Response(null, { status: 404 })],
+  ] as const) {
+    const answer = await serveWeb(new Request(`${env.PUBLIC_ORIGIN}/mbui/${name}?b=${version}`), env, (request) => {
+      if (new URL(request.url).pathname === "/build.json") return build;
+      return new Response("data", { headers: { "content-type": "application/wasm" } });
+    });
+    assert.equal(answer.headers.get("cache-control"), "no-store");
+  }
+});
+
 test("missing or incomplete build.json falls back to immutable without throwing or leaking streams", async () => {
   const js = "export const webgpu = 1;";
   const makeStream = (onCancel: () => void) => new ReadableStream({
