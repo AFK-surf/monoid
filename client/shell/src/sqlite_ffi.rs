@@ -1,6 +1,6 @@
 //! The bundled SQLite as the apps' `sql_native` calls it (pion/station/packages/sqlite_ffi/native/station_sqlite.c built
 //! with `-DSTQ_USE_SF_SQLITE3`): one `sf_sqlite3_*` for each `sqlite3_*` that file declares, passed straight to
-//! `libsqlite3-sys`. A `cdylib` (Linux, Windows, Android) exports this crate's own `#[no_mangle]` functions alone, never the
+//! `libsqlite3-sys` (`sf_sqlite3_open_v2` sets one option too). A `cdylib` (Linux, Windows, Android) exports this crate's own `#[no_mangle]` functions alone, never the
 //! C `sqlite3_*` of `libsqlite3-sys` linked into it, so the app's C could not reach those; and under names of their own
 //! they never bind to a system `libsqlite3` (Android's `/system/lib64/libsqlite.so`, a Linux distribution's) loaded in
 //! the same process. The static library (Apple, the Pion station) carries both.
@@ -24,9 +24,17 @@ unsafe extern "C" {
     fn sqlite3_close_v2(db: *mut sqlite3) -> c_int;
 }
 
+/// Every connection is opened with the query planner's stability guarantee on. Without it, clearing
+/// a kept statement's bindings has SQLite compile it again at its next use: one with `LIMIT ?`, and from 3.54 on one that
+/// joins or sorts and says a column equals a parameter.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sf_sqlite3_open_v2(filename: *const c_char, db: *mut *mut sqlite3, flags: c_int, vfs: *const c_char) -> c_int {
-    unsafe { ffi::sqlite3_open_v2(filename, db, flags, vfs) }
+    let rc = unsafe { ffi::sqlite3_open_v2(filename, db, flags, vfs) };
+    if rc == ffi::SQLITE_OK {
+        let on: c_int = 1;
+        unsafe { ffi::sqlite3_db_config(*db, ffi::SQLITE_DBCONFIG_ENABLE_QPSG, on, std::ptr::null_mut::<c_int>()) };
+    }
+    rc
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn sf_sqlite3_close_v2(db: *mut sqlite3) -> c_int {
@@ -202,9 +210,10 @@ mod tests {
 
     #[test]
     fn bundled_sqlite_supports_concurrent_wal_checkpoints() {
-        // Earlier releases can lose writes when a checkpoint races a WAL reset.
+        // Releases before 3.51.3 can lose writes when a checkpoint races a WAL reset. Those before 3.54 cannot open a database
+        // on Windows while the -shm file of a process that was just ended is still mapped.
         unsafe {
-            assert!(ffi::sqlite3_libversion_number() >= 3051003);
+            assert!(ffi::sqlite3_libversion_number() >= 3054001);
             #[cfg(unix)]
             assert!(!ffi::sqlite3_vfs_find(c"unix-excl".as_ptr()).is_null());
         }
@@ -342,6 +351,35 @@ mod tests {
             assert_eq!(text_of(db, "PRAGMA integrity_check"), "ok");
             assert_eq!(sf_sqlite3_close_v2(db), ffi::SQLITE_OK);
             let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+
+    #[test]
+    fn a_kept_statement_is_compiled_once_however_often_its_bindings_are_cleared() {
+        unsafe {
+            let mut db: *mut sqlite3 = ptr::null_mut();
+            let flags = ffi::SQLITE_OPEN_READWRITE | ffi::SQLITE_OPEN_CREATE;
+            assert_eq!(sf_sqlite3_open_v2(c":memory:".as_ptr(), &mut db, flags, ptr::null()), ffi::SQLITE_OK);
+            exec_ok(db, "CREATE TABLE t (a, b, c); CREATE INDEX t_a ON t (a); INSERT INTO t VALUES (0, 0, 0), (1, 1, 1), (7, 7, 7)");
+            for sql in [
+                c"SELECT c FROM t WHERE a = ? AND b = ? ORDER BY c",
+                c"SELECT t.c FROM t JOIN t AS u ON u.a = t.a WHERE t.a = ? AND u.b = ?",
+                c"SELECT c FROM t WHERE a = ? LIMIT ?",
+            ] {
+                let mut stmt: *mut sqlite3_stmt = ptr::null_mut();
+                assert_eq!(sf_sqlite3_prepare_v2(db, sql.as_ptr(), -1, &mut stmt, ptr::null_mut()), ffi::SQLITE_OK);
+                for k in [7, 1, 7, 7, 1] {
+                    assert_eq!(sf_sqlite3_bind_int64(stmt, 1, k), ffi::SQLITE_OK);
+                    assert_eq!(sf_sqlite3_bind_int64(stmt, 2, k), ffi::SQLITE_OK);
+                    assert_eq!(sf_sqlite3_step(stmt), ffi::SQLITE_ROW);
+                    assert_eq!(sf_sqlite3_column_int64(stmt, 0), k);
+                    assert_eq!(sf_sqlite3_reset(stmt), ffi::SQLITE_OK);
+                    assert_eq!(sf_sqlite3_clear_bindings(stmt), ffi::SQLITE_OK);
+                }
+                assert_eq!(sf_sqlite3_stmt_status(stmt, ffi::SQLITE_STMTSTATUS_REPREPARE, 0), 0, "{sql:?}");
+                assert_eq!(sf_sqlite3_finalize(stmt), ffi::SQLITE_OK);
+            }
+            assert_eq!(sf_sqlite3_close_v2(db), ffi::SQLITE_OK);
         }
     }
 

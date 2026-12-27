@@ -32,6 +32,7 @@ fn kept_declarations() -> Array[KeptDecl] {
     // changes or is invalid. Other station metadata affects only profile_row.
     KeptDecl::{table: "profile_item", columns: "(address TEXT NOT NULL, ord INTEGER NOT NULL, key TEXT NOT NULL, digest TEXT NOT NULL, row TEXT NOT NULL, PRIMARY KEY (address, ord))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "2", items: "station_profile"},
     KeptDecl::{table: "chat_gpus_row", columns: "(address TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station_part_profiles", source_kind: "", owner: "address", changed: "profiled", version: "1", items: "station_profile"},
+    KeptDecl::{table: "station_model_head", columns: "(address TEXT NOT NULL, json TEXT NOT NULL, profiles_n INTEGER NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "overview", owner: "address", changed: "json", version: "2", items: ""},
     KeptDecl::{table: "usage_rollup", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
     // (the 30 days' beside the 7 days' in a table of its own: a database from before keeps its 7 days' as it was)
     KeptDecl::{table: "usage_rollup_30", columns: "(address TEXT NOT NULL, key TEXT NOT NULL, json TEXT NOT NULL, PRIMARY KEY (address))", source: "station", source_kind: "usage", owner: "address", changed: "json", version: "6", items: ""},
@@ -105,6 +106,12 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     "AFTER UPDATE OF profiles, profiled ON " + self.source +
     " WHEN old.profiles IS NOT new.profiles OR " + count("new") + " IS NULL OR " + count("old") + " IS NOT " + count("new") +
     " BEGIN " + drop("new") + " END"
+  } else if self.table == "station_model_head" {
+    "AFTER UPDATE OF address, kind, json, made ON station" +
+    " WHEN (old.kind = 'overview' OR new.kind = 'overview')" +
+    " AND (old.address IS NOT new.address OR old.kind IS NOT new.kind OR old.json IS NOT new.json OR old.made IS NOT new.made)" +
+    " BEGIN DELETE FROM station_model_head WHERE old.kind = 'overview' AND address = old.address;" +
+    " DELETE FROM station_model_head WHERE new.kind = 'overview' AND address = new.address; END"
   } else if self.changed == "" {
     "AFTER UPDATE ON " + self.source + " BEGIN " + drop("old") + " " + drop("new") + " END"
   } else {
@@ -118,6 +125,11 @@ fn KeptDecl::triggers(self : KeptDecl) -> Array[(String, String)] {
     events.push(("item_put", "AFTER INSERT ON " + self.items + " BEGIN " + slot("new") + " END"))
     events.push(("item_set", "AFTER UPDATE ON " + self.items + " BEGIN " + slot("old") + " " + slot("new") + " END"))
     events.push(("item_drop", "AFTER DELETE ON " + self.items + " BEGIN " + slot("old") + " END"))
+  }
+  if self.table == "station_model_head" {
+    events.push(("field_put", "AFTER INSERT ON station_overview_field WHEN new.field = 'updates' BEGIN " + drop("new") + " END"))
+    events.push(("field_set", "AFTER UPDATE OF address, field, present, json ON station_overview_field WHEN (old.field = 'updates' OR new.field = 'updates') AND (old.address IS NOT new.address OR old.field IS NOT new.field OR old.present IS NOT new.present OR old.json IS NOT new.json) BEGIN DELETE FROM station_model_head WHERE old.field = 'updates' AND address = old.address; DELETE FROM station_model_head WHERE new.field = 'updates' AND address = new.address; END"))
+    events.push(("field_drop", "AFTER DELETE ON station_overview_field WHEN old.field = 'updates' BEGIN " + drop("old") + " END"))
   }
   let result : Array[(String, String)] = []
   for pair in events {
@@ -141,6 +153,7 @@ fn ensure_kept_rows(db : sql::Sql, snapshot : Map[String, String]) -> Unit {
     for t in d.triggers() {
       // (its items' triggers only where their table stands: an older database's read-only handle has none)
       if d.items != "" && t.1.contains(" ON " + d.items + " ") && !db.verified_tables.contains(d.items) { continue }
+      if t.1.contains(" ON station_overview_field ") && !db.verified_tables.contains("station_overview_field") { continue }
       let prior = snapshot.get(t.0).unwrap_or("")
       if spaced(prior) == t.1 { continue }
       if prior != "" { statements.push("DROP TRIGGER " + t.0) }

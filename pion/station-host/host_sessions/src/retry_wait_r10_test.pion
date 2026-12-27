@@ -1,0 +1,678 @@
+// Round 10 regression tests:
+// 1. Persistent `station_notices.held_turn` across `notices_kept=true` handover and cold restart.
+// 2. Same-millisecond new child letter after `cancel_retry` wakes immediately without pulling back put-aside M1.
+// 3. Same-millisecond deferred `-clear` + M2 behind a failing prefix (with and without letters) are stamped and never loop.
+// 4. Single-query transient DB read failure fails closed, preserves `failed_input`/`waiting`, arms `look_again`, and recovers cleanly.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r10_cfg() -> String {
+  "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+}
+
+fn r10_setup_rl_cancel(
+  w : World,
+  s : Scope,
+  engine : SessionEngine,
+  db : sql_db::Db,
+  owner : TurnOwner,
+  dir : String,
+  clock : ActorClock,
+  told : Channel[RequeueLaunch],
+  key : String,
+) -> Int64 {
+  let now = clock.now_wall()
+  debug_assert(owner.notices.keep_in(db).is_ok(), "keep_in")
+  rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+  let reset = now + 120_000L
+  rwnp_ok_status(db, "p1", 100L, reset)
+  rwnp_add_person(db, key, 1L, 1L, "m1", "M1", now)
+  debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver M1")
+  let _ = rq_drain_launches(told)
+  let t1 = owner.active[key].turn
+  debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), "written M1")
+  // Same-millisecond notice arrives right before the rate-limit failure and cancel.
+  debug_assert(owner.notices.push(db, key, "same-ms job done", now) is Ok(true), "push same-ms notice")
+  rwnp_exhausted_status(db, "p1", now, reset)
+  let _ = actor_handle_ended_with(
+    Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(),
+    fail_kind=TurnFailKind::RateLimit,
+    on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+  )
+  debug_assert(cancel_retry(w, db, owner, key, r7_notice_body(db, key)).is_ok(), "cancel_retry")
+  debug_assert(int_column(ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='" + key + "' AND n=1"), "delivered_at") < 0L, "M1 put aside")
+  now
+}
+
+test "retry_wait_r10 1: persistent station_notices.held_turn survives notices_kept handover and cold restart" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for mode in ["handover", "cold"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r10-notice-" + mode, r10_cfg(), clock, launches)
+      let key = "chat:r10-notice"
+      let ended = r10_setup_rl_cancel(w, s, engine, db, owner, dir, clock, told, key)
+      let held_col = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM station_notices WHERE session='" + key + "' AND turn IS NULL"), "ht")
+      debug_assert(held_col != "", mode + ": station_notices.held_turn must be persisted")
+      let snap = handed_notices([handed_snapshot_for_test(key, owner)])
+      let next_base = wt_test_owner(dir)
+      let next = TurnOwner::{ ..next_base, port: 39997, hooks: owner.hooks }
+      debug_assert(next.notices.keep_in(db).is_ok(), mode + ": next keep_in")
+      if mode == "handover" {
+        restore_handed(db, next, ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: true, notices: snap }, ended, clock.now_mono())
+      }
+      debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), mode + ": deliver next")
+      debug_assert(rq_drain_launches(told).length() == 0, mode + ": pre-cancel same-ms notice must stay held")
+      debug_assert(int_column(ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='" + key + "' AND n=1"), "delivered_at") < 0L, mode + ": M1 stays put aside")
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+fn handed_snapshot_for_test(key : String, owner : TurnOwner) -> base_codec::Json {
+  let texts : Array[base_codec::Json] = []
+  let runs : Array[base_codec::Json] = []
+  let ats : Array[base_codec::Json] = []
+  let helds : Array[base_codec::Json] = []
+  for n in owner.notices.pending.get(key).unwrap_or([]) {
+    texts.push(base_codec::json_str(n.text))
+    runs.push(base_codec::json_str(n.run_said()))
+    ats.push(sql_db::int64_to_json(n.at))
+    helds.push(base_codec::json_str(n.held_turn))
+  }
+  base_codec::json_obj([
+    ("key", base_codec::json_str(key)),
+    ("notices", base_codec::json_arr(texts)),
+    ("noticeRuns", base_codec::json_arr(runs)),
+    ("noticeAts", base_codec::json_arr(ats)),
+    ("noticeHeld", base_codec::json_arr(helds)),
+  ])
+}
+
+test "retry_wait_r10 2: same-ms new child letter after cancel_retry wakes once without pulling back M1" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for mode in ["hot", "handover"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r10-letter-" + mode, r10_cfg(), clock, launches)
+      let key = "chat:r10-letter"
+      let ended = r10_setup_rl_cancel(w, s, engine, db, owner, dir, clock, told, key)
+      // Same-millisecond new child letter arrives strictly after cancel_retry.
+      rwnp_add_letter(db, key, 1L, 2L, "l2", "same-ms fresh letter", ended)
+      let target = if mode == "handover" {
+        let snap = handed_notices([handed_snapshot_for_test(key, owner)])
+        let next_base = wt_test_owner(dir)
+        let next = TurnOwner::{ ..next_base, port: 39996, hooks: owner.hooks }
+        debug_assert(next.notices.keep_in(db).is_ok(), "next keep_in")
+        restore_handed(db, next, ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: true, notices: snap }, ended, clock.now_mono())
+        next
+      } else {
+        owner
+      }
+      debug_assert(deliver_pending(w, s, engine, db, target).is_ok(), mode + ": deliver fresh letter")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1, mode + ": same-ms new letter must wake once, got " + out.length().to_string())
+      debug_assert(out[0].prompt.contains("same-ms fresh letter") && !out[0].prompt.contains("M1"), mode + ": delivers only new letter")
+      debug_assert(int_column(ma_row(db, "SELECT delivered_at FROM deliveries WHERE session='" + key + "' AND n=1"), "delivered_at") < 0L, mode + ": M1 stays put aside")
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r10 3: same-ms deferred -clear and M2 behind prefix are stamped and never loop" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for with_letter in [false, true] {
+    for mode in ["hot", "restart"] {
+      let clock = ActorClock::new(now, 10_000L)
+      scope(w, fn(s : Scope) -> Unit {
+        let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+        let told : Channel[RequeueLaunch] = Channel::new(16)
+        rq_launcher(s, launches, told)
+        let tag = "r10-defer-" + with_letter.to_string() + "-" + mode
+        let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+        let key = "chat:" + tag
+        rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+        let reset = now + 120_000L
+        rwnp_ok_status(db, "p1", 100L, reset)
+        if with_letter {
+          rwnp_add_letter(db, key, 1L, 1L, "l1", "prefix letter", now - 1L)
+        } else {
+          rwnp_add_person(db, key, 1L, 1L, "m1", "prefix M1", now)
+        }
+        rwnp_add_person(db, key, 1L, 2L, "c2", "-clear", now)
+        rwnp_add_person(db, key, 1L, 3L, "m3", "trailing M2", now)
+        // First delivery launches prefix alone (excludes `-clear` and trailing M2).
+        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver prefix")
+        let first = rq_drain_launches(told)
+        debug_assert(first.length() == 1, tag + ": launches prefix once")
+        debug_assert(!first[0].prompt.contains("-clear") && !first[0].prompt.contains("trailing M2"), tag + ": excludes -clear and M2")
+        let t1 = owner.active[key].turn
+        debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written")
+        rwnp_exhausted_status(db, "p1", now, reset)
+        let _ = actor_handle_ended_with(
+          Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(),
+          fail_kind=TurnFailKind::RateLimit,
+          on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+        )
+        debug_assert(rq_drain_launches(told).length() == 0 && owner.waiting.contains(key), tag + ": must not loop after rate_limit")
+        let ht2 = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=2"), "ht")
+        let ht3 = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=3"), "ht")
+        debug_assert(ht2 == t1 && ht3 == t1, tag + ": deferred -clear and M2 stamped with " + t1 + ", got " + ht2 + "/" + ht3)
+        let target = if mode == "restart" {
+          let next_base = wt_test_owner(dir)
+          let next = TurnOwner::{ ..next_base, port: 39995, hooks: owner.hooks }
+          next.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+          next.failover.restored_retry_waits.set(key, true)
+          next
+        } else {
+          owner
+        }
+        debug_assert(deliver_pending(w, s, engine, db, target).is_ok(), tag + ": second deliver")
+        debug_assert(rq_drain_launches(told).length() == 0 && target.waiting.contains(key), tag + ": stays held without looping")
+        launches.close()
+        engine.close()
+        let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+      })
+    }
+  }
+}
+
+test "retry_wait_r10 4: single-query transient DB read error fails closed and recovers cleanly" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for case_ in ["active", "hydrate", "deferred", "wake", "human"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r10-trans-" + case_
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let turn_id = "t-rl-trans"
+      b5_insert_turn(db, turn_id, key, "failed", "rate_limit: 5h", Some("waiting"), Some(120L), ended_at=now + 10L)
+      let mark = InputMark::{ letter: false, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(1L) }
+      let pend = PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "[[[false,1,1]],0]", deferred_marks: [] }
+      if case_ == "deferred" {
+        rwnp_add_letter(db, key, 1L, 1L, "l1", "prefix letter", now)
+        rwnp_add_person(db, key, 1L, 2L, "c2", "-clear", now)
+        rwnp_add_person(db, key, 1L, 3L, "m3", "trailing M2", now)
+        let lmark = InputMark::{ letter: true, thread: sql_db::int64_to_json(1L), n: sql_db::int64_to_json(1L) }
+        stamp_pending_held_for_turn(db, key, turn_id, Some(PendingInput::{ ..pend, deliveries: [lmark] }))
+      } else {
+        rwnp_add_person(db, key, 1L, 1L, "m1", "old M1", now)
+        stamp_pending_held_for_turn(db, key, turn_id, Some(pend))
+      }
+      let old_newest = if case_ == "hydrate" { "" } else { "old-held-newest" }
+      if old_newest != "" { fail_input(owner, key, old_newest) }
+      owner.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+      if case_ == "hydrate" {
+        owner.failover.restored_retry_waits.set(key, true)
+      }
+      if case_ == "wake" {
+        owner.failover.turn_ends.profiles.wake.set(key, turn_id)
+      }
+      if case_ == "human" {
+        rwnp_add_person(db, key, 1L, 2L, "m2", "fresh human M2", now + 20L)
+      } else if case_ != "deferred" {
+        rwnp_add_letter(db, key, 1L, 2L, "l2", "later letter", now + 20L)
+      }
+      // Inject a single transient `turns` failure inside the observer: rename right before the first
+      // `FROM turns WHERE session_key` lookup (or directly on first entry), and restore immediately
+      // when that query fails with `rows == -1`.
+      let armed : Array[Bool] = [true]
+      let renamed : Array[Bool] = [false]
+      let restored : Array[Bool] = [false]
+      let saw_err : Array[Bool] = [false]
+      db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+        if renamed[0] && rows == -1 && sql.contains("FROM turns") {
+          saw_err[0] = true
+          renamed[0] = false
+          restored[0] = true
+          let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+        } else if armed[0] && !renamed[0] && !restored[0] && (sql.contains("FROM deliveries") || sql.contains("FROM turns")) {
+          if sql.contains("FROM turns WHERE session_key") {
+            // Query already ran once; arm for the next one only if not yet hit.
+            return
+          }
+          armed[0] = false
+          renamed[0] = true
+          let _ = db.exec("ALTER TABLE turns RENAME TO turns_away")
+        }
+      }))
+      if case_ == "active" || case_ == "hydrate" {
+        db.set_query_observer(None)
+        let _ = db.exec("ALTER TABLE turns RENAME TO turns_away")
+        renamed[0] = true
+        db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], rows : Int, _vm : Int) -> Unit {
+          if renamed[0] && rows == -1 && sql.contains("FROM turns") {
+            saw_err[0] = true
+            renamed[0] = false
+            restored[0] = true
+            let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+          }
+        }))
+      }
+      let _ = deliver_pending(w, s, engine, db, owner)
+      db.set_query_observer(None)
+      if renamed[0] {
+        let _ = db.exec("ALTER TABLE turns_away RENAME TO turns")
+      }
+      if case_ == "active" || case_ == "hydrate" {
+        debug_assert(saw_err[0], tag + ": transient turns error must have fired")
+        debug_assert(rq_drain_launches(told).length() == 0, tag + ": transient error must not launch")
+        debug_assert(owner.waiting.contains(key), tag + ": transient error must keep waiting timer")
+        debug_assert(owner.failover.look_again.left > 0, tag + ": transient error must arm look_again")
+        if old_newest != "" {
+          debug_assert(owner.failed_input.get(key) == Some(old_newest), tag + ": must not rewrite failed_input")
+        }
+      } else if case_ == "deferred" {
+        debug_assert(rq_drain_launches(told).length() == 0, tag + ": deferred transient error must not launch")
+        debug_assert(owner.waiting.contains(key), tag + ": waiting timer kept")
+        if saw_err[0] {
+          debug_assert(owner.failover.look_again.left > 0, tag + ": look_again armed on transient error")
+          debug_assert(owner.failed_input.get(key) == Some(old_newest), tag + ": failed_input preserved")
+        }
+      } else if case_ == "wake" {
+        debug_assert(rq_drain_launches(told).length() == 0, tag + ": wake transient error must not launch")
+        debug_assert(owner.waiting.contains(key), tag + ": waiting timer kept")
+      } else if case_ == "human" {
+        debug_assert(rq_drain_launches(told).length() == 0, tag + ": human transient error must not launch")
+        debug_assert(owner.waiting.contains(key), tag + ": waiting timer kept")
+        if saw_err[0] {
+          debug_assert(owner.failover.look_again.left > 0, tag + ": look_again armed on transient error")
+          debug_assert(owner.failed_input.get(key) == Some(old_newest), tag + ": failed_input preserved")
+        }
+      }
+      // Second delivery after recovery behaves accurately.
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver after recovery")
+      let after = rq_drain_launches(told)
+      if case_ == "human" {
+        debug_assert(after.length() == 1, tag + ": recovered fresh human message must launch once, got " + after.length().to_string())
+      } else if case_ == "wake" {
+        debug_assert(after.length() == 1, tag + ": recovered valid wake must launch once, got " + after.length().to_string())
+      } else {
+        debug_assert(after.length() == 0 && owner.waiting.contains(key), tag + ": recovered non-person case stays held")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r10 5: notices containing U+001D survive memory and persistent handover intact" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for keep in [false, true] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r10-ctrl-" + keep.to_string()
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      if keep { debug_assert(owner.notices.keep_in(db).is_ok(), "keep_in") }
+      let t1 = "\u{1d}abc"
+      let t2 = "report\u{1d}trailing"
+      owner.notices.waking = "run-1"
+      debug_assert(owner.notices.push(db, key, t1, now + 1L) is Ok(true), "push t1")
+      owner.notices.waking = "run-2"
+      debug_assert(owner.notices.push(db, key, t2, now + 2L) is Ok(true), "push t2")
+      owner.notices.waking = ""
+      let snaps = left_running(db, dir, now + 10L, [], Map::new(), notices=pending_notices(owner.notices))
+      let next_base = wt_test_owner(dir)
+      let next = TurnOwner::{ ..next_base, port: 39994, hooks: owner.hooks }
+      if keep { debug_assert(next.notices.keep_in(db).is_ok(), "next keep_in") }
+      restore_handed(
+        db,
+        next,
+        ClaimedHandover::{ ..ClaimedHandover::none("/nowhere"), has_snapshot: true, notices_kept: keep, notices: handed_notices(snaps) },
+        now + 10L,
+        clock.now_mono(),
+      )
+      let got = next.notices.pending.get(key).unwrap_or([])
+      debug_assert(got.length() == 2, tag + ": expected 2 notices, got " + got.length().to_string())
+      debug_assert(got[0].text == t1 && got[0].at == now + 1L && got[0].run == "run-1", tag + ": t1 mismatch")
+      debug_assert(got[1].text == t2 && got[1].at == now + 2L && got[1].run == "run-2", tag + ": t2 mismatch")
+      if keep {
+        debug_assert(int_column(ma_row(db, "SELECT COUNT(*) AS c FROM station_notices WHERE session='" + key + "'"), "c") == 2L, tag + ": persistent count must stay 2")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r10 6: mid-turn -clear runs first behind held M1, then M1+M2 wake once (and -clear alone stays held)" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for mode in ["hot", "restart", "only_clear"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r10-midclr-" + mode
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 120_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "M1", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written M1")
+      // `-clear` (and `M2` unless `only_clear`) arrive strictly AFTER t1 started and was written.
+      rwnp_add_person(db, key, 1L, 2L, "c2", "-clear", now + 100L)
+      if mode != "only_clear" {
+        rwnp_add_person(db, key, 1L, 3L, "m3", "M2", now + 200L)
+      }
+      rwnp_exhausted_status(db, "p1", now + 300L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 300L, clock.now_mono() + 300L,
+        fail_kind=TurnFailKind::RateLimit,
+        on_finished=if mode != "restart" {
+          fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } }
+        } else {
+          fn(_s_opt : Option[Scope]) -> Unit { () }
+        },
+      )
+      let target = if mode == "restart" {
+        let next_base = wt_test_owner(dir)
+        let next = TurnOwner::{ ..next_base, port: 39993, hooks: owner.hooks }
+        next.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+        next.failover.restored_retry_waits.set(key, true)
+        debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), tag + ": restart deliver")
+        next
+      } else {
+        owner
+      }
+      // Per #18090: `-clear` behind held M1 is dispatched immediately via `stays()` without starting M1 first.
+      debug_assert(rq_drain_launches(told).length() == 0, tag + ": must not start M1 before -clear")
+      match target.rooms.take_pending_thread_command() {
+        Some((k, Clear, 1L, 2L)) if k == key => ()
+        _ => panic(tag + ": expected queued Clear command (key, Clear, 1L, 2L)")
+      }
+      debug_assert(target.rooms.take_pending_thread_command().is_none(), tag + ": single command queued")
+      debug_assert(take_thread_command(db, key, 1L, 2L, now + 300L, owner=Some(target)), tag + ": take -clear")
+      debug_assert(deliver_pending(w, s, engine, db, target).is_ok(), tag + ": deliver after -clear")
+      if mode == "only_clear" {
+        debug_assert(rq_drain_launches(told).length() == 0 && target.waiting.contains(key), tag + ": M1 stays held when only -clear arrived")
+        launches.close()
+        engine.close()
+        let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+        return
+      }
+      let first = rq_drain_launches(told)
+      debug_assert(first.length() == 1, tag + ": must wake M1+M2 once after -clear, got " + first.length().to_string())
+      debug_assert(first[0].prompt.contains("M1") && first[0].prompt.contains("M2") && !first[0].prompt.contains("-clear"), tag + ": merged prompt excludes -clear")
+      let t2 = target.active[key].turn
+      debug_assert(handle_turn_written(db, target, key, t2, now + 300L) is Ok(_), tag + ": written t2")
+      // Second rate_limit on t2 must stamp M1 and M2 with t2, keep -clear delivered, and NOT loop.
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, target, key, t2, Some("You've hit your 5-hour limit"), dir, now + 300L, clock.now_mono() + 300L,
+        fail_kind=TurnFailKind::RateLimit,
+        on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, target) }; None => () } },
+      )
+      debug_assert(rq_drain_launches(told).length() == 0 && target.waiting.contains(key), tag + ": second failure holds without loop")
+      let ht1 = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=1"), "ht")
+      let ht3 = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM deliveries WHERE session='" + key + "' AND n=3"), "ht")
+      let d2 = int_column(ma_row(db, "SELECT COALESCE(delivered_at,0) AS d FROM deliveries WHERE session='" + key + "' AND n=2"), "d")
+      debug_assert(ht1 == t2 && ht3 == t2 && d2 > 0L, tag + ": M1+M2 stamped with t2 and -clear delivered, got " + ht1 + "/" + ht3 + " d2=" + d2.to_string())
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r10 7: trigger refusing held_turn or held_stamped never rolls back requeued delivery" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for which in ["held_turn", "held_stamped"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r10-sp-" + which
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 60_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "must survive M1", now)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written M1")
+      let trig = if which == "held_turn" {
+        "CREATE TRIGGER trg_deny_ht BEFORE UPDATE OF held_turn ON deliveries BEGIN SELECT RAISE(ABORT, 'deny held_turn'); END"
+      } else {
+        "CREATE TRIGGER trg_deny_hs BEFORE UPDATE OF held_stamped ON turns BEGIN SELECT RAISE(ABORT, 'deny held_stamped'); END"
+      }
+      jno_must_run(db, trig, [])
+      rwnp_exhausted_status(db, "p1", now, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(),
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      jno_must_run(db, "DROP TRIGGER " + (if which == "held_turn" { "trg_deny_ht" } else { "trg_deny_hs" }), [])
+      debug_assert(db.first("SELECT 1 FROM deliveries WHERE session='" + key + "' AND n=1 AND delivered_at IS NULL", []) is Ok(Some(_)), tag + ": M1 must remain requeued")
+      // Once the wait timer expires and quota recovers, M1 is delivered normally.
+      clock.advance(60_000L)
+      rwnp_ok_status(db, "p1", clock.now_wall(), clock.now_wall() + 60_000L)
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1 && out[0].prompt.contains("must survive M1"), tag + ": M1 delivered after recovery, got " + out.length().to_string())
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+fn r10_mock_slot_share(
+  w : World,
+  s : Scope,
+  dir : String,
+  claims : AtomicInt,
+) -> (host_upkeep::ShareHandle, host_mesh::PlaneInbox) {
+  let plane = host_mesh::PlaneInbox::new()
+  spawn(s, fn() -> Unit {
+    while true {
+      match plane.input.recv() {
+        None => break
+        Some(host_mesh::PlaneMessage::Rosters(reply)) => {
+          let roster = "{\"current\":true,\"station\":\"station-b\",\"home\":\"W1\",\"workspaces\":[{\"workspace\":\"W1\",\"stations\":[\"station-b\",\"peer\"]}]}"
+          reply.tell(Ok(host_mesh::PeerAnswer::of(match base_codec::json_parse(roster) { Ok(j) => j; Err(e) => panic(e) }, None)))
+        }
+        Some(host_mesh::PlaneMessage::Ask(_ws, _peer, raw, _, _, reply)) => {
+          let body = match base_codec::json_parse(raw) { Ok(j) => j; Err(_) => base_codec::json_null() }
+          let answer = if field(body, "method") == "share.slotClaim" {
+            let n = claims.fetch_add(1) + 1
+            if n == 1 {
+              base_codec::json_obj([("ok", base_codec::json_bool(true))])
+            } else {
+              base_codec::json_obj([("ok", base_codec::json_bool(false)), ("capped", base_codec::json_bool(true))])
+            }
+          } else {
+            base_codec::json_obj([])
+          }
+          reply.tell(Ok(host_mesh::PeerAnswer::of(answer, None)))
+        }
+        _ => ()
+      }
+    }
+  })
+  (host_upkeep::ShareHandle::start(w, s, dir, plane), plane)
+}
+
+test "retry_wait_r10 8: due retry consumes first granted slot without second SlotClaim" (w : World) {
+  for init in ["none", "slot_asking", "slot_ready"] {
+    for stamped in [false, true] {
+      let tag = "r10-slot-" + init + "-" + stamped.to_string()
+      bpr_run(w, tag, ["s1"], fn(s, engine, db, base, told) {
+        let clock = ActorClock::new(1700000000000L, 0L)
+        let cfg = "{\"language\":\"en\",\"profiles\":[{\"id\":\"" + BPR_PROFILE + "\",\"name\":\"B\",\"runtime\":\"codex\",\"home\":\"" + base.data + "/bp\",\"enabled\":true,\"access\":{\"kind\":\"subscription\"},\"share\":{\"borrowed\":true,\"host\":\"peer\",\"id\":\"sh-1\"}}]}"
+        debug_assert(station_sys::write_file_atomic(base.data + "/config.json", cfg.to_bytes()), tag + ": config.json")
+        let claims = AtomicInt::new(if init == "none" { 0 } else { 1 })
+        let (share, plane) = r10_mock_slot_share(w, s, base.data, claims)
+        let owner = br_clock_owner(TurnOwner::{ ..base, borrow: Borrowing::{ ..base.borrow, share: Some(share) } }, clock)
+        jno_must_run(db, "UPDATE turns SET detail='rate_limit: spent',declared='waiting',wait_seconds=30,ended_at=1700000000000,held_stamped=?1 WHERE id='t-s1'", [base_codec::json_int(if stamped { 1 } else { 0 })])
+        if stamped {
+          jno_must_run(db, "INSERT INTO deliveries(thread,n,session,held_turn) VALUES(1,1,'s1','t-s1')", [])
+        } else {
+          jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+        }
+        owner.waiting.set("s1", WaitingTimer::{ due_mono_ms: clock.now_mono() + 30000L, seconds: 30L })
+        owner.failover.allowance_reset_turns.set("s1", "t-s1")
+        if init == "slot_asking" {
+          let ch : host_runtime::WaitChan[Result[String, String]] = host_runtime::WaitChan::new(1)
+          owner.borrow.slot_asking.set("s1", (BPR_PROFILE, ch))
+          let _ = ch.send(Ok("{\"ok\":true}"))
+        } else if init == "slot_ready" {
+          br_ready(owner)
+        } else {
+          owner.borrow.lent.set(bpr_loan(), Ok(""))
+        }
+        rwnp_ok_status(db, BPR_PROFILE, 1700000000000L, 1700000060000L)
+        handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_) { false })
+        owner.failover.allowance_reset_turns.set("s1", "t-s1")
+        match owner.waiting.get("s1") {
+          Some(t) if t.due_mono_ms > clock.now_mono() => clock.advance(t.due_mono_ms - clock.now_mono())
+          _ => clock.advance(30000L)
+        }
+        if init == "none" {
+          // First wake submits the 1st SlotClaim; wait directly on its reply event channel (no wall sleep).
+          fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+          match owner.borrow.slot_asking.get("s1") {
+            Some((prof, ch)) => match ch.recv_timeout(10000L) {
+              Ok(Some(res)) => {
+                let _ = owner.borrow.slot_asking.remove("s1")
+                owner.borrow.slot_ready.set("s1", (prof, res))
+              }
+              _ => panic(tag + ": timed out waiting for 1st SlotClaim reply")
+            }
+            None => ()
+          }
+          debug_assert(claims.load() == 1, tag + ": expected exactly 1 SlotClaim before grant, got " + claims.load().to_string())
+        } else if init == "slot_asking" {
+          let _ = owner.borrow.drain_slots(clock.now_mono())
+        }
+        // Advance past the 500ms `defer_due_waiting_if_blocked` retry when `init == "none"`.
+        match owner.waiting.get("s1") {
+          Some(t) if t.due_mono_ms > clock.now_mono() => clock.advance(t.due_mono_ms - clock.now_mono())
+          _ => ()
+        }
+        owner.borrow.lent.set(bpr_loan(), Ok(""))
+        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+        let sent = bpr_launched(told)
+        debug_assert(claims.load() == 1, tag + ": must not issue a second SlotClaim, got " + claims.load().to_string())
+        debug_assert(sent.length() == 1 && sent[0].contains("hi"), tag + ": must launch once with hi, got " + sent.join("|"))
+        if owner.active.contains("s1") { owner.active["s1"].input.release(w) }
+        share.stop()
+        plane.input.close()
+      })
+    }
+  }
+}
+
+test "retry_wait_r10 9: startup write lock skipping held columns reconciles lazily before first failure and cancel writes" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  for phase in ["failure", "cancel"] {
+    let clock = ActorClock::new(now, 10_000L)
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let tag = "r10-lazycol-" + phase
+      let (dir, engine, db, owner) = rq_make_station(w, tag, r10_cfg(), clock, launches)
+      let key = "chat:" + tag
+      let db_path = dir + "/stillfail.db"
+      debug_assert(owner.notices.keep_in(db).is_ok(), tag + ": keep_in")
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      let reset = now + 120_000L
+      rwnp_ok_status(db, "p1", 100L, reset)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "M1", now)
+
+      // Drop all 4 held-ownership columns to emulate a pre-PR store, then hold BEGIN IMMEDIATE during startup reconcile.
+      jno_must_run(db, "ALTER TABLE deliveries DROP COLUMN held_turn", [])
+      jno_must_run(db, "ALTER TABLE turns DROP COLUMN held_stamped", [])
+      jno_must_run(db, "ALTER TABLE letter_deliveries DROP COLUMN held_turn", [])
+      jno_must_run(db, "ALTER TABLE station_notices DROP COLUMN held_turn", [])
+      let lock = match sql_db::Db::attach(db_path, wait_ms=0) {
+        Ok(d) => d
+        Err(e) => panic(tag + ": attach lock: " + e.message)
+      }
+      debug_assert(lock.exec("BEGIN IMMEDIATE").is_ok(), tag + ": BEGIN IMMEDIATE")
+      let _ = db.set_busy_timeout_ms(20)
+      let _ = station_store::reconcile_core_schema(db)
+      let _ = station_store::add_letters_table(db)
+      debug_assert(db.has_column("deliveries", "held_turn") is Ok(false), tag + ": d.held_turn still missing under lock")
+      debug_assert(db.has_column("turns", "held_stamped") is Ok(false), tag + ": t.held_stamped still missing under lock")
+      debug_assert(db.has_column("letter_deliveries", "held_turn") is Ok(false), tag + ": ld.held_turn still missing under lock")
+      debug_assert(db.has_column("station_notices", "held_turn") is Ok(false), tag + ": sn.held_turn still missing under lock")
+      let _ = lock.exec("ROLLBACK")
+      lock.close()
+      let _ = db.set_busy_timeout_ms(5000)
+
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), tag + ": deliver M1")
+      let _ = rq_drain_launches(told)
+      let t1 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), tag + ": written M1")
+      if phase == "failure" {
+        rwnp_add_person(db, key, 1L, 2L, "m2", "unsubmitted M2", now + 10L)
+      } else {
+        rwnp_add_letter(db, key, 1L, 2L, "l2", "pre-cancel letter", now + 10L)
+      }
+      rwnp_exhausted_status(db, "p1", now + 20L, reset)
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 20L, clock.now_mono() + 20L,
+        fail_kind=TurnFailKind::RateLimit,
+      )
+      debug_assert(db.has_column("deliveries", "held_turn") is Ok(true), tag + ": d.held_turn reconciled before write")
+      debug_assert(db.has_column("turns", "held_stamped") is Ok(true), tag + ": t.held_stamped reconciled before write")
+      debug_assert(db.has_column("letter_deliveries", "held_turn") is Ok(true), tag + ": ld.held_turn reconciled before write")
+      debug_assert(db.has_column("station_notices", "held_turn") is Ok(true), tag + ": sn.held_turn reconciled before write")
+      if phase == "failure" {
+        let next_base = wt_test_owner(dir)
+        let next = TurnOwner::{ ..next_base, port: 39991, hooks: owner.hooks }
+        next.waiting.set(key, WaitingTimer::{ due_mono_ms: clock.now_mono() + 120_000L, seconds: 120L })
+        next.failover.restored_retry_waits.set(key, true)
+        debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), tag + ": deliver after restart")
+        let out = rq_drain_launches(told)
+        debug_assert(out.length() == 1 && out[0].prompt.contains("unsubmitted M2"), tag + ": unsubmitted M2 must wake once, got " + out.length().to_string())
+      } else {
+        debug_assert(cancel_retry(w, db, owner, key, r7_notice_body(db, key)).is_ok(), tag + ": cancel_retry")
+        let ht = text_column(ma_row(db, "SELECT COALESCE(held_turn,'') AS ht FROM letter_deliveries WHERE session='" + key + "' AND n=2"), "ht")
+        debug_assert(ht == t1, tag + ": pre-cancel letter stamped with " + t1 + ", got " + ht)
+        let next_base = wt_test_owner(dir)
+        let next = TurnOwner::{ ..next_base, port: 39990, hooks: owner.hooks }
+        debug_assert(next.notices.keep_in(db).is_ok(), tag + ": next keep_in")
+        debug_assert(deliver_pending(w, s, engine, db, next).is_ok(), tag + ": deliver after restart")
+        debug_assert(rq_drain_launches(told).length() == 0, tag + ": pre-cancel letter must stay held after restart")
+      }
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}

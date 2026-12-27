@@ -37,7 +37,7 @@ test "borrowed_resume: expired login preserves the input that the first process 
   jno_must_run(db, "INSERT INTO entries(thread,n,ts,kind,author_kind,author,text,at) VALUES(1,2,'1.2','message','person','lin@example.com','hello',2)", [])
   jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,2,'s')", [])
   let mark = InputMark::{ thread: base_codec::json_int(1), n: base_codec::json_int(2), letter: false }
-  run.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.2" })
+  run.pending = Some(PendingInput::{ deliveries: [mark], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.2", deferred_marks: [] })
   let events : Array[String] = []
   let handled = actor_handle_ended_with(None, None, engine, db, owner, "s", "t", Some(ACP_LENT_REOPEN + "expired"), owner.data, 100L, 10L,
     on_suspended=fn() { events.push("suspended") },
@@ -70,7 +70,7 @@ test "borrowed_resume: an immediate reopen resends only an unwritten prompt" (w 
     let run = owner.active["s"]
     run.opening = opening
     // After Written the same field holds a steer. A continuation cannot acknowledge that steer.
-    run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.2" })
+    run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.2", deferred_marks: [] })
     let reason = ACP_LENT_REOPEN
     let expected = if opening { run.prompt } else { user_line(station_drivers::GO_ON_AFTER_AUTH) }
     let prompts : Array[String] = []

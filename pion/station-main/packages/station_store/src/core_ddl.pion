@@ -52,7 +52,7 @@ pub let COPY_DELETIONS_DDL : String = "CREATE TABLE IF NOT EXISTS copy_deletions
 
 // What the station tells its agents, until they read it (host_sessions `notices_kept.pion`). A row's id is never given
 // again: a hand-over names by it what waits. `pending_call`: it stands in for the answer of a call not over.
-pub let STATION_NOTICES_DDL : String = "CREATE TABLE IF NOT EXISTS station_notices (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL, run TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, turn TEXT, name TEXT, given_at INTEGER, written INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, pending_call INTEGER NOT NULL DEFAULT 0);"
+pub let STATION_NOTICES_DDL : String = "CREATE TABLE IF NOT EXISTS station_notices (id INTEGER PRIMARY KEY AUTOINCREMENT, session TEXT NOT NULL, at INTEGER NOT NULL, run TEXT NOT NULL DEFAULT '', text TEXT NOT NULL, turn TEXT, name TEXT, given_at INTEGER, written INTEGER NOT NULL DEFAULT 0, tries INTEGER NOT NULL DEFAULT 0, again INTEGER NOT NULL DEFAULT 0, pending_call INTEGER NOT NULL DEFAULT 0, held_turn TEXT);"
 
 // Partial index over live non-empty session workspaces for process argument lookup (`#16705`).
 pub let SESSIONS_LIVE_WORKSPACE_DDL : String = "CREATE INDEX IF NOT EXISTS sessions_live_workspace ON sessions (workspace, key) WHERE archived_at IS NULL AND workspace <> '';"
@@ -428,7 +428,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
     core_table(
       "deliveries",
       "CREATE TABLE IF NOT EXISTS deliveries (" +
-      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER," +
+      "  thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER, held_turn TEXT," +
       "  PRIMARY KEY (thread, n, session)" +
       ");",
     ),
@@ -522,7 +522,7 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
       "  id TEXT PRIMARY KEY, session_key TEXT NOT NULL, kind TEXT NOT NULL, started_at INTEGER NOT NULL," +
       "  ended_at INTEGER, outcome TEXT, detail TEXT, declared TEXT, wait_seconds INTEGER, wait_for TEXT," +
       "  need TEXT, about_thread INTEGER, about_n INTEGER, about_ts TEXT, wait_watch INTEGER," +
-      "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER" +
+      "  profile TEXT, person TEXT, thread INTEGER, state_seq INTEGER, progress_seq INTEGER, held_stamped INTEGER" +
       ");",
     ),
   )

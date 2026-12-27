@@ -138,6 +138,7 @@ test "claude tui: a runner taken up is known for a terminal by its command, and 
     claude_tui_runner(runners, "claude-a")
   }
   debug_assert(known("[\"claude-tui\",\"/opt/station\",\"claude\"]"), "this host's")
+  debug_assert(known("[\"claude-tui.mjs\",\"node\"]"), "legacy bare script")
   debug_assert(known("[\"/opt/claude-tui.mjs\",\"node\"]"), "Node's")
   debug_assert(!known("[\"-p\",\"--input-format\",\"stream-json\"]"), "print mode")
   let row : Map[String, base_codec::Json] = Map::new()

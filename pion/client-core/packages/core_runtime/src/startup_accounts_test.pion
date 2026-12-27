@@ -45,7 +45,7 @@ fn pending_accounts_session(h : Harness, saved : Array[base_codec::Json]) -> Run
   runtime_switch_to_unauth_memory_db(sess)
   sync_mem_accounts_from_list(sess, [], Map::new())
   sess.startup_sync_pending = true
-  sess.accounts_dir_sync_needed = true
+  sess.slots.accounts_dir_sync_needed = true
   wire_device_choice(sess.core, StorageRead::Found(base_codec::json_obj([("last", base_codec::json_str("kept")), ("workspaceOwners", base_codec::json_obj([(IT_WS1, base_codec::json_str("u-z"))]))])), fn(doc : base_codec::Json) -> Result[Unit, String] {
     saved.push(doc)
     Ok(())
@@ -89,7 +89,7 @@ test "strict stored accounts recheck releases the staged handle before recovery"
   let writes = unsafe { pion_rt_test_accounts_writes() }
   reply_storage(h, sync::person_lock_storage_key("u-z"), None)
   rgn_settle(h, sess)
-  rap_must(sess.startup_sync_pending && sess.accounts_dir_sync_needed, "recheck accepted invalid accounts")
+  rap_must(sess.startup_sync_pending && sess.slots.accounts_dir_sync_needed, "recheck accepted invalid accounts")
   rap_must(saved.length() == 0 && sess.core.kept_workspace_owner(IT_WS1) == Some("u-z"), "owner retained")
   rap_must(sess.core.db_account_sub.is_none() && sess.pool.slot("u-z").is_none() && h.closed_count("account-u-z") == 1, "released once without mounting")
   rap_must(unsafe { pion_rt_test_accounts_writes() } == writes && so_disk_text() == "[{}]", "no overwrite on recheck")
@@ -103,7 +103,7 @@ test "strict stored accounts recheck releases the staged handle before recovery"
   reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
   reply_storage(h, sync::person_lock_storage_key("u-z"), None)
   rgn_settle(h, sess)
-  rap_must(!sess.startup_sync_pending && !sess.accounts_dir_sync_needed && sess.core.db_account_sub == Some("u-z"), "repaired account mounted")
+  rap_must(!sess.startup_sync_pending && !sess.slots.accounts_dir_sync_needed && sess.core.db_account_sub == Some("u-z"), "repaired account mounted")
   rap_must(h.opened_count("account-u-z") == 2 && h.closed_count("account-u-z") == 1, "only the first handle released")
 }
 

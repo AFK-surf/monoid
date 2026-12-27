@@ -1,3 +1,4 @@
+// 7-day upgrade compatibility shim; production callers use native `stillfail-station-pion repo-rules-hook`.
 // A PostToolUse hook of Claude Code's, Codex's and Antigravity CLI's: the rules a repository keeps for agents (AGENTS.md,
 // else CLAUDE.md, or .claude/CLAUDE.md at its root, in its root and in each directory down to the one a tool touched),
 // told to the agent the first time it touches that directory. Claude Code reads them itself only from its working

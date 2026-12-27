@@ -739,9 +739,9 @@ test "missing columns and stale merged view stop at first SQLITE_BUSY with remai
   let _ = lock.exec("ROLLBACK")
   lock.close()
 
-  // Unlock -> reconcile_core_schema recovers everything cleanly; only non-core `main.letters` warns in read_indexes.
+  // Unlock -> reconcile_core_schema recovers everything cleanly (`add_letters_table` restores `letters`); only non-core `main.thread_state` warns in read_indexes.
   match open_schema_db_detail(path, 3000L) {
-    Ok((Some("no such table: main.letters"), false)) => ()
+    Ok((Some("no such table: main.thread_state"), false)) => ()
     Ok((warn, fresh)) =>
     panic("expected clean recovery after unlock, got fresh=" + fresh.to_string() + " warn=" + warn.unwrap_or("none"))
     Err(e) => panic("recovery reopen failed: " + e)

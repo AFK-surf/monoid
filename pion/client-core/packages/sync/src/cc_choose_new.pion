@@ -364,6 +364,9 @@ fn ClientCore::choose_station_order(self : ClientCore, scope_ws : String) -> Arr
 /// cores and more absolute free memory bytes (never static registration order alone). One with an account that can run
 /// `pm` now comes before every one whose accounts are used up or out of reach, however busy.
 fn ClientCore::choose_pick_best(self : ClientCore, pool : Array[base_codec::Json], scope_ws : String, pm : Option[base_codec::Json], remember : Bool = true, sticky : Bool = true) -> Option[base_codec::Json] {
+  if pm.is_some() && pool.length() > 1 {
+    self.prewarm_auto_model_overviews(scope_ws, pool, check_ws=false)
+  }
   let list : Array[base_codec::Json] = []
   for i in 0..<pool.length() {
     let ok = match pm {

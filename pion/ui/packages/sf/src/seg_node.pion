@@ -136,7 +136,13 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
   }
   let in_viewer_pill = parent.lent(viewer_tools_pill_lent).unwrap_or(false)
   let seg_pad = if comma_look_set.untracked() || in_viewer_pill { 2.0 } else { segmented_pad }
-  let seg_base_h = if in_viewer_pill { viewer_tool_side_of(parent) - 2.0 * seg_pad } else { segmented_h }
+  let seg_base_h = if in_viewer_pill {
+    viewer_tool_side_of(parent) - 2.0 * seg_pad
+  } else if comma_look_set.untracked() && parent.lent(bar_keys_lent) is Some(k) {
+    k
+  } else {
+    segmented_h
+  }
   let gaps = fn() { segmented_gap * (labels().length() - 1).to_double() }
   // (as wide as its columns, its track round them: what it is laid out before it gives way)
   let whole = fn() { collections::arr_fold(cols(), 0.0, fn(a, c) { a + c }) + gaps() + 2.0 * seg_pad }
@@ -145,10 +151,7 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
   parent.box(made_for=loc, fn(line) {
     line.row(.Is(true), loc="src/controls/seg_node.pion@ui").shrink(.Is(1.0), loc="src/controls/seg_node.pion@ui").min_width(.Is(Some(0.0)), loc="src/controls/seg_node.pion@ui") |> ignore
     line.box(fn(track) {
-      let opt_h = fn() {
-        track.words_redone() |> ignore
-        dmax(seg_base_h, node_sp(track, theme().t.ui * ui::tree_theme().text_line).ceil() + 2.0 * 2.0)
-      }
+      let opt_h = fn() { seg_opt_h_at(track, seg_base_h) }
       // (its pad round its options inside what it holds: what is said of it as a group (View::by_room's) out to its edges)
       track
       .row(.Is(true), loc="src/controls/seg_node.pion@ui")
@@ -156,7 +159,7 @@ pub fn seg_node(parent : view::View, labels : () -> Array[String], chosen : () -
       // fitted to it)
       .basis(.By(fn() { Some(whole()) }), loc="src/controls/seg_node.pion@ui")
       // (as high as its options with its pad round them: not stretched to its line's height)
-      .height(.By(fn() { Some(opt_h() + 2.0 * seg_pad) }), loc="src/controls/seg_node.pion@ui")
+      .height(.By(fn() { Some(seg_track_h_at(track, seg_base_h, seg_pad)) }), loc="src/controls/seg_node.pion@ui")
       .shrink(.Is(1.0), loc="src/controls/seg_node.pion@ui")
       .min_width(.Is(Some(0.0)), loc="src/controls/seg_node.pion@ui")
       |> ignore
@@ -304,11 +307,7 @@ pub fn seg_fill_node(parent : view::View, labels : () -> Array[String], chosen :
       Some(kept) => kept
       Option::None => SegThumb::new(inner, chosen)
     }
-    let track_h = fn() {
-      inner.words_redone() |> ignore
-      let (_, line) = words_size()
-      dmax(segmented_narrow_h, node_sp(inner, line).ceil() + 2.0 * seg_inset)
-    }
+    let track_h = fn() { seg_fill_track_h_at(inner) }
     inner
     .made_for(loc)
     .row(.Is(true), loc="src/controls/seg_node.pion@ui")
@@ -525,13 +524,65 @@ pub fn segmented_node(slot : view::View, labels : () -> Array[String], chosen : 
   }
 }
 
+fn seg_opt_h_at(v : view::View, seg_base_h : Double) -> Double {
+  v.words_redone() |> ignore
+  dmax(seg_base_h, node_sp(v, theme().t.ui * ui::tree_theme().text_line).ceil() + 2.0 * 2.0)
+}
+
+fn seg_track_h_at(v : view::View, seg_base_h : Double, seg_pad : Double) -> Double {
+  seg_opt_h_at(v, seg_base_h) + 2.0 * seg_pad
+}
+
 ///|
-/// How high segmented_node stands in a page laid out `look`: wide, the web's Segmented's track round its options; narrow,
-/// Seg's (segmented_height's).
+/// How high segmented_node stands in a page laid out `look` at default font scale: wide, the web's Segmented's track
+/// round its options; narrow, Seg's (segmented_height's). Prefer `segmented_node_height_in(v)` or
+/// `segmented_bar_height_in(v, look)` where a tree node is available so dynamic font scaling is included.
 pub fn segmented_node_height(look : Look) -> Double {
   match look {
     .Narrow => segmented_narrow_h
-    Look::Wide => segmented_h + 2.0 * segmented_pad
+    Look::Wide => segmented_h + 2.0 * (if comma_look_set.untracked() { 2.0 } else { segmented_pad })
+  }
+}
+
+fn seg_fill_track_h_at(v : view::View) -> Double {
+  v.words_redone() |> ignore
+  let (_, line) = ui::tree_theme().text_size(if in_small_panel_node(v) { .Ui } else { .Base })
+  dmax(segmented_narrow_h, node_sp(v, line).ceil() + 2.0 * seg_inset)
+}
+
+///|
+/// How high `segmented_node` stands inside `v`, sharing `seg_node` / `seg_fill_node`'s exact option height and
+/// padding formula (including `v`'s dynamic font scale and lent `bar_keys_lent` / `viewer_tools_pill_lent`).
+pub fn segmented_node_height_in(v : view::View) -> Double {
+  match look_node(v) {
+    .Narrow => seg_fill_track_h_at(v)
+    Look::Wide => {
+      let in_viewer_pill = v.lent(viewer_tools_pill_lent).unwrap_or(false)
+      let seg_pad = if comma_look_set.untracked() || in_viewer_pill { 2.0 } else { segmented_pad }
+      let seg_base_h = if in_viewer_pill {
+        viewer_tool_side_of(v) - 2.0 * seg_pad
+      } else if comma_look_set.untracked() && v.lent(bar_keys_lent) is Some(k) {
+        k
+      } else {
+        segmented_h
+      }
+      seg_track_h_at(v, seg_base_h, seg_pad)
+    }
+  }
+}
+
+///|
+/// How high a `segmented_node` passed to `bar_actions` stands in a pane bar for `look`, following `v`'s font scale
+/// and Comma's `bar_key_side()` option height when `look` is `Wide`.
+pub fn segmented_bar_height_in(v : view::View, look : Look) -> Double {
+  match look {
+    .Narrow => seg_fill_track_h_at(v)
+    Look::Wide => {
+      let comma = comma_look_set.untracked()
+      let seg_pad = if comma { 2.0 } else { segmented_pad }
+      let seg_base_h = if comma { bar_key_side() } else { segmented_h }
+      seg_track_h_at(v, seg_base_h, seg_pad)
+    }
   }
 }
 

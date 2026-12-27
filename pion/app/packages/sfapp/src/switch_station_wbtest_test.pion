@@ -442,3 +442,42 @@ test "switch dialog updates handoffStage live without title change for whole and
     expect_stage("after title change", "正在传输记录（1/2）…")
   }
 }
+
+///|
+test "station-chats-batch: more chats than the panel has room for, the last one scrolled to and picked" {
+  for size in [(1280.0, 800.0, 0), (390.0, 844.0, 2), (320.0, 568.0, 2)] {
+    let (w, h, platform) = size
+    let at = "\{w}x\{h}"
+    let core_ref : signals::Ref[Option[settings::Core]] = signals::ref_new(Option::None)
+    let t = wide_tester([], mode="station-chats-batch", w=w, h=h, platform=platform, before=fn(src) {
+      core_ref.v = Some(sfbase::settings_core(src, sfbase::Workspace::{ id: "ws1", name: "星火工作室", emoji: "", icon: "", email: "lin@example.com" }))
+    })
+    sfbase::open_setting("station:ws1/st1")
+    sfdesk::bring_page()
+    let base = collections::opt_unwrap(core_ref.v)
+    let rows : Array[codec::Json] = []
+    for i in 1..<41 {
+      rows.push(settings::obj([("key", settings::str("k\{i}")), ("title", settings::str("第 \{i} 个对话")), ("canSwitch", codec::Json::True)]))
+    }
+    let many : settings::Core = settings::Core::{ ..base, call: fn(name, params, done) {
+      if name == "station.switchableChats" { done(Ok(settings::obj([("items", codec::Json::Array(rows))]))) } else { (base.call)(name, params, done) }
+    } }
+    sfpages::open_station_chats_batch_panel(many, "ws1/st1")
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    t.scroll_all_to_end() |> ignore
+    t.run_for(ui::move_most_ms)
+    let foot = collections::opt_unwrap(t.find("批量切换并解锁 (0)")).1
+    match t.find("第 40 个对话") {
+      Some((x, y)) => {
+        if !(y < foot - 10.0) { panic("\{at}: the last chat at \{y}, under the foot's keys at \{foot}") }
+        t.tap(x, y)
+        t.run_for(ui::move_most_ms)
+        if t.find("批量切换并解锁 (1)") is Option::None { panic("\{at}: the last chat not picked") }
+      }
+      Option::None => panic("\{at}: no last chat")
+    }
+    let faults = t.audit().join("; ")
+    if faults != "" { panic("\{at}: \{faults}") }
+  }
+}

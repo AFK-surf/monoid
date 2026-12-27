@@ -133,11 +133,14 @@ jobs:
           path: ~/.cache/wasm-vm-baseline-bench
           key: wasm-vm-baseline-bench-linux-x64-v1-bec1de0f-bce16e28-${{ hashFiles('pion/wasm_vm/bench/runner/src/main.pion') }}
 
-      - name: Install wasm-opt (cache miss only)
+      - name: Ensure wasm-opt
         run: |
           set -eu
           T="$HOME/.cache/pion-web-tools"
-          if [ ! -x "$T/wasm-opt" ]; then
+          wasm_opt_ready() {
+            [ -x "$T/wasm-opt" ] && [ "$("$T/wasm-opt" --version)" = "wasm-opt version 134" ]
+          }
+          if ! wasm_opt_ready; then
             mkdir -p "$T"
             D="$RUNNER_TEMP/binaryen"
             mkdir -p "$D"
@@ -146,8 +149,8 @@ jobs:
             echo "1d36402f83ccef82f7d53ed5cc4a1f55b73b4e9e141e469397cdcdc33d46f6dd  $D/binaryen.tar.gz" | sha256sum -c -
             tar -xzf "$D/binaryen.tar.gz" -C "$D" binaryen-version_134.a/bin/wasm-opt
             install -m 755 "$D/binaryen-version_134.a/bin/wasm-opt" "$T/wasm-opt"
+            wasm_opt_ready || { echo "::error::Unexpected wasm-opt version"; exit 1; }
           fi
-          "$T/wasm-opt" --version
           echo "PION_WASM_OPT=$T/wasm-opt" >> "$GITHUB_ENV"
 
       - name: Format, check, test, and build vmbench and plugin

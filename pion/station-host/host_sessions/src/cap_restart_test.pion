@@ -20,7 +20,7 @@ fn cr_at(hourly : Bool) -> String { if hourly { "at the hourly cap, " } else { "
 // The station's next process, as it starts: what a restart cut off is offered to a person, and what waits is taken up, with
 // the `notices` and the timers (`waiting`) the process before handed over (one that was killed: none, the store alone has
 // what it told).
-fn cr_start(db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], notices~ : Map[String, Array[String]] = Map::new(), waiting~ : Map[String, (Int64, Int64)] = Map::new()) -> TurnOwner {
+fn cr_start(db : sql_db::Db, dir : String, clock : ActorClock, launches : Channel[ActorRunnerRequest], notices~ : Map[String, Array[HandedNotice]] = Map::new(), waiting~ : Map[String, (Int64, Int64)] = Map::new()) -> TurnOwner {
   clock.advance(1000L)
   let owner = hcr_process(dir, clock, launches)
   sched_must(owner.notices.keep_in(db).is_ok() && crash_waits_left(db).is_ok(), "what was told, and what waited to go on")

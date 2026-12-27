@@ -112,7 +112,7 @@ class PlanPionUiTest(unittest.TestCase):
     def test_unrelated_station_branch_skips_everything(self) -> None:
         res = plan_paths([
             "pion/station-host/host_mesh/src/peer_rpc.pion",
-            "station/assets/agents/repo-rules-hook.mjs",
+            "station/assets/agents/dsh-bridge.mjs",
             "station/native/rescue/src/main.rs",
             ".github/workflows/pion-station-main.yml",
         ])
@@ -2703,7 +2703,7 @@ class MainPlanTest(unittest.TestCase):
         # (every pion-ui.yml job includes scripts/ directly or through cone mode, so an unmapped scripts/* file fails open to all groups)
         out, _ = plan_main(["scripts/unmapped-sentinel.sh"], self.sparse, ok)
         self.assertEqual({k for k, v in out.items() if v}, set(ALL_KEYS))
-        out, _ = plan_main(["docs/development.md", "station/assets/agents/repo-rules-hook.mjs", "station/native/rescue/src/main.rs"], self.sparse, ok)
+        out, _ = plan_main(["docs/development.md", "station/assets/agents/dsh-bridge.mjs", "station/native/rescue/src/main.rs"], self.sparse, ok)
         self.assertEqual(out, {k: False for k in ALL_KEYS})
         # (a file beside a directory a sparse checkout names on the way down is in it: e.g. client/*)
         out, _ = plan_main(["client/unmapped-sentinel.ts"], self.sparse, ok)

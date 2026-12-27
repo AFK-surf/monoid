@@ -349,12 +349,17 @@ test "wave8b: delete_batch and compact with shared bundle hold 0 locked bundle G
   }, fn() {})
   ca_round_must(live_ok(cloud_del_c.drain_delete_queue(rig3.db)) == 1 && del_injected, "contended delete_batch succeeded")
   ca_round_must(del_pw_puts.length() >= 2, "expected A + B* prewritten leaves, got " + del_pw_puts.length().to_string())
-  // Mutated A leaf fell back (+1 P1 PUT) while unchanged B* leaf stayed adopted (total locked /idx/ PUTs == 2, not >= 3).
-  ca_round_must(del_locked_idx_puts == 2,
-    "expected 1 C1 root + 1 fallback A leaf PUT under lock, got " + del_locked_idx_puts.to_string())
+  // Concurrent commit during leaf prewrite triggers mod_changed -> prewrite_aborted retry unlocked,
+  // discarding attempt 0's unadopted leaf and committing with 0 locked /idx/ PUTs.
+  ca_round_must(del_locked_idx_puts == 0,
+    "expected 0 locked /idx/ PUTs after mod_changed retry, got " + del_locked_idx_puts.to_string())
   let verify_c = live_ok(rig3.cloud().catalog(rig3.db, t3, "ws", CA_ORIGIN))
   ca_round_must(live_ok(verify_c.get(a_race_k)) == Some(crypto::sha256_hex("tag".to_bytes())), "concurrent A row preserved")
   let live_idx : Map[String, Bool] = Map::new()
+  match verify_c.state {
+    Some(s) => match s.root { Some(r) => live_idx.set(verify_c.path(r), true); None => () }
+    None => ()
+  }
   for p in verify_c.pages.keys() { live_idx.set(verify_c.path(verify_c.pages[p]), true) }
   let mut del_discarded = 0
   for p in del_pw_puts {

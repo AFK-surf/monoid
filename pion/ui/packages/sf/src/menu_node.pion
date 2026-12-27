@@ -78,7 +78,7 @@ fn menu_cascades_in(window_w : () -> Double) -> Bool {
 }
 
 ///|
-fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool, presented? : Bool) -> Unit {
+fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) -> view::View, content : () -> Array[Option[MenuItem]], title : String, along : view::Along, offset : Double, by_key : Bool, keep_field : Bool, choose : (MenuItem) -> Unit, cancel : () -> Unit, shown? : () -> Unit, gone? : () -> Unit, extras? : (Int) -> MenuExtra, min_w? : Double, max_w? : Double, side? : view::Side, modal? : Bool, ticks : Bool, check_end? : Bool, sub_levels? : () -> Array[MenuLevel], level_back? : () -> Bool, panel_ref? : signals::Ref[Option[view::View]], host? : view::NodeId, cascade_levels? : Bool, presented? : Bool, choose_at? : (Int, MenuItem) -> Unit, level_clear? : (Int) -> Bool, level_held? : (Int) -> Bool, level_cancel_held? : (Int) -> Bool, base_depth~ : Int = 0) -> Unit {
   let shown = match shown { Some(v2) => v2, None => fn() { } }
   let gone = match gone { Some(v2) => v2, None => fn() { } }
   let extras = match extras { Some(v2) => v2, None => fn(_) { menu_no_extra } }
@@ -89,6 +89,10 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
   let check_end = match check_end { Some(v2) => v2, None => false }
   let sub_levels = match sub_levels { Some(v2) => v2, None => fn() { [] } }
   let level_back = match level_back { Some(v2) => v2, None => fn() { false } }
+  let choose_at = match choose_at { Some(f) => f, None => fn(_, it) { choose(it) } }
+  let level_clear = match level_clear { Some(f) => f, None => fn(_) { level_back() } }
+  let level_held = match level_held { Some(f) => f, None => fn(_) { false } }
+  let level_cancel_held = match level_cancel_held { Some(f) => f, None => fn(_) { false } }
   let cascade_levels = match cascade_levels { Some(v2) => v2, None => true }
   let cascade = cascade_levels && menu_cascades_in(fn() { parent.window_w() })
 
@@ -147,6 +151,26 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
     let open_sub_by_key : signals::Ref[Bool] = signals::ref_new(false)
     let pushed_anchor_row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let pushed_anchor_idx : signals::Signal[Option[Int]] = signals::signal(Option::None)
+    let pushed_head_n = signals::ref_new(0)
+    let pending_anchor_row : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
+    let pending_anchor_idx : signals::Ref[Option[Int]] = signals::ref_new(Option::None)
+    let clear_pending = fn() {
+      pending_anchor_row.v = Option::None
+      pending_anchor_idx.v = Option::None
+    }
+    // A choice may wait while the old branch stays open. Only a new first level
+    // changes which row owns it. Either the level watcher or the panel can run first.
+    let sync_pushed_anchor = fn(head_n : Int) {
+      if head_n == 0 || head_n != pushed_head_n.v {
+        pushed_head_n.v = head_n
+        pushed_anchor_row.v = if head_n == 0 { Option::None } else { pending_anchor_row.v }
+        let idx = if head_n == 0 { Option::None } else { pending_anchor_idx.v }
+        if pushed_anchor_idx.untracked() != idx {
+          pushed_anchor_idx.set(idx, loc="src/controls/menu_node.pion@ui")
+        }
+      }
+      clear_pending()
+    }
     let sub_holder_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let sub_panel_ref : signals::Ref[Option[view::View]] = signals::ref_new(Option::None)
     let last_on_sub_row : signals::Ref[Option[(Double, Double)]] = signals::ref_new(Option::None)
@@ -174,12 +198,19 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         open_sub_idx.set(Option::None, loc="src/controls/menu_node.pion@ui")
       }
     }
+    let clear_children = fn() {
+      if !signals::untracked(sub_levels).is_empty() {
+        level_clear(base_depth) |> ignore
+      } else if level_held(base_depth) && level_clear(base_depth) {
+        // No level changed to reset the pending row.
+        said.v = false
+        clear_pending()
+      }
+    }
     let open_sub = fn(idx : Int, r : view::View, by_k : Bool) {
       stop_sub_open()
       stop_sub_close()
-      if !signals::untracked(sub_levels).is_empty() {
-        level_back() |> ignore
-      }
+      clear_children()
       open_sub_row.v = Some(r)
       open_sub_by_key.v = by_k
       open_sub_idx.set(Some(idx), loc="src/controls/menu_node.pion@ui")
@@ -200,15 +231,20 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
         stop_sub_close()
         open_sub_row.v = Option::None
         pushed_anchor_row.v = Option::None
+        pushed_head_n.v = 0
+        clear_pending()
         sub_holder_ref.v = Option::None
         sub_panel_ref.v = Option::None
       })
       |> ignore
-      layer.reacts(fn() { sub_levels().length() }, at_start=false, fn(n) {
+      // A sibling can replace a level without changing the length.
+      layer.reacts(fn() {
+        let subs = sub_levels()
+        let n = subs.length()
+        if n == 0 { (0, 0, 0) } else { (n, subs[0].n, subs[n - 1].n) }
+      }, at_start=false, fn(k) {
         said.v = false
-        if n == 0 {
-          pushed_anchor_idx.set(Option::None, loc="src/controls/menu_node.pion@ui")
-        }
+        sync_pushed_anchor(k.1)
       })
     }
     let has_inline_sub = fn(it : MenuItem) -> Bool {
@@ -231,17 +267,28 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
             (item.select)()
             return
           }
-          if !said.v {
+          let same_open = cascade && !signals::untracked(sub_levels).is_empty() && pushed_anchor_idx.untracked() == Some(i)
+          let held = cascade && level_held(base_depth)
+          if same_open {
+            if held && level_cancel_held(base_depth) {
+              said.v = false
+              clear_pending()
+            }
+            return
+          }
+          let same_pending = held && pending_anchor_idx.v == Some(i)
+          // Only a menu held open for a reply can take another row before its level changes.
+          if !said.v || (held && !same_pending) {
             if cascade {
               close_sub()
-              pushed_anchor_row.v = row_opt
-              pushed_anchor_idx.set(Some(i), loc="src/controls/menu_node.pion@ui")
+              pending_anchor_row.v = row_opt
+              pending_anchor_idx.v = Some(i)
             }
             // (one taken closes it; one of several ticked leaves it open to tick the next: said again)
             if !ticks {
               said.v = true
             }
-            choose(item)
+            choose_at(base_depth + signals::untracked(cur_depth), item)
           }
         }
         _ => ()
@@ -860,9 +907,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                                 if any_open && !(pushed_anchor_idx.untracked() == Some(i)) {
                                   if !in_sub_aim_corridor(r) {
                                     close_sub()
-                                    if !signals::untracked(sub_levels).is_empty() {
-                                      level_back() |> ignore
-                                    }
+                                    clear_children()
                                   } else if sub_close_due.v is Option::None {
                                     sub_close_due.v = Some(r.at_moment(at_t + submenu_corridor_ms, fn() {
                                       sub_close_due.v = Option::None
@@ -872,9 +917,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
                                       }
                                       if r.alive() && !in_sub && signals::untracked(fn() { r.pointed_in() }) {
                                         close_sub()
-                                        if !signals::untracked(sub_levels).is_empty() {
-                                          level_back() |> ignore
-                                        }
+                                        clear_children()
                                       }
                                     }, loc="src/controls/menu_node.pion@ui"),)
                                   }
@@ -1113,7 +1156,7 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
             Option::None =>
             menu_node_by(m, fn() { true }, fn(_) { anchor_row }, sub_items, "", view::Along::Start, floating_surface_gap, open_sub_by_key.v, keep_field, fn(sub_item) {
               close_sub()
-              choose(sub_item)
+              choose_at(base_depth + signals::untracked(cur_depth), sub_item)
             }, fn() { close_sub() }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, panel_ref=sub_panel_ref, host?=host_id)
           }
         }, loc="src/controls/menu_node.pion@ui")
@@ -1132,6 +1175,8 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
           let subs = sub_levels()
           if subs.is_empty() { [] } else { [subs[0].n] }
         }, fn(k) { k }, at_once=true, fn(m, _) {
+          let lv0 = signals::untracked(sub_levels)[0]
+          sync_pushed_anchor(lv0.n)
           let anchor_row = match pushed_anchor_row.v {
             Some(r) if r.alive() => r
             _ => at
@@ -1141,16 +1186,15 @@ fn menu_node_by(parent : view::View, open : () -> Bool, anchor : (view::View) ->
             Some(pv) if pv.alive() => Some(pv.id())
             _ => Option::None
           }
-          let lv0 = signals::untracked(sub_levels)[0]
           let rest_levels = fn() {
             let subs = sub_levels()
             if subs.length() <= 1 { [] } else { collections::array_slice_clamp(subs, 1, subs.length()) }
           }
           match lv0.kind {
             .MenuItems(lv_items, lv_extras) =>
-            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, lv_items, "", view::Along::Start, floating_surface_gap, true, keep_field, fn(sub_item) { choose(sub_item) }, fn() { level_back() |> ignore }, extras=lv_extras, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, sub_levels=rest_levels, level_back=level_back, panel_ref=sub_panel_ref, host?=host_id)
+            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, lv_items, "", view::Along::Start, floating_surface_gap, true, keep_field, choose, fn() { level_back() |> ignore }, extras=lv_extras, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, sub_levels=rest_levels, level_back=level_back, choose_at=choose_at, level_clear=level_clear, level_held=level_held, level_cancel_held=level_cancel_held, base_depth=base_depth + 1, panel_ref=sub_panel_ref, host?=host_id)
             .MenuConfirmLevel(_) =>
-            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, fn() { [] }, "", view::Along::Start, floating_surface_gap, true, keep_field, fn(sub_item) { choose(sub_item) }, fn() { level_back() |> ignore }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, sub_levels=fn() { [lv0] }, level_back=level_back, panel_ref=sub_panel_ref, host?=host_id, cascade_levels=false)
+            menu_node_by(m, fn() { true }, fn(_) { anchor_row }, fn() { [] }, "", view::Along::Start, floating_surface_gap, true, keep_field, choose, fn() { level_back() |> ignore }, max_w=submenu_max_w, side=view::Side::Right, modal=false, ticks, check_end=check_end, sub_levels=fn() { [lv0] }, level_back=level_back, choose_at=choose_at, level_clear=level_clear, level_held=level_held, level_cancel_held=level_cancel_held, base_depth=base_depth + 1, panel_ref=sub_panel_ref, host?=host_id, cascade_levels=false)
           }
         }, loc="src/controls/menu_node.pion@ui")
       }, loc="src/controls/menu_node.pion@ui")

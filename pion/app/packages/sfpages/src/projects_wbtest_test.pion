@@ -697,7 +697,7 @@ fn hg_group(proj : String, title : String, count : Int, n : Int, collapsed : Boo
 
 ///|
 /// A grouped sidebar over a core that answers only as `core_def`/`core_x` change, with the pointer on it through `hovered`.
-fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = true, menus~ : Bool = false, kept? : Int, remaining~ : Int = 0) -> (ui::Tester, sfbase::Source) {
+fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Signal[Array[String]], hovered : signals::Signal[Bool], mid_count : Int, arc~ : Bool = true, menus~ : Bool = false, kept? : Int, remaining~ : Int = 0, paused~ : () -> Bool = fn() { false }) -> (ui::Tester, sfbase::Source) {
   let is_closed = fn(k : String) -> Bool { core_def.get() != core_x.get().contains(k) }
   let base_src = proj_test_source(fn(name, params) {
     if name == "prefs" {
@@ -736,7 +736,7 @@ fn hg_tester(ws : String, core_def : signals::Signal[Bool], core_x : signals::Si
     }
     root.box(fn(o) {
       o.grow(.Is(1.0), loc="src/sfpages/projects_wbtest_test.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/projects_wbtest_test.pion@stillfail") |> ignore
-      chats_lists_node(o, base_src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() })
+      chats_lists_node(o, base_src, fn() { Some(ws_obj) }, frame, tips, fn() { 0 }, hovered=fn() { hovered.get() }, paused=paused)
     }, loc="src/sfpages/projects_wbtest_test.pion@stillfail")
     |> ignore
     if menus { sf::presented_nodes(root) }
@@ -951,6 +951,53 @@ test "Arc curtain: a second press cancels a late answer" {
 ///|
 test "Arc curtain: reduced motion places late rows immediately" {
   arc_curtain_probe(3, reduced=true)
+}
+
+///|
+test "Arc curtain: delayed folder expand reply arriving while paused settles silently on wake" {
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
+  sf::set_words(sfbase::fill)
+  let ws = "ws-arc-curtain-paused"
+  let closed = signals::signal(["folder:mid"])
+  let paused = signals::signal(false)
+  let hover = signals::signal(false)
+  let (t, _) = hg_tester(ws, signals::signal(false), closed, hover, 3, arc=true, paused=fn() { paused.get() })
+  t.run_for(ui::move_most_ms)
+  let h = collections::opt_unwrap(t.find("mid"))
+  // Tap to expand collapsed folder (arming `pending`), then pause before core replies.
+  t.tap(h.0, h.1)
+  t.run_for(32.0)
+  paused.set(true)
+  t.draw()
+  // Delayed expand reply arrives while paused.
+  closed.set([])
+  t.frame_at(t.next_frame_time())
+  if t.find("M Chat 0") is Some(_) {
+    panic("expected paused pane not to publish expanded rows while hidden")
+  }
+  // Wake must clear stale `pending` and place all expanded rows silently with no curtain transition.
+  let saw_transition = signals::ref_new(false)
+  let checked = signals::ref_new(false)
+  signals::start_batch()
+  paused.set(false)
+  signals::after_flush(fn() {
+    if !checked.v {
+      checked.v = true
+      saw_transition.v = view::transition_now()
+    }
+  })
+  signals::end_batch()
+  t.frame_at(t.next_frame_time())
+  if !checked.v { panic("expected after_flush callback to run on wake") }
+  if saw_transition.v { panic("expected no curtain view::transition when waking after delayed expand reply") }
+  if t.find("M Chat 0") is None || t.find("M Chat 2") is None {
+    panic("expected expanded rows immediately on wake frame")
+  }
+  sfbase::projects_reset()
+  sfbase::reset()
+  reset()
 }
 
 ///|

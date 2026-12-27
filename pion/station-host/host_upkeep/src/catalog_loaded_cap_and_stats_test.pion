@@ -616,15 +616,20 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   let base_dm = rig_dm.bucket.send("kept")
   let mut dm_unlocked_idx = 0
   let mut dm_locked_idx = 0
-  let mut dm_deleted_pw = 0
-  let dm_pw_keys : Map[String, Bool] = Map::new()
+  let dm_r1_pw_puts : Array[String] = []
+  let dm_all_pw_puts : Array[String] = []
   let mut dm_noted = false
+  let mut dm_was_locked = false
+  let mut dm_lock_entries = 0
   let c_dm = esu_cloud_with_hooks(rig_dm, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
-    if method == "DELETE" && dm_pw_keys.contains(key) { dm_deleted_pw += 1 }
-    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+    let locked = catalog_write_locks_held() > 0
+    if locked && !dm_was_locked { dm_lock_entries += 1 }
+    dm_was_locked = locked
+    if !locked && method == "PUT" && w8b_is_idx_enc(key) {
       dm_unlocked_idx += 1
-      dm_pw_keys.set(key, true)
+      if dm_lock_entries == 0 { dm_r1_pw_puts.push(key) }
+      dm_all_pw_puts.push(key)
       let resp = base_dm(method, url, h, body)
       if !dm_noted && dm_unlocked_idx == 1 {
         dm_noted = true
@@ -632,15 +637,39 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
       }
       return resp
     }
-    if dm_noted && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+    if dm_noted && locked && method == "PUT" && w8b_is_idx_enc(key) {
       dm_locked_idx += 1
     }
     base_dm(method, url, h, body)
   }, fn() {})
   live_ok(c_dm.delete_batch(rig_dm.db, q_dm, Map::new(), try_only=false))
-  // With only mod_seq changed (no S3 root change), skipping prewrite_root leaves 1 locked root PUT and 0 deleted prewritten /idx/ keys regardless of dirty leaf count.
-  debug_assert(dm_noted && dm_unlocked_idx >= 1 && dm_locked_idx == 1 && dm_deleted_pw == 0,
-    "del mod_seq skip: unlocked=" + dm_unlocked_idx.to_string() + " locked=" + dm_locked_idx.to_string() + " deleted_pw=" + dm_deleted_pw.to_string())
+  // With catalog_mod_seq changed after leaf prewrite, delete_batch sets prewrite_aborted, retries
+  // unlocked, cleans up attempt 0's unadopted pages (via batch POST ?delete), and keeps active root/leaves.
+  let vc_dm = live_ok(rig_dm.cloud().catalog(rig_dm.db, t_dm, "ws", CA_ORIGIN))
+  let dm_live_idx : Map[String, Bool] = Map::new()
+  match vc_dm.state {
+    Some(s) => match s.root { Some(r) => dm_live_idx.set(vc_dm.path(r), true); None => () }
+    None => ()
+  }
+  for p in vc_dm.pages.keys() { dm_live_idx.set(vc_dm.path(vc_dm.pages[p]), true) }
+  for k in dm_live_idx.keys() {
+    debug_assert(rig_dm.bucket.objects.contains(k), "del mod_seq skip: active idx missing: " + k)
+  }
+  let mut dm_r1_discarded = 0
+  for p in dm_r1_pw_puts {
+    if !dm_live_idx.contains(p) {
+      dm_r1_discarded += 1
+      debug_assert(!rig_dm.bucket.objects.contains(p), "del mod_seq skip: r1 unadopted page leaked: " + p)
+    }
+  }
+  for p in dm_all_pw_puts {
+    if !dm_live_idx.contains(p) {
+      debug_assert(!rig_dm.bucket.objects.contains(p), "del mod_seq skip: unadopted page leaked: " + p)
+    }
+  }
+  debug_assert(dm_noted && dm_lock_entries == 2 && dm_unlocked_idx >= 2 && dm_locked_idx == 0 && dm_r1_discarded >= 1,
+    "del mod_seq skip: entries=" + dm_lock_entries.to_string() + " unlocked=" + dm_unlocked_idx.to_string() +
+    " locked=" + dm_locked_idx.to_string() + " r1_discarded=" + dm_r1_discarded.to_string())
   rig_dm.db.close()
   ca_cleanup(rig_dm.root)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")

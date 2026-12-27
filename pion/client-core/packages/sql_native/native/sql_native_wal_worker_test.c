@@ -1,6 +1,6 @@
 // sql_native_wal_worker.c on the SQLite the apps ship (the bundled amalgamation of client/shell's `libsqlite3-sys`,
 // whose version an app checks before it uses the worker), through `station_sqlite.c` as the app calls it:
-//   A=$(ls -d ~/.cargo/registry/src/*/libsqlite3-sys-0.37.0/sqlite3); N=pion/client-core/packages/sql_native/native
+//   A=$(ls -d ~/.cargo/registry/src/*/libsqlite3-sys-0.39.1/sqlite3); N=pion/client-core/packages/sql_native/native
 //   cc -std=c11 -O2 -Wall -Wextra -Werror -DSTQ_USE_SF_SQLITE3 -I"$A" $N/sql_native_wal_worker_test.c
 //     pion/station/packages/sqlite_ffi/native/station_sqlite.c $N/sql_native_test_sqlite_bridge.c "$A/sqlite3.c"
 //     -lpthread -lm -ldl -o t && ./t

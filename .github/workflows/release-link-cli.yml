@@ -41,7 +41,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  PION_REV: d30f82ae197dc7b76c1d717b56c260d84635e8c0
+  PION_REV: 2f37e7bf09d3b7456ecf1fa687fc86e1f91b1deb
 
 jobs:
   build:
@@ -90,13 +90,13 @@ jobs:
 
       - name: Fetch the pinned pionc
         id: pionc
-        uses: AFK-surf/pion/.github/actions/setup-pion@d30f82ae197dc7b76c1d717b56c260d84635e8c0
+        uses: AFK-surf/pion/.github/actions/setup-pion@2f37e7bf09d3b7456ecf1fa687fc86e1f91b1deb
         with:
           mode: fetch
           pion-rev: ${{ env.PION_REV }}
           toolchain-sha256: |
-            linux-x86_64 c4249a4332bd4a20dfa9b9639a513c8141b041fdb704f951f98749d8bc6dc692
-            darwin-arm64 d0bc0bb6757aa3719ee4be174f116ecf3849b9ba2ee0c17b452b114a652a3b49
+            linux-x86_64 353601cfba378a74c05d8504f29aa49a696eb9598967fca07a03a87ceee63df2
+            darwin-arm64 792e06f47e05823dc1ae8a0882dbd1760732583ff8d71af40e33e996ea91623f
 
       - name: Require the pinned pionc
         shell: bash
@@ -467,6 +467,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
         run: |
           set -euo pipefail
           tag="monoid-link-cli-v$VERSION"
@@ -643,9 +644,20 @@ jobs:
           第二行
           '@ | monoid-link room send <number> -
           ```
+
+          ### What this release was built from
+
+          - Source: `AFK-surf/monoid-link` (private) at `__COMMIT__`
+          - Compiler: Pion `__PION__`
+          - Run: https://github.com/AFK-surf/monoid/actions/runs/__RUN__, with the workflow and the release script at `__WORKFLOW__`
+
+          The tag only names the release. It can be on a later commit of this repository than the run was.
           NOTES_EOF
-          sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" "$notes.tmpl" > "$notes"
-          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+          sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" -e "s/__COMMIT__/$COMMIT_SHA/g" -e "s/__PION__/$PION_REV/g" \
+            -e "s/__RUN__/$GITHUB_RUN_ID\/attempts\/$GITHUB_RUN_ATTEMPT/g" -e "s/__WORKFLOW__/$GITHUB_SHA/g" "$notes.tmpl" > "$notes"
+          # (on main, not on $GITHUB_SHA: GitHub refuses this token a release on a commit that brought a workflow file which main has in
+          # another form by now, and says so only here, with everything built. The tag is not what says what was built: the notes are.)
+          gh release create "$tag" -R "$GITHUB_REPOSITORY" --target main --prerelease --latest=false \
             --title "monoid-link command line $VERSION" \
             --notes-file "$notes" \
             monoid-link-* SHA256SUMS THIRD_PARTY_NOTICES.txt

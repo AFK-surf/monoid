@@ -6528,6 +6528,7 @@ jobs:
                   core_runtime_offcpu_test.c) flags=(-std=c11 -fsanitize=address,undefined -no-pie) ;;
                   core_turn_watch_test.c) flags=(-std=gnu11 -fno-omit-frame-pointer -fsanitize=address,undefined) ;;
                   core_runtime_log_test.c) flags=(-std=gnu11) ;;
+                  core_accounts_async_test.c) flags=(-std=gnu11) ;;
                   # (core_turn_watch_test.c runs on x86_64 too: pion-ui.yml, pion-ui-check, core_calls)
                   # Each of these runs elsewhere (test file -> workflow, job or step):
                   # core_app_calls_test.c      -> pion-ui.yml, pion-ui-check, sans() sanitizer runs

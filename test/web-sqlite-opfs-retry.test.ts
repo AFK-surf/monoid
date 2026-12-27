@@ -445,3 +445,92 @@ test("pionShell awaits async sql.delete under JSPI, serializes concurrent ops, a
   });
   syncShell.stop();
 });
+
+// Run the actual worker entry with an independently controlled Wasm loader and SQLite pool.
+const workerText = readFileSync(new URL("../web/src/core/pion-worker.ts", import.meta.url), "utf8");
+const startWorker = stripTypeScriptTypes(workerText.slice(workerText.indexOf("export async function startPionWeb"))
+  .replace("export ", "") + "\nstartPionWeb({ urls: {} })");
+
+function startWithPool() {
+  const events: string[] = [];
+  const pool = Promise.withResolvers<LoadedWasmSqlite>();
+  const wasm = Promise.withResolvers<void>();
+  const instance = Promise.withResolvers<void>();
+  const owner = pionSqliteOwner("stillfail-core", () => { events.push("pool"); return pool.promise; });
+  const startHeld = owner.startHeld;
+  owner.startHeld = async () => {
+    const held = await startHeld();
+    const close = held.close;
+    held.close = () => { events.push("close"); return close(); };
+    return held;
+  };
+  const sqlite = stubLoadedSqlite({ hasPool: true, pause() { events.push("pause"); } });
+  const boot: Promise<{ stop(): Promise<void> }> = runInNewContext(startWorker, {
+    TextEncoder, WEB_METER: {}, pionCrypto: {}, pionZstd: {}, prefetchCoreWords() {},
+    WebStorage: class { async close() { events.push("storage"); } },
+    WorkerSubMux: class { clear() {} }, FocusWindowMux: class { clear() {} },
+    pionSqliteOwner: () => owner,
+    pionShell: () => ({ shutdown() { events.push("shutdown"); } }),
+    async loadPionCoreArtifacts() {
+      events.push("wasm");
+      await wasm.promise;
+      return [{}, {}];
+    },
+    async loadAsyncPionCore(_mod: unknown, _rt: unknown, _emit: unknown, imports: Function) {
+      imports(() => {}, {}, {});
+      events.push("instantiate");
+      await instance.promise;
+      return {
+        async start() { events.push("start"); return true; },
+        async onWake() { return -1n; },
+        async stop() { events.push("stop"); },
+      };
+    },
+  });
+  return { boot, pool, sqlite, wasm, instance, events };
+}
+
+test("the SQLite pool opens during the Wasm download and both must finish before core.start", async () => {
+  const { boot, wasm, instance, pool, sqlite, events } = startWithPool();
+  assert.deepEqual([...events].sort(), ["pool", "wasm"]);
+  wasm.resolve();
+  instance.resolve();
+  await new Promise<void>(done => setImmediate(done));
+  assert.deepEqual(events.slice(2), ["instantiate"]);
+  pool.resolve(sqlite);
+  const web = await boot;
+  assert.deepEqual(events.slice(2), ["instantiate", "start"]);
+  await web.stop();
+  assert.deepEqual(events.slice(4), ["close", "stop", "shutdown", "pause", "storage"]);
+});
+
+for (const failure of ["download", "instantiate", "pool", "both"]) {
+  test(`worker startup cleans up both sides before rejecting (failed: ${failure})`, async () => {
+    const { boot, wasm, instance, pool, sqlite, events } = startWithPool();
+    assert.deepEqual([...events].sort(), ["pool", "wasm"]);
+    const error = new Error(failure);
+    const rejected = assert.rejects(boot, e => e === error);
+    if (failure === "pool" || failure === "both") pool.reject(failure === "both" ? new Error("pool") : error);
+    else if (failure === "download") wasm.reject(error);
+    else pool.resolve(sqlite);
+    await new Promise<void>(done => setImmediate(done));
+    assert.equal(events.includes("storage"), false);
+    if (failure === "download") pool.resolve(sqlite);
+    else {
+      wasm.resolve();
+      await new Promise<void>(done => setImmediate(done));
+      if (failure === "pool") instance.resolve();
+      else instance.reject(error);
+    }
+    await rejected;
+    assert.ok(!events.includes("start"));
+    assert.deepEqual(events.slice(2), [
+      ...(failure === "download" ? [] : ["instantiate"]),
+      ...(failure === "download" || failure === "instantiate" ? ["close"] : []),
+      ...(failure === "pool" ? ["stop"] : []),
+      ...(failure === "download" ? [] : ["shutdown"]),
+      ...(failure === "download" || failure === "instantiate" ? ["pause"] : []),
+      "storage",
+    ]);
+  });
+}

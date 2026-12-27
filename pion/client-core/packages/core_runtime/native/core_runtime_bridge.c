@@ -61,6 +61,15 @@ static size_t g_accts_len = 0;
 static _Atomic uint64_t g_accts_write_seq = 0;
 static _Atomic int g_test_fail_dir_fsync = 0;
 
+extern void mb_core_wake(void);
+static void accounts_async_drain_inflight(void);
+static void accounts_async_stop_and_drain(void);
+
+static void accts_wipe(void *p, size_t n) {
+    volatile uint8_t *v = (volatile uint8_t *)p;
+    for (size_t i = 0; p != NULL && i < n; i++) v[i] = 0;
+}
+
 void pion_core_test_set_fail_dir_fsync(int32_t enable) {
     atomic_store_explicit(&g_test_fail_dir_fsync, enable != 0 ? 1 : 0, memory_order_release);
 }
@@ -286,6 +295,7 @@ void pion_core_dir_owner_lock_release(int64_t handle) {
     if (!atomic_compare_exchange_strong(&g_owner_lock_active_id, &expected, -1)) {
         return;
     }
+    accounts_async_stop_and_drain();
 #ifdef _WIN32
     if (g_owner_lock_handle != INVALID_HANDLE_VALUE) {
         HANDLE h = g_owner_lock_handle;
@@ -304,6 +314,7 @@ void pion_core_dir_owner_lock_release(int64_t handle) {
     }
 #endif
     if (g_accts_buf != NULL) {
+        accts_wipe(g_accts_buf, g_accts_len);
         free(g_accts_buf);
         g_accts_buf = NULL;
     }
@@ -311,14 +322,11 @@ void pion_core_dir_owner_lock_release(int64_t handle) {
     atomic_store_explicit(&g_owner_lock_active_id, 0, memory_order_release);
 }
 
-// ── Synchronous atomic `<dir>/accounts` read / write / inplace-shrink / remove under exclusive `.core.lock` ──
-// Returns 1 = Found (use `data`/`len`), 0 = Absent (`ENOENT`), -1 = I/O, >16 MiB, or invalid path error.
-int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
-    if (g_accts_buf != NULL) {
-        free(g_accts_buf);
-        g_accts_buf = NULL;
-    }
-    g_accts_len = 0;
+// ── Atomic `<dir>/accounts` read / write / remove / dir-sync internals (safe on background thread) ──
+// Returns 1 = Found, 0 = Absent (`ENOENT`), -1 = I/O, >16 MiB, or invalid path error.
+static int32_t accounts_read_buf(const char *dir, int64_t dir_len, uint8_t **out_buf, size_t *out_len) {
+    *out_buf = NULL;
+    *out_len = 0;
     if (dir == NULL || dir_len <= 0 || dir_len >= 3840) {
         return -1;
     }
@@ -357,6 +365,7 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
                 uint8_t probe = 0;
                 DWORD got_extra = 0;
                 if (!ReadFile(h, &probe, 1, &got_extra, NULL) || got_extra > 0) {
+                    accts_wipe(buf, total);
                     free(buf);
                     CloseHandle(h);
                     return -1;
@@ -367,17 +376,22 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
             if (ncap > PION_ACCOUNTS_MAX_BYTES) {
                 ncap = PION_ACCOUNTS_MAX_BYTES;
             }
-            uint8_t *nbuf = (uint8_t *)realloc(buf, ncap);
+            uint8_t *nbuf = (uint8_t *)malloc(ncap);
             if (nbuf == NULL) {
+                accts_wipe(buf, total);
                 free(buf);
                 CloseHandle(h);
                 return -1;
             }
+            memcpy(nbuf, buf, total);
+            accts_wipe(buf, total);
+            free(buf);
             buf = nbuf;
             cap = ncap;
         }
         DWORD got = 0;
         if (!ReadFile(h, buf + total, (DWORD)(cap - total), &got, NULL)) {
+            accts_wipe(buf, total);
             free(buf);
             CloseHandle(h);
             return -1;
@@ -388,8 +402,8 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
         total += (size_t)got;
     }
     CloseHandle(h);
-    g_accts_buf = buf;
-    g_accts_len = total;
+    *out_buf = buf;
+    *out_len = total;
     return 1;
 #else
     int fd = open(accts_path, O_RDONLY | O_CLOEXEC);
@@ -412,6 +426,7 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
                     extra = read(fd, &probe, 1);
                 } while (extra < 0 && errno == EINTR);
                 if (extra != 0) {
+                    accts_wipe(buf, total);
                     free(buf);
                     close(fd);
                     return -1;
@@ -422,12 +437,16 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
             if (ncap > PION_ACCOUNTS_MAX_BYTES) {
                 ncap = PION_ACCOUNTS_MAX_BYTES;
             }
-            uint8_t *nbuf = (uint8_t *)realloc(buf, ncap);
+            uint8_t *nbuf = (uint8_t *)malloc(ncap);
             if (nbuf == NULL) {
+                accts_wipe(buf, total);
                 free(buf);
                 close(fd);
                 return -1;
             }
+            memcpy(nbuf, buf, total);
+            accts_wipe(buf, total);
+            free(buf);
             buf = nbuf;
             cap = ncap;
         }
@@ -436,6 +455,7 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
             if (errno == EINTR) {
                 continue;
             }
+            accts_wipe(buf, total);
             free(buf);
             close(fd);
             return -1;
@@ -446,21 +466,13 @@ int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
         total += (size_t)n;
     }
     close(fd);
-    g_accts_buf = buf;
-    g_accts_len = total;
+    *out_buf = buf;
+    *out_len = total;
     return 1;
 #endif
 }
 
-const uint8_t *pion_core_accounts_data(void) {
-    return g_accts_buf;
-}
-
-int64_t pion_core_accounts_len(void) {
-    return (int64_t)g_accts_len;
-}
-
-int32_t pion_core_accounts_write_atomic(
+static int32_t accounts_write_atomic_impl(
     const char *dir,
     int64_t dir_len,
     const uint8_t *bytes,
@@ -572,7 +584,7 @@ int32_t pion_core_accounts_write_atomic(
 
 // Zero-block atomic removal of `<dir>/accounts` (used as ENOSPC-safe fallback when clearing the last account).
 // Returns 0 = confirmed durable, -1 = unlink failed before removal, -2 = unlink succeeded but dir fsync failed.
-int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
+static int32_t accounts_remove_atomic_impl(const char *dir, int64_t dir_len) {
     if (dir == NULL || dir_len <= 0 || dir_len >= 3840) {
         return -1;
     }
@@ -606,7 +618,7 @@ int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
 }
 
 // Explicitly fsync `<dir>` to reconcile a post-replace `-2` (uncertain dir fsync) state.
-int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
+static int32_t accounts_sync_dir_impl(const char *dir, int64_t dir_len) {
     if (dir == NULL || dir_len <= 0 || dir_len >= 3840) {
         return -1;
     }
@@ -626,6 +638,164 @@ int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
 #else
     return (fsync_dir_strict(dir_copy) == 0) ? 0 : -1;
 #endif
+}
+
+// ── Single-FIFO background thread for `<dir>/accounts` async I/O ──
+typedef struct accts_op {
+    int64_t id, dir_len;
+    uint64_t gen;
+    int32_t rc;
+    int is_read, flag;
+    char *dir;
+    uint8_t *buf;
+    size_t len;
+    struct accts_op *next;
+} accts_op_t;
+
+static pthread_mutex_t g_accts_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_accts_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t g_accts_thread;
+static int g_accts_started = 0, g_accts_stopping = 0, g_accts_busy = 0;
+static uint64_t g_accts_async_gen = 1;
+static accts_op_t *g_accts_req_h = NULL, *g_accts_req_t = NULL, *g_accts_done_h = NULL, *g_accts_done_t = NULL;
+
+static void accts_free_op(accts_op_t *op) {
+    accts_wipe(op->buf, op->len); free(op->buf); free(op->dir); free(op);
+}
+
+static void accts_push(accts_op_t **h, accts_op_t **t, accts_op_t *op) {
+    op->next = NULL;
+    if (*t != NULL) (*t)->next = op; else *h = op;
+    *t = op;
+}
+
+static accts_op_t *accts_pop(accts_op_t **h, accts_op_t **t) {
+    accts_op_t *op = *h;
+    if (op != NULL && (*h = op->next) == NULL) *t = NULL;
+    return op;
+}
+
+static void *accounts_async_worker(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&g_accts_mu);
+    for (;;) {
+        while (g_accts_req_h == NULL && !g_accts_stopping) pthread_cond_wait(&g_accts_cv, &g_accts_mu);
+        accts_op_t *op = accts_pop(&g_accts_req_h, &g_accts_req_t);
+        if (op == NULL) break;
+        g_accts_busy = 1;
+        pthread_mutex_unlock(&g_accts_mu);
+
+        if (op->is_read) {
+            op->rc = (op->flag && accounts_sync_dir_impl(op->dir, op->dir_len) != 0)
+                ? -2 : accounts_read_buf(op->dir, op->dir_len, &op->buf, &op->len);
+        } else {
+            op->rc = accounts_write_atomic_impl(op->dir, op->dir_len, op->buf, (int64_t)op->len);
+            if (op->rc == -1 && op->flag) op->rc = accounts_remove_atomic_impl(op->dir, op->dir_len);
+            accts_wipe(op->buf, op->len); free(op->buf); op->buf = NULL; op->len = 0;
+        }
+        free(op->dir); op->dir = NULL;
+
+        pthread_mutex_lock(&g_accts_mu);
+        accts_push(&g_accts_done_h, &g_accts_done_t, op);
+        g_accts_busy = 0;
+        int notify = !g_accts_stopping;
+        pthread_cond_broadcast(&g_accts_cv);
+        pthread_mutex_unlock(&g_accts_mu);
+        if (notify) mb_core_wake();
+        pthread_mutex_lock(&g_accts_mu);
+    }
+    pthread_mutex_unlock(&g_accts_mu);
+    return NULL;
+}
+
+static void accounts_async_drain_inflight(void) {
+    pthread_mutex_lock(&g_accts_mu);
+    while (g_accts_req_h != NULL || g_accts_busy) pthread_cond_wait(&g_accts_cv, &g_accts_mu);
+    pthread_mutex_unlock(&g_accts_mu);
+}
+
+static void accounts_async_stop_and_drain(void) {
+    pthread_t th;
+    memset(&th, 0, sizeof(th));
+    pthread_mutex_lock(&g_accts_mu);
+    int join = g_accts_started;
+    if (join) { g_accts_stopping = 1; th = g_accts_thread; pthread_cond_broadcast(&g_accts_cv); }
+    pthread_mutex_unlock(&g_accts_mu);
+    if (join) (void)pthread_join(th, NULL);
+
+    pthread_mutex_lock(&g_accts_mu);
+    g_accts_started = g_accts_stopping = 0;
+    g_accts_async_gen++;
+    accts_op_t *cur = g_accts_done_h;
+    g_accts_done_h = g_accts_done_t = NULL;
+    pthread_mutex_unlock(&g_accts_mu);
+    while (cur != NULL) { accts_op_t *next = cur->next; accts_free_op(cur); cur = next; }
+}
+
+static int32_t accounts_async_enqueue(
+    int64_t id, int is_read, int flag,
+    const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len) {
+    if (id <= 0 || dir == NULL || dir_len <= 0 || dir_len >= 3840) return 0;
+    if (!is_read && (len < 0 || (uint64_t)len > (uint64_t)PION_ACCOUNTS_MAX_BYTES || (len > 0 && bytes == NULL))) return 0;
+    accts_op_t *op = (accts_op_t *)calloc(1, sizeof(*op));
+    if (op == NULL || (op->dir = (char *)malloc((size_t)dir_len + 1)) == NULL) { free(op); return 0; }
+    memcpy(op->dir, dir, (size_t)dir_len); op->dir[dir_len] = '\0'; op->dir_len = dir_len;
+    if (!is_read && len > 0) {
+        if ((op->buf = (uint8_t *)malloc((size_t)len)) == NULL) { accts_free_op(op); return 0; }
+        memcpy(op->buf, bytes, (size_t)len); op->len = (size_t)len;
+    }
+    op->id = id; op->is_read = is_read; op->flag = flag;
+    pthread_mutex_lock(&g_accts_mu);
+    if (g_accts_stopping || (!g_accts_started && pthread_create(&g_accts_thread, NULL, accounts_async_worker, NULL) != 0)) {
+        pthread_mutex_unlock(&g_accts_mu); accts_free_op(op); return 0;
+    }
+    g_accts_started = 1; op->gen = g_accts_async_gen;
+    accts_push(&g_accts_req_h, &g_accts_req_t, op);
+    pthread_cond_signal(&g_accts_cv);
+    pthread_mutex_unlock(&g_accts_mu);
+    return 1;
+}
+
+int32_t pion_core_accounts_async_write(int64_t id, const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len, int32_t remove_if_empty) {
+    return accounts_async_enqueue(id, 0, remove_if_empty != 0, dir, dir_len, bytes, len);
+}
+int32_t pion_core_accounts_async_read(int64_t id, const char *dir, int64_t dir_len, int32_t sync_dir_first) {
+    return accounts_async_enqueue(id, 1, sync_dir_first != 0, dir, dir_len, NULL, 0);
+}
+int32_t pion_core_accounts_async_take(int64_t *out_id, int32_t *out_rc) {
+    if (out_id == NULL || out_rc == NULL) return 0;
+    for (;;) {
+        pthread_mutex_lock(&g_accts_mu);
+        accts_op_t *op = accts_pop(&g_accts_done_h, &g_accts_done_t);
+        uint64_t cur_gen = g_accts_async_gen;
+        pthread_mutex_unlock(&g_accts_mu);
+        if (op == NULL) return 0;
+        if (op->gen != cur_gen) { accts_free_op(op); continue; }
+        if (op->is_read) {
+            accts_wipe(g_accts_buf, g_accts_len); free(g_accts_buf);
+            g_accts_buf = op->buf; g_accts_len = op->len; op->buf = NULL; op->len = 0;
+        }
+        *out_id = op->id; *out_rc = op->rc; accts_free_op(op);
+        return 1;
+    }
+}
+void pion_core_accounts_async_wait_idle(void) { accounts_async_drain_inflight(); }
+
+int32_t pion_core_accounts_read(const char *dir, int64_t dir_len) {
+    accounts_async_drain_inflight();
+    accts_wipe(g_accts_buf, g_accts_len); free(g_accts_buf); g_accts_buf = NULL; g_accts_len = 0;
+    return accounts_read_buf(dir, dir_len, &g_accts_buf, &g_accts_len);
+}
+const uint8_t *pion_core_accounts_data(void) { return g_accts_buf; }
+int64_t pion_core_accounts_len(void) { return (int64_t)g_accts_len; }
+int32_t pion_core_accounts_write_atomic(const char *dir, int64_t dir_len, const uint8_t *bytes, int64_t len) {
+    accounts_async_drain_inflight(); return accounts_write_atomic_impl(dir, dir_len, bytes, len);
+}
+int32_t pion_core_accounts_remove_atomic(const char *dir, int64_t dir_len) {
+    accounts_async_drain_inflight(); return accounts_remove_atomic_impl(dir, dir_len);
+}
+int32_t pion_core_accounts_sync_dir(const char *dir, int64_t dir_len) {
+    accounts_async_drain_inflight(); return accounts_sync_dir_impl(dir, dir_len);
 }
 
 // ── Bounded rotating persistent diagnostic log (`<dir>/logs/core.log`, `core.1.log`) ──

@@ -101,7 +101,7 @@ fn tt_auth_of(hs : Option[Array[(String, String)]]) -> String {
 }
 
 fn tt_pending_of(marks : Array[InputMark]) -> PendingInput {
-  PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
 }
 
 fn tt_meta_ids(m : Option[base_codec::Json]) -> Array[String] {

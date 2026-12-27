@@ -370,12 +370,10 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                 break
               }
             }
-            let unwarmed_work = (!pending && (
-              warm.snap.is_none() ||
-              (sweep && warm.prelisted.is_none())
-            )) || has_unwarmed_dirty
+            let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
+            let unwarmed_work = (!pending && warm.snap.is_none()) || prelist_miss || has_unwarmed_dirty
             if cmp_contended && unwarmed_work {
-              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else { "unwarmed_work" }
+              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else { "unwarmed_work" }
               cat.release_caches()
               if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
               cmp_skip_reason = cmp_skip_reason + "_exhausted"
@@ -390,8 +388,16 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
             }
             let t_mark0 = clock_monotonic_us() / 1000L
             let mark_res = self.mark_archives(db,cat,[],sweep_at=if sweep { Some(now) } else { None },
-              cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats))
+              cached_heads=warm.cached_heads,prelisted=warm.prelisted,mark_stats=Some(cmp_mark_stats),
+              forbid_locked_list=cmp_contended)
             cmp_mark_ms = clock_monotonic_us() / 1000L - t_mark0
+            if mark_res == Err(CATALOG_PRELIST_MISS) {
+              cmp_skip_reason = "prelist_miss"
+              cat.release_caches()
+              if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
+              cmp_skip_reason = "prelist_miss_exhausted"
+              return Err(DCU_YIELD_BUSY)
+            }
             mark_res?
             if self.is_stopping() { return Err("Backup cleanup stopped") }
             let skipped_changed : Array[String] = []
@@ -536,13 +542,14 @@ fn CloudArchive::mark_archives(self : CloudArchive, db : sql_db::Db,cat : Catalo
   on_adopt_prewritten : (String) -> Unit = fn(_ : String) -> Unit {},
   defer_delete : Bool = false,
   mark_stats : Option[ArchiveMarkStats] = None,
-  prewritten_root : Option[PrewrittenRoot] = None) -> Result[Unit,String] {
+  prewritten_root : Option[PrewrittenRoot] = None,
+  forbid_locked_list : Bool = false) -> Result[Unit,String] {
   let t = cat.client.target
   if let Some(ms) = mark_stats { ms.cat_pages = cat.pages.length() }
   let head_gets0 = cat.last_stats.head_gets
   let t_roots0 = clock_monotonic_us() / 1000L
   let roots_res = match sweep_at {
-    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted)
+    Some(at) => cat.sweep(at,cached_heads=cached_heads,prelisted=prelisted,forbid_locked_list=forbid_locked_list)
     None => live_roots(cat.client,cat.ws,cat.origin,cat,cached_heads=cached_heads)
   }
   if let Some(ms) = mark_stats {

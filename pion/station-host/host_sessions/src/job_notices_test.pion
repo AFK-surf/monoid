@@ -107,7 +107,7 @@ fn end_turn(db : sql_db::Db, turn : String, outcome : String, detail : Option[St
 
 fn take_notices(db : sql_db::Db, notices : InboxNotices, turn : String, at : Int64) -> Unit {
   let upto = match notices.pending.get("live") { Some(ns) if ns.length() > 0 => ns[ns.length() - 1].id; _ => 0L }
-  let pending = PendingInput::{deliveries:[],choices:[],widgets:[],moved:false,notices_upto:upto,newest:""}
+  let pending = PendingInput::{deliveries:[],choices:[],widgets:[],moved:false,notices_upto:upto,newest:"", deferred_marks: []}
   debug_assert(commit_pending_input(db,notices,"live",pending,at,turn=turn).is_ok(),"taken")
 }
 

@@ -2321,8 +2321,7 @@ int32_t stq_set_no_ckpt_on_close(int64_t db_h, int32_t enable) {
 int32_t stq_set_qpsg(int64_t db_h, int32_t enable) {
 #ifdef STQ_USE_SF_SQLITE3
     (void)db_h;
-    (void)enable;
-    return 1; // The app does not expose sqlite3_db_config (bundled 3.51.3).
+    return enable ? 0 : 1; // sf_sqlite3_open_v2 has it on for every connection, and nothing turns it off.
 #else
     sqlite3 *db = lookup_db(db_h, NULL);
     if (db == NULL) return STQ_SQLITE_MISUSE;

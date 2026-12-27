@@ -760,6 +760,24 @@ fn hold_for_move(db : sql_db::Db,jobs : station_jobs::JobManager,owner : TurnOwn
   }
   if !owner.rooms.start(key, true, what="move") { return MoveHoldResult::Busy }
   owner.unclaim(key)
+  if owner.failover.pending_held_stamps.contains(key) {
+    flush_pending_held_stamps(db, owner, only_keys=Some([key]), respect_backoff=false)
+    if let Some(expected) = owner.failover.pending_held_stamps.get(key) && owner.data != "" && host_shim::world().is_some() {
+      let on_disk_matches = fn() -> Bool {
+        match load_pending_held_stamps_file(owner.data).get(key) {
+          Some(persisted) => pending_held_stamp_eq(persisted, expected)
+          None => false
+        }
+      }
+      if !on_disk_matches() {
+        sync_pending_held_stamps_file(owner)
+        if !on_disk_matches() {
+          owner.rooms.end(key)
+          return MoveHoldResult::Failed("pending held stamps could not be persisted before move")
+        }
+      }
+    }
+  }
   // (before its rows are read, so that it goes with them)
   if owner.link.inside(key) { link_tell(db, owner.data, key, "station.link.told.moving", host_shim::wall_ms()) }
   MoveHoldResult::Held

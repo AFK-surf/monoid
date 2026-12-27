@@ -371,7 +371,7 @@ test "fb199(handoff): auth failure respects 1st-refusal AuthAwaitCheck, then pre
   hs_turn(eng, db, "s-any", "t-any", "a")
   let run_any = Running::{
     ..r2_make_run("a", "t-any", ["a"]),
-    pending: Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-any-1" }),
+    pending: Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-any-1", deferred_marks: [] }),
   }
   debug_assert(
     handle_turn_ended_failover_with(Some(w), None, eng, db, owner, "s-any", run_any, "401 OAuth token revoked", now + 40L, 4000L, on_start=Some(open_cb), fail_kind=TurnFailKind::Auth),

@@ -9,6 +9,12 @@ import "station_jobs"
 import "station_sessions_host"
 import "station_sys"
 
+fn handed_notice_texts(xs : Array[HandedNotice]) -> Array[String] {
+  let out : Array[String] = []
+  for h in xs { out.push(h.text) }
+  out
+}
+
 fn handover_mode_of(path : String) -> Int {
   match station_sys::lstat_raw(path) { Some(raw) => match station_jobs::parse_lstat_str(raw) { Some(st) => st.mode; None => -1 }; None => -1 }
 }
@@ -236,9 +242,9 @@ test "notices told and not taken go with a handover both ways: a cold session's 
   let db = match sql_db::Db::create(data + "/stillfail.db") { Ok(d) => d; Err(e) => panic(e.message) }
   let _ = db.run("CREATE TABLE sessions (key TEXT PRIMARY KEY, runtime TEXT, last_active_at INTEGER, archived_at INTEGER)", [])
   let _ = db.run("INSERT INTO sessions(key,runtime,last_active_at,archived_at) VALUES('chat:cold','codex',1000,NULL),('chat:gone','claude',1000,5)", [])
-  let told : Map[String, Array[String]] = Map::new()
-  told.set("chat:cold", ["a job ended", "a letter came"])
-  told.set("chat:gone", ["not for an archived one"])
+  let told : Map[String, Array[HandedNotice]] = Map::new()
+  told.set("chat:cold", [handed_notice("a job ended"), handed_notice("a letter came")])
+  told.set("chat:gone", [handed_notice("not for an archived one")])
   // (no runner, no wait: only what it was told keeps it in the handover)
   let left = left_running(db, data, 4000L, [], Map::new(), notices=told)
   debug_assert(left.length() == 1 && field(left[0], "key") == "chat:cold" && field(left[0], "runtime") == "codex", "the cold one alone: " + base_codec::json_stringify(base_codec::json_arr(left)))
@@ -247,7 +253,7 @@ test "notices told and not taken go with a handover both ways: a cold session's 
   // Taken up: Node's snapshot read back, its notices by session, empty ones none.
   let snaps = [left[0], base_codec::json_obj([("key", base_codec::json_str("chat:none")), ("notices", base_codec::json_arr([]))])]
   let back = handed_notices(snaps)
-  debug_assert(back.length() == 1 && back.get("chat:cold").unwrap_or([]) == ["a job ended", "a letter came"], "read back")
+  debug_assert(back.length() == 1 && handed_notice_texts(back.get("chat:cold").unwrap_or([])) == ["a job ended", "a letter came"], "read back")
 }
 
 test "a session told a notice it has not taken has input pending: its wait is not given over it" {
@@ -260,7 +266,7 @@ test "a session told a notice it has not taken has input pending: its wait is no
   let _ = db.run("CREATE TABLE thread_sessions (thread INTEGER, session TEXT, left_at INTEGER)", [])
   let n = InboxNotices::new()
   debug_assert(!has_pending_delivery(db, "chat:x", notices=Some(n)), "none at first")
-  n.pending.set("chat:x", [InboxNotice::{ id: 1L, at: 1L, text: "a job ended", run: "", owes: None, kept: None }])
+  n.pending.set("chat:x", [InboxNotice::{ id: 1L, at: 1L, text: "a job ended", run: "", owes: None, kept: None, held_turn: "" }])
   debug_assert(has_pending_delivery(db, "chat:x", notices=Some(n)), "a notice waiting is input pending")
   debug_assert(!has_pending_delivery(db, "chat:y", notices=Some(n)), "another's is not")
 }
@@ -275,11 +281,11 @@ test "Round 3 #6: handover strips password item username and custom field values
     "Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED (redacted in output)",
   ].join("\n")
   let n = InboxNotices::new()
-  n.pending.set("chat:pw", [InboxNotice::{ id: 1L, at: 1L, text: raw, run: "", owes: None, kept: None }])
+  n.pending.set("chat:pw", [InboxNotice::{ id: 1L, at: 1L, text: raw, run: "", owes: None, kept: None, held_turn: "" }])
   let mapped = pending_notices(n)
   let out = mapped.get("chat:pw").unwrap_or([])
   debug_assert(out.length() == 1, "one notice kept")
-  let text = out[0]
+  let text = out[0].text
   debug_assert(text.contains("Password manager request p_01ABC was approved"), "header kept")
   debug_assert(text.contains("Hidden field OTP Seed in STILLFAIL_FIELD_OTP_SEED"), "hidden var hint kept")
   debug_assert(!text.contains("ops-secret-user"), "username stripped from handover")
@@ -499,8 +505,8 @@ test "parity(handover-kept-sends): write_handover_file fails closed on EACCES, E
 test "a handover keeps the job run each waiting notice carries: said beside its words (noticeRuns), its words as ever" {
   let n = InboxNotices::new()
   n.pending.set("chat:j", [
-    InboxNotice::{ id: 1L, at: 1L, text: "reflect says: tick", run: "r1", owes: None, kept: None },
-    InboxNotice::{ id: 2L, at: 2L, text: "a job ended", run: "", owes: None, kept: None },
+    InboxNotice::{ id: 1L, at: 1L, text: "reflect says: tick", run: "r1", owes: None, kept: None, held_turn: "" },
+    InboxNotice::{ id: 2L, at: 2L, text: "a job ended", run: "", owes: None, kept: None, held_turn: "" },
   ])
   let told = pending_notices(n).get("chat:j").unwrap_or([])
   let snap = left_snapshot("chat:j", "claude", 0L, base_codec::json_null(), None, notices=told)
@@ -508,9 +514,9 @@ test "a handover keeps the job run each waiting notice carries: said beside its 
   debug_assert(said("notices") == "[\"reflect says: tick\",\"a job ended\"]", said("notices"))
   debug_assert(said("noticeRuns") == "[\"r1\",\"\"]", said("noticeRuns"))
   let back = handed_notices([snap]).get("chat:j").unwrap_or([])
-  debug_assert(back.length() == 2 && job_runs::notice_run_of(back[0]) == ("reflect says: tick", "r1") && job_runs::notice_run_of(back[1]) == ("a job ended", ""), "taken up with its run")
+  debug_assert(back.length() == 2 && back[0].text == "reflect says: tick" && back[0].run == "r1" && back[0].at == 1L && back[0].held_turn == "" && back[1].text == "a job ended" && back[1].run == "" && back[1].at == 2L && back[1].held_turn == "", "taken up with its run")
   // (a station from before says none: its words alone)
-  let plain = left_snapshot("chat:k", "claude", 0L, base_codec::json_null(), None, notices=["a job ended"])
+  let plain = left_snapshot("chat:k", "claude", 0L, base_codec::json_null(), None, notices=[handed_notice("a job ended")])
   debug_assert(base_codec::json_get(plain, "noticeRuns") is None, "no runs said where none is carried")
 }
 
@@ -538,8 +544,8 @@ test "handover shutdown batches sessions and open turns across snapshot sources"
   for key in ["stop", "wrong", "gone", "missing"] { stops.set(key, true) }
   owner.waiting.set("wait", WaitingTimer::{ due_mono_ms: 50L, seconds: 3L })
   owner.failover.tools.retry_due.set("retry", PendingToolsRetry::{ key: "retry", due_ms: 60L, thread_id: 1L, trigger_ts: "" })
-  let notices : Map[String, Array[String]] = Map::new()
-  notices.set("notice", ["hello"])
+  let notices : Map[String, Array[HandedNotice]] = Map::new()
+  notices.set("notice", [handed_notice("hello")])
   for key in ["fresh", "live", "gone", "missing"] { owner.afresh_pending.set(key, true) }
   let sessions : Map[String, (String, Int64)] = Map::new()
   let queries : Array[String] = []

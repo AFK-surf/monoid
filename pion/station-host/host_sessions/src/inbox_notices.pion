@@ -15,6 +15,8 @@ struct InboxNotice {
   owes : Option[OwedToOpener]
   // (its row in the store: notices_kept.pion)
   kept : Option[KeptNotice]
+  // The failed/cancelled turn that held this notice when it was queued ("" = fresh).
+  mut held_turn : String
 }
 
 // The sessions thread alone owns this queue. Notices never become chat entries.
@@ -51,10 +53,11 @@ struct InboxNotices {
   mut dropped : Array[Int64]
   mut save_tries : Int
   mut save_due : Int64
+  mut held_col_ready : Bool
 }
 
 fn InboxNotices::new(looked_in~ : Map[String, HeldRunner] = Map::new()) -> InboxNotices {
-  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L}
+  InboxNotices::{pending:Map::new(),serial:0L,waking:"",moved:[],moves:0,bell:host_runtime::WakeBell::new(),look:true,unread:Map::new(),failed:Map::new(),looked_in,store:None,given:Map::new(),ahead:None,kepts:0L,taken_up:0L,unsaved:[],dropped:[],save_tries:0,save_due:-1L,held_col_ready:false}
 }
 
 // Whether session `key` takes notices here: live, and not handed to another station.
@@ -63,7 +66,7 @@ fn notices_live(db : sql_db::Db, key : String) -> Result[Bool,sql_db::SqlError] 
 }
 
 // `kept` false: it stands again by itself after a restart, and is not kept.
-fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true) -> Result[Bool,sql_db::SqlError] {
+fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text : String, at : Int64, owes~ : Option[OwedToOpener] = None, kept~ : Bool = true, held_turn~ : String = "") -> Result[Bool,sql_db::SqlError] {
   let live = notices_live(db,key)?
   let had = self.ahead
   self.ahead = None
@@ -71,7 +74,7 @@ fn InboxNotices::push(self : InboxNotices, db : sql_db::Db, key : String, text :
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
   let row = if kept && owes.is_none() { self.keeps(key,text,had) } else { None }
-  let note = InboxNotice::{id:self.serial,at:at,text:text,run:self.waking,owes,kept:row}
+  let note = InboxNotice::{id:self.serial,at:at,text:text,run:self.waking,owes,kept:row,held_turn}
   batch.push(note)
   self.pending.set(key,batch)
   if row is Some(k) && (k.row == 0L || k.call) { k.call = false; self.owe_save(key,note); self.save_kept() }
@@ -90,7 +93,7 @@ fn InboxNotices::waits_already(self : InboxNotices, key : String, owes : Option[
 fn InboxNotices::keep(self : InboxNotices, key : String, text : String, at : Int64) -> Unit {
   let batch = self.pending.get(key).unwrap_or([])
   self.serial += 1L
-  batch.push(InboxNotice::{ id: self.serial, at, text, run: "", owes: None, kept: None })
+  batch.push(InboxNotice::{ id: self.serial, at, text, run: "", owes: None, kept: None, held_turn: "" })
   self.pending.set(key, batch)
 }
 

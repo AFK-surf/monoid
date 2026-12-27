@@ -74,6 +74,7 @@ fn cof_make_copies(data : String, plane : host_mesh::PlaneInbox, handle : Copies
     next: 0L,
     hand_at: -1L,
     hand_tries: 0,
+    hand_slice: HandoverSlice::new(),
     hand_backoff: Map::new(),
     hand_backoff_sets: Map::new(),
     peer_zstd: Map::new(),

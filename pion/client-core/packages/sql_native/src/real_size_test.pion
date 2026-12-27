@@ -290,6 +290,70 @@ test "real size: the summary of the chats a chat leads costs what the list is lo
   }
 }
 
+/// Like `rs_led_lists`, with `led_pct` percent of rows marked `led = 1` so `chat_counts` holds only the few non-led
+/// rows while `chat_listed_id` indexes every active row. Returns `(use_counts, n, steps, pages_missed)` for `n = 64`
+/// and `200`, running both `chat_counts` present and absent against the same built database.
+fn rs_led_dense_lists(chats : Int, stations : Int, led_pct : Int, check_nocnt : Bool) -> Array[(Bool, Int, Int64, Int64)] {
+  let led_n = chats * led_pct / 100
+  let r = rig(under="-led-dense-" + chats.to_string() + "-" + stations.to_string() + "-" + led_pct.to_string())
+  let first = rs_open_to_fill(r)
+  let st_sql = if stations == 1 { "'ws/s0'" } else { "'ws/s' || (i % " + stations.to_string() + ")" }
+  let _ = ok(first.exec(
+    "WITH RECURSIVE c(i) AS (VALUES(1) UNION ALL SELECT i + 1 FROM c WHERE i < " + chats.to_string()
+    + ") INSERT INTO chat (station, id, archived, ord, thread, session, last_active, mine, json) SELECT " + st_sql + ", 'c' || i, 0, i, i, printf('chat:%08x', (i * 2654435761) % 4294967296), i, 1, json_object('id', 'c' || i, 'title', 'Chat ' || i, 'opener', json_object('led', json(CASE WHEN i <= " + led_n.to_string() + " THEN 'true' ELSE 'false' END)), 'pad', hex(zeroblob(2000))) FROM c",
+  ))
+  rs_derive(first, chats)
+  let led : Array[(String, String)] = []
+  for row in ok(first.all("SELECT station, session FROM chat WHERE led = 1 ORDER BY ord LIMIT 200")) { led.push((sql::col_text(row, 0), sql::col_text(row, 1))) }
+  must(led.length() == 200, "200 led chats")
+  first.close()
+  let out : Array[(Bool, Int, Int64, Int64)] = []
+  let modes = if check_nocnt { [true, false] } else { [true] }
+  for use_counts in modes {
+    for n in [64, 200] {
+      let asked : Array[(String, String)] = []
+      for i in 0..<n { asked.push(led[i]) }
+      let db = sn_open(r)
+      if !use_counts { db.verified_tables.remove("chat_counts") }
+      let _ = rs_steps(r)
+      let missed = cache_misses()
+      let found = ok(store::chat_opened_summary_active(db, asked))
+      out.push((use_counts, n, rs_steps(r), cache_misses() - missed))
+      must(found.length() == n, "each led chat is listed")
+      for t in asked { must(found.get(t.0 + "\u{1}" + t.1) is Some(c) && c.record is None, "no record is read") }
+      db.close()
+    }
+  }
+  r.done()
+  out
+}
+
+test "real size: led-dense stations stay bounded as led chats grow tenfold" {
+  let cases = [
+    ("1st 95%", 1, 95, true),
+    ("6st 95%", 6, 95, false),
+  ]
+  let errs : Array[String] = []
+  for tc in cases {
+    let (label, sts, pct, check_nocnt) = tc
+    let small = rs_led_dense_lists(3000, sts, pct, check_nocnt)
+    let large = rs_led_dense_lists(30000, sts, pct, check_nocnt)
+    for i in 0..<small.length() {
+      let (use_cnt, n, steps, pages) = small[i]
+      let (_, _, steps10, pages10) = large[i]
+      // Point lookup of random session keys touches up to two index leaves (chat_named_id miss + chat_session hit)
+      // plus the bounded probe's covering index pages and upper B-tree levels.
+      let most = n.to_int64() * 2L + 24L
+      let mode = if use_cnt { "counts" } else { "nocnt" }
+      let line = label + " " + mode + " n=" + n.to_string() + ": " + steps.to_string() + " -> " + steps10.to_string() + " steps, " + pages.to_string() + " -> " + pages10.to_string() + " pages missed, at most " + most.to_string()
+      if !(pages > 0L && pages <= most && pages10 <= most && !rs_grew(steps, steps10, 32L)) {
+        errs.push(line)
+      }
+    }
+  }
+  must(errs.length() == 0, "led-dense 3k->30k:\n" + errs.join("\n"))
+}
+
 /// The bytes this process has read of its files (`rchar` of Linux's `/proc/self/io`), where the system says.
 fn rs_read_bytes() -> Option[Int64] {
   let path = "/proc/self/io\u{0}"

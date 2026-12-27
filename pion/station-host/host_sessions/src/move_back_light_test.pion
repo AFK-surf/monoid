@@ -118,7 +118,7 @@ fn mbl_mesh(s : Scope, plane : host_mesh::PlaneInbox, now : Bool) -> Unit {
         None => break
         Some(host_mesh::PlaneMessage::Rosters(to)) => to.tell(ok("{\"current\":true,\"station\":\"st-a\",\"home\":\"ws1\"}"))
         Some(host_mesh::PlaneMessage::Roster(_, to)) => to.tell(ok("{\"stations\":[{\"id\":\"st-a\",\"name\":\"Here\"},{\"id\":\"st-b\",\"name\":\"There\"}]}"))
-        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) => match field(json(raw), "method") {
+        Some(host_mesh::PlaneMessage::Ask(_, _, raw, _, _, to)) | Some(host_mesh::PlaneMessage::AskBackground(_, _, raw, _, _, to)) => match field(json(raw), "method") {
           "move.open" => to.tell(ok(if now { "{\"on\":true,\"moveFilesWithout\":true,\"backLight\":true}" } else { "{\"on\":true,\"moveFilesWithout\":true}" }))
           "move.back" => to.tell_refused("its account is not usable here")
           _ => to.tell(ok("{\"ok\":true}"))

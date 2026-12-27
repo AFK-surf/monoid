@@ -252,14 +252,14 @@ test "read_index_jobs_sidecar: handover replace bumps epoch and SearchIndexTo 5-
   let ep1 = match builders_search::read_jobs_sidecar_epoch(db) { Ok(v) => v; Err(e) => panic(e) }
   debug_assert(ep1 == ep0 + 1L, "handover INSERT OR REPLACE INTO jobs bumps epoch")
 
-  // Verify SearchIndexTo 5-tuple enqueues KEY_JOBS_SEARCH_SIDECAR via take_search_asks().
+  // Verify SearchIndexTo 6-tuple enqueues KEY_JOBS_SEARCH_SIDECAR via take_search_asks().
   let stop = host_runtime::CancelToken::new()
   let b = ReadIndexBuilder::new(db_path, stop, handover_open=true)
   b.finish_work(ReadIndexWork::JobEnds)
   register_search_index_enqueuer_for(b)
-  debug_assert(b.search_asks.try_send((false, false, false, true, false)), "send jobs_sidecar ask")
+  debug_assert(b.search_asks.try_send((false, false, false, true, false, false)), "send jobs_sidecar ask")
   b.take_search_asks()
-  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "5-tuple wakes JobsSearchSidecar")
+  debug_assert(b.next_work() is ReadIndexWork::JobsSearchSidecar, "6-tuple wakes JobsSearchSidecar")
   unregister_search_index_enqueuer_for(db_path)
 
   db.close()

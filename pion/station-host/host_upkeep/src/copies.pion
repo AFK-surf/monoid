@@ -190,6 +190,7 @@ struct Copies {
   // Next displaced-keeper handover retry deadline & backoff attempt count (`#retryHand`).
   mut hand_at : Int64
   mut hand_tries : Int
+  hand_slice : HandoverSlice
   // Each kept copy's handover retry by `ws\norigin`: tries, when next, and the stations it was due to then (copies.ts
   // `#handBackoff` `shouldKey`): kept while those are the same, so a change elsewhere does not start it over.
   hand_backoff : Map[String, (Int, Int64, String)]
@@ -280,7 +281,7 @@ pub fn CopiesHandle::start(w : World, loose : Scope, data : String, plane : host
     }
   }) })
   spawn(loose, fn() -> Unit { host_mesh::loose_thread("copies", fn() -> Unit {
-    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,settled:"",of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),owed:OwedDeletions::new(seed_hex=seed_hex),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
+    let c = Copies::{data:data,real:real_data(data),plane:plane,handle:h,stop:h.stop,exports:exports,here:"",home:"",known_rosters:false,settled:"",of:Map::new(),workspaces:[],placed:"",said:"",places_due:true,places_at:-1L,places_tries:0,disk_at:-1L,backup:station_replica::read_backup_config(base_codec::json_null()),told_sessions:[],told_threads:[],removed_sessions:[],removed_threads:[],removal_more:false,removal_bases:Map::new(),peer_deletions:Map::new(),marks:[],want_transcripts:false,transcript_sessions:[],transcript_session_set:Map::new(),transcript_sessions_due:false,full_transcripts_at:-1L,exported:false,has_full_transcripts_at:false,sweeping:false,gather_at:-1L,last_pass_at:-1L,last_transcript_pass_at:-1L,transcript_passing:false,transcripts_at:-1L,retry_at:-1L,export_tries:0,heads:Map::new(),keeping:Map::new(),levelling:0,relevel:Map::new(),accepts:Map::new(),old:Map::new(),online:Map::new(),hellos:Map::new(),refused_at:Map::new(),next:0L,hand_at:-1L,hand_tries:0,hand_slice:HandoverSlice::new(),hand_backoff:Map::new(),hand_backoff_sets:Map::new(),peer_zstd:Map::new(),peer_patch:Map::new(),paths:Map::new(),peer_light:Map::new(),peer_manifest:Map::new(),clock_ms:clock_ms,sent:SentMinutes::new(),owed:OwedDeletions::new(seed_hex=seed_hex),not_lan:Map::new(),not_lan_tries:Map::new(),not_lan_probing:Map::new()}
     c.load_not_lan(c.now_ms(w))
     c.run(w)
     COPIES_STEPS.say()
@@ -857,7 +858,7 @@ fn Copies::run(self : Copies, w : World) -> Unit {
       telemetry_at = now + telemetry_ms
     }
     if (self.gather_at >= 0L && self.gather_at <= now) || (self.retry_at >= 0L && self.retry_at <= now) { copies_step("pass", fn() { self.pass(w) }) }
-    if self.hand_at >= 0L && self.hand_at <= now { self.hand_at = -1L; copies_step("handover", fn() { self.run_hand_over(w) }) }
+    if self.hand_at >= 0L && self.hand_at <= now && !(self.gather_at >= 0L && self.gather_at <= self.now_ms(w)) { self.hand_at = -1L; copies_step("handover", fn() { self.run_hand_over(w) }) }
     copies_step("targets", fn() { self.fire_due_keeping(w) })
     if self.owed_due(now) { copies_step("owed", fn() { self.owed_ask(w) }) }
     copies_step("telemetry", fn() { self.say_sent(w) })
@@ -1081,7 +1082,7 @@ fn Copies::places_changed(self : Copies, w : World) -> Unit {
   self.publish_overview_snapshot(trigger_look=true)
   if self.has_replica_work() { self.pass(w) }
   self.hello(w)
-  self.run_hand_over(w)
+  self.hand_slice.note_topology_change(); self.hand_at = earliest(self.hand_at, self.now_ms(w))
 }
 
 // The station's `backup` settings (backup-config.ts), read again as the copies are worked out and at each pass.
@@ -1110,7 +1111,7 @@ fn Copies::read_backup(self : Copies, w : World) -> Unit {
   if self.placed == "" || (was.accept_others == self.backup.accept_others && was.accept_others_set == self.backup.accept_others_set) { return }
   self.hand_backoff.clear()
   self.hand_backoff_sets.clear()
-  self.hand_at = self.now_ms(w)
+  self.hand_slice.note_topology_change(); self.hand_at = self.now_ms(w)
   self.hello(w)
 }
 
@@ -1150,7 +1151,7 @@ fn Copies::hello_request(self : Copies, _w : World, ws : String, probe~ : Bool =
 fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, r : host_mesh::PeerReply) -> Unit {
   match r.result {
     Ok(a) => {
-      let _ = self.old.remove(peer)
+      let was_old = self.old.contains(peer); let _ = self.old.remove(peer)
       self.handle.prunes.let_in(peer)
       self.online.set(peer,true)
       self.owed.heard(ws, peer)
@@ -1161,11 +1162,12 @@ fn Copies::hello_answered(self : Copies, w : World, ws : String, peer : String, 
       self.peer_manifest.set(peer, station_common::str_array_contains(json_strings(jget(a.json(),"heads")), "manifest"))
       let before = self.accepts.get(peer)
       self.hello_heard_accepts(peer, r.token, accepts)
+      if was_old || self.accepts.get(peer) != before || self.hand_slice.unreached.contains(peer) { self.hand_slice.note_peer_heard(peer) }
       self.publish_overview_snapshot()
       if self.accepts.get(peer) == Some(false) && before != Some(false) && self.backup.mode == "auto" { self.level_all(w,ws) }
     }
     // (one that answers with a refusal is up but knows no `replica.*`: from before copies)
-    Err(_) if r.refused => self.old.set(peer,true)
+    Err(_) if r.refused => if !self.old.contains(peer) { self.old.set(peer, true); self.hand_slice.note_rescan() }
     Err(_) => {
       let _ = self.online.remove(peer)
       self.publish_overview_snapshot()
@@ -1187,26 +1189,18 @@ fn Copies::hello_heard_accepts(self : Copies, peer : String, token : Int64, acce
 // station's copies (copies.ts `heard`), then any displaced copies handed over, counted as a handover.
 fn Copies::heard(self : Copies, w : World, peer : String, ws : String, accept : Bool, zstd~ : Option[Bool] = None, patch~ : Option[Bool] = None, manifest~ : Option[Bool] = None, probe~ : Bool = false) -> Unit {
   self.heard_on(
-    peer,
-    ws,
-    accept,
-    fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      self.ask_counted(w, "sync", w2, p2, r, b)
-    },
+    peer, ws, accept,
+    fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { self.ask_counted(w, "sync", w2, p2, r, b) },
     fn(hs : Array[String]) -> Result[Map[String, String], String] { self.sources(hs) },
     fn() -> Int64 { self.now_ms(w) },
     fn(msg : String) -> Unit { io_eprintln(w, msg) },
     fn(w2 : String, p2 : String) -> String { peer_name_in(w, self.data, w2, p2) },
     fn() -> Option[Array[String]] { self.pass_export(w) },
     fn(p2 : String, w2 : String, f : Failed, was_away : Bool) -> (String, Bool) { self.failed_why(w, w2, p2, f, was_away) },
-    zstd=zstd,
-    patch=patch,
-    manifest=manifest,
-    probe=probe,
+    zstd=zstd, patch=patch, manifest=manifest, probe=probe,
     on_trace=Some(copies_trace_to(self.handle.traces)),
-    hand_ask=Some(fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-      self.ask_counted(w, "handover", w2, p2, r, b)
-    }),
+    hand_ask=Some(fn(w2 : String, p2 : String, r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { self.ask_counted(w, "handover", w2, p2, r, b) }),
+    defer_handover=true,
   )
 }
 
@@ -1229,8 +1223,9 @@ fn Copies::heard_on(
   on_trace~ : Option[(base_codec::Json) -> Unit] = None,
   // (the handover's own ask, else `ask`)
   hand_ask~ : Option[(String, String, base_codec::Json, Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed]] = None,
+  defer_handover~ : Bool = false,
 ) -> Unit {
-  let _ = self.old.remove(peer)
+  let was_old = self.old.contains(peer); let _ = self.old.remove(peer)
   self.handle.prunes.let_in(peer)
   let was_online = self.online.contains(peer)
   self.online.set(peer, true)
@@ -1255,10 +1250,8 @@ fn Copies::heard_on(
     })
   }
   let accept_changed = match prev_accept { Some(p) => p != accept; None => !accept }
-  if !was_online || accept_changed {
-    self.reset_hand_backoff_for_peer(ws, peer, accept_changed)
-  }
-  let _ = self.run_hand_over_on(hand_ask.unwrap_or(ask), now_ms)
+  if !was_online || accept_changed || was_old { self.reset_hand_backoff_for_peer(ws, peer, accept_changed); self.hand_slice.note_peer_heard(peer) } else if self.hand_slice.unreached.contains(peer) { self.hand_slice.note_peer_heard(peer) }
+  if defer_handover { self.hand_at = earliest(self.hand_at, now_ms()) } else { let _ = self.run_hand_over_on(hand_ask.unwrap_or(ask), now_ms) }
 }
 
 // The stations `ws`'s copies of this one fall to (peers.ts `keepers`), whether reached or not.
@@ -1444,7 +1437,7 @@ fn Copies::not_lan_over(self : Copies, now : Int64) -> Array[String] {
     if in_any { self.not_lan_probing.set(s, true) }
   }
   if over.length() > 0 {
-    self.save_not_lan()
+    for s in over { self.hand_slice.note_peer_heard(s) }; self.save_not_lan()
   }
   spaces
 }

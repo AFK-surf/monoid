@@ -1,0 +1,378 @@
+// Round 6 regression tests covering same-ms cancel/restart boundaries, cross-thread reused-notice
+// rowid ordering, hidden/left threads after cancel, standalone rate_limit and moved borrow_not_lent
+// handovers, profiles_came wake consumption, unsubmitted human M2 on zero-output requeue,
+// targeted delivery preserving sibling cap_queue entries, and zero extra startup queries.
+import "base_codec"
+import "sql_db"
+import "station_jobs"
+import "station_sys"
+
+fn r6_add_thread(db : sql_db::Db, key : String, tid : Int64) -> Unit {
+  let k = base_codec::json_str(key)
+  let t = sql_db::int64_to_json(tid)
+  debug_assert(
+    db.run(
+      "INSERT INTO threads(id,surface,channel,thread_ts,home,created_at) VALUES(?1,'chat','CHAT',?2,?2,1)",
+      [t, k],
+    ).is_ok(),
+    "insert thread " + tid.to_string(),
+  )
+  debug_assert(
+    db.run(
+      "INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(?1,?2,'chat',1)",
+      [t, k],
+    ).is_ok(),
+    "insert thread_session " + tid.to_string(),
+  )
+}
+
+test "retry_wait_r6 1: same-ms human message after cancel wakes in warm process and after restart" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  for restart in [false, true] {
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r6-cancel-" + restart.to_string(), cfg, clock, launches)
+      let reset_4h = now + 14_400_000L
+      rwnp_ok_status(db, "p1", 100L, reset_4h)
+      let key = "chat:r6-cancel"
+      rwe_setup_rl_paused(w, s, engine, db, owner, dir, clock, told, key, 1L, "before cancel M1", reset_4h)
+      let r = ma_row(db, "SELECT about_thread,about_n FROM turns WHERE session_key='" + key + "' AND detail LIKE 'rate_limit:%' ORDER BY started_at DESC, rowid DESC LIMIT 1")
+      let body = "{\"thread\":" + int_column(r, "about_thread").to_string() + ",\"seq\":" + int_column(r, "about_n").to_string() + "}"
+      debug_assert(cancel_retry(w, db, owner, key, body).is_ok(), "cancel_retry")
+      debug_assert(left_since(db, key) is Ok(Some(_)), "cancel_retry must stop the rate_limit wait in db")
+
+      // Control: old pre-cancel input stays held.
+      let target = if restart {
+        let base = wt_test_owner(dir)
+        TurnOwner::{ ..base, port: 39998, hooks: owner.hooks }
+      } else {
+        owner
+      }
+      debug_assert(deliver_pending(w, s, engine, db, target).is_ok(), "deliver pre-cancel")
+      debug_assert(rq_drain_launches(told).length() == 0, "pre-cancel input must stay held")
+
+      // Same-ms new human message after cancel wakes once.
+      rwnp_add_person(db, key, 1L, 10L, "m-after-cancel", "same-ms M2 after cancel", now)
+      rwnp_ok_status(db, "p1", now, reset_4h)
+      debug_assert(deliver_pending(w, s, engine, db, target).is_ok(), "deliver post-cancel")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1 && out[0].prompt.contains("same-ms M2 after cancel"), "same-ms post-cancel M2 must wake (restart=" + restart.to_string() + "), got " + out.length().to_string())
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r6 2: reused notice and second visible thread same-ms human messages break restart hold" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  for second_thread in [false, true] {
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r6-rowid-" + second_thread.to_string(), cfg, clock, launches)
+      let reset_4h = now + 14_400_000L
+      rwnp_ok_status(db, "p1", 100L, reset_4h)
+      rwnp_ok_status(db, "p2", 100L, reset_4h)
+      owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+      let key = "chat:r6-rowid"
+      rwe_setup_rl_paused(w, s, engine, db, owner, dir, clock, told, key, 1L, "initial M1", reset_4h)
+
+      // Trigger early retry that hits rate_limit again and reuses the original notice.
+      let srow = ma_row(db, "SELECT * FROM sessions WHERE key='" + key + "'")
+      retry_wait_now(owner, key, srow, clock.now_mono())
+      fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
+      let _ = rq_drain_launches(told)
+      let t2 = owner.active[key].turn
+      debug_assert(handle_turn_written(db, owner, key, t2, now) is Ok(_), "written 2")
+      let _ = actor_handle_ended_with(
+        Some(w), Some(s), engine, db, owner, key, t2, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(),
+        fail_kind=TurnFailKind::RateLimit,
+        on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+      )
+      if second_thread {
+        r6_add_thread(db, key, 2L)
+        rwnp_add_person(db, key, 2L, 1L, "m-t2", "same-ms M2 on thread 2", now)
+      } else {
+        rwnp_add_person(db, key, 1L, 10L, "m-t1", "same-ms M2 after reused notice", now)
+      }
+      let restarted_base = wt_test_owner(dir)
+      let restarted = TurnOwner::{ ..restarted_base, port: 39998, hooks: owner.hooks }
+      restarted.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+      restore_waiting_timers(db, restarted, Map::new(), now + 1_000L, clock.now_mono())
+      overload_inputs_taken(db, restarted)
+      debug_assert(deliver_pending(w, s, engine, db, restarted).is_ok(), "deliver after restart")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1, "same-ms M2 must wake across restart (second_thread=" + second_thread.to_string() + "), got " + out.length().to_string())
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r6 3: message on hidden or left thread after cancel does not release M1 on restart" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  for mode in ["hidden", "left"] {
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r6-vis-" + mode, cfg, clock, launches)
+      let reset_4h = now + 14_400_000L
+      rwnp_ok_status(db, "p1", 100L, reset_4h)
+      let key = "chat:r6-vis"
+      rwe_setup_rl_paused(w, s, engine, db, owner, dir, clock, told, key, 1L, "held M1", reset_4h)
+      let r = ma_row(db, "SELECT about_thread,about_n FROM turns WHERE session_key='" + key + "' AND detail LIKE 'rate_limit:%' ORDER BY started_at DESC, rowid DESC LIMIT 1")
+      let body = "{\"thread\":" + int_column(r, "about_thread").to_string() + ",\"seq\":" + int_column(r, "about_n").to_string() + "}"
+      debug_assert(cancel_retry(w, db, owner, key, body).is_ok(), "cancel_retry")
+      debug_assert(left_since(db, key) is Ok(Some(_)), "cancel_retry must stop the rate_limit wait in db")
+      r6_add_thread(db, key, 2L)
+      rwnp_add_person(db, key, 2L, 1L, "m-hidden", "should not wake", now + 500L)
+      if mode == "hidden" {
+        debug_assert(db.run("UPDATE threads SET hidden_by='manual' WHERE id=2", []).is_ok(), "hide thread 2")
+      } else {
+        debug_assert(db.run("UPDATE thread_sessions SET left_at=?1 WHERE thread=2", [sql_db::int64_to_json(now + 600L)]).is_ok(), "leave thread 2")
+      }
+      let restarted_base = wt_test_owner(dir)
+      let restarted = TurnOwner::{ ..restarted_base, port: 39998, hooks: owner.hooks }
+      debug_assert(deliver_pending(w, s, engine, db, restarted).is_ok(), "deliver after restart")
+      let aside = int_column(ma_row(db, "SELECT COUNT(*) AS n FROM deliveries WHERE session='" + key + "' AND thread=1 AND delivered_at<0"), "n")
+      debug_assert(rq_drain_launches(told).length() == 0 && aside == 1L, mode + " thread message must not release put-aside M1")
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+}
+
+test "retry_wait_r6 4: standalone rate_limit (NULL wait_seconds) and freshly moved borrow_not_lent keep wait on handover" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  // 4a: standalone rate_limit with wait_seconds=NULL.
+  for with_letter in [false, true] {
+    scope(w, fn(s : Scope) -> Unit {
+      let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+      let told : Channel[RequeueLaunch] = Channel::new(16)
+      rq_launcher(s, launches, told)
+      let (dir, engine, db, owner) = rq_make_station(w, "r6-rl-null-" + with_letter.to_string(), cfg, clock, launches)
+      let reset_4h = now + 14_400_000L
+      rwnp_exhausted_status(db, "p1", now, reset_4h)
+      let key = "chat:r6-rl-null"
+      rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+      rwnp_add_person(db, key, 1L, 1L, "m1", "old M1", now - 1_000L)
+      b5_insert_turn(db, "t-rl-null", key, "failed", "rate_limit: 5h", None, None, ended_at=now - 500L)
+      if with_letter {
+        rwnp_add_letter(db, key, 1L, 2L, "l-after", "post-fail letter", now + 100L)
+      }
+      handle_moved_keys(w, s, engine, db, dir, owner, rk_remote(w, engine, db, owner), None, None, key, fn(_) { false })
+      debug_assert(rq_drain_launches(told).length() == 0 && owner.waiting.contains(key), "NULL wait_seconds rate_limit must stay held on move (letter=" + with_letter.to_string() + ")")
+
+      // A fresh human message breaks the wait immediately.
+      rwnp_add_person(db, key, 1L, 3L, "m2", "fresh human M2", now + 500L)
+      rwnp_ok_status(db, "p1", now + 500L, reset_4h)
+      debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver fresh human")
+      let out = rq_drain_launches(told)
+      debug_assert(out.length() == 1 && out[0].prompt.contains("fresh human M2"), "fresh human wakes NULL wait_seconds rate_limit")
+      launches.close()
+      engine.close()
+      let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+    })
+  }
+  // 4b: freshly moved borrow_not_lent (not in local Redeliver queue) holds arriving letter.
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r6-borrow-move", cfg, clock, launches)
+    let key = "chat:r6-borrow-move"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "old borrow M1", now - 1_000L)
+    b5_insert_turn(db, "t-borrow", key, "failed", "borrow_not_lent: offline", Some("waiting"), Some(60L), ended_at=now - 500L)
+    rwnp_add_letter(db, key, 1L, 2L, "l-after", "post-fail letter", now + 100L)
+    handle_moved_keys(w, s, engine, db, dir, owner, rk_remote(w, engine, db, owner), None, None, key, fn(_) { false })
+    debug_assert(rq_drain_launches(told).length() == 0 && owner.waiting.contains(key), "freshly moved borrow_not_lent must keep wait")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r6 5: profiles_came wake is consumed on p2 start so second rate_limit does not spin" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg_one = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  let cfg_two = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r6-wake-consume", cfg_one, clock, launches)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    let _ = profiles_came(Some(w), db, owner)
+    let key = "chat:r6-wake"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "initial M1", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver 1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), "written 1")
+    rwnp_exhausted_status(db, "p1", now, reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now, clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    rwnp_add_letter(db, key, 1L, 2L, "l-before-p2", "letter before p2", now + 100L)
+    debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg_two.to_bytes()), "add p2")
+    rwnp_ok_status(db, "p2", now + 200L, reset_4h)
+    let woken = profiles_came(Some(w), db, owner)
+    debug_assert(woken.contains(key), "profiles_came woke key")
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([key])).is_ok(), "deliver on p2")
+    let out1 = rq_drain_launches(told)
+    debug_assert(out1.length() == 1 && fo_session_profile(db, key) == "p2", "launched on p2")
+    debug_assert(!owner.failover.turn_ends.profiles.wake.contains(key), "wake consumed on start")
+    let t2 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t2, now + 200L) is Ok(_), "written 2")
+    rwnp_exhausted_status(db, "p2", now + 200L, reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t2, Some("You've hit your 5-hour limit"), dir, now + 200L, clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    debug_assert(rq_drain_launches(told).length() == 0 && owner.waiting.contains(key), "p2 second rate_limit holds without spinning")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r6 6: unsubmitted human M2 arriving before zero-output rate_limit launches with M1+M2" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r6-unsub-m2", cfg, clock, launches)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    let key = "chat:r6-unsub-m2"
+    rq_seed_session(db, dir, key, "claude", "p1", "opus", 0, 1L)
+    rwnp_add_person(db, key, 1L, 1L, "m1", "first M1", now)
+    debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), "deliver M1")
+    let _ = rq_drain_launches(told)
+    let t1 = owner.active[key].turn
+    debug_assert(handle_turn_written(db, owner, key, t1, now) is Ok(_), "written M1")
+    // M2 arrives before failure but was never committed to t1.
+    rwnp_add_person(db, key, 1L, 2L, "m2", "unsubmitted M2", now + 100L)
+    rwnp_exhausted_status(db, "p1", now + 100L, reset_4h)
+    let _ = actor_handle_ended_with(
+      Some(w), Some(s), engine, db, owner, key, t1, Some("You've hit your 5-hour limit"), dir, now + 100L, clock.now_mono(),
+      fail_kind=TurnFailKind::RateLimit,
+      on_finished=fn(s_opt : Option[Scope]) -> Unit { match s_opt { Some(sc) => { let _ = deliver_pending(w, sc, engine, db, owner) }; None => () } },
+    )
+    let out = rq_drain_launches(told)
+    debug_assert(out.length() == 1 && out[0].prompt.contains("first M1") && out[0].prompt.contains("unsubmitted M2"), "unsubmitted M2 must launch with M1+M2, got " + out.length().to_string())
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r6 7: targeted delivery of A preserves B cap_queue and waiting timer" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}," +
+  "{\"id\":\"p2\",\"name\":\"P2\",\"runtime\":\"claude\",\"home\":\"homes/p2\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"},\"maxConcurrentSessions\":1}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, owner) = rq_make_station(w, "r6-sibling-place", cfg, clock, launches)
+    let reset_4h = now + 14_400_000L
+    rwnp_ok_status(db, "p1", 100L, reset_4h)
+    rwnp_ok_status(db, "p2", 100L, reset_4h)
+    owner.active.set("chat:busy", r2_make_run("p2", "t-busy", ["p2"]))
+    let ka = "chat:r6-sib-a"
+    let kb = "chat:r6-sib-b"
+    rwe_setup_rl_paused(w, s, engine, db, owner, dir, clock, told, ka, 1L, "A M1", reset_4h)
+    rwe_setup_rl_paused(w, s, engine, db, owner, dir, clock, told, kb, 2L, "B M1", reset_4h)
+    // Add a fresh human message to B so cap_order_batches considers B eligible to take its place.
+    clock.advance(500L)
+    rwnp_add_person(db, kb, 2L, 5L, "b-new", "B fresh M2", clock.now_wall())
+    // Add a new human message to A and trigger targeted delivery for A alone (as allowance_reset_wake_waiting -> fire_due_waiting does).
+    rwnp_add_person(db, ka, 1L, 5L, "a-new", "A fresh M2", clock.now_wall())
+    debug_assert(deliver_pending(w, s, engine, db, owner, only_keys=Some([ka]), drain_queue=false).is_ok(), "targeted deliver A")
+    debug_assert(owner.failover.cap_queue.is_queued(kb) && owner.waiting.contains(kb), "targeted delivery of A must not consume B cap_queue or waiting timer")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}
+
+test "retry_wait_r6 8: cold restore does zero deliveries/entries/turns queries for idle retry waits" (w : World) {
+  let now : Int64 = 1_800_000_000_000L
+  let clock = ActorClock::new(now, 10_000L)
+  let cfg = "{\"language\":\"en\",\"profiles\":[" +
+  "{\"id\":\"p1\",\"name\":\"P1\",\"runtime\":\"claude\",\"home\":\"homes/p1\",\"models\":[\"opus\"],\"access\":{\"kind\":\"subscription\"}}" +
+  "]}"
+  scope(w, fn(s : Scope) -> Unit {
+    let launches : Channel[ActorRunnerRequest] = Channel::new(8)
+    let told : Channel[RequeueLaunch] = Channel::new(16)
+    rq_launcher(s, launches, told)
+    let (dir, engine, db, _owner) = rq_make_station(w, "r6-cold-zero", cfg, clock, launches)
+    let k1 = "chat:r6-idle-rl"
+    let k2 = "chat:r6-idle-borrow"
+    rq_seed_session(db, dir, k1, "claude", "p1", "opus", 0, 1L)
+    rq_seed_session(db, dir, k2, "claude", "p1", "opus", 0, 2L)
+    b5_insert_turn(db, "t-idle-rl", k1, "failed", "rate_limit: 5h", None, None, ended_at=now - 500L)
+    b5_insert_turn(db, "t-idle-br", k2, "failed", "borrow_not_lent: offline", Some("waiting"), Some(60L), ended_at=now - 500L)
+    let restarted_base = wt_test_owner(dir)
+    let restarted = TurnOwner::{ ..restarted_base, port: 39998 }
+    let mut bad_queries = 0
+    db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _r : Int, _vm : Int) -> Unit {
+      if sql.contains("deliveries") || sql.contains("FROM entries") {
+        bad_queries = bad_queries + 1
+      }
+    }))
+    restore_waiting_timers(db, restarted, Map::new(), now, clock.now_mono())
+    overload_inputs_taken(db, restarted)
+    db.set_query_observer(None)
+    debug_assert(bad_queries == 0, "cold restore must not query deliveries or entries, got " + bad_queries.to_string())
+    debug_assert(restarted.failover.restored_retry_waits.get(k1) == Some(true) && restarted.failover.restored_retry_waits.get(k2) == Some(true), "lazy bool flags recorded")
+    launches.close()
+    engine.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+  })
+}

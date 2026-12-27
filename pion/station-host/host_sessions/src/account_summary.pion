@@ -366,6 +366,8 @@ fn runtime_program_here_with_env(
   acp : Option[station_drivers::AcpSpec],
   os : String,
   path : String,
+  inherited : Bool,
+  saved~ : () -> Option[Array[String]] = saved_windows_dirs,
 ) -> Bool {
   let name = match runtime {
     "cursor" => return find_cursor_sdk(w, data).is_some()
@@ -380,7 +382,8 @@ fn runtime_program_here_with_env(
     // (one the station brings itself, such as `mar`)
     _ => return true
   }
-  host_upkeep::program_on_path_for_os(path, name, os) || ((runtime == "claude" || runtime == "codex") && host_upkeep::resolve_desktop_cli(w, runtime).is_some())
+  if launch_command_path(path, name, os, inherited && runtime != "acp", saved~).is_some() { return true }
+  (runtime == "claude" || runtime == "codex") && host_upkeep::resolve_desktop_cli(w, runtime).is_some()
 }
 
 /// Whether the program for `runtime` is installed on this station, looked for as its first turn would.
@@ -391,7 +394,7 @@ fn runtime_program_here(w : World, data : String, runtime : String, acp : Option
     None => session_env_get(w, "PATH").unwrap_or("")
   }
   let path = host_upkeep::path_with_own_nodes_for(base_raw, data, os, station_sys::arch_name())
-  runtime_program_here_with_env(w, data, runtime, acp, os, path)
+  runtime_program_here_with_env(w, data, runtime, acp, os, path, path_override.is_none())
 }
 
 /// Per-call cached runtime installation checker for `account_summaries_text` and scheduling world projection.
@@ -400,7 +403,8 @@ fn runtime_installed_checker(w : World, data : String, cfg : base_codec::Json) -
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let sys_path = session_env_get(w, "PATH").unwrap_or("")
-  let base_raw = match json_env_path_override(prop(cfg, "agentEnv"), os) {
+  let agent_path = json_env_path_override(prop(cfg, "agentEnv"), os)
+  let base_raw = match agent_path {
     Some(p) => p
     None => sys_path
   }
@@ -422,7 +426,7 @@ fn runtime_installed_checker(w : World, data : String, cfg : base_codec::Json) -
           Some(p) => host_upkeep::path_with_own_nodes_for(p, data, os, arch)
           None => base_path
         }
-        let ok = runtime_program_here_with_env(w, data, runtime, acp, os, eff_path)
+        let ok = runtime_program_here_with_env(w, data, runtime, acp, os, eff_path, prof_path.is_none() && agent_path.is_none())
         cache.set(key, ok)
         ok
       }

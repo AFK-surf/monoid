@@ -7,6 +7,7 @@ import "base_codec"
 import "builders_core"
 import "builders_legacy"
 import "builders_requested"
+import "builders_search"
 import "host_runtime"
 import "host_shim"
 import "readops_core"
@@ -312,6 +313,8 @@ test "schema parity: upgraded >= 64 row DB runs end-to-end via readops_core, Rea
   }
 
   // Run production ReadIndexBuilder startup keys (includes LegacySaid + LegacyLogin) until idle
+  // The files queued for a filter are the process's: ones another test left would keep the builder at work.
+  builders_search::clear_history_prefilter_warm_queue()
   let stop = host_runtime::CancelToken::new()
   let bg = ReadIndexBuilder::new(path, stop, handover_open=true)
   set_active_read_index_builder(Some(bg))

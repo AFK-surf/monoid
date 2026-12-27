@@ -1,7 +1,9 @@
-// Pure-Pion offscreen Metal / Linux GPU PNG snapshot & 60fps H.264 MP4 film renderer for `still.fail`.
-// Mirrors `sffilm/main.mbt` + `libs/ui/src/film/film.mbt` directly over `invar/packages/film` + `host`.
+// Pure-Pion offscreen Metal / Linux GPU PNG snapshot & H.264 MP4 film fixture adapter for `still.fail`.
+// Delegates capture, staging, and LGPL FFmpeg encoding to `AFK-surf/invar-film` (`film_host` + `film_encode`).
 
 import "film"
+import "film_encode"
+import "film_host"
 import "host"
 import "hostapi"
 import "link_ui"
@@ -114,7 +116,17 @@ fn parse_pos_int_strict(s : String) -> Option[Int] {
   if v >= 1 { Some(v) } else { None }
 }
 
-fn main() -> Unit {
+fn all_nonempty(paths : Array[String]) -> Array[String] {
+  let out : Array[String] = []
+  for p in paths {
+    if p != "" {
+      out.push(p)
+    }
+  }
+  out
+}
+
+fn main(world : World) -> Unit {
   host::install()
   sf_assets_native::install_native_assets()
   sfapp_assets_native::register_all()
@@ -127,18 +139,13 @@ fn main() -> Unit {
   // `ui::fake_op` / `fake_autofill` / `fake_decode_bytes_after`.
   let native_env = host::native_host().env
   let arg = fn(name : String) -> String { native_env(name) }
-  match arg("INVAR_POINTING") {
-    "finger" => ui::set_pointing(Some(ui::Pointing::Finger))
-    "mouse" => ui::set_pointing(Some(ui::Pointing::Mouse))
-    _ => ()
+  let pointing : Option[ui::Pointing] = match arg("INVAR_POINTING") {
+    "finger" => Some(ui::Pointing::Finger)
+    "mouse" => Some(ui::Pointing::Mouse)
+    _ => None
   }
   let src_fn = source(arg)
   let tree = fn(root : view::View) -> Unit {
-    // Restore the native GPU mesh batch hook that `ui::Tester`'s `set_host_ext` resets
-    // (`invar/packages/film` restores shader/layer hooks at film.pion:133 but omits mesh).
-    hostapi::set_mesh_hook(host::mesh_draw_batch)
-    // (and how its glyphs' ink stands, which the film leaves out as well: what is centred by it stands as in the app)
-    hostapi::host_ext().glyph_ink_bbox = host::native_host_ext().glyph_ink_bbox
     // In-memory SVG pictures (a widget's charts, a Mermaid chart) drawn by Invar's own SVG renderer, as the app installs
     // it at start (stillfail's main): `Tester::tree`'s `reset_globals()` lets the renderer go, so it is put back here.
     ui::set_vector_pictures_parsed(fn(data : Bytes) {
@@ -352,6 +359,11 @@ fn main() -> Unit {
     Some(v) => v
     None => 0.0
   }
+  let font_scale = match parse_double_opt(arg("STILLFAIL_FILM_FONT_SCALE")) {
+    Some(v) => if v > 0.0 { v } else { 1.0 }
+    None => 1.0
+  }
+  let nav_able = arg("STILLFAIL_FILM_NAV_ABLE") == "1"
   let dark = arg("STILLFAIL_DARK") == "1"
   let inset = arg("STILLFAIL_FILM_INSET") == "1"
   let allow_incomplete = arg("STILLFAIL_FILM_ALLOW_INCOMPLETE") == "1"
@@ -392,34 +404,100 @@ fn main() -> Unit {
       Some(v) => Some(v.to_int())
       None => None
     }
+    match frame_opt {
+      Some(k) => {
+        if drive_path == "" {
+          film::say("sffilm: STILLFAIL_PICTURE_FRAME requires STILLFAIL_FILM_DRIVE")
+          unsafe { c_exit(1) }
+        }
+        if k < 0 {
+          film::say("sffilm: STILLFAIL_PICTURE_FRAME must be >= 0, got \{k}")
+          unsafe { c_exit(1) }
+        }
+        match parse_double_opt(arg("STILLFAIL_PICTURE_AT")) {
+          Some(v) if v > 0.0 => {
+            film::say("sffilm: STILLFAIL_PICTURE_FRAME cannot be combined with STILLFAIL_PICTURE_AT > 0")
+            unsafe { c_exit(1) }
+          }
+          _ => ()
+        }
+      }
+      None => ()
+    }
     let transparent = arg("STILLFAIL_PICTURE_TRANSPARENT") == "1"
-    let ok = film::picture_tree(
+    // (STILLFAIL_PICTURE_MOVING=1: a page on its way is what the picture is of)
+    let post_check : Option[() -> Result[Unit, String]] = if script == "" && arg("STILLFAIL_PICTURE_MOVING") != "1" {
+      Some(fn() -> Result[Unit, String] {
+        if sfbase::app.nav.moving() {
+          Err("at \{at_ms} ms the page is still on its way, so no picture: leave STILLFAIL_PICTURE_AT out, or set STILLFAIL_PICTURE_MOVING=1")
+        } else {
+          Ok(())
+        }
+      })
+    } else {
+      None
+    }
+    let app = film_host::app_spec(
+      "sffilm",
+      w,
+      h,
       tree,
-      path=pic_out,
-      w=w,
-      h=h,
       scale=scale,
-      platform=platform,
       dark=dark,
+      nav_able=nav_able,
+      font_scale=font_scale,
+      pointing=pointing,
+      clear_from_theme=true,
+      platform=platform,
       inset=inset,
       window_corner=window_corner,
-      prepare=prepare,
-      script=script,
-      at=at_ms,
-      frame?=frame_opt,
-      fps=fps,
-      max=max_frames,
-      transparent=transparent,
       corners_held=corners_held,
       scrolls_held=scrolls_held,
+      allow_incomplete=allow_incomplete,
+      last_png="",
+      copied="",
+      post_capture_check=post_check,
     )
-    // (STILLFAIL_PICTURE_MOVING=1: a page on its way is what the picture is of)
-    if ok && script == "" && arg("STILLFAIL_PICTURE_MOVING") != "1" && sfbase::app.nav.moving() {
-      film::remove_file(pic_out) |> ignore
-      film::say("sffilm: at \{at_ms} ms the page is still on its way, so no picture: leave STILLFAIL_PICTURE_AT out, or set STILLFAIL_PICTURE_MOVING=1")
-      unsafe { c_exit(1) }
+    let protected = all_nonempty([prepare_path, drive_path])
+    let res = match frame_opt {
+      Some(k) => film_host::run_app_stills(
+        world,
+        app,
+        script,
+        [k],
+        pic_out,
+        fps=fps,
+        max_frames=max_frames,
+        profile=film_encode::EncodeProfile::Png,
+        prepare=prepare,
+        protected_inputs=protected,
+        settle_ms=0.0,
+        capture_last=false,
+        transparent=transparent,
+      )
+      None => film_host::run_app_stills(
+        world,
+        app,
+        script,
+        [],
+        pic_out,
+        fps=fps,
+        max_frames=max_frames,
+        profile=film_encode::EncodeProfile::Png,
+        prepare=prepare,
+        protected_inputs=protected,
+        settle_ms=at_ms,
+        capture_last=true,
+        transparent=transparent,
+      )
     }
-    unsafe { c_exit(if ok { 0 } else { 1 }) }
+    match res {
+      Ok(_) => unsafe { c_exit(0) }
+      Err(e) => {
+        film::say("sffilm: " + e)
+        unsafe { c_exit(1) }
+      }
+    }
   }
 
   let film_out = arg("STILLFAIL_FILM")
@@ -433,25 +511,41 @@ fn main() -> Unit {
     film::say("sffilm: could not read drive script \{drive_path}")
     unsafe { c_exit(2) }
   }
-  let ok = film::film_tree(
+  let app = film_host::app_spec(
+    "sffilm",
+    w,
+    h,
     tree,
-    script=script,
-    out=film_out,
-    w=w,
-    h=h,
     scale=scale,
-    platform=platform,
     dark=dark,
+    nav_able=nav_able,
+    font_scale=font_scale,
+    pointing=pointing,
+    clear_from_theme=true,
+    platform=platform,
     inset=inset,
     window_corner=window_corner,
-    fps=fps,
-    prepare=prepare,
-    max=max_frames,
-    last=arg("STILLFAIL_FILM_LAST"),
-    copied=arg("STILLFAIL_FILM_COPIED"),
-    allow_incomplete=allow_incomplete,
     corners_held=corners_held,
     scrolls_held=scrolls_held,
+    allow_incomplete=allow_incomplete,
+    last_png=arg("STILLFAIL_FILM_LAST"),
+    copied="",
   )
-  unsafe { c_exit(if ok { 0 } else { 1 }) }
+  match film_host::run_app_film(
+    world,
+    app,
+    script,
+    film_out,
+    fps=fps,
+    max_frames=max_frames,
+    profile=film_encode::EncodeProfile::High,
+    prepare=prepare,
+    protected_inputs=all_nonempty([prepare_path, drive_path]),
+  ) {
+    Ok(_) => unsafe { c_exit(0) }
+    Err(e) => {
+      film::say("sffilm: " + e)
+      unsafe { c_exit(1) }
+    }
+  }
 }

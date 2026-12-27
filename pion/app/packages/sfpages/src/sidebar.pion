@@ -156,8 +156,15 @@ fn filter_shown_norm(ws : String, shown : String) -> String {
 ///|
 /// Draw a 6×6 accent indicator dot on `v` at `(x, y)` using `View::rects` (zero extra layout nodes when inactive).
 pub fn filter_dot_bind(v : view::View, on : () -> Bool, x : Double, y : Double) -> Unit {
+  filter_dot_bind_by(v, on, fn() { (x, y) })
+}
+
+///|
+/// Draw a 6×6 accent indicator dot on `v` at a reactive `(x, y)` using `View::rects` (zero extra layout nodes when inactive).
+pub fn filter_dot_bind_by(v : view::View, on : () -> Bool, at : () -> (Double, Double)) -> Unit {
   v.rects(.By(fn() {
     if on() {
+      let (x, y) = at()
       [paint::Rect::{ x: x, y: y, w: 6.0, h: 6.0, color: sf::theme().p.accent, corners: (3.0, 3.0, 3.0, 3.0) }]
     } else {
       []

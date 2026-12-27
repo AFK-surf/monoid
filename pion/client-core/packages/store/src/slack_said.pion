@@ -390,7 +390,9 @@ pub fn open_slack(db : sql::Sql, read : Option[(Int, base_codec::Json) -> SlackR
       return SlackTables::{ said: false, who: false }
     }
   }
-  let (who_made, who) = match ensure_slack_who(db, defer_non_empty=defer_non_empty) {
+  let (who_made, who) = match db.install_optional(fn() -> sql::SqlResult[Bool] {
+    ensure_slack_who(db, defer_non_empty=defer_non_empty)
+  }) {
     sql::SqlResult::Ok(v) => (true, v)
     sql::SqlResult::Err(_) => {
       db.verified_tables.set("slack_who", false)

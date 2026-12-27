@@ -93,7 +93,16 @@ fn band_new_tape(at? : BandAt) -> ui::Style {
     return sf::nav_new().then(ui::style(pl=inset, pr=inset, pt=.S1, pb=sf::room_of(side_new_under)))
   }
   let corner = sf::tape_side_corners()[1].radius(at.roots)
-  sf::nav_new().then(ui::style(pr=sf::room_of(sf::line_end_in(corner, band_new_end, side=filter_side)), pt=sf::room_of(band_new_top + band_new_tape_over(at=at)), pb=sf::room_of(side_new_under)))
+  let end_in = if sf::comma_look_now() {
+    if (corner - sf::comma_card_corner).abs() <= 0.5 {
+      paint::concentric(corner, sf::comma_control_corner)
+    } else {
+      if band_new_end > corner { band_new_end } else { corner }
+    }
+  } else {
+    sf::line_end_in(corner, band_new_end, side=filter_side)
+  }
+  sf::nav_new().then(ui::style(pr=sf::room_of(end_in), pt=sf::room_of(band_new_top + band_new_tape_over(at=at)), pb=sf::room_of(side_new_under)))
 }
 
 ///|

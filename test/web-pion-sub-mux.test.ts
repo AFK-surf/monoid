@@ -297,3 +297,123 @@ test("WorkerSubMux forgets a tab's let-go subscriptions as it disconnects, clear
   subscribe(mux, 1, 60);
   assert.equal(openIdOf(chatOpen(mux, 1, 203, { open_id: 4 })), cores[3]);
 });
+
+function accountsMux(mux = new WorkerSubMux()) {
+  const topics = [1, 2, 3].map((client) => {
+    mux.connect(client);
+    return subscribe(mux, client, 1, { subscribe: { topic: "accounts" } });
+  });
+  const list = (subs: string[], tab = 1) =>
+    mux.outbound({ id: topics[tab - 1], value: subs.map((sub) => ({ sub })) })!.msg!;
+  const leave = (id: number, account: string, tab = 1, call = "auth.signOut") =>
+    mux.inbound(tab, { id, call, params: { account } })[0]!.id as number;
+  return { mux, topics, list, leave };
+}
+
+test("only accounts values carry the leader's order, even across tabs and a clock step back", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 100 });
+  const { mux, topics, list } = accountsMux();
+  assert.deepEqual(list(["a"]).accountsAt, [100, 0]);
+  assert.deepEqual(list(["a"], 2).accountsAt, [100, 1]);
+  t.mock.timers.setTime(50);
+  assert.deepEqual(list([]).accountsAt, [100, 2]);
+  t.mock.timers.setTime(150);
+  assert.deepEqual(list([], 3).accountsAt, [150, 0]);
+  assert.equal(mux.outbound({ id: topics[0], error: {} })!.msg!.accountsAt, undefined);
+  assert.equal(mux.outbound({ id: subscribe(mux, 1, 2), value: [] })!.msg!.accountsAt, undefined);
+});
+
+for (const call of ["auth.signOut", "auth.deleteAccount"]) {
+  test(call + " reaches all tabs, including after the caller disconnects", () => {
+    for (const replyFirst of [true, false]) {
+      const { mux, list, leave } = accountsMux();
+      list(["a"]);
+      const id = leave(42, "a", 1, call);
+      mux.disconnect(1);
+      if (replyFirst) assert.equal(mux.outbound({ id, ok: {} }), undefined);
+      assert.equal(list([], 2).signedOut, true);
+      if (!replyFirst) assert.equal(mux.outbound({ id, ok: {} }), undefined);
+      assert.equal(list([], 3).signedOut, true);
+      assert.equal(list(["b"], 2).signedOut, false);
+      assert.equal(list([], 3).signedOut, false);
+    }
+  });
+}
+
+test("a partial sign-out cannot hide the last account's expiry before or after the reply", () => {
+  for (const order of ["reply first", "reply second", "reply last"]) {
+    const { mux, list, leave } = accountsMux();
+    list(["a", "b"]);
+    const id = leave(42, "a");
+    if (order === "reply first") mux.outbound({ id, ok: {} });
+    assert.equal(list(["b"]).signedOut, false);
+    if (order === "reply second") mux.outbound({ id, ok: {} });
+    assert.equal(list([], 2).signedOut, false);
+    if (order === "reply last") mux.outbound({ id, ok: {} });
+    assert.equal(list([], 3).signedOut, false);
+  }
+});
+
+test("signing out an absent account cannot hide the current account's expiry", () => {
+  for (const replyFirst of [true, false]) {
+    const { mux, list, leave } = accountsMux();
+    list(["b"]);
+    const id = leave(42, "a");
+    if (replyFirst) mux.outbound({ id, ok: null });
+    assert.equal(list([], 2).signedOut, false);
+    if (!replyFirst) mux.outbound({ id, ok: null });
+    assert.equal(list([], 3).signedOut, false);
+  }
+});
+
+test("an untargeted sign-out reply after a new account list cannot hide expiry", () => {
+  const { mux, list } = accountsMux();
+  list(["a"]);
+  const id = mux.inbound(1, { id: 42, call: "auth.signOut" })[0]!.id;
+  list(["b"], 2);
+  mux.outbound({ id, ok: null });
+  assert.equal(list([], 3).signedOut, false);
+});
+
+test("a reply and the remaining list do not erase a concurrent sign-out", () => {
+  for (const tab of [1, 2]) {
+    for (const result of [{ ok: {} }, { error: {} }]) {
+      const { mux, list, leave } = accountsMux();
+      list(["a", "b"]);
+      const first = leave(42, "a");
+      const second = leave(tab === 1 ? 43 : 42, "b", tab);
+      mux.outbound({ id: first, ...result });
+      assert.equal(list(["b"]).signedOut, false);
+      assert.equal(list([], 3).signedOut, true);
+      mux.outbound({ id: second, ok: {} });
+      assert.equal(list([], 2).signedOut, true);
+    }
+  }
+});
+
+test("a refusal, rejoin or fatal leaves no pending sign-out in the next accounts frame", () => {
+  for (const end of ["error", "rejoin", "fatal"]) {
+    const { mux, list, leave } = accountsMux();
+    list(["a"]);
+    const id = leave(42, "a");
+    if (end === "error") {
+      mux.disconnect(1);
+      mux.outbound({ id, error: {} });
+    } else {
+      mux.clear();
+    }
+    const next = end === "error" ? list : accountsMux(end === "fatal" ? new WorkerSubMux() : mux).list;
+    next(["a"], 2);
+    assert.equal(next([], 2).signedOut, false);
+  }
+});
+
+test("account targets can be nested and an untargeted call stays pending globally", () => {
+  const { mux, topics, leave, list } = accountsMux();
+  leave(42, "b");
+  mux.outbound({ id: topics[0], value: [{ account: { sub: "b" } }] });
+  assert.equal(list([], 2).signedOut, true);
+  list(["c"]);
+  mux.inbound(1, { id: 43, call: "auth.signOut" });
+  assert.equal(list([], 3).signedOut, true);
+});

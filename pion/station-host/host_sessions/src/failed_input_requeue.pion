@@ -66,6 +66,7 @@ fn ledger_for(owner : TurnOwner, key : String, turn : String) -> TurnDeliveryLed
         runtime: "",
       }
       owner.failover.turn_deliveries.set(key, fresh)
+      clear_pending_held_stamp(owner, key)
       fresh
     }
   }
@@ -359,8 +360,10 @@ fn requeue_committed_batches(
   turn : String,
   batches : Array[CommittedInputBatch],
   kept_batches~ : Option[Array[CommittedInputBatch]] = None,
+  stamp_turn~ : String = "",
+  stamp_extra~ : Array[InputMark] = [],
 ) -> Result[(Int, Int, Int, Int), String] {
-  if batches.length() == 0 { return Ok((0, 0, 0, 0)) }
+  if batches.length() == 0 && stamp_turn == "" && stamp_extra.length() == 0 { return Ok((0, 0, 0, 0)) }
   let k = base_codec::json_str(key)
   let mut need_db = false
   let mut restore_read_back = false
@@ -381,7 +384,9 @@ fn requeue_committed_batches(
   // (of chats another leads since)
   let theirs : Map[String, Bool] = Map::new()
   let need_unbind = all_runs.length() > 0 && turn != ""
-  let writes = need_db || need_unbind || owes.length() > 0
+  // Phase 1: pure baseline requeue (never touches held_turn/held_stamped so SQLITE_FULL or
+  // triggers on held metadata cannot roll back delivered_at=NULL).
+  let writes = need_db || need_unbind || owes.length() > 0 || rows.length() > 0
   let (requeued_deliveries, requeued_letters, pending_count) = if writes {
     match db.tx(fn(t : sql_db::Db) -> Result[(Int, Int, Option[Int64]), sql_db::SqlError] {
       let mut d_cnt = 0
@@ -396,11 +401,8 @@ fn requeue_committed_batches(
           for item in b.pending.deliveries {
             let table = if item.letter { "letter_deliveries" } else { "deliveries" }
             let sql = "UPDATE " + table + " SET delivered_at=NULL WHERE session=?1 AND thread=?2 AND n=?3 AND delivered_at=?4"
-            let n = if item.letter {
-              t.run(sql, [k, item.thread, item.n, at_j])?
-            } else {
-              t.run_thread_entry_json(sql, [k, item.thread, item.n, at_j], item.thread)?
-            }
+            let params = [k, item.thread, item.n, at_j]
+            let n = if item.letter { t.run(sql, params)? } else { t.run_thread_entry_json(sql, params, item.thread)? }
             if item.letter { l_cnt += n } else { d_cnt += n }
           }
           if has_card_choices {
@@ -436,6 +438,16 @@ fn requeue_committed_batches(
     }
   } else {
     (0, 0, None)
+  }
+  // Phase 2: best-effort atomic held_turn/held_stamped stamping after Phase 1 commits.
+  if stamp_turn != "" {
+    let all_marks : Array[InputMark] = []
+    for b in batches {
+      for item in b.pending.deliveries { all_marks.push(item) }
+      for item in b.pending.deferred_marks { all_marks.push(item) }
+    }
+    for item in stamp_extra { all_marks.push(item) }
+    let _ = stamp_turn_and_marks(db, Some(owner), key, stamp_turn, all_marks)
   }
   let back : Array[InboxNotice] = []
   for n in all_notices { if !(n.owes is Some(o) && theirs.contains(o.id())) { back.push(n) } }
@@ -516,6 +528,33 @@ fn session_profile_for_log(db : sql_db::Db, key : String) -> String {
   }
 }
 
+fn collect_unacked_marks(failed : Option[Running], extra_pending~ : Option[PendingInput] = None) -> Array[InputMark] {
+  let out : Array[InputMark] = []
+  let seen : Map[String, Bool] = Map::new()
+  let add = fn(m : InputMark) -> Unit {
+    let k = input_mark_key(m)
+    if !seen.contains(k) { seen.set(k, true); out.push(m) }
+  }
+  match failed {
+    Some(run) => {
+      if let Some(p) = run.pending {
+        for m in p.deliveries { add(m) }
+        for m in p.deferred_marks { add(m) }
+      }
+      for b in run.queue.written {
+        for m in b.pending.deliveries { add(m) }
+        for m in b.pending.deferred_marks { add(m) }
+      }
+    }
+    None => ()
+  }
+  if let Some(p) = extra_pending {
+    for m in p.deliveries { add(m) }
+    for m in p.deferred_marks { add(m) }
+  }
+  out
+}
+
 fn requeue_zero_output_failed_turn(
   w_opt : Option[World],
   db : sql_db::Db,
@@ -526,12 +565,18 @@ fn requeue_zero_output_failed_turn(
   error_msg : String,
   fail_kind : TurnFailKind,
   emit_log~ : Bool = true,
+  failed~ : Option[Running] = None,
+  extra_pending~ : Option[PendingInput] = None,
 ) -> Option[ZeroOutputRequeueReport] {
   let reason = match zero_output_failure_tag(fail_kind, error_msg) {
     Some(r) => r
     None => return None
   }
+  let unacked = collect_unacked_marks(failed, extra_pending~)
   if turn_produced_output_or_tools(db, owner, key, turn, error_msg) {
+    if turn != "" {
+      let _ = stamp_turn_and_marks(db, Some(owner), key, turn, unacked)
+    }
     return None
   }
   let mut deliveries = 0
@@ -540,14 +585,23 @@ fn requeue_zero_output_failed_turn(
   let mut frames = 0
   let mut already_logged = false
   let mut prior_report : Option[ZeroOutputRequeueReport] = None
+  let requeued_marks : Map[String, Bool] = Map::new()
+  for m in unacked { requeued_marks.set(input_mark_key(m), true) }
+  let mut stamped_in_batches = false
   match owner.failover.turn_deliveries.get(key) {
     Some(l) if l.turn == turn => {
       already_logged = l.logged
       prior_report = l.requeued_report
       if l.batches.length() > 0 {
         let batches = l.batches.copy()
-        match requeue_committed_batches(db, owner, key, turn, batches) {
+        stamped_in_batches = true
+        match requeue_committed_batches(db, owner, key, turn, batches, stamp_turn=turn, stamp_extra=unacked) {
           Ok((d, lt, n, f)) => {
+            for batch in batches {
+              for m in batch.pending.deliveries {
+                requeued_marks.set(input_mark_key(m), true)
+              }
+            }
             l.batches.clear()
             deliveries = d
             letters = lt
@@ -561,13 +615,16 @@ fn requeue_zero_output_failed_turn(
     }
     _ => ()
   }
+  if !stamped_in_batches && turn != "" {
+    let _ = stamp_turn_and_marks(db, Some(owner), key, turn, unacked)
+  }
   let _ = owner.cmft.unconfirm_turn_frames(key, turn, [])
   let report = match prior_report {
-    Some(prev) if deliveries + letters + notices + frames == 0 => ZeroOutputRequeueReport::{ ..prev, reason }
+    Some(prev) if deliveries + letters + notices + frames == 0 && unacked.length() == 0 => ZeroOutputRequeueReport::{ ..prev, reason }
     _ => {
-      let requeued = deliveries + letters + notices + frames > 0
+      let requeued = deliveries + letters + notices + frames > 0 || unacked.length() > 0
       let newest = if requeued {
-        match pending_newest_for(db, owner, key) {
+        match pending_newest_for(db, owner, key, requeued_person_marks=Some(requeued_marks)) {
           Ok(v) => v
           Err(_) => None
         }
@@ -603,14 +660,15 @@ fn requeue_zero_output_for_borrow(
   profile : String,
   error_msg : String,
   pending : Option[PendingInput],
+  failed~ : Option[Running] = None,
 ) -> (Option[PendingInput], Option[ZeroOutputRequeueReport]) {
-  let rep_opt = requeue_zero_output_failed_turn(w_opt, db, owner, key, turn, profile, error_msg, TurnFailKind::Other, emit_log=false)
+  let rep_opt = requeue_zero_output_failed_turn(w_opt, db, owner, key, turn, profile, error_msg, TurnFailKind::Other, emit_log=false, failed~, extra_pending=pending)
   match rep_opt {
     Some(rep) if rep.requeued => match rep.newest {
       Some(newest) => {
         let next_pending = match pending {
           Some(p) => PendingInput::{ ..p, newest }
-          None => PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest }
+          None => PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest, deferred_marks: [] }
         }
         (Some(next_pending), Some(rep))
       }
@@ -667,69 +725,50 @@ fn requeue_steered_on_switch(db : sql_db::Db, owner : TurnOwner, key : String, t
   }
 }
 
-fn is_borrow_retry_wait(row : Map[String, base_codec::Json]) -> Bool {
-  is_retrying_wait(row) && text_column(row, "detail").starts_with("borrow_not_lent:")
-}
-
-fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String, ended_at : Int64) -> Result[Bool, sql_db::SqlError] {
+fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String, ended_at : Int64, held_turn~ : String = "", stamped~ : Bool = false) -> Result[Bool, sql_db::SqlError] {
+  let pending_held = if !stamped && held_turn != "" {
+    match owner.failover.pending_held_stamps.get(key) {
+      Some(p) if p.turn == held_turn => Some(p)
+      _ => None
+    }
+  } else {
+    None
+  }
+  let use_held_mem = (stamped && held_turn != "") || pending_held.is_some()
   match owner.notices.pending.get(key) {
-    Some(xs) => { for n in xs { if n.at > ended_at { return Ok(true) } } }
-    None => ()
-  }
-  let since = db.first(
-    "SELECT 1 FROM deliveries d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE d.session=?1 AND d.delivered_at IS NULL AND e.at>?2 UNION ALL SELECT 1 FROM letter_deliveries ld JOIN letters l ON l.thread=ld.thread AND l.n=ld.n WHERE ld.session=?1 AND ld.delivered_at IS NULL AND l.at>?2 LIMIT 1",
-    [base_codec::json_str(key), sql_db::int64_to_json(ended_at)],
-  )?
-  Ok(since.is_some())
-}
-
-// Lazily hydrates `failed_input` for a `rate_limit:` or `borrow_not_lent:` waiting timer restored
-// across a station restart/handover without querying `deliveries` during `restore_handed`. False where
-// it could not be read now whether more was said since: its mark stays for the next look.
-fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Bool {
-  let ended_at = match owner.failover.restored_retry_waits.get(key) {
-    Some(at) => at
-    None => return true
-  }
-  if owner.waiting.contains(key) && !owner.failed_input.contains(key) {
-    match pending_input_arrived_after(db, owner, key, ended_at) {
-      Ok(more) => if !more { fail_input(owner, key, newest) }
-      Err(_) => return false
-    }
-  }
-  let _ = owner.failover.restored_retry_waits.remove(key)
-  true
-}
-
-// Whether `key`'s pending inbox is held by `failed_input` (or an unhydrated restored retry wait)
-// for a rate-limit or borrow retry wait (as opposed to a permanently failed or unanswered turn).
-// Checks `cap_queue`'s queued wake first and skips the synthetic pause rows (`CAP_PAUSE_DETAILS`) so
-// `pause_for_alternative` or an hourly cap never hides it.
-fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
-  if held_unanswered(owner, key) || owner.failover.held_said.contains(key) {
-    return false
-  }
-  if !owner.failed_input.contains(key) {
-    match owner.failover.restored_retry_waits.get(key) {
-      Some(ended_at) => return !(pending_input_arrived_after(db, owner, key, ended_at) is Ok(true))
-      None => return false
-    }
-  }
-  match owner.failover.cap_queue.get(key) {
-    Some(info) => match info.queued_auto {
-      Some(WaitingWake(turn, _)) => return is_rate_limit_refill(turn) || is_borrow_retry_wait(turn)
-      _ => ()
+    Some(xs) => {
+      for n in xs {
+        if use_held_mem {
+          if n.held_turn != held_turn && (n.at <= 0L || n.at >= ended_at) { return Ok(true) }
+        } else if n.at <= 0L || n.at > ended_at {
+          return Ok(true)
+        }
+      }
     }
     None => ()
   }
-  match before_pause(db, key) {
-    Ok(Some(last)) => is_rate_limit_refill(last) || is_borrow_retry_wait(last)
-    Ok(None) => false
-    // (not read now: held still, or what waits by itself would be let go of for it)
-    Err(_) => true
+  let has_letters = db.has_schema("table", "letter_deliveries")?
+  if let Some(p) = pending_held {
+    return pending_held_input_arrived(db, key, held_turn, p, has_letters)
   }
-}
-
-fn retry_wait_holds_input(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Bool {
-  owner.failed_input.get(key) == Some(newest) && held_for_retry_wait(db, owner, key)
+  let use_held = stamped && held_turn != "" && db.has_column("deliveries", "held_turn")? && (!has_letters || db.has_column("letter_deliveries", "held_turn")?)
+  let d_pred = if use_held { "COALESCE(d.held_turn,'')!=?2" } else { "e.at>?2" }
+  let d_sql = "SELECT 1 FROM deliveries d INDEXED BY deliveries_pending" +
+  " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+  " JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL" +
+  " JOIN entries e ON e.thread=d.thread AND e.n=d.n" +
+  " WHERE d.session=?1 AND d.delivered_at IS NULL AND " + d_pred
+  let raw_sql = if has_letters {
+    let l_pred = if use_held { "COALESCE(ld.held_turn,'')!=?2" } else { "l.at>?2" }
+    d_sql + " UNION ALL SELECT 1 FROM letter_deliveries ld INDEXED BY letter_deliveries_pending" +
+    " JOIN threads t ON t.id=ld.thread AND COALESCE(t.hidden_by,'')!='manual'" +
+    " JOIN thread_sessions ts ON ts.thread=ld.thread AND ts.session=ld.session AND ts.left_at IS NULL" +
+    " JOIN letters l ON l.thread=ld.thread AND l.n=ld.n" +
+    " WHERE ld.session=?1 AND ld.delivered_at IS NULL AND " + l_pred + " LIMIT 1"
+  } else {
+    d_sql + " LIMIT 1"
+  }
+  let sql = station_store::pending_read_sql(db, raw_sql)?
+  let param2 = if use_held { base_codec::json_str(held_turn) } else { sql_db::int64_to_json(ended_at) }
+  Ok(db.first(sql, [base_codec::json_str(key), param2])?.is_some())
 }

@@ -26,6 +26,9 @@ pub fn opened_chats_here(t : sql_db::Db, key : String) -> Result[Unit, sql_db::S
     None => ()
   }
   own_row_alone(t, key)?
+  // (a chat that went on left its own row here as it was then: the one its leader brings is newer. Not of one coming back
+  // now: its own row came with it, and what says it went stands until it is shown)
+  let _ = t.run_opened_view_parent("DELETE FROM opened_chats WHERE child_station='' AND parent=?1 AND EXISTS (SELECT 1 FROM handed_over h WHERE h.session=opened_chats.child) AND NOT EXISTS (SELECT 1 FROM sessions s WHERE s.key=opened_chats.child AND COALESCE(s.ws,'') LIKE 'coming:%') AND EXISTS (SELECT 1 FROM opened_chats o WHERE o.child=opened_chats.child AND o.child_station<>'' AND o.parent=?1)", [k], key, true)?
   // (left every entry at once: these children were kept as a remote parent's, so no touch of `key` finds them)
   let _ = t.run("UPDATE opened_chats SET parent_station='' WHERE child_station='' AND parent=?1 AND parent_station<>''", [k])?
   for r in t.all("SELECT DISTINCT o.child FROM opened_chats o JOIN sessions s ON s.key=o.child WHERE o.child_station<>'' AND o.parent=?1 AND" + IS_HERE, [k])? {

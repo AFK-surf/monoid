@@ -1,0 +1,144 @@
+// Unit tests for `agy_stop_hook.pion` aligned with `station/test/agy-stop-hook.test.ts`.
+
+import "base_codec"
+
+test "is_agy_stop_hook_arg matches subcommand name and POSIX/Windows .mjs paths" {
+  assert(is_agy_stop_hook_arg("agy-stop-hook"), "bare subcommand")
+  assert(is_agy_stop_hook_arg("agy-stop-hook.mjs"), "bare .mjs name")
+  assert(is_agy_stop_hook_arg("/opt/station/assets/agents/agy-stop-hook.mjs"), "posix path")
+  assert(is_agy_stop_hook_arg("C:\\station\\assets\\agents\\agy-stop-hook.mjs"), "win path")
+  assert(!is_agy_stop_hook_arg("/opt/station/assets/agents/repo-rules-hook.mjs"), "other hook")
+  assert(!is_agy_stop_hook_arg("status"), "ordinary command")
+}
+
+test "run_agy_stop_hook records fullyIdle per conversationId without subagent overwriting parent" {
+  let files : Map[String, String] = Map::new()
+  let dirs : Array[String] = []
+  let out : Array[String] = []
+  let mut stdin_reads = 0
+  let stdin_buf : Array[String] = [""]
+  let mut clock = 1700000001000L
+  let io = AgyStopHookIo::{
+    state_dir: Some("/state/dir"),
+    sep: "/",
+    now_ms: fn() -> Int64 { clock },
+    read_stdin: fn() -> String {
+      stdin_reads = stdin_reads + 1
+      stdin_buf[0]
+    },
+    write_stdout: fn(s : String) -> Unit { out.push(s) },
+    mkdir_p: fn(d : String) -> Bool {
+      dirs.push(d)
+      true
+    },
+    write_file_atomic: fn(path : String, content : String) -> Bool {
+      files.set(path, content)
+      true
+    },
+  }
+  let parent = "11111111-1111-4111-8111-111111111111"
+  let child = "22222222-2222-4222-8222-222222222222"
+
+  stdin_buf[0] = "{\"conversationId\":\"" + parent + "\",\"hookEventName\":\"Stop\",\"fullyIdle\":false,\"terminationReason\":\"NO_TOOL_CALL\"}"
+  assert(run_agy_stop_hook(io) == 0, "parent holding exits 0")
+  assert(out[0] == "{}", "parent holding stdout")
+  assert(dirs.length() == 1 && dirs[0] == "/state/dir", "mkdir_p called")
+  assert(files.get("/state/dir/" + parent + ".json") == Some("{\"fullyIdle\":false,\"at\":1700000001000}"), "parent holding json")
+
+  clock = 1700000002000L
+  stdin_buf[0] = "{\"conversationId\":\"" + child + "\",\"hookEventName\":\"Stop\",\"fullyIdle\":true,\"terminationReason\":\"NO_TOOL_CALL\"}"
+  assert(run_agy_stop_hook(io) == 0, "child idle exits 0")
+  assert(out[1] == "{}", "child idle stdout")
+  assert(files.get("/state/dir/" + parent + ".json") == Some("{\"fullyIdle\":false,\"at\":1700000001000}"), "parent intact")
+  assert(files.get("/state/dir/" + child + ".json") == Some("{\"fullyIdle\":true,\"at\":1700000002000}"), "child idle json")
+
+  clock = 1700000003000L
+  stdin_buf[0] = "{\"conversationId\":\"" + parent + "\",\"hookEventName\":\"Stop\",\"fullyIdle\":true,\"terminationReason\":\"NO_TOOL_CALL\"}"
+  assert(run_agy_stop_hook(io) == 0, "parent idle exits 0")
+  assert(files.get("/state/dir/" + parent + ".json") == Some("{\"fullyIdle\":true,\"at\":1700000003000}"), "parent flips idle")
+}
+
+test "run_agy_stop_hook ignores unset/empty dir, invalid payloads, unsafe ids, and write failures" {
+  let files : Map[String, String] = Map::new()
+  let out : Array[String] = []
+  let mut stdin_reads = 0
+  let no_dir_io = AgyStopHookIo::{
+    state_dir: None,
+    sep: "/",
+    now_ms: fn() -> Int64 { 100L },
+    read_stdin: fn() -> String {
+      stdin_reads = stdin_reads + 1
+      "{\"conversationId\":\"abc\",\"hookEventName\":\"Stop\",\"fullyIdle\":false}"
+    },
+    write_stdout: fn(s : String) -> Unit { out.push(s) },
+    mkdir_p: fn(_d : String) -> Bool { true },
+    write_file_atomic: fn(p : String, c : String) -> Bool {
+      files.set(p, c)
+      true
+    },
+  }
+  assert(run_agy_stop_hook(no_dir_io) == 0 && out[0] == "{}" && stdin_reads == 0 && files.length() == 0, "unset state_dir skips stdin")
+  let empty_dir_io = AgyStopHookIo::{ ..no_dir_io, state_dir: Some("") }
+  assert(run_agy_stop_hook(empty_dir_io) == 0 && out[1] == "{}" && stdin_reads == 0 && files.length() == 0, "empty state_dir skips stdin")
+
+  let stdin_buf : Array[String] = [""]
+  let bad_inputs = [
+    "",
+    "not-json",
+    "null",
+    "[]",
+    "{\"conversationId\":\"abc\",\"hookEventName\":\"PostToolUse\",\"fullyIdle\":false}",
+    "{\"conversationId\":\"abc\",\"hookEventName\":\"Stop\"}",
+    "{\"conversationId\":\"abc\",\"hookEventName\":\"Stop\",\"fullyIdle\":\"false\"}",
+    "{\"conversationId\":\"../escape\",\"hookEventName\":\"Stop\",\"fullyIdle\":false}",
+    "{\"conversationId\":\"a/b\",\"hookEventName\":\"Stop\",\"fullyIdle\":false}",
+    "{\"conversationId\":\"a.b\",\"hookEventName\":\"Stop\",\"fullyIdle\":false}",
+    "{\"conversationId\":\"\",\"hookEventName\":\"Stop\",\"fullyIdle\":false}",
+    "{\"conversationId\":123,\"hookEventName\":\"Stop\",\"fullyIdle\":false}",
+  ]
+  let io = AgyStopHookIo::{
+    ..no_dir_io,
+    state_dir: Some("/state/ignored"),
+    read_stdin: fn() -> String { stdin_buf[0] },
+  }
+  for raw in bad_inputs {
+    out.clear()
+    stdin_buf[0] = raw
+    assert(run_agy_stop_hook(io) == 0 && out.length() == 1 && out[0] == "{}", "invalid exits 0 with {}: " + raw)
+  }
+  assert(files.length() == 0, "no files written for invalid payloads")
+
+  // Storage failures still emit {} and exit 0.
+  let fail_io = AgyStopHookIo::{
+    ..io,
+    mkdir_p: fn(_d : String) -> Bool { false },
+    write_file_atomic: fn(_p : String, _c : String) -> Bool { false },
+  }
+  out.clear()
+  stdin_buf[0] = "{\"conversationId\":\"ok_id-1\",\"hookEventName\":\"Stop\",\"fullyIdle\":false}"
+  assert(run_agy_stop_hook(fail_io) == 0 && out.length() == 1 && out[0] == "{}", "mkdir failure still emits {}")
+  let write_fail_io = AgyStopHookIo::{ ..fail_io, mkdir_p: fn(_d : String) -> Bool { true } }
+  out.clear()
+  assert(run_agy_stop_hook(write_fail_io) == 0 && out.length() == 1 && out[0] == "{}", "write failure still emits {}")
+
+  // Valid JSON payload shape check.
+  match eval_agy_stop_hook_payload("{\"conversationId\":\"Conv_01-aZ\",\"hookEventName\":\"Stop\",\"fullyIdle\":true}", 42L) {
+    Some((id, json)) => {
+      assert(id == "Conv_01-aZ", "valid conversationId")
+      match base_codec::json_parse(json) {
+        base_codec::JsonParseResult::Ok(v) => {
+          match base_codec::json_get(v, "fullyIdle") {
+            Some(base_codec::Json::Bool(true)) => ()
+            _ => assert(false, "fullyIdle bool")
+          }
+          match base_codec::json_get(v, "at") {
+            Some(base_codec::Json::Num(n, _)) => assert(n == 42.0, "at number")
+            _ => assert(false, "at number")
+          }
+        }
+        _ => assert(false, "valid JSON payload")
+      }
+    }
+    None => assert(false, "expected Some")
+  }
+}

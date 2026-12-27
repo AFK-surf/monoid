@@ -147,7 +147,7 @@ fn narrow_folder_node(parent : view::View, src : sfbase::Source, ws : String, he
     match bar {
       Some((told, acts)) => {
         page.reacts(fn() { folder_name(st(), here) }, fn(name) { told({ title: name, about: "", back: "" }) })
-        acts(fn(a) { folder_actions_node(a, src, f, room, tips?=tips) }, fn(_) { sf::icon_button_side })
+        acts(fn(a) { folder_actions_node(a, src, f, room, tips?=tips) }, fn(_) { if sf::comma_look_now() { sf::bar_key_side() } else { sf::icon_button_side } })
       }
       Option::None =>
       sf::nav_bar_node(page, fn() { frame().back.unwrap_or("") }, fn() { folder_name(st(), here) }, on_back, top=fn() { frame().top }, trailing_pad=4.0, trailing=fn(t) {

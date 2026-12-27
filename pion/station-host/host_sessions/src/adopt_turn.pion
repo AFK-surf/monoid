@@ -308,7 +308,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> O
   }
   let mut pending_input : Option[PendingInput] = None
   let apart : Map[String, Bool] = Map::new()
-  let batches = match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
+  let batches = match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs()) {
     Ok(all) => all
     Err(_) => return None
   }
@@ -327,6 +327,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> O
         widgets: [],
         moved: false,
         newest: b.newest(),
+        deferred_marks: b.deferred_marks,
       })
     }
     break
@@ -642,7 +643,7 @@ fn follow_left_turn(w : World, s : Scope, db : sql_db::Db, owner : TurnOwner, ru
   // (a Vibe handed over told what it has unread itself)
   let asks = adopted_run.queue.enabled && !compact && !(kind is Vibe && said_json is Obj(_))
   adopted_run.queue.asking = asks
-  let input = RunnerInput::{ ..input, mark: unread_taken_up(db, owner.notices, key, adopted_run, fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) }) }
+  let input = RunnerInput::{ ..input, mark: unread_taken_up(db, owner.notices, key, adopted_run, fn(why : String) -> Unit { io_eprintln(w, "handover: " + why) }, owed=Some(owner.failover.owed)) }
   owner.active_put(key, adopted_run)
   if !compact { ledger_mark_adopted(owner, key, adopted_run.turn) }
   sync_owner_read_procs(owner)

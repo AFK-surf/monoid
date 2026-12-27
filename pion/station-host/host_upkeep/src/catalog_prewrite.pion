@@ -618,6 +618,25 @@ fn catalog_adopt_prewritten_root(
   }
 }
 
+let CATALOG_PRELIST_MISS : String = "catalog_prelist_miss"
+
+/// Returns `prelisted` only when there are no legacy heads and it matches `self`'s base,
+/// fence revision/hash, and root object id verbatim.
+fn Catalog::match_prelist(
+  self : Catalog,
+  prelisted : Option[SweepPrelist],
+  has_legacy : Bool = false,
+) -> Option[SweepPrelist] {
+  if has_legacy { return None }
+  match (prelisted, self.state) {
+    (Some(pl), Some(cs)) => match cs.root {
+      Some(r) if pl.base == self.base && cs.pin.revision == pl.rev && cs.pin.hash == pl.hash && r == pl.root => Some(pl)
+      _ => None
+    }
+    _ => None
+  }
+}
+
 fn catalog_broker_delete_ok(keys : Array[String], res : station_replica::S3DeleteResult) -> Result[Unit, String] {
   let done : Map[String, Bool] = Map::new()
   for k in res.deleted { done.set(k, true) }

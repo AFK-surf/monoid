@@ -1,0 +1,616 @@
+// Deterministic tests for async `<dir>/accounts` offload through `accounts_file.pion`, `drain.pion`,
+// `auth_complete.pion`, `asks_host.pion`, and `session.pion`:
+// 1. `runtime_make_refresh_host` enqueues reads/writes asynchronously inside an `effect::Runtime` task;
+//    completions resume in task context on `wake_turn` (`drain_and_emit`).
+// 2. `-2` (`dir_fsync_uncertain`) sets shared `SlotSet.accounts_dir_sync_needed`, preserves it while dir sync fails,
+//    clears it once a subsequent `read_accounts_k` succeeds, and never lets a stale read clear a newer gen.
+// 3. End-to-end `sess.refresh_coord.refresh_k` with async accounts I/O runs `do_refresh_http_k` (`sh.fetch_k`)
+//    inside the original task context (`current_task()` valid) and persists the rotated token to disk.
+// 4. `stop_runtime_session` flushes an in-flight post-200 CAS read->write to disk before stopping, and
+//    `accounts_io_clear` explicitly settles any remaining `Deferred`s to prevent cycles.
+// 5. `auth_complete` waiting on `slot_wait_opening` while another account holds `refresh_coord.lock` on async
+//    disk I/O resumes in its own login task and completes once the lock frees.
+// 6. Dual-account shared `SlotSet.accounts_dir_sync_needed` propagates across slots & primary promotion, and
+//    `asks_host` `-1` (before-replace failure) preserves an existing `-2` mark.
+
+import "base_codec"
+import "effect"
+import "sync"
+import "views"
+
+extern "C" fn pion_rt_test_accounts_async(enable : Int) -> Unit
+extern "C" fn pion_rt_test_accounts_async_fail_dir_sync(enable : Int) -> Unit
+extern "C" fn pion_rt_test_accounts_write_rc(rc : Int) -> Unit
+
+fn aa_must(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("accounts_async_test failed: " + msg)
+  }
+}
+
+fn aa_disk_has_token(dir : String, sub : String, access : String, refresh : String) -> Bool {
+  match read_accounts_file_sync(dir) {
+    AccountsRead::Found(list) => {
+      for a in list {
+        if a.sub == sub && a.access == access && a.refresh == refresh {
+          return true
+        }
+      }
+      false
+    }
+    _ => false
+  }
+}
+
+test "accounts_async: refresh host write and read complete across wake_turn and handle dir_fsync_uncertain" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let sess = sl_session(h, a, [a])
+  let host = runtime_make_refresh_host(sess, a.sub, sess.session_gen, true, IT_ORIGIN)
+
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts)
+  let write_res : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("aa-write1", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host.write_accounts_k)(doc, fn(r : Result[Unit, String]) -> Unit {
+      match r {
+        Ok(_) => write_res.push("ok")
+        Err(e) => write_res.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  aa_must(write_res.length() == 0, "async write must not complete synchronously")
+  let _ = drain_and_emit(sess)
+  aa_must(write_res.length() == 1 && write_res[0] == "ok", "async write should complete on wake_turn")
+  aa_must(!accounts_dir_sync_needed(sess), "successful write clears accounts_dir_sync_needed")
+
+  // Simulate post-replace dir fsync failure (`-2`): write sets flag, next read with failing sync keeps flag.
+  unsafe { pion_rt_test_accounts_async_fail_dir_sync(1) }
+  let write2 : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("aa-write2", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host.write_accounts_k)(doc, fn(r : Result[Unit, String]) -> Unit {
+      match r {
+        Ok(_) => write2.push("ok")
+        Err(e) => write2.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  aa_must(write2.length() == 0, "second async write must not complete synchronously")
+  let _ = drain_and_emit(sess)
+  aa_must(write2.length() == 1 && write2[0] == "err:dir_fsync_uncertain", "expected dir_fsync_uncertain on -2 write")
+  aa_must(accounts_dir_sync_needed(sess), "accounts_dir_sync_needed must be true after -2 write")
+
+  let read1 : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("aa-read1", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host.read_accounts_k)(fn(r : sync::HostStorageRead) -> Unit {
+      match r {
+        sync::HostStorageRead::Found(_) => read1.push("found")
+        sync::HostStorageRead::Absent => read1.push("absent")
+        sync::HostStorageRead::ReadError(e) => read1.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  aa_must(read1.length() == 0, "async read must not complete synchronously")
+  let _ = drain_and_emit(sess)
+  aa_must(read1.length() == 1 && read1[0] == "err:dir_fsync_uncertain", "failing sync_dir must return dir_fsync_uncertain")
+  aa_must(accounts_dir_sync_needed(sess), "accounts_dir_sync_needed must stay true while dir sync fails")
+
+  // Clear dir sync fault, but bump `accounts_dir_sync_gen` while async read is in flight:
+  // the stale read must NOT clear the newer `accounts_dir_sync_needed` mark.
+  unsafe { pion_rt_test_accounts_async_fail_dir_sync(0) }
+  let read_stale : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("aa-read-stale", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host.read_accounts_k)(fn(r : sync::HostStorageRead) -> Unit {
+      match r {
+        sync::HostStorageRead::Found(_) => read_stale.push("found")
+        sync::HostStorageRead::Absent => read_stale.push("absent")
+        sync::HostStorageRead::ReadError(e) => read_stale.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  mark_accounts_dir_sync_needed(sess)
+  let _ = drain_and_emit(sess)
+  aa_must(read_stale.length() == 1 && read_stale[0] == "found", "stale async read should still deliver Found")
+  aa_must(accounts_dir_sync_needed(sess), "stale async read must not clear newer accounts_dir_sync_needed gen")
+
+  // A fresh async read with matching gen reconciles dir sync and clears the flag.
+  let read2 : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("aa-read2", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host.read_accounts_k)(fn(r : sync::HostStorageRead) -> Unit {
+      match r {
+        sync::HostStorageRead::Found(_) => read2.push("found")
+        sync::HostStorageRead::Absent => read2.push("absent")
+        sync::HostStorageRead::ReadError(e) => read2.push("err:" + e)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  aa_must(read2.length() == 1 && read2[0] == "found", "reconciled async read must return Found")
+  aa_must(!accounts_dir_sync_needed(sess), "reconciled async read must clear accounts_dir_sync_needed")
+
+  stop_runtime_session(sess)
+  unsafe { pion_rt_test_accounts_async(0) }
+}
+
+test "accounts_async: end-to-end refresh_k runs fetch_k inside task context and writes rotated token to disk" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let sess = sl_session(h, a, [a])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial accounts file")
+
+  let host = runtime_make_refresh_host(sess, a.sub, sess.session_gen, true, IT_ORIGIN)
+  let outcomes : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("auth-refresh:test", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sess.refresh_coord.refresh_k(host, a.sub, a.session, a.refresh, fn(out : sync::AccountRefreshOutcome) -> Unit {
+      match out {
+        sync::AccountRefreshOutcome::Ok(tok, _) => outcomes.push("ok:" + tok)
+        sync::AccountRefreshOutcome::InvalidSession(_, _, _) => outcomes.push("invalid")
+        sync::AccountRefreshOutcome::Transient(reason) => outcomes.push("transient:" + reason)
+        sync::AccountRefreshOutcome::Stale(reason) => outcomes.push("stale:" + reason)
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let req = match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(r) => r
+    None => {
+      aa_must(false, "expected POST /v1/auth/refresh after async read_accounts_k")
+      return
+    }
+  }
+  h.reply(
+    req,
+    200,
+    "{\"subject\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"access_token\":\"acc-rot\",\"refresh_token\":\"ref-rot\",\"expires_at\":2900000000}",
+  )
+  for _ in 0..<4 {
+    let _ = drain_and_emit(sess)
+    if outcomes.length() > 0 { break }
+  }
+  aa_must(outcomes.length() == 1 && outcomes[0] == "ok:acc-rot", "expected ok:acc-rot")
+  aa_must(sess.accounts.length() == 1 && sess.accounts[0].access == "acc-rot" && sess.accounts[0].refresh == "ref-rot", "rotated token must be applied in memory")
+  aa_must(aa_disk_has_token(sess.dir, a.sub, "acc-rot", "ref-rot"), "rotated token must be persisted on disk")
+
+  stop_runtime_session(sess)
+  unsafe { pion_rt_test_accounts_async(0) }
+}
+
+test "accounts_async: stop_runtime_session flushes in-flight post-200 CAS read-modify-write to disk and settles leftovers" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let sess = sl_session(h, a, [a])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial accounts file")
+
+  let host = runtime_make_refresh_host(sess, a.sub, sess.session_gen, true, IT_ORIGIN)
+  let outcomes : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("auth-refresh:stop-flush", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sess.refresh_coord.refresh_k(host, a.sub, a.session, a.refresh, fn(out : sync::AccountRefreshOutcome) -> Unit {
+      match out {
+        sync::AccountRefreshOutcome::Ok(tok, _) => outcomes.push("ok:" + tok)
+        _ => outcomes.push("other")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let req = match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(r) => r
+    None => {
+      aa_must(false, "expected POST /v1/auth/refresh")
+      return
+    }
+  }
+  // Reply HTTP 200 and run only ready tasks so phase-2 `read_accounts_k` is queued in `accounts_io_waiting`
+  // BEFORE `write_accounts_k` has even been issued.
+  h.reply(
+    req,
+    200,
+    "{\"subject\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"access_token\":\"acc-stop-rot\",\"refresh_token\":\"ref-stop-rot\",\"expires_at\":2900000000}",
+  )
+  let _ = sess.sh.pump_one()
+  sess.core.rt.run_ready()
+  aa_must(sess.slots.accounts_io_waiting.length() == 1, "phase-2 async read must be pending before stop")
+  aa_must(!aa_disk_has_token(sess.dir, a.sub, "acc-stop-rot", "ref-stop-rot"), "rotated token not on disk yet")
+
+  // Stopping must flush the queued read -> write -> completion to disk before tearing down.
+  stop_runtime_session(sess)
+  aa_must(sess.slots.accounts_io_waiting.length() == 0, "waiting map must be empty after stop_runtime_session")
+  aa_must(aa_disk_has_token(sess.dir, a.sub, "acc-stop-rot", "ref-stop-rot"), "stop_runtime_session must flush post-200 CAS write to disk")
+  aa_must(!accounts_io_drain_one(sess), "no completions left after stop_runtime_session")
+
+  // Verify `accounts_io_clear` explicitly settles any leftover Deferreds to break cycles.
+  let settled : Array[String] = []
+  let d_read : effect::Deferred[sync::HostStorageRead] = effect::Deferred::new()
+  let d_write : effect::Deferred[Int] = effect::Deferred::new()
+  let rt = effect::Runtime::new()
+  let _ = rt.fork_quiet_named("aa-clear-read", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    d_read.wait_k(fn(ex : effect::Exit[sync::HostStorageRead]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(sync::HostStorageRead::ReadError(e)) => settled.push("r:" + e)
+        _ => settled.push("r:other")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  let _ = rt.fork_quiet_named("aa-clear-write", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    d_write.wait_k(fn(ex : effect::Exit[Int]) -> Unit {
+      match ex {
+        effect::Exit::Succeeded(rc) => settled.push("w:" + rc.to_string())
+        _ => settled.push("w:other")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  rt.run_ready()
+  sess.slots.accounts_io_waiting.set(9001L, AccountsIoCall::Read(d_read))
+  sess.slots.accounts_io_waiting.set(9002L, AccountsIoCall::Write(d_write))
+  accounts_io_clear(sess)
+  rt.run_ready()
+  aa_must(sess.slots.accounts_io_waiting.length() == 0, "accounts_io_clear empties waiting map")
+  aa_must(settled.contains("r:session stopped") && settled.contains("w:-1"), "accounts_io_clear settles leftover Deferreds")
+
+  unsafe { pion_rt_test_accounts_async(0) }
+}
+
+test "accounts_async: stop_runtime_session flushes ready-but-unrun read and lock-waiting post-200 refresh" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let sess = sl_session(h, a, [a])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial accounts file")
+
+  let host = runtime_make_refresh_host(sess, a.sub, sess.session_gen, true, IT_ORIGIN)
+  let outcomes : Array[String] = []
+  let _ = sess.core.rt.fork_quiet_named("auth-refresh:ready-stop", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sess.refresh_coord.refresh_k(host, a.sub, a.session, a.refresh, fn(out : sync::AccountRefreshOutcome) -> Unit {
+      match out {
+        sync::AccountRefreshOutcome::Ok(tok, _) => outcomes.push("ok:" + tok)
+        _ => outcomes.push("other")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  let req = match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(r) => r
+    None => {
+      aa_must(false, "expected POST /v1/auth/refresh")
+      return
+    }
+  }
+  // While refresh HTTP is in flight, start a profile update that acquires `refresh_coord.lock`
+  // and suspends on its own async `read_accounts_k`.
+  let prof_done : Array[Int] = [0]
+  let _ = sess.core.rt.fork_quiet_named("account-profile:lock-holder", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sess.refresh_coord.update_profile_k(
+      host,
+      a.sub,
+      a.session,
+      None,
+      Some("Renamed"),
+      fn() -> Bool { !sess.stopped },
+      fn(_ : Option[views::StoredAccount]) -> Unit {
+        prof_done[0] = prof_done[0] + 1
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  sess.core.rt.run_ready()
+  aa_must(sess.slots.accounts_io_waiting.length() == 1, "profile update must hold lock on async read")
+
+  // Reply HTTP 200 to refresh so phase-2 refresh queues behind `refresh_coord.lock`.
+  h.reply(
+    req,
+    200,
+    "{\"subject\":\"" + a.sub + "\",\"email\":\"" + a.email + "\",\"access_token\":\"acc-ready-rot\",\"refresh_token\":\"ref-ready-rot\",\"expires_at\":2900000000}",
+  )
+  let _ = sess.sh.pump_one()
+  sess.core.rt.run_ready()
+  // Pop the profile update's async read completion WITHOUT calling `run_ready()`, leaving
+  // `accounts_io_waiting` empty while the resumed task & lock-waiting refresh are ready in `rt`.
+  aa_must(accounts_io_drain_one(sess), "drain profile update async read")
+  aa_must(sess.slots.accounts_io_waiting.length() == 0, "waiting map must be empty before stop")
+
+  stop_runtime_session(sess)
+  aa_must(sess.slots.accounts_io_waiting.length() == 0, "waiting map must be empty after stop_runtime_session")
+  aa_must(prof_done[0] == 1, "profile update must complete during stop flush")
+  aa_must(outcomes.length() == 1 && outcomes[0] == "ok:acc-ready-rot", "lock-waiting post-200 refresh must finish during stop flush")
+  aa_must(aa_disk_has_token(sess.dir, a.sub, "acc-ready-rot", "ref-ready-rot"), "rotated token must be persisted on disk")
+  aa_must(!accounts_io_drain_one(sess), "no completions left after stop_runtime_session")
+
+  unsafe { pion_rt_test_accounts_async(0) }
+}
+
+test "accounts_async: auth_complete waiting on slot_wait_opening completes after refresh_coord lock frees" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let b = sl_account("company")
+  let sess = sl_session(h, a, [a, b])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial two-account file")
+
+  // 1. Account A holds `refresh_coord.lock` suspended on async `read_accounts_k`.
+  let host_a = runtime_make_refresh_host(sess, a.sub, sess.session_gen, true, IT_ORIGIN)
+  let a_done : Array[Int] = [0]
+  let _ = sess.core.rt.fork_quiet_named("auth-refresh:a", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    sess.refresh_coord.refresh_k(host_a, a.sub, a.session, a.refresh, fn(_ : sync::AccountRefreshOutcome) -> Unit {
+      a_done[0] = a_done[0] + 1
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  sess.core.rt.run_ready()
+  aa_must(sess.slots.accounts_io_waiting.length() == 1, "A must hold lock waiting on async read")
+
+  // 2. Account B's slot is opening in background (`sess.slots.opening.get(b.sub).is_some()`).
+  let open_done : Array[Int] = [0]
+  open_account_slot_k(sess, b.sub, fn(_ : Option[RuntimeSession]) -> Unit {
+    open_done[0] = open_done[0] + 1
+  })
+  sess.core.rt.run_ready()
+  aa_must(sess.slots.opening.get(b.sub).is_some(), "B slot must be in opening state")
+
+  // 3. B's login arrives while B is opening -> waits via `Deferred` on `slot_wait_opening` in its own login task.
+  let b_stored = views::StoredAccount::{
+    sub: b.sub,
+    email: b.email,
+    name: b.name,
+    picture: b.picture,
+    access: "acc-company-relogin",
+    refresh: "ref-company-relogin",
+    access_expires: 2900000000L,
+  }
+  let login_done : Array[Int] = [0]
+  let _ = sess.core.rt.fork_quiet_named("auth.complete:b", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    finish_verified_auth_complete_k(
+      sess,
+      777L,
+      sess.login_gen,
+      IT_ORIGIN,
+      b_stored,
+      "s-company-2",
+      "",
+      fn() -> Unit {
+        login_done[0] = login_done[0] + 1
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  sess.core.rt.run_ready()
+
+  // 4. Finish opening B's slot so `slot_opened` fires inside `runtime:account.slot` (which exits immediately).
+  reply_storage(h, sync::host_pending_purges_key_for_sub(b.sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key(b.sub), None)
+  sess.core.rt.run_ready()
+  aa_must(open_done[0] == 1 && slot_of(sess, b.sub).is_some(), "B slot must finish opening")
+  // `slot_b` is already mounted for `b.sub`, so `finish_verified_auth_complete_k` proceeds directly to
+  // `upsert_account_cas_k` and blocks on `refresh_coord.lock` held by A.
+  aa_must(login_done[0] == 0, "B login must still wait on refresh_coord.lock held by A")
+
+  // 5. Release A's async read and reply 500 to A's refresh HTTP so A releases `refresh_coord.lock`.
+  let _ = drain_and_emit(sess)
+  match h.take_fetch(IT_ORIGIN + "/v1/auth/refresh") {
+    Some(req) => h.reply(req, 500, "{}")
+    None => ()
+  }
+  for _ in 0..<8 {
+    let _ = drain_and_emit(sess)
+    match h.take_fetch(IT_ORIGIN + "/v1/me") {
+      Some(req) => h.reply(req, 200, "{}")
+      None => ()
+    }
+    if login_done[0] > 0 { break }
+  }
+  aa_must(a_done[0] == 1, "A refresh must complete")
+  aa_must(login_done[0] == 1, "B login must complete exactly once after A releases lock")
+  aa_must(aa_disk_has_token(sess.dir, b.sub, "acc-company-relogin", "ref-company-relogin"), "B relogin token must be persisted on disk")
+
+  stop_runtime_session(sess)
+  unsafe { pion_rt_test_accounts_async(0) }
+}
+
+test "accounts_async: auth_complete rejects stale origin login_gen after slot_wait_opening wakes" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let b = sl_account("company")
+  let sess = sl_session(h, a, [a, b])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial two-account file")
+
+  open_account_slot_k(sess, b.sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+  sess.core.rt.run_ready()
+  aa_must(sess.slots.opening.get(b.sub).is_some(), "B slot must be opening")
+
+  let b_stored = views::StoredAccount::{
+    sub: b.sub,
+    email: b.email,
+    name: b.name,
+    picture: b.picture,
+    access: "acc-company-stale",
+    refresh: "ref-company-stale",
+    access_expires: 2900000000L,
+  }
+  let login_done : Array[Int] = [0]
+  let _ = sess.core.rt.fork_quiet_named("auth.complete:b-stale", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    finish_verified_auth_complete_k(
+      sess,
+      778L,
+      sess.login_gen,
+      IT_ORIGIN,
+      b_stored,
+      "s-company-stale",
+      "",
+      fn() -> Unit {
+        login_done[0] = login_done[0] + 1
+        fk(effect::Exit::Succeeded(()))
+      },
+    )
+  })
+  sess.core.rt.run_ready()
+  unsafe { pion_rt_test_emitted_clear() }
+
+  // Bump A's `login_gen` while B is still opening (simulating `auth.cancel` / new `auth.begin`),
+  // then finish B's slot opening so `waited.succeed(Some(slot_b))` wakes the stale login task.
+  reply_storage(h, sync::host_pending_purges_key_for_sub(b.sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  sess.login_gen += 1L
+  reply_storage(h, sync::person_lock_storage_key(b.sub), None)
+  sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+
+  aa_must(login_done[0] == 1, "stale login must complete exactly once")
+  aa_must(!aa_disk_has_token(sess.dir, b.sub, "acc-company-stale", "ref-company-stale"), "stale login must not write to disk")
+  aa_must(emitted("\"id\":778") == 1 && emitted("\"login_expired\"") == 1, "stale login must emit login_expired exactly once")
+
+  stop_runtime_session(sess)
+  unsafe { pion_rt_test_accounts_async(0) }
+}
+
+test "accounts_async: SlotSet shares accounts_dir_sync_needed across slots, promotion, and asks_host -1 failure" {
+  unsafe { pion_rt_test_accounts_async(1) }
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let b = sl_account("company")
+  let sess = sl_session(h, a, [a, b])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial two-account file")
+
+  // Open B's secondary slot sharing `sess.slots`.
+  open_account_slot_k(sess, b.sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+  sess.core.rt.run_ready()
+  reply_storage(h, sync::host_pending_purges_key_for_sub(b.sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key(b.sub), None)
+  sess.core.rt.run_ready()
+  let slot_b = match slot_of(sess, b.sub) {
+    Some(s) => s
+    None => {
+      aa_must(false, "expected slot_b opened")
+      return
+    }
+  }
+
+  // A gets `-2` (`dir_fsync_uncertain`): B sees the shared mark immediately and passes `sync_dir_first=1`.
+  unsafe { pion_rt_test_accounts_async_fail_dir_sync(1) }
+  let host_a = runtime_make_refresh_host(sess, a.sub, sess.session_gen, true, IT_ORIGIN)
+  let _ = sess.core.rt.fork_quiet_named("aa-a-write-2", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host_a.write_accounts_k)(doc, fn(_ : Result[Unit, String]) -> Unit { fk(effect::Exit::Succeeded(())) })
+  })
+  sess.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  aa_must(accounts_dir_sync_needed(sess) && accounts_dir_sync_needed(slot_b), "SlotSet must share -2 mark across A and B")
+
+  let host_b = runtime_make_refresh_host(slot_b, b.sub, slot_b.session_gen, false, IT_ORIGIN)
+  let b_read : Array[String] = []
+  let _ = slot_b.core.rt.fork_quiet_named("aa-b-read", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    (host_b.read_accounts_k)(fn(r : sync::HostStorageRead) -> Unit {
+      match r {
+        sync::HostStorageRead::ReadError(e) => b_read.push(e)
+        _ => b_read.push("other")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  slot_b.core.rt.run_ready()
+  let _ = drain_and_emit(sess)
+  aa_must(b_read.length() == 1 && b_read[0] == "dir_fsync_uncertain", "B refresh must run sync_dir_first=1 after A got -2")
+
+  // Evicting/retiring A promotes B to primary while preserving the shared `accounts_dir_sync_needed` mark.
+  aa_must(sign_out_slot(sess, a.sub), "retiring A must promote B")
+  aa_must(accounts_dir_sync_needed(slot_b), "promoted primary B must retain accounts_dir_sync_needed")
+
+  // `asks_host` write failing before replace (`-1`) must NOT clear the existing `-2` mark.
+  unsafe {
+    pion_rt_test_accounts_async(0)
+    pion_rt_test_accounts_write_rc(-1)
+  }
+  let mig_err : Array[String] = []
+  let _ = slot_b.core.rt.fork_quiet_named("aa-asks-fail", fn(fk : (effect::Exit[Unit]) -> Unit) -> Unit {
+    dev_migrate_one_k(slot_b, slot_b.login_gen, stored_of(b), fn(r : Result[Unit, (String, String)]) -> Unit {
+      match r {
+        Err((code, _)) => mig_err.push(code)
+        Ok(_) => mig_err.push("ok")
+      }
+      fk(effect::Exit::Succeeded(()))
+    })
+  })
+  slot_b.core.rt.run_ready()
+  aa_must(mig_err.length() == 1 && mig_err[0] == "storage_error", "asks migration must report storage_error on -1")
+  aa_must(accounts_dir_sync_needed(slot_b), "asks_host -1 failure must preserve existing accounts_dir_sync_needed mark")
+
+  unsafe { pion_rt_test_accounts_write_rc(0) }
+  stop_runtime_session(slot_b)
+}
+
+test "accounts_async: auth.complete emits login_expired when initiating slot steps down while device stays online" {
+  let h = Harness::new()
+  let a = sl_account("personal")
+  let b = sl_account("company")
+  let sess = sl_session(h, a, [a, b])
+  let doc = sync::serialize_stored_accounts(sess.core.auth_store.accounts, sessions=Some(sess.core.account_sessions))
+  aa_must(write_accounts_file_raw(sess.dir, doc) == 0, "seed initial two-account file")
+
+  open_account_slot_k(sess, b.sub, fn(_ : Option[RuntimeSession]) -> Unit {})
+  sess.core.rt.run_ready()
+  reply_storage(h, sync::host_pending_purges_key_for_sub(b.sub), None)
+  reply_storage(h, sync::HOST_PENDING_PURGES_KEY, None)
+  reply_storage(h, sync::person_lock_storage_key(b.sub), None)
+  sess.core.rt.run_ready()
+  let slot_b = match slot_of(sess, b.sub) {
+    Some(s) => s
+    None => {
+      aa_must(false, "expected slot_b opened")
+      return
+    }
+  }
+
+  // A starts an OAuth login and suspends on POST /v1/auth/token.
+  sess.core.login_flow.restore_oauth("st-stepdown", "ver-stepdown", "https://app.example/cb", "/")
+  send(h, sess, "{\"id\":779,\"call\":\"auth.complete\",\"params\":{\"state\":\"st-stepdown\",\"code\":\"code-stepdown\"}}")
+  let tok_req = match h.take_fetch(IT_ORIGIN + "/v1/auth/token") {
+    Some(r) => r
+    None => {
+      aa_must(false, "expected POST /v1/auth/token")
+      return
+    }
+  }
+
+  // While /v1/auth/token is in flight, A steps down (simulating 401 eviction) and B takes over as primary.
+  aa_must(sign_out_slot(sess, a.sub), "retiring A must promote B")
+  aa_must(sess.stopped && !slot_b.stopped && physical_equal(slot_dev(sess), slot_b), "A stopped while B stays online as primary")
+  unsafe { pion_rt_test_emitted_clear() }
+
+  // Release /v1/auth/token 200: original call ID must get exactly one `login_expired` error, no disk write, B stays online.
+  h.reply(
+    tok_req,
+    200,
+    "{\"subject\":\"u-stepdown\",\"email\":\"stepdown@example.com\",\"name\":\"Stepdown\",\"picture\":\"\",\"access_token\":\"acc-stepdown\",\"refresh_token\":\"ref-stepdown\",\"expires_at\":2900000000}",
+  )
+  let _ = drain_and_emit(slot_b)
+  aa_must(emitted("\"id\":779") == 1 && emitted("\"login_expired\"") == 1, "stepped-down initiator must emit login_expired once: " + emitted_text())
+  aa_must(!aa_disk_has_token(sess.dir, "u-stepdown", "acc-stepdown", "ref-stepdown"), "aborted login must not write to disk")
+  aa_must(!slot_b.stopped && physical_equal(slot_dev(sess), slot_b), "promoted primary B must remain online")
+
+  stop_runtime_session(slot_b)
+}

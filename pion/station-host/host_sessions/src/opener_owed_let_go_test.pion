@@ -1,0 +1,94 @@
+// A leader that let go of a chat on another station comes back to one that has rows of it from before: what it was owed of
+// that chat is owed no more, whichever way it comes.
+import "base_codec"
+import "job_runs"
+import "sql_db"
+import "station_store"
+import "station_sys"
+
+// `p` comes from `from` to `to` in a whole hand-over, given up before it is done unless `done`.
+fn lg_comes(from : OoStation, to : OoStation, done : Bool) -> Unit {
+  let mut state = station_store::HandoverImportState::new(from.name, from.data, to.data, "coming:" + OO_WS, here_station=Some(to.name), home_ws=OO_WS)
+  for table in ["sessions", "opened_chats"] {
+    let rows = match station_store::chat_page(from.db, table, base_codec::json_str("p"), keys=["p"]) { Ok(r) => r; Err(e) => panic(e.message) }
+    debug_assert(rows.length() == 1, table)
+    state = match station_store::import_rows_tx(to.db, state, table, rows) { Ok(r) => r.1; Err(e) => panic(e.message) }
+  }
+  if done { ov_shown(to, "p") } else {
+    debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] { station_store::drop_import_in_tx(t, state) }).is_ok(), "given up")
+  }
+}
+
+fn lg_led(at : OoStation) -> String { ot_said(at.db, "SELECT group_concat(child_station||'='||led) AS said FROM (SELECT * FROM opened_chats WHERE child='c' ORDER BY child_station)") }
+
+test "opener_owed: a leader that let go of a chat elsewhere and comes back in a whole hand-over is owed nothing of it" (w : World) {
+  station_sys::set_world(w)
+  for led in [0, 1] {
+    for done in [true, false] {
+      let why = led.to_string() + "," + done.to_string()
+      let (c, a, g) = on_three(w)
+      debug_assert(oo_carry(c, a) == 1 && a.stage("t1:all_done") == "owed", "taken")
+      jno_must_run(a.db, "UPDATE opened_chats SET led=1", [])
+      ov_move(a, g, "p")
+      jno_must_run(g.db, "UPDATE opened_chats SET led=?1 WHERE child='c'", [base_codec::json_int(led)])
+      jno_must_run(a.db, "UPDATE opener_owed SET stage='owed'", [])
+      lg_comes(g, a, done)
+      debug_assert(lg_led(a) == "st-a=" + (if done { led } else { 1 }).to_string(), why + ", rows " + lg_led(a))
+      debug_assert(a.stage("t1:all_done") == (if done && led == 0 { "read" } else { "owed" }), why + ": " + a.stage("t1:all_done"))
+      for s in [a, c, g] { s.close() }
+    }
+  }
+}
+
+test "opener_owed: a leader that let go of a chat elsewhere is owed nothing of it where that chat was too" (w : World) {
+  station_sys::set_world(w)
+  for led in [0, 1] {
+    let (c, a, g) = on_three(w)
+    debug_assert(oo_carry(c, a) == 1 && a.stage("t1:all_done") == "owed", "taken")
+    ov_move(c, a, "c")
+    jno_must_run(a.db, "UPDATE opened_chats SET led=1", [])
+    ov_move(a, g, "p")
+    ov_move(a, c, "c")
+    debug_assert(lg_led(a) == "=1", "left here: " + lg_led(a))
+    // (`g` was told where the chat went)
+    jno_must_run(g.db, "DELETE FROM opened_chats WHERE child_station<>'st-a'", [])
+    jno_must_run(g.db, "UPDATE opened_chats SET led=?1", [base_codec::json_int(led)])
+    jno_must_run(a.db, "UPDATE opener_owed SET stage='owed'", [])
+    ov_move(g, a, "p")
+    debug_assert(lg_led(a) == "st-a=" + led.to_string(), "rows " + lg_led(a))
+    debug_assert(a.stage("t1:all_done") == (if led == 0 { "read" } else { "owed" }), led.to_string() + ": " + a.stage("t1:all_done"))
+    for s in [a, c, g] { s.close() }
+  }
+}
+
+// `c` and its leader come from `from` to `to` together: the rows of both are put there before either is shown.
+fn lg_both_come(from : OoStation, to : OoStation, order : Array[String]) -> Unit {
+  jno_must_run(to.db, "UPDATE sessions SET ws=?1 WHERE key IN ('p','c')", [base_codec::json_str("coming:" + OO_WS)])
+  for key in ["c", "p"] {
+    let rows = match from.db.all("SELECT * FROM opened_chats WHERE (child_station='' AND child=?1) OR (parent_station='' AND parent=?1)", [base_codec::json_str(key)]) { Ok(rs) => rs; Err(e) => panic(e.message) }
+    debug_assert(rows.length() > 0, "rows of " + key)
+    debug_assert(to.db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      for r in rows { let _ = handoff_chat_put_opened(t, key, handoff_row_to_json(r), from.name, to.name, "")? }
+      Ok(())
+    }).is_ok(), "put " + key)
+  }
+  for key in order { ov_shown(to, key); from.went(key, to.name) }
+}
+
+test "opener_owed: a chat that comes back together with its leader is still led by it, whichever is shown first" (w : World) {
+  station_sys::set_world(w)
+  for order in [["p", "c"], ["c", "p"]] {
+    let (c, a, g) = on_three(w)
+    ov_move(c, a, "c")
+    ov_move(a, g, "c")
+    ov_move(a, g, "p")
+    lg_both_come(g, a, order)
+    let why = order[0] + " first"
+    debug_assert(ov_rows(a) == ":p@", why + ", rows " + ov_rows(a))
+    debug_assert(job_runs::opener_owed_leader(job_runs::RunsDb::of(a.db), "c") is Ok("p"), why + ": led by nobody")
+    a.ends("c", "t2")
+    a.looks()
+    debug_assert(a.heard("p").length() == 1, why + ": told " + a.heard("p").length().to_string() + ", " + a.stage("t2:all_done"))
+    for s in [a, c, g] { s.close() }
+  }
+}

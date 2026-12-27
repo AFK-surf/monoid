@@ -290,7 +290,7 @@ fn rebuild_account(
     }
   }
   match sql::delete_db(sh, name) { sql::SqlResult::Err(e) => return Err(e.message); _ => () }
-  let (db, ro) = open_checked_account_db(sh, name)?
+  let (db, ro) = open_checked_account_db(sh, name, rebuilding=true)?
   if ro { return Ok((db, true)) }
   match commit_rescue(db, tables) { Err(e) => { db.close(); return Err(e) }; _ => () }
   if dir != "" && sync_accounts_dir(dir + "/databases") != 0 { db.close(); return Err("could not sync rebuilt database directory") }

@@ -189,11 +189,13 @@ fn dev_migrate_one_k(
       }
     },
     fn(doc : base_codec::Json, wk : (Result[Unit, String]) -> Unit) -> Unit {
+      let sync_gen = accounts_dir_sync_gen(sess)
       let rc = write_accounts_file_raw(sess.dir, doc)
       if rc == 0 || (rc == -2 && sync_accounts_dir(sess.dir) == 0) {
+        clear_accounts_dir_sync_needed(sess, sync_gen)
         wk(Ok(()))
       } else {
-        sess.accounts_dir_sync_needed = rc == -2
+        if rc == -2 { mark_accounts_dir_sync_needed(sess) }
         wk(Err("accounts atomic write failed"))
       }
     },

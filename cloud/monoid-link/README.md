@@ -80,7 +80,7 @@ Builds, signs and notarizes the four `monoid-link` programs (macOS 14 or later a
 - **Private source, public logs**: what the compiler, git and the scan say goes to a report that leaves the runner only encrypted. The log names the step, the file and whether it passed. To read a compile error, build the same commit elsewhere.
 - **`build`** holds the read-only source key and no signing key. **`sign`** (`environment: production`) holds AFK's Developer ID, never sees the source and runs none of it.
 - **The scan stops the build** at a local path, a private repository, a path or function name of the source, an author, an unknown host, an email address or a key, and at symbols left in. It runs after the build, before the signature, and on the four files as they go out. A new package in `cli/pion.lock` stops it too, until its licence is in `cli_notices.txt` and its name in `REVIEWED_PACKAGES`.
-- **The GitHub release** is a prerelease named `monoid-link-cli-v<version>` and never the latest one, which is Monoid's. People download from the monoid.link Worker.
+- **The GitHub release** is a prerelease named `monoid-link-cli-v<version>` and never the latest one, which is Monoid's. People download from the monoid.link Worker. Its notes name the source commit, the compiler and the run it was built from. Its tag does not: that is on the newest `main`, since GitHub refuses the token a release on a commit that brought a workflow file which `main` has in another form by now.
 
 Trial, which releases and deploys nothing. Its result is encrypted to a key made for it, in a directory of its own, and deleted with it afterwards:
 

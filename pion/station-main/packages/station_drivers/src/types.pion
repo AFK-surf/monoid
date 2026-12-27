@@ -369,6 +369,8 @@ pub struct OpenOptions {
   pub git_identity : Option[SessionGitIdentity]
   /// The host's own skills a Codex thread is opened with turned off (codex.ts `hostSkillsOff`), their SKILL.md paths.
   pub host_skills_off : Array[String]
+  /// Resolved path of the running `stillfail-station-pion` binary, used when `assets_dir` does not hold one.
+  pub self_exe : Option[String]
 }
 
 /// Format 16 bytes as an RFC 4122 UUID v4 (`xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx`).
@@ -480,6 +482,7 @@ pub fn OpenOptions::new(
     model_sees_images: None,
     git_identity: None,
     host_skills_off: [],
+    self_exe: None,
   }
 }
 

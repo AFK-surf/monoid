@@ -8,8 +8,8 @@ import "station_common"
 // - Always injects only the station's local loopback `127.0.0.1` `/mcp` endpoint +
 //   per-session bearer token, and strips `MallocSpaceEfficient` and `STILLFAIL_MESH_FRONT`.
 // - Owner Decision A: JS-SDK bridges (`cursor-bridge.mjs`, `copilot-bridge.mjs`,
-//   `pi-bridge.mjs`, `dsh-bridge.mjs`, `claude-tui.mjs`) are launched via controlled
-//   process specs while all configuration, env isolation, and guards stay pure Pion.
+//   `pi-bridge.mjs`, `dsh-bridge.mjs`) are launched via controlled
+//   process specs while all configuration, env isolation, hooks, Claude TUI, and guards stay pure Pion.
 
 import "crypto"
 import "base_codec"
@@ -248,16 +248,12 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     args.push(station_common::join_strings(claude_disallowed_tools(), ","))
   }
 
-  let repo_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "repo-rules-hook.mjs"])
-  let subagent_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "subagent-hook.mjs"])
-  let repo_node = hook_node(repo_hook_file, opts.has_path, opts.node_exec, opts.sep)
-  let subagent_node = hook_node(subagent_hook_file, opts.has_path, opts.node_exec, opts.sep)
-  let repo_cmd = hook_command(repo_node, repo_hook_file, [], native=hook_native(repo_hook_file, opts.has_path, opts.sep))
+  let hook_exe = resolve_native_station_exe(opts.assets_dir, opts.has_path, opts.sep, opts.os_name, opts.self_exe)
+  let repo_cmd = hook_command(hook_exe, "repo-rules-hook", [])
   let subagent_cmd = hook_command(
-    subagent_node,
-    subagent_hook_file,
+    hook_exe,
+    "subagent-hook",
     [station_common::join_strings(slack_spoken(), ",")],
-    native=hook_native(subagent_hook_file, opts.has_path, opts.sep),
   )
   let fast = if takes_fast(opts.profile) {
     match opts.fast {
@@ -411,15 +407,13 @@ pub fn build_claude_launch(opts : OpenOptions) -> Result[DriverLaunchSpec, Strin
     Some(f) => Some(base_codec::json_stringify(base_codec::json_obj([("instructionsFile", base_codec::json_str(f))])))
     None => None
   }
-  let (program, launch_args, bridge_script) = if tui {
+  let (program, launch_args, bridge_script) : (String, Array[String], Option[String]) = if tui {
     env = env_set(env, "IS_DEMO", "1")
-    let tui_bridge = nodepath::join(opts.sep, [opts.assets_dir, "claude-tui.mjs"])
-    let tui_node = hook_node(tui_bridge, opts.has_path, opts.node_exec, opts.sep)
-    let tui_args : Array[String] = [tui_bridge, tui_node, opts.runner_bin, "claude"]
+    let tui_args : Array[String] = ["claude-tui", hook_exe, opts.runner_bin, "claude"]
     for i in 0..<args.length() {
       tui_args.push(args[i])
     }
-    (opts.node_exec, tui_args, Some(tui_bridge))
+    (hook_exe, tui_args, None)
   } else {
     ("claude", args, None)
   }
@@ -503,9 +497,8 @@ pub fn codex_thread_start_params_json(
         base_codec::json_obj([("Authorization", base_codec::json_str("Bearer " + opts.mcp_token))]),
       ))
     }
-    let repo_hook_file = nodepath::join(opts.sep, [opts.assets_dir, "repo-rules-hook.mjs"])
-    let repo_node = hook_node(repo_hook_file, opts.has_path, opts.node_exec, opts.sep)
-    let repo_cmd = hook_command(repo_node, repo_hook_file, [], native=hook_native(repo_hook_file, opts.has_path, opts.sep))
+    let hook_exe = resolve_native_station_exe(opts.assets_dir, opts.has_path, opts.sep, opts.os_name, opts.self_exe)
+    let repo_cmd = hook_command(hook_exe, "repo-rules-hook", [])
     config_entries.push((
       "hooks",
       base_codec::json_obj([

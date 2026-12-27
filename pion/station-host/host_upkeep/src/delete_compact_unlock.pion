@@ -284,6 +284,7 @@ fn dcu_warm_delete_batch(
     prewritten = leaves
     if !prewrite_aborted {
       if catalog_mod_seq(t, ws, origin) != mod_seq0 {
+        prewrite_aborted = true
         abort_reason = dcu_note_abort(abort_reason, "mod_changed")
       } else {
         prewritten_root = snap.prewrite_root(
@@ -656,6 +657,7 @@ fn dcu_warm_compact(
     prewritten = leaves
     if !prewrite_aborted {
       if catalog_mod_seq(t, ws, origin) != mod_seq0 {
+        prewrite_aborted = true
         abort_reason = dcu_note_abort(abort_reason, "mod_changed")
       } else {
         prewritten_root = snap.prewrite_root(
