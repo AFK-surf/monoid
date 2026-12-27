@@ -340,10 +340,11 @@ test "mWave sub-cause counters and telemetry JSON bucket DMS, PRE, and STEP accu
   let c_pre1 = sql_db::ext_gen_bump_counts()
   let f_pre = read_cache_telemetry_fields_between(snap_pre0, sample_read_cache_snapshot())
   icm_check(c_pre1.mismatch_wave == c_pre0.mismatch_wave + 1 && c_pre1.mismatch_wave_pre == c_pre0.mismatch_wave_pre + 1, "PRE sub-bucket incremented")
+  icm_check(c_pre1.mismatch_delta_commit == c_pre0.mismatch_delta_commit + 1 && c_pre1.mismatch_delta_reset == c_pre0.mismatch_delta_reset, "PRE after truncate classified as mDeltaCommit")
   icm_check(c_pre1.mismatch_wave_dms == c_pre0.mismatch_wave_dms && c_pre1.mismatch_wave_step == c_pre0.mismatch_wave_step, "PRE left DMS/STEP untouched")
   let mut eg_pre = ""
   for kv in f_pre { if kv.0 == "extGen" { eg_pre = sql_db::stringify_json(kv.1) } }
-  icm_check(eg_pre.contains("\"mWave\":1") && eg_pre.contains("\"mWavePre\":1") && !eg_pre.contains("mWaveDms") && !eg_pre.contains("mWaveStep"), "PRE telemetry json: " + eg_pre)
+  icm_check(eg_pre.contains("\"mWave\":1") && eg_pre.contains("\"mWavePre\":1") && eg_pre.contains("\"mDeltaCommit\":1") && !eg_pre.contains("mWaveDms") && !eg_pre.contains("mWaveStep") && !eg_pre.contains("mDeltaReset"), "PRE telemetry json: " + eg_pre)
   db_pre.close()
   let _ = ext_pre.close()
 
@@ -364,11 +365,136 @@ test "mWave sub-cause counters and telemetry JSON bucket DMS, PRE, and STEP accu
   icm_check(c_step1.mismatch_wave == c_step0.mismatch_wave + 1 && c_step1.mismatch_wave_step == c_step0.mismatch_wave_step + 1, "STEP sub-bucket incremented")
   icm_check(c_step1.mismatch_wave_dms == c_step0.mismatch_wave_dms && c_step1.mismatch_wave_pre == c_step0.mismatch_wave_pre, "STEP left DMS/PRE untouched")
   icm_check(c_step1.mismatch_wave == c_step1.mismatch_wave_dms + c_step1.mismatch_wave_pre + c_step1.mismatch_wave_step, "mWave sum invariant holds")
+  let delta_sum = c_step1.mismatch_delta_commit + c_step1.mismatch_delta_trunc + c_step1.mismatch_delta_reset + c_step1.mismatch_delta_none + c_step1.mismatch_delta_other
+  icm_check(delta_sum == c_step1.mismatch_token + c_step1.mismatch_wave_pre, "mDelta sum invariant holds after DMS/PRE/STEP")
   let mut eg_step = ""
   for kv in f_step { if kv.0 == "extGen" { eg_step = sql_db::stringify_json(kv.1) } }
   icm_check(eg_step.contains("\"mWave\":1") && eg_step.contains("\"mWaveStep\":1") && !eg_step.contains("mWaveDms") && !eg_step.contains("mWavePre"), "STEP telemetry json: " + eg_step)
   db_step.close()
   let _ = ext_step.close()
+}
+
+test "mDelta buckets classify real external commits and untracked CKPT_TRUNCATE in telemetry JSON" (w : World) {
+  station_sys::set_world(w)
+  let delta_sum_of = fn(c : sql_db::ExtGenBumpCounts) -> Int {
+    c.mismatch_delta_commit + c.mismatch_delta_trunc + c.mismatch_delta_reset + c.mismatch_delta_none + c.mismatch_delta_other
+  }
+  let ext_gen_json_of = fn(fields : Array[(String, base_codec::Json)]) -> String {
+    for kv in fields { if kv.0 == "extGen" { return sql_db::stringify_json(kv.1) } }
+    ""
+  }
+
+  // 1) Main stillfail.db: real external WAL write caught by external_write_token -> mToken + mDeltaCommit (nonMain=0).
+  let dir_main = fst_dir("mdelta-main")
+  let p_main = dir_main + "/stillfail.db"
+  let db_m = match sql_db::Db::create(p_main, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db_m.set_journal_wal(), "main wal")
+  fst_ok(db_m.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT)"), "main ddl")
+  fst_ok(db_m.run("INSERT INTO kv VALUES('a', 1)", []), "main seed")
+  let _ = fst_token(db_m, "main prime token")
+  let ext_m1 = patch_raw(p_main)
+  icm_check(raw_exec_ok(ext_m1, "INSERT INTO kv VALUES('ext1', 2)"), "main ext write 1")
+  let snap_m1 = sample_read_cache_snapshot()
+  let c_m1_0 = sql_db::ext_gen_bump_counts()
+  let _ = fst_token(db_m, "main detect mToken commit")
+  let c_m1_1 = sql_db::ext_gen_bump_counts()
+  let eg_m1 = ext_gen_json_of(read_cache_telemetry_fields_between(snap_m1, sample_read_cache_snapshot()))
+  icm_check(c_m1_1.mismatch_token == c_m1_0.mismatch_token + 1, "main mToken +1")
+  icm_check(c_m1_1.mismatch_delta_commit == c_m1_0.mismatch_delta_commit + 1, "main mToken -> mDeltaCommit +1")
+  icm_check(c_m1_1.mismatch_delta_non_main == c_m1_0.mismatch_delta_non_main, "stillfail.db keeps mDeltaNonMain unchanged")
+  icm_check(delta_sum_of(c_m1_1) == c_m1_1.mismatch_token + c_m1_1.mismatch_wave_pre, "main mToken conservation")
+  icm_check(
+    eg_m1.contains("\"mToken\":1") &&
+    eg_m1.contains("\"mDeltaCommit\":1") &&
+    !eg_m1.contains("mDeltaTrunc") &&
+    !eg_m1.contains("mDeltaReset") &&
+    !eg_m1.contains("mDeltaNone") &&
+    !eg_m1.contains("mDeltaOther") &&
+    !eg_m1.contains("mDeltaNonMain"),
+    "main mToken json: " + eg_m1,
+  )
+
+  // 2) Main stillfail.db: verify_pre_on_next_wave is armed right after mismatch token; external WAL write + tracked write -> mWavePre + mDeltaCommit.
+  icm_check(raw_exec_ok(ext_m1, "INSERT INTO kv VALUES('ext2', 3)"), "main ext write 2")
+  let snap_m2 = sample_read_cache_snapshot()
+  let c_m2_0 = sql_db::ext_gen_bump_counts()
+  fst_ok(db_m.run("INSERT INTO kv VALUES('local2', 4)", []), "main trigger mWavePre")
+  let c_m2_1 = sql_db::ext_gen_bump_counts()
+  let eg_m2 = ext_gen_json_of(read_cache_telemetry_fields_between(snap_m2, sample_read_cache_snapshot()))
+  icm_check(c_m2_1.mismatch_wave_pre == c_m2_0.mismatch_wave_pre + 1, "main mWavePre +1")
+  icm_check(c_m2_1.mismatch_delta_commit == c_m2_0.mismatch_delta_commit + 1, "main mWavePre -> mDeltaCommit +1")
+  icm_check(c_m2_1.mismatch_delta_non_main == c_m2_0.mismatch_delta_non_main, "main mWavePre leaves mDeltaNonMain unchanged")
+  icm_check(delta_sum_of(c_m2_1) == c_m2_1.mismatch_token + c_m2_1.mismatch_wave_pre, "main mWavePre conservation")
+  icm_check(eg_m2.contains("\"mWavePre\":1") && eg_m2.contains("\"mDeltaCommit\":1") && !eg_m2.contains("mDeltaNonMain"), "main mWavePre json: " + eg_m2)
+
+  // 3) Main stillfail.db: untracked CKPT_TRUNCATE detected by external_write_token -> mToken + mDeltaTrunc.
+  let _ = ext_m1.close()
+  let _ = fst_token(db_m, "main pre-trunc token")
+  let ck_m = patch_raw(p_main)
+  let _ = ck_m.exec("PRAGMA schema_version;")
+  let ck_res = ck_m.wal_checkpoint_hard(sqlite_ffi::CKPT_TRUNCATE, 250)
+  let _ = ck_m.close()
+  icm_check(
+    ck_res.rc == sqlite_ffi::SQLITE_OK && ck_res.log_frames == 0,
+    "untracked CKPT_TRUNCATE ok rc=" + ck_res.rc.to_string() + " log=" + ck_res.log_frames.to_string() + " ckpt=" + ck_res.checkpointed_frames.to_string(),
+  )
+  let snap_m3 = sample_read_cache_snapshot()
+  let c_m3_0 = sql_db::ext_gen_bump_counts()
+  let _ = fst_token(db_m, "main detect mToken trunc")
+  let c_m3_1 = sql_db::ext_gen_bump_counts()
+  let eg_m3 = ext_gen_json_of(read_cache_telemetry_fields_between(snap_m3, sample_read_cache_snapshot()))
+  icm_check(c_m3_1.mismatch_token == c_m3_0.mismatch_token + 1, "trunc mToken +1")
+  icm_check(c_m3_1.mismatch_delta_trunc == c_m3_0.mismatch_delta_trunc + 1, "trunc -> mDeltaTrunc +1")
+  icm_check(delta_sum_of(c_m3_1) == c_m3_1.mismatch_token + c_m3_1.mismatch_wave_pre, "trunc conservation")
+  icm_check(
+    eg_m3.contains("\"mToken\":1") &&
+    eg_m3.contains("\"mDeltaTrunc\":1") &&
+    !eg_m3.contains("mDeltaCommit") &&
+    !eg_m3.contains("mDeltaNonMain"),
+    "trunc json: " + eg_m3,
+  )
+  db_m.close()
+  fst_rm(dir_main)
+
+  // 4) Non-main database path: real external WAL write -> mToken + mDeltaCommit + mDeltaNonMain.
+  let dir_aux = fst_dir("mdelta-aux")
+  let p_aux = dir_aux + "/aux.db"
+  let db_a = match sql_db::Db::create(p_aux, wait_ms=2000) { Ok(d) => d; Err(e) => panic(e.message) }
+  fst_ok(db_a.set_journal_wal(), "aux wal")
+  fst_ok(db_a.exec("CREATE TABLE kv(k TEXT PRIMARY KEY, v INT)"), "aux ddl")
+  fst_ok(db_a.run("INSERT INTO kv VALUES('a', 1)", []), "aux seed")
+  let _ = fst_token(db_a, "aux prime token")
+  let ext_a = patch_raw(p_aux)
+  icm_check(raw_exec_ok(ext_a, "INSERT INTO kv VALUES('ext', 2)"), "aux ext write")
+  let snap_a = sample_read_cache_snapshot()
+  let c_a0 = sql_db::ext_gen_bump_counts()
+  let _ = fst_token(db_a, "aux detect mToken")
+  let c_a1 = sql_db::ext_gen_bump_counts()
+  let eg_a = ext_gen_json_of(read_cache_telemetry_fields_between(snap_a, sample_read_cache_snapshot()))
+  icm_check(c_a1.mismatch_token == c_a0.mismatch_token + 1, "aux mToken +1")
+  icm_check(c_a1.mismatch_delta_commit == c_a0.mismatch_delta_commit + 1, "aux mDeltaCommit +1")
+  icm_check(c_a1.mismatch_delta_non_main == c_a0.mismatch_delta_non_main + 1, "aux mDeltaNonMain +1")
+  icm_check(delta_sum_of(c_a1) == c_a1.mismatch_token + c_a1.mismatch_wave_pre, "aux conservation")
+  icm_check(eg_a.contains("\"mDeltaCommit\":1") && eg_a.contains("\"mDeltaNonMain\":1"), "aux json: " + eg_a)
+  let _ = ext_a.close()
+  db_a.close()
+  fst_rm(dir_aux)
+
+  // 5) Zero-delta mDelta* fields remain omitted from telemetry JSON.
+  let base_snap = empty_read_cache_snapshot()
+  let only_tok = ReadCacheSnapshot::{
+    ..base_snap,
+    ext_gen_diag: sql_db::ExtGenBumpCounts::{
+      forget: 0, untracked: 0, failed: 0, cap: 0, mismatch: 1,
+      mismatch_token: 1, mismatch_check: 0, mismatch_wave: 0,
+      mismatch_wave_dms: 0, mismatch_wave_pre: 0, mismatch_wave_step: 0,
+      mismatch_trunc: 0, mismatch_verify: 0,
+      mismatch_delta_commit: 0, mismatch_delta_trunc: 0, mismatch_delta_reset: 0,
+      mismatch_delta_none: 0, mismatch_delta_other: 0, mismatch_delta_non_main: 0,
+    },
+  }
+  let eg_zero = ext_gen_json_of(read_cache_telemetry_fields_between(base_snap, only_tok))
+  icm_check(eg_zero == "{\"forget\":0,\"untracked\":0,\"failed\":0,\"cap\":0,\"mismatch\":1,\"mToken\":1}", "zero mDelta omitted: " + eg_zero)
 }
 
 fn icm_outflow_ask_ws(ws : String) -> base_codec::Json {

@@ -425,7 +425,7 @@ export class LoginAttempt extends DurableObject<Env> {
   async cancelDevice(verifier: string): Promise<Response> {
     return this.ctx.blockConcurrencyWhile(() => this.#as(this.#kept(), async () => {
       const attempt = this.ctx.storage.kv.get<Attempt>("attempt");
-      if (!attempt?.device || !validSecret(verifier) || (await digest(verifier)) !== attempt.challenge) return reply({ error: "invalid_grant" }, 401);
+      if (!attempt?.device || attempt.expires <= nowSeconds() || !validSecret(verifier) || (await digest(verifier)) !== attempt.challenge) return reply({ error: "invalid_grant" }, 401);
       if (attempt.receipt && attempt.identity && !attempt.identityClient) {
         const tokens = (await unseal(this.env, attempt.receipt)) as { refresh_token: string };
         const result = await this.env.ACCOUNTS.getByName(attempt.identity.sub).logout(tokens.refresh_token, false);
@@ -464,9 +464,10 @@ export class LoginAttempt extends DurableObject<Env> {
         : await this.env.ACCOUNTS.getByName(attempt.identity.sub).create(attempt.identity, attempt.sessionId, attempt.name, attempt.shared, attempt.proof, handover);
       if (result.ok) {
         const body = await result.json();
-        attempt.receipt = await sealValue(this.env, body, nowSeconds() + (handover ? HANDOVER_TTL_SEC : REFRESH_RETRY_SEC));
+        const now = nowSeconds();
+        attempt.receipt = await sealValue(this.env, body, now + (handover ? HANDOVER_TTL_SEC : REFRESH_RETRY_SEC));
         attempt.phase = "used";
-        attempt.expires = nowSeconds() + (handover ? HANDOVER_TTL_SEC : CODE_TTL_SEC);
+        attempt.expires = now + (handover ? HANDOVER_TTL_SEC : CODE_TTL_SEC);
         this.ctx.storage.kv.put("attempt", attempt);
         await this.ctx.storage.setAlarm(attempt.expires * 1000);
         return reply(body);

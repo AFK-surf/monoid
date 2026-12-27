@@ -2163,13 +2163,15 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("grep -E '^\\[(test|cas)\\] (pkg=|load=|run=|bins |testres=)'", block)
         self.assertIn('PID_GVT=$!', self.blocks["pion-app-host-build"])
 
-    def test_only_scheduled_motion_cache_warmers_get_five_minutes(self) -> None:
+    def test_only_scheduled_rounds_get_five_minutes(self) -> None:
         for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows"):
             block = self.blocks[job]
             budget = block.split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
             self.assertIn('echo "skipped_budget=true" >> "$GITHUB_OUTPUT"', budget.rsplit("\n          else\n", 1)[1])
             self.assertIn("      - name: CAS save skipped (budget)\n"
                           "        if: steps.save-budget.outputs.skipped_budget == 'true'\n", block, job)
+        for job in ("pion-app-sfpages", "pion-ui-check", "pion-app-replay-flows", "pion-client-core-test"):
+            block = self.blocks[job]
             self.assertIn("    timeout-minutes: ${{ github.event_name != 'schedule' && 3 || 5 }}\n", block, job)
             self.assertIn(
                 'if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then\n'

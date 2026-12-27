@@ -86,11 +86,12 @@ struct S3StepStats {
   mut uploaded_logs : Int
   mut packs_added : Int
   mut hard_evicts : Int
+  mut snapshot_hard_evicts : Int
   mut rolled_back : Bool
 }
 
 fn S3StepStats::new() -> S3StepStats {
-  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, rolled_back: false }
+  S3StepStats::{ uploaded_chunks: 0, uploaded_bytes: 0L, remaining_chunks: 0, remaining_bytes: 0L, uploaded_logs: 0, packs_added: 0, hard_evicts: 0, snapshot_hard_evicts: 0, rolled_back: false }
 }
 
 fn S3StepStats::made_progress(self : S3StepStats) -> Bool {
@@ -184,7 +185,7 @@ fn s3_unpin_chunk_hashes(
   let _ = s3_try_send_unpin_hashes(exports, pin_scope, hashes)
 }
 
-fn s3_parse_pin_reply(raw : String, out_hot : Option[Map[String, Bool]], on_hard_evicts : (Int) -> Unit) -> Unit {
+fn s3_parse_pin_reply(raw : String, out_hot : Option[Map[String, Bool]], on_hard_evicts : (Int) -> Unit, on_snapshot_hard_evicts : (Int) -> Unit = fn(_) {}) -> Unit {
   let j = match base_codec::json_parse(raw) { Ok(v) => v; Err(_) => return }
   match out_hot {
     Some(hot) => {
@@ -196,6 +197,8 @@ fn s3_parse_pin_reply(raw : String, out_hot : Option[Map[String, Bool]], on_hard
   }
   let he = match jget(j, "hardEvicts") { Num(n, _) => n.to_int(); _ => 0 }
   if he > 0 { on_hard_evicts(he) }
+  let she = match jget(j, "snapshotHardEvicts") { Num(n, _) => n.to_int(); _ => 0 }
+  if she > 0 { on_snapshot_hard_evicts(she) }
 }
 
 fn s3_pin_scope_of(ticket : S3PinTicket) -> String {
@@ -264,6 +267,7 @@ fn s3_pin_head_chunks(
   exclude : Option[Map[String, Bool]] = None,
   out_hot : Option[Map[String, Bool]] = None,
   on_hard_evicts : (Int) -> Unit = fn(_) {},
+  on_snapshot_hard_evicts : (Int) -> Unit = fn(_) {},
 ) -> S3PinTicket {
   // Drain deferred unpins ahead of any new pin to preserve FIFO ordering.
   s3_flush_pending_unpins(exports, closed, pending_unpins)
@@ -313,7 +317,7 @@ fn s3_pin_head_chunks(
     let wait_ms = if left_ms < S3_PIN_WAIT_SLICE_MS { left_ms } else { S3_PIN_WAIT_SLICE_MS }
     match reply.recv_timeout(wait_ms) {
       Ok(Some(Ok(raw))) => {
-        s3_parse_pin_reply(raw, out_hot, on_hard_evicts)
+        s3_parse_pin_reply(raw, out_hot, on_hard_evicts, on_snapshot_hard_evicts=on_snapshot_hard_evicts)
         return S3PinTicket::Pinned(pin_scope)
       }
       Ok(Some(Err(e))) if e.contains("no such ask") => return prior_ticket
@@ -406,14 +410,17 @@ fn s3_refresh_reason_tag(why : String) -> String {
 
 fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, elapsed_ms : Int64, stats : Option[S3StepStats] = None) -> Unit {
   let he = match stats { Some(ss) => ss.hard_evicts; None => 0 }
-  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 {
+  let she = match stats { Some(ss) => ss.snapshot_hard_evicts; None => 0 }
+  if yields == 1 || yields % S3_STEP_LOG_EVERY == 0 || yields >= S3_STEP_YIELD_LIMIT || he > 0 || she > 0 {
     let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
     let tail = match stats {
       Some(ss) => " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
+      " uploaded_logs=" + ss.uploaded_logs.to_string() +
       " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
       " remaining_chunks=" + ss.remaining_chunks.to_string() +
       " remaining_bytes=" + ss.remaining_bytes.to_string() +
-      (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" })
+      (if ss.hard_evicts > 0 { " hard_evicts=" + ss.hard_evicts.to_string() } else { "" }) +
+      (if ss.snapshot_hard_evicts > 0 { " snapshot_hard_evicts=" + ss.snapshot_hard_evicts.to_string() } else { "" })
       None => ""
     }
     log_err("copies: S3 target=" + s3_target_tag(target_id) + " stepped yields=" + yields.to_string() + " elapsed_ms=" + ms.to_string() + tail)
@@ -503,11 +510,17 @@ fn s3_run_live_sync_pinned(
   landed_chunks : Option[Map[String, Bool]] = None,
   step_stats : Option[S3StepStats] = None,
   on_hard_evicts : (Int) -> Unit = fn(_) {},
+  on_snapshot_hard_evicts : (Int) -> Unit = fn(_) {},
   published_partial : Option[(Int64) -> Unit] = None,
   allow_inv_yield : Bool = true,
 ) -> Result[Int, S3Failure] {
   let hot_chunks : Map[String, Bool] = Map::new()
-  let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target, prior_ticket=prior_ticket, exclude=landed_chunks, out_hot=Some(hot_chunks), on_hard_evicts=on_hard_evicts)
+  let on_she = fn(total : Int) -> Unit {
+    if let Some(ss) = step_stats {
+      if total > ss.snapshot_hard_evicts { ss.snapshot_hard_evicts = total }
+    }
+  }
+  let ticket = s3_pin_head_chunks(real, exports, closed, level.stop, pending_unpins, head, level.client.target, prior_ticket=prior_ticket, exclude=landed_chunks, out_hot=Some(hot_chunks), on_hard_evicts=on_hard_evicts, on_snapshot_hard_evicts=on_she)
   let on_landed = fn(hashes : Array[String]) -> Unit {
     if hashes.length() == 0 { return }
     let release : Array[String] = []

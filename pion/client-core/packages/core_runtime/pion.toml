@@ -46,6 +46,12 @@ plugin_registry = { path = "../../../plugin_registry/packages/plugin_registry" }
 wasm_vm = { git = "https://github.com/AFK-surf/pion-packages.git", tag = "wasm_vm-v0.1.8", subdir = "packages/wasm_vm" }
 
 [targets]
+# The browser advertises device: false. Only native hosts run the built-in speech providers.
+"src/builtin_stt.pion" = ["native"]
+"src/builtin_stt_dashscope.pion" = ["native"]
+"src/builtin_stt_gemini.pion" = ["native"]
+"src/builtin_stt_grok.pion" = ["native"]
+"src/builtin_stt_web.pion" = ["wasm32", "wasm"]
 # No plugin with a view is built into a browser's core: nobody signs in to a service there (src/builtin_view_web.pion)
 "src/builtin_view.pion" = ["native"]
 "src/builtin_view_github.pion" = ["native"]

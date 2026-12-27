@@ -131,18 +131,13 @@ fn stt_device_open_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDe
   if d.held.length() >= stt_device_most {
     return k(Err(("stt_busy", "too many voice inputs at once")))
   }
-  let ask = if ask.builtin {
-    let b = match builtin_stt_resolve(ask.plugin) {
-      Ok(b) => b
-      Err(e) => return k(Err(e))
-    }
-    if ask.sha256 != "" && ask.sha256 != b.sha256 {
-      return k(Err(("plugin_refused", "module hash " + b.sha256 + " is not the one asked for " + ask.sha256)))
-    }
-    sync::SttDeviceAsk::{ ..ask, ws: sync::stt_builtin_station, sha256: b.sha256, manifest: b.manifest, granted: b.granted, module: b.module, alpha: true }
-  } else {
-    ask
+  if ask.builtin {
+    return builtin_stt_resolve_k(d, ask, told, k)
   }
+  stt_device_start_k(d, ask, told, k)
+}
+
+fn stt_device_start_k(d : SttDevice, ask : sync::SttDeviceAsk, told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {
   let m = match plugin_stt_check(ask.sha256, ask.manifest, ask.granted, ask.module, ask.alpha) {
     Ok(m) => m
     Err(why) => return k(Err(("plugin_refused", why)))

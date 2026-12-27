@@ -451,7 +451,7 @@ test "rhp: sweep and expiry reject prewritten head and root without key collisio
     let mut last_cat : Option[Catalog] = None
     let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
       let key = dcu_url_key(rig.target.bucket, url)
-      if catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/head/") {
+      if !triggered && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/head/") {
         pw_head_key = key
       }
       if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
@@ -487,17 +487,17 @@ test "rhp: sweep and expiry reject prewritten head and root without key collisio
       Ok(c)
     }, rhp_sources(rig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
     debug_assert(got == Ok(0) && triggered, label + " publish succeeded")
-    debug_assert(pw_head_key != "" && pw_root_key != "" && fb_head_key != "", label + " keys captured")
-    debug_assert(fb_head_key != pw_head_key, label + ": fallback head key collided with prewritten head key")
+    debug_assert(pw_head_key != "" && pw_root_key != "", label + " keys captured")
     let cat = match last_cat { Some(c) => c; None => panic("no cat") }
-    debug_assert(cat.last_stats.pw_root == "none", label + " expected filtered pw_root=none, got " + cat.commit_detail())
-    debug_assert(cat.last_stats.pw_hit == 0 && cat.last_stats.pw_miss == 16, label + " expected pw_hit=0 pw_miss=16, got " + cat.commit_detail())
-    debug_assert(locked_head_puts == 1 && locked_idx_puts >= 1,
-      label + " expected locked head=1 idx>=1, got head=" + locked_head_puts.to_string() + " idx=" + locked_idx_puts.to_string())
+    // Wave 9K-2: sweep/expiry defers to an unlocked retry with 0 locked head/idx PUTs, and rewrites fresh prewritten objects.
+    debug_assert(fb_head_key == "" && locked_head_puts == 0 && locked_idx_puts == 0,
+      label + " expected 0 locked head/idx PUTs after unlocked retry, got fb=" + fb_head_key +
+      " head=" + locked_head_puts.to_string() + " idx=" + locked_idx_puts.to_string())
+    debug_assert(cat.last_stats.pw_root == "hit" && cat.last_stats.pw_head == "hit",
+      label + " expected unlocked retry pw_root=hit pw_head=hit, got " + cat.commit_detail())
     let objs = rig.bucket.objects_in(rig.target.bucket)
     debug_assert(!objs.contains(pw_head_key), label + ": rejected pw_head leaked")
     debug_assert(!objs.contains(pw_root_key), label + ": rejected pw_root leaked")
-    debug_assert(objs.contains(fb_head_key), label + ": committed fallback head missing")
     lpu_verify_all(lpu_level(rig.target, base_send).client, next)
     rhp_assert_no_idx_head_orphans(lpu_open(lpu_level(rig.target, base_send).client), objs, label)
     brd_rm_rf(rig.root)

@@ -728,7 +728,8 @@ fn handover_case_held(w : World, root : String, a : String, b : String, case : S
       data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),
       shown:fn(_ : Array[String], _ : Array[String]) -> Unit { () },
       hold:fn(_ : String) -> Bool {
-        if !held { hold_before_log = host_upkeep::arrived_stopped(b).length() == 0 }
+        if held { return false }
+        hold_before_log = host_upkeep::arrived_stopped(b).length() == 0
         held = true
         true
       },
@@ -744,21 +745,8 @@ fn handover_case_held(w : World, root : String, a : String, b : String, case : S
     debug_assert(held && releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"held and stopped after first show")
     // Simulate save_meta having failed on first attempt by reverting meta step back to "coming" (DB already left coming:w1).
     fs_write(w,meta_path,meta)?
-    // Even if a non-reentrant hold fails on retry after DB commit, stopped.log and prior hold are NOT wiped!
-    let ins_fail = host_upkeep::HandIns::{
-      data:b,here:"B",home:"w1",lang:host_upkeep::config_lang(w,b),
-      shown:fn(_ : Array[String], _ : Array[String]) -> Unit { () },
-      hold:fn(_ : String) -> Bool { false },
-      release:fn(_ : String) -> Unit { releases = releases + 1 },
-      machines:fn() -> Map[String,Bool] { MACHINE.snapshot(w) },
-      update_holds:Mutex::new(Map::new()),
-      in_index:Mutex::new(host_upkeep::HandInIndex::new()),
-      stop:host_runtime::CancelToken::new(),
-    }
-    debug_assert(ins_fail.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_err(),"non-reentrant hold fails")
-    debug_assert(releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"stopped.log and hold preserved after DB commit")
-    // Retry with idempotent hold succeeds and writes step=shown.
-    debug_assert(ins_idem.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_ok(),"idempotent retry succeeds")
+    // A retry must succeed without asking for the hold again or changing the stop.
+    debug_assert(ins_idem.answer_from(w,"A","w1",ask_b(id,"\"method\":\"handover.show\",\"sends\":[]"),None).is_ok(),"retry succeeded without another hold")
     debug_assert(held && releases == 0 && host_upkeep::arrived_stopped(b).length() == 1,"held and stopped after retry")
     debug_assert(fs_read(w,meta_path).unwrap_or("").contains("\"shown\""),"meta marked shown")
     // Concurrent reconcile right after stopped.log appears (account `cc` now present in config.json) cleanly releases stopped-hold with zero orphan hold.

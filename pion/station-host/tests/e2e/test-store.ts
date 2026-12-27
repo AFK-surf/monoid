@@ -40,10 +40,10 @@ export class TestStore {
 
   /// A Claude session of the station's own chats on account `cc` (or `profile`), made `at`, whose agent says `token`;
   /// `ws` the workspace it is of (none: the home one).
-  insertSession(s: { key: string; workspace: string; token: string; at?: number; profile?: string; title?: string; ws?: string | null }): void {
+  insertSession(s: { key: string; workspace: string; token: string; at?: number; connect?: string; profile?: string; title?: string; ws?: string | null }): void {
     const at = s.at ?? Date.now();
-    this.#db.prepare("INSERT INTO sessions (key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, 'chat', 'thread', ?, 'claude', ?, ?, ?, ?, ?, ?)")
-      .run(s.key, s.title ?? null, s.profile ?? "cc", s.workspace, s.token, at, at, s.ws ?? null);
+    this.#db.prepare("INSERT INTO sessions (key, connect, scope, title, runtime, profile, workspace, token, created_at, last_active_at, ws) VALUES (?, ?, 'thread', ?, 'claude', ?, ?, ?, ?, ?, ?)")
+      .run(s.key, s.connect ?? "chat", s.title ?? null, s.profile ?? "cc", s.workspace, s.token, at, at, s.ws ?? null);
   }
 
   /// A session out of lists, by hand of `by`: and the chats of its own with it.

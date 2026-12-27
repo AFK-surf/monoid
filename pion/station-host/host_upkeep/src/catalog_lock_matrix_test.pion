@@ -194,7 +194,8 @@ test "matrix: steady-state live_publish_commit has 0 locked probe RTTs and 0 loc
     s3.sync(Some(w), rig.root, exports, host_runtime::CancelToken::new(), h3, rig.target, state, "w1\ntest", 0.0, UploadPace::new(), stamp=stamp, send=Some(send))
     debug_assert(state.done == head_said(h3) && state.to == 6L && state.tries == 0,
       "same-head retry must finish cleanly: done=" + state.done + " to=" + state.to.to_string())
-    debug_assert(counts.locked_delete >= 1, "r3b must delete unconfirmed previous keys from failed r3")
+    debug_assert(counts.locked_delete == 0 && counts.unlocked_delete >= 1,
+      "r3b must drain unconfirmed previous keys from failed r3 unlocked: locked=" + counts.locked_delete.to_string() + " unlocked=" + counts.unlocked_delete.to_string())
     debug_assert(!rig.bucket.objects_in(rig.target.bucket).contains(head2_key), "head2 cleaned by r3b recovery")
 
     // Round 4: subsequent advance deletes retired keys unlocked only with 0 probes.

@@ -1069,6 +1069,29 @@ pub fn Files::copy(self : Files, from : String, to : String) -> Result[Unit, Str
   }
 }
 
+/// Zero-copy CoW clone only (`allowCopy: false`). Returns `Ok(true)` only when the shell reports `kind == "cow"`.
+/// Fails open with `Ok(false)` when unsupported, cross-device, or when an older shell falls back to copying.
+pub fn Files::clone_cow(self : Files, from : String, to : String) -> Result[Bool, String] {
+  let args = base_codec::json_obj([
+    ("from", base_codec::json_str(from)),
+    ("to", base_codec::json_str(to)),
+    ("excl", base_codec::json_bool(false)),
+    ("allowCopy", base_codec::json_bool(false)),
+  ])
+  match self.call("fs.clone", args) {
+    Ok(v) =>
+    match builders_core::json_get_last(v, "kind") {
+      Some(base_codec::Json::Str("cow")) => Ok(true)
+      Some(base_codec::Json::Str(_)) => {
+        let _ = self.remove(to)
+        Ok(false)
+      }
+      _ => Ok(false)
+    }
+    Err(_) => Ok(false)
+  }
+}
+
 pub fn Files::names(self : Files, path : String) -> Option[Array[String]] {
   match self.call("fs.readdir", base_codec::json_obj([("path", base_codec::json_str(path))])) {
     Ok(base_codec::Json::Arr(items)) => {

@@ -423,6 +423,37 @@ fn connect_chat_needs(db : sql_db::Db, home : String, ws : String, connect_id : 
   Ok(out)
 }
 
+// The connects this station began that station `to` holds now (connects.ts `movedAway`), as the workspace's directory
+// (`claims`) says, in the shape of `connects_in_cfg`'s; not one of `held`, here still.
+fn connects_away(claims : Array[base_codec::Json], here : String, to : String, held : Array[base_codec::Json], plugins : Map[String,String], previous : Array[String]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = []
+  let here_still : Array[String] = []
+  for c in held { here_still.push(jstr(c, "id")) }
+  for c in claims {
+    let origin = jstr(jget(c, "known"), "origin")
+    let cid = jstr(jget(c, "known"), "id")
+    let id = if origin == "plugin" { cid + "@plugin" } else { cid }
+    if cid == "" || jstr(c, "holder") != to || jtrue(c, "removed") || here_still.contains(id) { continue }
+    if origin == "plugin" {
+      // Older moves kept only the last result. It must never override a newer claim.
+      match plugins.get(id) {
+        Some(hash) => if hash != jstr(c, "claimHash") { continue }
+        None => if !previous.contains("connects " + id) { continue }
+      }
+    } else if origin != here { continue }
+    let kind = jstr(c, "kind")
+    out.push(base_codec::json_obj([
+      ("id", base_codec::json_str(id)),
+      ("name", base_codec::json_str(jstr(c, "name"))),
+      ("kind", base_codec::json_str(kind)),
+      ("routed", base_codec::json_bool((kind == "slack" || kind == "feishu") && jstr(c, "mode") != "single-session")),
+      ("bound", base_codec::json_bool(false)),
+      ("there", base_codec::json_bool(true)),
+    ]))
+  }
+  out
+}
+
 fn connect_items_of(
   db : sql_db::Db,
   here : String,
@@ -450,11 +481,12 @@ fn connect_items_of(
     // and would stop their live chats here if moved alone (Node `connects.ts` + `scheduler.ts:363-367`).
     let routed = match jget(c, "routed") { Bool(b) => b; _ => false }
     let bound = match jget(c, "bound") { Bool(b) => b; _ => false }
+    let there = jtrue(c, "there")
     let needs = if routed { connect_chat_needs(db, home, ws, id)? } else { [] }
     let fields : Array[(String, base_codec::Json)] = [
       ("id", base_codec::json_str(item)),
       ("label", base_codec::json_str(jstr(c, "name"))),
-      ("state", base_codec::json_str("here")),
+      ("state", base_codec::json_str(if there { "there" } else { "here" })),
       ("needs", base_codec::json_arr(needs)),
     ]
     if to != "" && bound {
@@ -470,7 +502,7 @@ fn connect_items_of(
         None => ()
       }
     }
-    if !routed {
+    if !routed && !there {
       let dep = chats_by_connect.get(item).unwrap_or([])
       if dep.length() > 0 {
         let ws_arr : Array[base_codec::Json] = []
@@ -480,13 +512,14 @@ fn connect_items_of(
     }
     out.push(base_codec::json_obj(fields))
   }
-  if jstr(last, "station") == to && jstr(last, "ws") == ws {
+  if jstr(last, "how") != "back" && jstr(last, "station") == to && jstr(last, "ws") == ws {
     match jget(last, "done") {
       Arr(xs) => {
         for x in xs {
           match x {
             Str(d) if d.starts_with("connects ") && !seen.contains(d.slice(9, d.length())) => {
               let item = d.slice(9, d.length())
+              if item.ends_with("@plugin") { continue }
               seen.push(item)
               out.push(base_codec::json_obj([
                 ("id", base_codec::json_str(item)),

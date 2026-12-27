@@ -117,14 +117,18 @@ fn seal_adopt_cas(
   broken_priors : Map[String, SealBrokenPrior],
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
+  defer_sweep_head : Bool = false,
+  round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if cat.previous.contains(c.path) {
     carry.drop_cas(c.stored)
     return Ok(false)
   }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
-    if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
-      carry.drop_cas(c.stored)
+    if !seal_sweep_check_or_defer(cat, c.path, c.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(c.path) { carry.drop_cas(c.stored) }
       return Ok(false)
     }
   }
@@ -280,6 +284,12 @@ fn seal_cleanup_stale_prewritten(
       stale_paths.push(path)
     }
   }
+  if let Some(pr) = stager.prewritten_root {
+    if pr.path != "" && !stale_set.contains(pr.path) {
+      stale_set.set(pr.path, true)
+      stale_paths.push(pr.path)
+    }
+  }
   if stale_paths.length() == 0 { return }
   if !seal_delete_paths_best_effort(arch, db, t, ws, last_cat, stale_paths) { return }
   let kept : Array[String] = []
@@ -303,14 +313,18 @@ fn seal_adopt_bundle(
   broken_priors : Map[String, SealBrokenPrior],
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
+  defer_sweep_head : Bool = false,
+  round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if cat.previous.contains(b.path) {
     seal_drop_carry_bundle(carry, b)
     return Ok(false)
   }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
-    if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
-      seal_drop_carry_bundle(carry, b)
+    if !seal_sweep_check_or_defer(cat, b.path, b.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(b.path) { seal_drop_carry_bundle(carry, b) }
       return Ok(false)
     }
   }
@@ -390,14 +404,18 @@ fn seal_adopt_chat(
   now_ms : Int64,
   carry : SealCarry,
   adopted_paths : Map[String, Bool],
+  defer_sweep_head : Bool = false,
+  round_swept : Bool = false,
+  verified_sweep : Option[Map[String, Int64]] = None,
 ) -> Result[Bool, String] {
   if cat.previous.contains(ch.path) {
     carry.drop_chat(ch.anchor)
     return Ok(false)
   }
   if contended || swept || now_ms - ch.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < ch.uploaded_at_ms {
-    if !live_sweep_check_object(cat, ch.path, ch.uploaded_at_ms, swept, now_ms)? {
-      carry.drop_chat(ch.anchor)
+    if !seal_sweep_check_or_defer(cat, ch.path, ch.uploaded_at_ms, swept, now_ms, carry,
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      if !carry.verify_paths.contains(ch.path) { carry.drop_chat(ch.anchor) }
       return Ok(false)
     }
   }
@@ -427,7 +445,9 @@ fn seal_commit_pass(
 ) -> Result[SealCommitOutcome, String] {
   if arch.is_stopping() { return Err("Archive cancelled") }
   let contended = catalog_mod_seq(t, ws, arch.cfg.origin) != plan.mod_seq
-  let swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
+  let round_swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
+  let swept = round_swept || carry.swept
+  if round_swept { carry.swept = true }
   if let Some(flag) = contended_out { flag[0] = contended }
   let cat = if contended {
     let fresh = arch.catalog(db, t, ws, arch.cfg.origin)?
@@ -457,17 +477,20 @@ fn seal_commit_pass(
   let now_ms = cat.client.catalog_time()
   let adopted_paths : Map[String, Bool] = Map::new()
   for c in stager.cas_order {
-    if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths)? {
+    if !seal_adopt_cas(cat, c, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
   for b in stager.bundles {
-    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths)? {
+    if !seal_adopt_bundle(cat, b, contended, swept, now_ms, stager.broken_priors, carry, adopted_paths,
+      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
   for ch in stager.chats {
-    if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths)? {
+    if !seal_adopt_chat(cat, ch, contended, swept, now_ms, carry, adopted_paths,
+      defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? {
       return Ok(SealCommitOutcome::SealRetry)
     }
   }
@@ -508,7 +531,8 @@ fn seal_commit_pass(
     }
     Ok(())
   }
-  let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=swept)
+  let valid_prewritten = catalog_filter_prewritten(cat, stager.prewritten_leaves, now_ms, swept=round_swept)
+  let valid_pw_root = catalog_filter_prewritten_root(cat, stager.prewritten_root, now_ms, swept=round_swept)
   let mut kept = false
   let done = cat.commit(
     [],
@@ -525,6 +549,7 @@ fn seal_commit_pass(
     prewritten=Some(valid_prewritten),
     on_adopt_prewritten=fn(path : String) -> Unit { adopted_paths.set(path, true) },
     defer_delete=true,
+    prewritten_root=valid_pw_root,
   )
   let collect_unused = fn() -> Array[String] {
     let out : Array[String] = []
@@ -640,6 +665,7 @@ fn CloudArchive::seal_batch_taking(
       Err(e) => { out = Err(e); break }
     }
     last_cat[0] = Some(plan.cat)
+    if !self.is_stopping() { plan.cat.drain_unconfirmed_previous_unlocked() }
     // Phase 1B: completely unlocked reads, sealing, bundling, and immutable S3 PUTs.
     let stager = match seal_run_stage(self, plan, db, t, ws, anchors, carry, wait_ms, last_cat) {
       Ok(s) => s

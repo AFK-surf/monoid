@@ -947,10 +947,14 @@ pub fn people_outline(db : sql::Sql, station : String, thread : Int, up_to : Int
     }
     Some((r.col_int(0), at, r.col_text(2)))
   }
-  let first = match rows_typed(db, q, q_params, of) {
-    sql::SqlResult::Err(e) if e.message.contains("no such index") =>
-    rows_typed(db, "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", q_params, of)
-    other => other
+  let first = if db.verified_tables.contains(ENTRY_PERSON_READY) {
+    rows_typed(db, ENTRY_PERSON_ROWS, q_params, of)
+  } else {
+    match rows_typed(db, q, q_params, of) {
+      sql::SqlResult::Err(e) if e.message.contains("no such index") =>
+      rows_typed(db, "SELECT n, json_extract(json, '$.at'), json_extract(json, '$.author'), json_extract(json, '$.fromBot') FROM entry WHERE station = ?1 AND thread = ?2 AND n BETWEEN ?4 AND ?3 AND json_extract(json, '$.kind') = 'message' AND json_extract(json, '$.authorKind') = 'person' ORDER BY n", q_params, of)
+      other => other
+    }
   }
   match first {
     sql::SqlResult::Err(e) => sql::SqlResult::Err(e)

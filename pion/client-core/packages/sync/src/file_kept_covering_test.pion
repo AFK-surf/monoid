@@ -215,6 +215,8 @@ test "file_kept covering: legacy populated DB opens and writes without rebuild, 
   let expected_oldest = fkc_oldest(core.db, 32)
 
   // Real mid-DDL `give_way=true` preemption inside `CREATE INDEX file_kept_size`.
+  let preempt_thread_gen = core.db.table_generation("thread")
+  let preempt_thread_lease = core.db.watch_table("thread", "fkc-preempt", false)
   let saw_create = [false]
   core.db.observe_writes(fn(stmt : String) -> Unit {
     if stmt == store::FILE_KEPT_SIZE_INDEX_DDL {
@@ -227,6 +229,8 @@ test "file_kept covering: legacy populated DB opens and writes without rebuild, 
   s.set_waiting(false)
   fkc_must(saw_create[0], "preemption actually entered CREATE INDEX file_kept_size")
   fkc_must(preempted is store::MaintStepped::Out, "mid-DDL give_way=true preempts create")
+  fkc_must(core.db.watched_since("thread", "fkc-preempt", preempt_thread_gen).is_some(), "preemption keeps unrelated thread watch valid")
+  preempt_thread_lease.release()
   fkc_must(fkc_index_sql(core.db, store::FILE_KEPT_SIZE_INDEX_NAME) == "", "preemption rolls back file_kept_size")
   fkc_must(fkc_index_sql(core.db, "file_kept_used") == FKC_USED_DDL, "preemption keeps file_kept_used intact")
   fkc_must(store::maint_log_indexes_left(core.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "still pending after preemption")
@@ -243,11 +247,15 @@ test "file_kept covering: legacy populated DB opens and writes without rebuild, 
   fkc_must(fkc_dump_rows(core.db) == expected_rows, "full row bytes intact after budgeted commit failure")
 
   // Full background create switches `FILE_KEPT_TOTAL` without touching `file_kept_used`.
+  let create_thread_gen = core.db.table_generation("thread")
+  let create_thread_lease = core.db.watch_table("thread", "fkc-create", false)
   let create_from = s.ran.length()
   fkc_must(
     store::maint_log_index(core.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME) is store::MaintStepped::More(false),
     "background create succeeds",
   )
+  fkc_must(core.db.watched_since("thread", "fkc-create", create_thread_gen).is_some(), "upgrade keeps unrelated thread watch valid")
+  create_thread_lease.release()
   fkc_must(fkc_ran(s, create_from, "DROP INDEX") == 0, "creating missing file_kept_size skips DROP INDEX")
   let after_left = store::maint_log_indexes_left(core.db)
   fkc_must(!after_left.contains(store::FILE_KEPT_SIZE_INDEX_NAME) && !after_left.contains("file_kept_used"), "cleared from maint_log_indexes_left")
@@ -292,6 +300,8 @@ test "file_kept covering: outdated replacement preempts after DROP INDEX, missin
 
   // Outdated replacement executes DROP INDEX, then preempts inside CREATE INDEX and rolls both back atomically.
   fkc_must(store::maint_log_indexes_left(first.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "outdated file_kept_size detected")
+  let repl_preempt_gen = first.db.table_generation("thread")
+  let repl_preempt_lease = first.db.watch_table("thread", "fkc-repl-preempt", false)
   let saw_drop = [false]
   let saw_create = [false]
   first.db.observe_writes(fn(stmt : String) -> Unit {
@@ -307,6 +317,8 @@ test "file_kept covering: outdated replacement preempts after DROP INDEX, missin
   s.set_waiting(false)
   fkc_must(saw_drop[0] && saw_create[0], "replacement preemption executed DROP INDEX and entered CREATE INDEX")
   fkc_must(preempted is store::MaintStepped::Out, "replacement preemption returns Out")
+  fkc_must(first.db.watched_since("thread", "fkc-repl-preempt", repl_preempt_gen).is_some(), "replacement preemption keeps unrelated thread watch valid")
+  repl_preempt_lease.release()
   fkc_must(fkc_index_sql(first.db, store::FILE_KEPT_SIZE_INDEX_NAME) == outdated_ddl, "outdated index restored after preemption rollback")
   fkc_must(fkc_dump_rows(first.db) == want_rows, "full bytes intact after replacement preemption")
 
@@ -317,7 +329,11 @@ test "file_kept covering: outdated replacement preempts after DROP INDEX, missin
   fkc_must(!(failed is store::MaintStepped::More(_)) && !(failed is store::MaintStepped::Out), "replacement budgeted commit failure not done")
   fkc_must(store::maint_log_indexes_left(first.db).contains(store::FILE_KEPT_SIZE_INDEX_NAME), "outdated index remains pending after commit failure")
   fkc_must(fkc_index_sql(first.db, store::FILE_KEPT_SIZE_INDEX_NAME) == outdated_ddl, "outdated index restored after commit failure")
+  let repl_ok_gen = first.db.table_generation("thread")
+  let repl_ok_lease = first.db.watch_table("thread", "fkc-repl-ok", false)
   fkc_must(store::maint_log_index(first.db, Some(sql::budget(give_way=true)), store::FILE_KEPT_SIZE_INDEX_NAME) is store::MaintStepped::More(false), "outdated replaced")
+  fkc_must(first.db.watched_since("thread", "fkc-repl-ok", repl_ok_gen).is_some(), "replacement upgrade keeps unrelated thread watch valid")
+  repl_ok_lease.release()
   fkc_must(fkc_index_sql(first.db, store::FILE_KEPT_SIZE_INDEX_NAME) == store::FILE_KEPT_SIZE_INDEX_DDL, "replaced index exact DDL")
   fkc_must(fkc_dump_rows(first.db) == want_rows, "full bytes intact after replacement")
 

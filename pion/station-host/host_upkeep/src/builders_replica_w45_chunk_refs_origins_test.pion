@@ -56,6 +56,7 @@ test "w45: a chunk named in no more places than are kept is made of those alone"
   let (sub, db_path, files) = rw45_make(root, "few", 3)
   let rep = sub + "/rep"
   let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_drain_bounded(exp, rcc_told())
   let h = rw45_shared(rep, files)
   debug_assert(station_sys::unlink(rep + "/chunks/" + h), "evict")
@@ -80,6 +81,7 @@ test "w45: a chunk named in more places than are kept is looked for in the rows 
   let (sub, db_path, files) = rw45_make(root, "many", 9)
   let rep = sub + "/rep"
   let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { 1700000000000.0 })
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_drain_bounded(exp, rcc_told())
   let h = rw45_shared(rep, files)
   let original = rw3_read_bytes(rep + "/chunks/" + h)
@@ -118,6 +120,7 @@ test "w45: a place packed again is no place more, and the refs read again start 
   let rep = sub + "/rep"
   let mut now = 1700000000000.0
   let exp = rcc_exporter(sub, db_path, 1073741824.0, fn() -> Double { now })
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
   let _ = rw7_drain_bounded(exp, rcc_told())
   let h = rw45_shared(rep, files)
   debug_assert(station_sys::unlink(rep + "/chunks/" + h), "evict")

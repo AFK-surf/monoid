@@ -112,6 +112,42 @@ test "owed_acks: Read meeting a locked store retries commit, clears unread and d
   let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
 }
 
+test "owed_acks: a state said after the Read the store did not take stands once it does" (w : World) {
+  station_sys::set_world(w)
+  for how in ["since", "not known"] {
+    let (tmp, db, key, tid) = tc_chat(["follow-up"])
+    oa_seed_turn(db, key, "t1", tid, declared="waiting")
+    debug_assert(db.set_busy_timeout_ms(0).is_ok())
+    let owner = dpe_owner(tmp, [])
+    let run = oa_run("t1", tid, [1], opening=false)
+    run.mark_unread_deliveries([InputMark::{ letter: false, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(1) }])
+    run.mark_steer_written()
+    owner.active.set(key, run)
+    owe_locked(db, fn() -> Unit {
+      debug_assert(handle_turn_read(db, owner, key, "t1", at_ms=3100L).is_err(), "locked store")
+      note_owed_turn_ack(owner, key, "t1", OwedAckKind::Read, 3100L, 10000L)
+      // (tried again, locked still: as of the first time)
+      let _ = settle_owed_acks(None, db, owner, 10000L, all=true)
+    })
+    debug_assert(run.queue.read_seq == Some(0L), "known")
+    if how == "since" {
+      debug_assert(db.exec("UPDATE turns SET declared='all_done',state_seq=COALESCE(state_seq,0)+1 WHERE id='t1'").is_ok())
+      owe_locked(db, fn() -> Unit { let _ = settle_owed_acks(None, db, owner, 20000L, all=true) })
+    } else {
+      // (its row is not found as the read is refused)
+      run.queue.read_seq = None
+      read_not_taken(db, "no such chat", run)
+    }
+    let _ = settle_owed_acks(None, db, owner, 99000L)
+    debug_assert(tc_delivered(db, key, 1) && !run.unread && run.queue.read_seq.is_none(), "noted")
+    let said = ot_said(db, "SELECT COALESCE(declared,'') AS said FROM turns WHERE id='t1'")
+    debug_assert(said == (if how == "since" { "all_done" } else { "waiting" }), how + ": " + said)
+    run.input.release(w)
+    db.close()
+    let _ = (station_jobs::sys_fs().remove_dir_all)(tmp)
+  }
+}
+
 test "owed_acks: SteerReceipt Wrote retries written_steers_keep and Through retries prefix commit" (w : World) {
   station_sys::set_world(w)
   let dir = station_sys::tmpdir() + "/owed-acks-steer-" + clock_monotonic_us().to_string()

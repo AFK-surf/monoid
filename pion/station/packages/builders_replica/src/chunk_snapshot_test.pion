@@ -1,0 +1,40 @@
+// Pure unit tests for CoW snapshot naming/filtering and hot-chunk recency classification.
+
+test "is_valid_snap_name accepts only 32 lowercase hex + .snap" {
+  let ok = "0123456789abcdef0123456789abcdef.snap"
+  debug_assert(is_valid_snap_name(ok), "valid snap name accepted")
+  debug_assert(!is_valid_snap_name(""), "empty rejected")
+  debug_assert(!is_valid_snap_name("../" + ok), "traversal rejected")
+  debug_assert(!is_valid_snap_name("a/" + ok), "slash rejected")
+  debug_assert(!is_valid_snap_name("0123456789ABCDEF0123456789abcdef.snap"), "uppercase hex rejected")
+  debug_assert(!is_valid_snap_name("0123456789abcdef0123456789abcde.snap"), "short hex rejected")
+  debug_assert(!is_valid_snap_name("0123456789abcdef0123456789abcdef.txt"), "wrong extension rejected")
+}
+
+test "should_snapshot enforces recency window and file/total size bounds" {
+  let now = 1700000000000.0
+  let h1 = now - 3600000.0
+  let d2 = now - 172800000.0
+  debug_assert(should_snapshot("/d/a.db", 1024.0, h1, now, 67108864.0, 536870912.0), "recent .db snapshotted")
+  debug_assert(should_snapshot("/d/a.jsonl", 1024.0, h1, now, 67108864.0, 536870912.0), "recent .jsonl snapshotted")
+  debug_assert(!should_snapshot("/d/a.db", 1024.0, d2, now, 67108864.0, 536870912.0), "stale 2d .db skipped")
+  debug_assert(!should_snapshot("/d/a.json", 0.0, h1, now, 67108864.0, 536870912.0), "empty file skipped")
+  debug_assert(!should_snapshot("/d/a.db", 67108865.0, h1, now, 67108864.0, 536870912.0), "over per-file cap skipped")
+  debug_assert(!should_snapshot("/d/a.db", 2048.0, h1, now, 67108864.0, 1024.0), "over total cap skipped")
+  debug_assert(should_snapshot("/d/a.db-wal", 1024.0, 0.0, 0.0, 67108864.0, 536870912.0), "zero clock falls back to .db-wal")
+  debug_assert(!should_snapshot("/d/a.json", 1024.0, 0.0, 0.0, 67108864.0, 536870912.0), "zero clock skips .json")
+}
+
+test "is_hot_chunk_source classifies by 24h recency window with fallback for zero clock" {
+  let now = 1700000000000.0
+  debug_assert(is_hot_chunk_source("/d/a.json", now - 3600000.0, now), "1h .json is hot")
+  debug_assert(is_hot_chunk_source("/d/a.jsonl", now - 3600000.0, now), "1h .jsonl is hot")
+  debug_assert(is_hot_chunk_source("/d/a.json", -1.0, now), "dirty row mtime < 0 is hot")
+  debug_assert(is_hot_chunk_source("/d/a.json", -1.0, 0.0), "dirty row mtime < 0 is hot with zero clock")
+  debug_assert(!is_hot_chunk_source("/d/a.db", now - 86400001.0, now), "24h+1ms .db is cold")
+  debug_assert(!is_hot_chunk_source("/d/a.json", now - 172800000.0, now), "48h .json is cold")
+  debug_assert(!is_hot_chunk_source("/d/a.bin", now - 2592000000.0, now), "30d .bin is cold")
+  debug_assert(is_hot_chunk_source("/d/a.db", 0.0, 0.0), "zero clock keeps .db hot")
+  debug_assert(is_hot_chunk_source("/d/a.db-wal", 0.0, 0.0), "zero clock keeps .db-wal hot")
+  debug_assert(!is_hot_chunk_source("/d/a.json", 0.0, 0.0), "zero clock treats .json cold")
+}

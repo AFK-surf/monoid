@@ -15,8 +15,10 @@ struct TurnEnds {
   kept_waits : Map[String, String]
   profiles : ProfilesSeen
   limit_checks : Map[String, LimitCheck]
-  // The ends that came in as the station stops, by session, left to its settling (stop_window.pion).
-  stop_kept : Map[String, (String, Option[String], TurnFailKind)]
+  // The ends not taken yet, by session: those that came in as the station stops, left to its settling
+  // (stop_window.pion), and those whose turn's acks the store does not take (owed_acks.pion `kept_for_acks`).
+  // Last, whether it came before the station was told to stop: such a turn is over, and holds up no stop.
+  stop_kept : Map[String, (String, Option[String], TurnFailKind, Bool)]
   // The run its runner said it is of the last turn told to have failed, by session, until its end is taken in
   // (stop_lookback.pion).
   failed_on : Map[String, (String, String)]

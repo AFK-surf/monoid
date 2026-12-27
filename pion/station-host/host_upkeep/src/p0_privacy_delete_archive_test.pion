@@ -450,6 +450,7 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
   let orphans : Map[String, String] = Map::new()
   let uploaded : Map[String, Bool] = Map::new()
   let mut delete_batches = 0
+  let mut idx_seen = 0
   let mut cancelled = false
   let mut lost_fence = false
   let archive = ca_archive(CloudArchiveConfig::{
@@ -477,10 +478,20 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
           return Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: response.to_string().to_bytes() })
         }
       }
-      let response = (cfg.send)(method, url, headers, body)?
+      let mut response_res : Result[station_replica::S3HttpResponse, String] = Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: Bytes::new(0) })
+      let prefix = "http://127.0.0.1:9000/kept/"
+      let path = if method == "PUT" { ca_unquote(url.slice(prefix.length(), url.length())) } else { "" }
+      if method == "PUT" && mode == "final check fallback" && path.contains("/idx/") && catalog_write_locks_held() == 0 {
+        idx_seen = idx_seen + 1
+        if idx_seen == 2 {
+          uploaded.set(path, true)
+          let _ = (cfg.send)(method, url, headers, body)?
+          return Err("lost prewritten root PUT response")
+        }
+      }
+      response_res = (cfg.send)(method, url, headers, body)
+      let response = response_res?
       if method == "PUT" && response.status == 200 {
-        let prefix = "http://127.0.0.1:9000/kept/"
-        let path = ca_unquote(url.slice(prefix.length(), url.length()))
         if mode != "" && mode != "fence" && (path.contains("/objects/") || path.contains("/idx/")) {
           uploaded.set(path, true)
         }
@@ -489,7 +500,14 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
           orphans.set(mode, path)
           return Err("lost " + lost + " PUT response")
         }
-        if mode == "final check" && path.contains("/idx/") && catalog_write_locks_held() > 0 && !cancelled {
+        if mode == "final check" && path.contains("/idx/") && catalog_write_locks_held() == 0 && !cancelled {
+          idx_seen = idx_seen + 1
+          if idx_seen == 2 {
+            cancelled = true
+            cloud_deleting_begin("s1")
+          }
+        }
+        if mode == "final check fallback" && path.contains("/idx/") && catalog_write_locks_held() > 0 && !cancelled {
           cancelled = true
           cloud_deleting_begin("s1")
         }
@@ -511,15 +529,18 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
   debug_assert(neighbor_manifest.attachments.length() == 1, "the neighbor holds the shared upload")
   let shared = ca_archived_object(prior, neighbor_manifest.attachments[0].key)
   let old_paths = rig.bucket.objects.keys()
-  for kind in ["chat", "bundle", "final check", "cleanup"] {
+  for kind in ["chat", "bundle", "final check", "final check fallback", "cleanup"] {
     mode = kind
+    idx_seen = 0
+    cancelled = false
     uploaded.clear()
     delete_batches = 0
     let result = archive.seal(db, "s1", target.id)
-    if kind == "final check" { cloud_deleting_end("s1") }
+    if kind == "final check" || kind == "final check fallback" { cloud_deleting_end("s1") }
     let original = match kind {
       "chat" => "S3 upload failed: offline"
       "final check" => "Conversation changed during seal"
+      "final check fallback" => "Conversation changed during seal"
       _ => s3_error_text(station_replica::S3ErrorKind::Offline)
     }
     match result {
@@ -530,7 +551,12 @@ test "seal removes unpublished objects and restores a commit after lost PUT resp
     if kind == "final check" {
       let mut pages = 0
       for path in uploaded.keys() { if path.contains("/idx/") { pages = pages + 1 } }
-      debug_assert(cancelled && pages == 2, "the final check runs after both index writes")
+      debug_assert(cancelled && pages == 2, "the final check runs after both unlocked index writes")
+    }
+    if kind == "final check fallback" {
+      let mut pages = 0
+      for path in uploaded.keys() { if path.contains("/idx/") { pages = pages + 1 } }
+      debug_assert(cancelled && pages == 3, "the fallback final check runs after leaf + lost prewritten root + locked root")
     }
     let failed = orphans.get("cleanup").unwrap_or("")
     for path in uploaded.keys() {

@@ -26,6 +26,7 @@ pub enum MaintJob {
   EntryThings
   EntrySpan
   EntryMedia
+  EntryPerson
   SaidFill
   SlackFill
   SlackWho
@@ -73,7 +74,7 @@ let MAINT_WAL_BACKPRESSURE_DELAY_MS : Int64 = 200L
 
 fn ClientCore::maint_wal_backpressured(self : ClientCore, job : MaintJob) -> Bool {
   match job {
-    MaintJob::LetterLayout | MaintJob::OpenedLayout | MaintJob::Trim | MaintJob::Prune | MaintJob::Keep | MaintJob::MdCopy => true
+    MaintJob::LetterLayout | MaintJob::OpenedLayout | MaintJob::Trim | MaintJob::Prune | MaintJob::Keep | MaintJob::MdCopy | MaintJob::EntryPerson => true
     MaintJob::ChatFind => !self.station_searches.find_owed
     _ => false
   }
@@ -279,6 +280,9 @@ pub fn ClientCore::maint_open(self : ClientCore) -> Unit {
   }
   if store::maint_entry_media_pending(db) {
     self.maint_add(maint_task("entry.media", MaintJob::EntryMedia))
+  }
+  if store::maint_entry_person_pending(db) {
+    self.maint_add(maint_task("entry.person", MaintJob::EntryPerson))
   }
   if db.tasks_later.contains("md.copy") {
     self.maint_add(maint_task("md.copy", MaintJob::MdCopy))
@@ -967,6 +971,7 @@ fn ClientCore::maint_step(self : ClientCore, t : MaintTask, b : Option[sql::Budg
     MaintJob::EntryThings => store::maint_entry_things(db, b, n)
     MaintJob::EntrySpan => store::maint_entry_span(db, b, n)
     MaintJob::EntryMedia => store::maint_entry_media(db, b, n)
+    MaintJob::EntryPerson => store::maint_entry_person(db, b, n)
     MaintJob::SaidFill => {
       let s = store::maint_said_fill(db, b, n)
       match s {

@@ -1,0 +1,642 @@
+// RED->GREEN tests for:
+// 1. CoW snapshot protection against in-place overwrite & deletion after `chunks/` eviction
+//    (probing `station_sys::same_cloneable_volume` so CoW filesystems never silently skip assertions,
+//    plus a mock hook for non-CoW CI).
+// 2. Real symlink-escape rejection and cross-restart recovery via reopened `Exporter`.
+// 3. P1-1: pinned `gone` snapshot survives past `chunk_gc_grace_ms`, evicted after unpin.
+// 4. P1-2: over soft limit evicts unpinned `gone` -> unpinned `active` while keeping pinned snapshots.
+// 5. P1-3: rewriting `-wal` with exact same size and millisecond mtime never reuses old snapshot.
+// 6. Hot-chunk recency classification: 1000 old non-.jsonl rows + 5 recent 1h rows -> exact 5 hot chunks.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn scow_tf_hashes(pass : js_json::JValue) -> Array[String] {
+  let out : Array[String] = []
+  match rw3_jget(rw7_head(pass, RW3_HOME), "transcriptFiles") {
+    Some(js_json::JValue::Obj(fields)) => {
+      for pair in fields {
+        out.push(js_json::sanitize_str(pair.0))
+      }
+    }
+    _ => panic("missing transcriptFiles in head")
+  }
+  out
+}
+
+fn scow_sources(exp : builders_replica::Exporter, hashes : Array[String]) -> Map[String, String] {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"type\":\"sources\",\"hashes\":[")
+  for i in 0..<hashes.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("\"")
+    sb.write_string(hashes[i])
+    sb.write_string("\"")
+  }
+  sb.write_string("]}")
+  let req = match js_json::parse(sb.to_string()) { Ok(v) => v; Err(e) => panic("parse req: " + e) }
+  let ans = match builders_replica::dispatch_export_ask(exp, req) {
+    Ok(v) => v
+    Err(e) => panic("sources failed: " + e)
+  }
+  let out : Map[String, String] = Map::new()
+  match ans {
+    js_json::JValue::Obj(fields) => {
+      for pair in fields {
+        match pair.1 {
+          js_json::JValue::Str(s) => out.set(js_json::sanitize_str(pair.0), js_json::sanitize_str(s))
+          _ => ()
+        }
+      }
+    }
+    _ => panic("sources answer not obj")
+  }
+  out
+}
+
+fn scow_remove_chunks(rep : String, hashes : Array[String]) -> Unit {
+  for h in hashes {
+    let _ = unsafe { upkeep_remove_file((rep + "/chunks/" + h).as_cstr()) }
+  }
+}
+
+fn scow_mock_clone(src : String, dst : String) -> Result[Bool, String] {
+  match read_own(src, 16 * 1024 * 1024) {
+    Ok(Some(b)) => Ok(station_sys::write_file_atomic(dst, b))
+    _ => Ok(false)
+  }
+}
+
+fn scow_setup_fixture(tag : String) -> (W8hRig, String, String, String, String, String, String) {
+  let rig = W8hRig::new(tag)
+  let data_dir = rig.root + "/data"
+  let brain_dir = data_dir + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-cow"
+  debug_assert(station_sys::mkdir_p(brain_dir), "mkdir brain")
+  let db_file = brain_dir + "/state.db"
+  let wal_file = brain_dir + "/state.db-wal"
+  let jsonl_file = brain_dir + "/session.jsonl"
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(21, 2048).to_bytes()), "write db")
+  debug_assert(station_sys::write_file_mode(wal_file, rcc_noise(22, 2048).to_bytes()), "write wal")
+  debug_assert(station_sys::write_file_mode(jsonl_file, rcc_noise(23, 2048).to_bytes()), "write jsonl")
+  let exp_db = data_dir + "/stillfail.db"
+  let src_db = rw3_open_db(exp_db)
+  let _ = rw3_insert_chat(src_db, data_dir, "chat:cow", Some(RW3_HOME), 1)
+  debug_assert(src_db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:cow','cid-cow','p1',1,'agy')", []).is_ok(), "ins rs")
+  src_db.close()
+  (rig, data_dir, exp_db, data_dir + "/rep", db_file, wal_file, jsonl_file)
+}
+
+fn scow_snap_names_for_path(rep : String, path : String) -> Array[String] {
+  let st = rcc_attach(rep + "/export.db")
+  let out : Array[String] = []
+  match st.all("SELECT snap_name FROM transcript_snapshots WHERE path = ? ORDER BY created_at, snap_name", [base_codec::json_str(path)]) {
+    Ok(rows) => {
+      for r in rows {
+        match r.get("snap_name") { Some(base_codec::Json::Str(s)) => out.push(s); _ => () }
+      }
+    }
+    Err(e) => panic("query snapshots: " + e.message)
+  }
+  st.close()
+  out
+}
+
+test "RED->GREEN: CoW snapshot recovers overwritten .db/.db-wal and deleted .jsonl after chunks/ eviction and restart" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let now_ms = clock_now_ms(w).to_double()
+
+  // RED: with clone_cow disabled (simulating no snapshot), overwriting .db/.db-wal and deleting .jsonl
+  // after chunks/ eviction loses every chunk (`sources` returns empty and records misses).
+  let (rig_red, data_red, db_red, rep_red, db_f_red, wal_f_red, jsonl_f_red) = scow_setup_fixture("s3-cow-red")
+  debug_assert(host_native::acquire_shell(data_red), "acquire shell red")
+  let exp_red = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_red, rep_red, data_red, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  exp_red.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
+  rw7_ask_places(exp_red, rw3_places([(RW3_HOME, "Home")]))
+  let hashes_red = scow_tf_hashes(rw7_drain_bounded(exp_red, rcc_told()))
+  debug_assert(hashes_red.length() == 6, "expected 6 chunks in RED setup, got " + hashes_red.length().to_string())
+  scow_remove_chunks(rep_red, hashes_red)
+  debug_assert(station_sys::write_file_mode(db_f_red, rcc_noise(91, 2048).to_bytes()), "overwrite red db")
+  debug_assert(station_sys::write_file_mode(wal_f_red, rcc_noise(92, 2048).to_bytes()), "overwrite red wal")
+  debug_assert(unsafe { upkeep_remove_file(jsonl_f_red.as_cstr()) } == 1, "delete red jsonl")
+  let got_red = scow_sources(exp_red, hashes_red)
+  debug_assert(got_red.length() == 0, "RED: without snapshot, all 6 chunks must miss, got " + got_red.length().to_string())
+  debug_assert(exp_red.sources_misses_json().is_some(), "RED: miss diagnostics recorded")
+  exp_red.close()
+  host_native::release_shell()
+  rig_red.close()
+
+  // GREEN (real fs.clone allowCopy=false): probe FS independently so CoW volumes MUST pass strictly.
+  let (rig_g, data_g, db_g, rep_g, db_f_g, wal_f_g, jsonl_f_g) = scow_setup_fixture("s3-cow-green")
+  let fs_supports_cow = station_sys::same_cloneable_volume(data_g, data_g)
+  debug_assert(host_native::acquire_shell(data_g), "acquire shell green")
+  let exp_g = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_g, rep_g, data_g, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  rw7_ask_places(exp_g, rw3_places([(RW3_HOME, "Home")]))
+  let hashes_g = scow_tf_hashes(rw7_drain_bounded(exp_g, rcc_told()))
+  debug_assert(hashes_g.length() == 6, "expected 6 chunks in GREEN setup")
+  let snaps_g = match station_sys::read_dir_strict(rep_g + "/snapshots") {
+    Ok(Some(es)) => es
+    _ => []
+  }
+  if fs_supports_cow {
+    debug_assert(snaps_g.length() == 3, "CoW volume must create all 3 real snapshots (no silent skip), got " + snaps_g.length().to_string())
+  }
+  if snaps_g.length() == 3 {
+    let orig_bytes : Map[String, Bytes] = Map::new()
+    for h in hashes_g {
+      match read_own(rep_g + "/chunks/" + h, 1024 * 1024) {
+        Ok(Some(b)) => orig_bytes.set(h, b)
+        _ => {
+          let m = scow_sources(exp_g, [h])
+          match read_own(m[h], 1024 * 1024) {
+            Ok(Some(b)) => orig_bytes.set(h, b)
+            _ => panic("failed reading baseline chunk")
+          }
+        }
+      }
+    }
+    scow_remove_chunks(rep_g, hashes_g)
+    debug_assert(station_sys::write_file_mode(db_f_g, rcc_noise(81, 2048).to_bytes()), "overwrite green db")
+    debug_assert(station_sys::write_file_mode(wal_f_g, rcc_noise(82, 2048).to_bytes()), "overwrite green wal")
+    debug_assert(unsafe { upkeep_remove_file(jsonl_f_g.as_cstr()) } == 1, "delete green jsonl")
+    // Reopen Exporter to verify snapshot mapping survives restart!
+    exp_g.close()
+    let exp_g2 = live_ok(builders_replica::Exporter::new(
+      builders_core::ShellClient::new(), "/", db_g, rep_g, data_g, ORIGIN,
+      fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+    ))
+    let got_g = scow_sources(exp_g2, hashes_g)
+    debug_assert(got_g.length() == 6, "GREEN (real CoW + restart): recovered all 6 chunks, got " + got_g.length().to_string())
+    for h in hashes_g {
+      let recovered = match read_own(got_g[h], 1024 * 1024) { Ok(Some(b)) => b; _ => panic("missing recovered file") }
+      debug_assert(recovered == orig_bytes[h], "GREEN (real CoW): bit-exact recovery for " + h)
+    }
+    exp_g2.close()
+  } else {
+    exp_g.close()
+  }
+  host_native::release_shell()
+  rig_g.close()
+
+  // GREEN (mock clone_cow hook for non-CoW CI runners) + real symlink-escape rejection & restart.
+  let (rig_m, data_m, db_m, rep_m, db_f_m, wal_f_m, jsonl_f_m) = scow_setup_fixture("s3-cow-mock")
+  debug_assert(host_native::acquire_shell(data_m), "acquire shell mock")
+  let exp_m = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_m, rep_m, data_m, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  exp_m.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp_m, rw3_places([(RW3_HOME, "Home")]))
+  let hashes_m = scow_tf_hashes(rw7_drain_bounded(exp_m, rcc_told()))
+  debug_assert(hashes_m.length() == 6, "expected 6 chunks in mock setup")
+  scow_remove_chunks(rep_m, hashes_m)
+  debug_assert(station_sys::write_file_mode(db_f_m, rcc_noise(71, 2048).to_bytes()), "overwrite mock db")
+  debug_assert(station_sys::write_file_mode(wal_f_m, rcc_noise(72, 2048).to_bytes()), "overwrite mock wal")
+  debug_assert(unsafe { upkeep_remove_file(jsonl_f_m.as_cstr()) } == 1, "delete mock jsonl")
+  exp_m.close()
+
+  // Real symlink-escape rejection: replace one snapshot file with a symlink pointing outside `snapshots/`.
+  let escape_snap = scow_snap_names_for_path(rep_m, jsonl_f_m)
+  debug_assert(escape_snap.length() == 1, "jsonl has 1 snapshot")
+  let escape_dst = rep_m + "/snapshots/" + escape_snap[0]
+  let outside_file = data_m + "/outside-target.bin"
+  debug_assert(station_sys::write_file_mode(outside_file, rcc_noise(23, 2048).to_bytes()), "write outside target")
+  debug_assert(unsafe { upkeep_remove_file(escape_dst.as_cstr()) } == 1, "remove real snap")
+  debug_assert(station_sys::symlink(outside_file, escape_dst), "plant escaping symlink")
+  let jsonl_hashes = rw7_chunks_of_row(rep_m, jsonl_f_m)
+  debug_assert(jsonl_hashes.length() == 2, "jsonl has 2 chunks")
+
+  let exp_m2 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_m, rep_m, data_m, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  let got_esc = scow_sources(exp_m2, jsonl_hashes)
+  debug_assert(got_esc.length() == 0, "symlink-escape snapshot must be rejected, got " + got_esc.length().to_string())
+  debug_assert(
+    rw7_count_rows(rep_m + "/export.db", "SELECT COUNT(*) AS n FROM chunk_snapshots WHERE snap_name = '" + escape_snap[0] + "'") == 0,
+    "confirmed symlink-escape chunk_snapshots mapping removed",
+  )
+
+  let remaining : Array[String] = []
+  for h in hashes_m {
+    if !jsonl_hashes.contains(h) { remaining.push(h) }
+  }
+  let got_m = scow_sources(exp_m2, remaining)
+  debug_assert(got_m.length() == 4, "GREEN (mock CoW + restart): recovered all 4 non-symlink chunks, got " + got_m.length().to_string())
+  exp_m2.close()
+  host_native::release_shell()
+  rig_m.close()
+}
+
+test "P1-1: pinned gone snapshot survives past chunk_gc_grace_ms and rebuilds; evicted after unpin" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (rig, data_dir, exp_db, rep, db_file, _wal_file, _jsonl_file) = scow_setup_fixture("s3-cow-pin-gc")
+  let now_ref = AtomicInt::new(0)
+  let base_now = clock_now_ms(w).to_double()
+  let now_fn = fn() -> Double { base_now + now_ref.load().to_double() }
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell pin-gc")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=1000.0,
+  ))
+  exp.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let old_hs = rw7_chunks_of_row(rep, db_file)
+  debug_assert(old_hs.length() == 2, "old db has 2 chunks")
+  let old_snaps = scow_snap_names_for_path(rep, db_file)
+  debug_assert(old_snaps.length() == 1, "old db has 1 snapshot")
+  let orig_b = match read_own(rep + "/chunks/" + old_hs[0], 1024 * 1024) { Ok(Some(b)) => b; _ => panic("missing baseline chunk") }
+
+  // Pin old chunk hashes, rewrite db_file, repack -> old snapshot becomes gone_at = t1.
+  debug_assert(exp.pin_chunks("s3-upload", old_hs) == 2, "pinned 2 old chunks")
+  now_ref.store(2000)
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(66, 2048).to_bytes()), "rewrite db")
+  debug_assert(builders_replica::c_utimes(db_file, (base_now + 2000.0) / 1000.0) == 0, "utimes db")
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  scow_remove_chunks(rep, old_hs)
+  debug_assert(
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_snapshots WHERE snap_name = '" + old_snaps[0] + "' AND gone_at IS NOT NULL") == 1,
+    "old snapshot marked gone",
+  )
+
+  // Advance well past chunk_gc_grace_ms (1000ms) and trigger full GC: pinned gone snapshot MUST survive!
+  now_ref.store(10000)
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  debug_assert(rw3_exists(rep + "/snapshots/" + old_snaps[0]), "pinned gone snapshot file survived past grace")
+  let got_pinned = scow_sources(exp, [old_hs[0]])
+  debug_assert(got_pinned.length() == 1, "pinned gone snapshot rebuilt chunk past grace")
+  let rec_b = match read_own(got_pinned[old_hs[0]], 1024 * 1024) { Ok(Some(b)) => b; _ => panic("missing rebuilt") }
+  debug_assert(rec_b == orig_b, "rebuilt bytes match original")
+
+  // Release pin, advance clock, trigger GC -> old gone snapshot MUST now be evicted!
+  let _ = exp.unpin_chunks("s3-upload")
+  now_ref.store(20000)
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  debug_assert(!rw3_exists(rep + "/snapshots/" + old_snaps[0]), "unpinned gone snapshot deleted by GC")
+  debug_assert(
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_snapshots WHERE snap_name = '" + old_snaps[0] + "'") == 0,
+    "unpinned gone snapshot row deleted by GC",
+  )
+  exp.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "P1-2: budget counts only gone snapshots, keeps latest holder per pinned chunk, and hard ceiling evicts pinned gone" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (rig, data_dir, exp_db, rep, db_file, wal_file, jsonl_file) = scow_setup_fixture("s3-cow-evict-order")
+  let now_ref = AtomicInt::new(0)
+  let base_now = clock_now_ms(w).to_double()
+  let now_fn = fn() -> Double { base_now + now_ref.load().to_double() }
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell evict-order")
+  // Soft limit = 4500B (only counts gone snapshots), Hard limit = 30000B.
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=600000.0,
+    snapshot_total_max_bytes=4500.0, snapshot_hard_max_bytes=30000.0,
+  ))
+  exp.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let db_hs = rw7_chunks_of_row(rep, db_file)
+  let wal_hs = rw7_chunks_of_row(rep, wal_file)
+  let s_dir = rep + "/snapshots"
+  debug_assert(station_sys::mkdir_p(s_dir), "mkdir snaps")
+
+  // (a) Active snapshots NEVER count toward budget even when > soft limit;
+  //     only gone snapshots compete, evicting unpinned gone and intermediate pinned gone
+  //     while keeping the latest holder per pinned chunk.
+  let s_active_huge_1 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.snap"
+  let s_active_huge_2 = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb.snap"
+  let s_pin_gone_latest = "11111111111111111111111111111111.snap"
+  let s_pin_gone_mid = "22222222222222222222222222222222.snap"
+  let s_unpin_gone = "33333333333333333333333333333333.snap"
+  let s_pin_gone_2 = "44444444444444444444444444444444.snap"
+  for nm in [s_active_huge_1, s_active_huge_2, s_pin_gone_latest, s_pin_gone_mid, s_unpin_gone, s_pin_gone_2] {
+    debug_assert(station_sys::write_file_mode(s_dir + "/" + nm, rcc_noise(42, 2048).to_bytes()), "write " + nm)
+  }
+  let edb = rcc_attach(rep + "/export.db")
+  debug_assert(edb.exec("DELETE FROM chunk_snapshots; DELETE FROM transcript_snapshots;").is_ok(), "clear snaps")
+  // Two active snapshots totaling 6000B > 4500B soft limit (must NEVER be evicted by budget).
+  debug_assert(edb.run(
+    "INSERT INTO transcript_snapshots(snap_name,ws,path,size,mtime,created_at,gone_at) VALUES (?,?,?,?,?,?,NULL)",
+    [base_codec::json_str(s_active_huge_1), base_codec::json_str(RW3_HOME), base_codec::json_str(db_file), sql_db::double_to_json(3000.0), sql_db::double_to_json(base_now), sql_db::double_to_json(base_now - 1000.0)],
+  ).is_ok(), "ins active 1")
+  debug_assert(edb.run(
+    "INSERT INTO transcript_snapshots(snap_name,ws,path,size,mtime,created_at,gone_at) VALUES (?,?,?,?,?,?,NULL)",
+    [base_codec::json_str(s_active_huge_2), base_codec::json_str(RW3_HOME), base_codec::json_str(jsonl_file), sql_db::double_to_json(3000.0), sql_db::double_to_json(base_now), sql_db::double_to_json(base_now - 1000.0)],
+  ).is_ok(), "ins active 2")
+  // Intermediate (older) gone snapshot holding db_hs[0] -> NOT retained once newer s_pin_gone_latest holds db_hs[0].
+  debug_assert(edb.run(
+    "INSERT INTO transcript_snapshots(snap_name,ws,path,size,mtime,created_at,gone_at) VALUES (?,?,?,?,?,?,?)",
+    [base_codec::json_str(s_pin_gone_mid), base_codec::json_str(RW3_HOME), base_codec::json_str(db_file), sql_db::double_to_json(2048.0), sql_db::double_to_json(base_now), sql_db::double_to_json(base_now - 9000.0), sql_db::double_to_json(base_now - 8000.0)],
+  ).is_ok(), "ins pin gone mid")
+  debug_assert(edb.run(
+    "INSERT INTO chunk_snapshots(chunk_hash,snap_name,offset,length) VALUES (?,?,0,1024)",
+    [base_codec::json_str(db_hs[0]), base_codec::json_str(s_pin_gone_mid)],
+  ).is_ok(), "ins pin gone mid chunk")
+  // Latest gone snapshot holding db_hs[0] -> retained!
+  debug_assert(edb.run(
+    "INSERT INTO transcript_snapshots(snap_name,ws,path,size,mtime,created_at,gone_at) VALUES (?,?,?,?,?,?,?)",
+    [base_codec::json_str(s_pin_gone_latest), base_codec::json_str(RW3_HOME), base_codec::json_str(db_file), sql_db::double_to_json(2048.0), sql_db::double_to_json(base_now), sql_db::double_to_json(base_now - 7000.0), sql_db::double_to_json(base_now - 6000.0)],
+  ).is_ok(), "ins pin gone latest")
+  debug_assert(edb.run(
+    "INSERT INTO chunk_snapshots(chunk_hash,snap_name,offset,length) VALUES (?,?,0,1024)",
+    [base_codec::json_str(db_hs[0]), base_codec::json_str(s_pin_gone_latest)],
+  ).is_ok(), "ins pin gone latest chunk")
+  // Second pinned gone snapshot holding wal_hs[0] (2048B) -> retained!
+  debug_assert(edb.run(
+    "INSERT INTO transcript_snapshots(snap_name,ws,path,size,mtime,created_at,gone_at) VALUES (?,?,?,?,?,?,?)",
+    [base_codec::json_str(s_pin_gone_2), base_codec::json_str(RW3_HOME), base_codec::json_str(wal_file), sql_db::double_to_json(2048.0), sql_db::double_to_json(base_now), sql_db::double_to_json(base_now - 6500.0), sql_db::double_to_json(base_now - 5500.0)],
+  ).is_ok(), "ins pin gone 2")
+  debug_assert(edb.run(
+    "INSERT INTO chunk_snapshots(chunk_hash,snap_name,offset,length) VALUES (?,?,0,1024)",
+    [base_codec::json_str(wal_hs[0]), base_codec::json_str(s_pin_gone_2)],
+  ).is_ok(), "ins pin gone 2 chunk")
+  // Unpinned gone snapshot (2048B) -> evicted!
+  debug_assert(edb.run(
+    "INSERT INTO transcript_snapshots(snap_name,ws,path,size,mtime,created_at,gone_at) VALUES (?,?,?,?,?,?,?)",
+    [base_codec::json_str(s_unpin_gone), base_codec::json_str(RW3_HOME), base_codec::json_str(wal_file), sql_db::double_to_json(2048.0), sql_db::double_to_json(base_now), sql_db::double_to_json(base_now - 5000.0), sql_db::double_to_json(base_now - 4000.0)],
+  ).is_ok(), "ins unpin gone")
+  edb.close()
+
+  exp.close()
+  let exp2 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=600000.0,
+    snapshot_total_max_bytes=4500.0, snapshot_hard_max_bytes=30000.0,
+  ))
+  exp2.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp2, rw3_places([(RW3_HOME, "Home")]))
+  let _ = exp2.pin_chunks("s3-keep", [db_hs[0], wal_hs[0]])
+  let _ = rw7_drain_bounded(exp2, rcc_told())
+  // gone_total started at 8192B > 4500B: drops s_pin_gone_mid (intermediate, unretained) and s_unpin_gone -> 4096B <= 4500B.
+  // Both active snapshots (6000B!) and both latest pinned gone snapshots (4096B) survive untouched.
+  debug_assert(rw3_exists(s_dir + "/" + s_active_huge_1), "active snapshot 1 never evicted by budget")
+  debug_assert(rw3_exists(s_dir + "/" + s_active_huge_2), "active snapshot 2 never evicted by budget")
+  debug_assert(!rw3_exists(s_dir + "/" + s_pin_gone_mid), "intermediate pinned gone snapshot evicted (only latest retained)")
+  debug_assert(!rw3_exists(s_dir + "/" + s_unpin_gone), "unpinned gone snapshot evicted")
+  debug_assert(rw3_exists(s_dir + "/" + s_pin_gone_latest), "latest pinned gone snapshot kept")
+  debug_assert(rw3_exists(s_dir + "/" + s_pin_gone_2), "second pinned gone snapshot kept")
+  debug_assert(exp2.snapshot_hard_evicts() == 0, "no hard evictions below hard limit")
+
+  // (b) Hard limit: two pinned gone snapshots = 4096B > 2500B hard limit -> oldest pinned gone evicted,
+  //     snapshot_hard_evicts() > 0, active snapshots still untouched!
+  exp2.close()
+  let exp3 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=600000.0,
+    snapshot_total_max_bytes=2000.0, snapshot_hard_max_bytes=2500.0,
+  ))
+  exp3.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp3, rw3_places([(RW3_HOME, "Home")]))
+  let _ = exp3.pin_chunks("s3-keep", [db_hs[0], wal_hs[0]])
+  let _ = rw7_drain_bounded(exp3, rcc_told())
+  debug_assert(!rw3_exists(s_dir + "/" + s_pin_gone_latest), "oldest pinned gone evicted at hard ceiling")
+  debug_assert(rw3_exists(s_dir + "/" + s_pin_gone_2), "newer pinned gone kept at hard ceiling")
+  debug_assert(rw3_exists(s_dir + "/" + s_active_huge_1), "active snapshot 1 survives hard ceiling")
+  debug_assert(rw3_exists(s_dir + "/" + s_active_huge_2), "active snapshot 2 survives hard ceiling")
+  debug_assert(exp3.snapshot_hard_evicts() == 1, "snapshot_hard_evicts incremented to 1, got " + exp3.snapshot_hard_evicts().to_string())
+  exp3.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "P1-2 RED->GREEN: active snapshots of rewritten .db-wal and .jsonl survive when pinned files exceed soft limit" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (rig, data_dir, exp_db, rep, _db_file, wal_file, jsonl_file) = scow_setup_fixture("s3-cow-active-keep")
+  let now_ref = AtomicInt::new(0)
+  let base_now = clock_now_ms(w).to_double()
+  let now_fn = fn() -> Double { base_now + now_ref.load().to_double() }
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell active-keep")
+  // 3 files x 2048B = 6144B > 4500B soft limit, < 30000B hard limit.
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=600000.0,
+    snapshot_total_max_bytes=4500.0, snapshot_hard_max_bytes=30000.0,
+  ))
+  exp.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let all_hs = scow_tf_hashes(rw7_drain_bounded(exp, rcc_told()))
+  debug_assert(all_hs.length() == 6, "expected 6 baseline chunks")
+  exp.close()
+
+  // Reopen, pin all 6 chunks (6144B > 4500B soft limit), then rewrite .db-wal and .jsonl in the same round.
+  let exp2 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=600000.0,
+    snapshot_total_max_bytes=4500.0, snapshot_hard_max_bytes=30000.0,
+  ))
+  exp2.set_clone_cow(Some(scow_mock_clone))
+  rw7_ask_places(exp2, rw3_places([(RW3_HOME, "Home")]))
+  debug_assert(exp2.pin_chunks("s3-all", all_hs) == 6, "pinned all 6 chunks")
+  now_ref.store(2000)
+  debug_assert(station_sys::write_file_mode(wal_file, rcc_noise(122, 2048).to_bytes()), "rewrite wal")
+  debug_assert(builders_replica::c_utimes(wal_file, (base_now + 2000.0) / 1000.0) == 0, "utimes wal")
+  debug_assert(station_sys::write_file_mode(jsonl_file, rcc_noise(123, 2048).to_bytes()), "rewrite jsonl")
+  debug_assert(builders_replica::c_utimes(jsonl_file, (base_now + 2000.0) / 1000.0) == 0, "utimes jsonl")
+  let _ = rw7_drain_bounded(exp2, rcc_told())
+
+  // Both brand-new active snapshots MUST remain intact on disk and in transcript_snapshots!
+  let active_wal = rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_snapshots WHERE path = '" + wal_file + "' AND gone_at IS NULL")
+  let active_jsonl = rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_snapshots WHERE path = '" + jsonl_file + "' AND gone_at IS NULL")
+  debug_assert(active_wal == 1, "new active .db-wal snapshot must survive, got " + active_wal.to_string())
+  debug_assert(active_jsonl == 1, "new active .jsonl snapshot must survive, got " + active_jsonl.to_string())
+  debug_assert(exp2.snapshot_hard_evicts() == 0, "no hard evictions for active snapshots")
+  exp2.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "P2-A: pinned retired chunk survives past chunk_gc_grace_ms and rebuilds without snapshot" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (rig, data_dir, exp_db, rep, db_file, _wal_file, jsonl_file) = scow_setup_fixture("s3-retired-pin")
+  let now_ref = AtomicInt::new(0)
+  let base_now = clock_now_ms(w).to_double()
+  let now_fn = fn() -> Double { base_now + now_ref.load().to_double() }
+  let prefix = rcc_noise(55, 1500)
+  debug_assert(station_sys::write_file_mode(jsonl_file, prefix.to_bytes()), "write 1500B jsonl")
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell retired-pin")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    now_fn, chunk_bytes=1024, chunk_gc_grace_ms=1000.0,
+  ))
+  exp.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let old_hs = rw7_chunks_of_row(rep, jsonl_file)
+  debug_assert(old_hs.length() == 2, "1500B jsonl has 2 chunks")
+  let old_tail = old_hs[1]
+  let orig_tail_bytes = match read_own(rep + "/chunks/" + old_tail, 1024 * 1024) { Ok(Some(b)) => b; _ => panic("missing tail") }
+
+  // Pin old_tail and append to jsonl_file so chunk 1 grows from 476B to 1024B -> old_tail moves into self.retired.
+  debug_assert(exp.pin_chunks("s3-ret", [old_tail]) == 1, "pinned old_tail")
+  now_ref.store(2000)
+  debug_assert(station_sys::write_file_mode(jsonl_file, (prefix + rcc_noise(56, 800)).to_bytes()), "append jsonl")
+  debug_assert(builders_replica::c_utimes(jsonl_file, (base_now + 2000.0) / 1000.0) == 0, "utimes jsonl")
+  let _ = rw7_drain_bounded(exp, rcc_told())
+
+  // Advance well past chunk_gc_grace_ms (1000ms) and repack db_file to trigger retired list pruning.
+  now_ref.store(10000)
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(77, 2048).to_bytes()), "rewrite db")
+  debug_assert(builders_replica::c_utimes(db_file, (base_now + 10000.0) / 1000.0) == 0, "utimes db")
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  scow_remove_chunks(rep, [old_tail])
+
+  // Pinned retired entry MUST still rebuild old_tail byte-for-byte past chunk_gc_grace_ms!
+  let got = scow_sources(exp, [old_tail])
+  debug_assert(got.length() == 1, "pinned retired chunk rebuilt past grace")
+  let rec = match read_own(got[old_tail], 1024 * 1024) { Ok(Some(b)) => b; _ => panic("missing rebuilt tail") }
+  debug_assert(rec == orig_tail_bytes, "rebuilt retired tail matches original bytes")
+
+  // Unpin, advance past grace, remove from chunks/, trigger repack prune -> must now miss!
+  let _ = exp.unpin_chunks("s3-ret")
+  scow_remove_chunks(rep, [old_tail])
+  now_ref.store(20000)
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(78, 2048).to_bytes()), "rewrite db 2")
+  debug_assert(builders_replica::c_utimes(db_file, (base_now + 20000.0) / 1000.0) == 0, "utimes db 2")
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let gone = scow_sources(exp, [old_tail])
+  debug_assert(gone.length() == 0, "unpinned retired chunk expired past grace")
+  exp.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "P1-3: same-size same-ms rewrite of .db-wal force-repacks new content without snapshot reuse" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let (rig, data_dir, exp_db, rep, _db_file, wal_file, _jsonl_file) = scow_setup_fixture("s3-cow-wal-noreuse")
+  let now_ms = clock_now_ms(w).to_double()
+  let mtime_sec = (now_ms - 60000.0) / 1000.0
+  let w0 = rcc_noise(111, 2048).to_bytes()
+  let w1 = rcc_noise(222, 2048).to_bytes()
+  debug_assert(w0.length() == w1.length() && w0 != w1, "w0/w1 same byte length, different content")
+  debug_assert(station_sys::write_file_mode(wal_file, w0), "write w0")
+  debug_assert(builders_replica::c_utimes(wal_file, mtime_sec) == 0, "utimes w0")
+
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell wal-noreuse")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { now_ms }, chunk_bytes=4096, chunk_gc_grace_ms=600000.0,
+  ))
+  if !station_sys::same_cloneable_volume(data_dir, data_dir) {
+    exp.set_clone_cow(Some(scow_mock_clone))
+  }
+  rw7_ask_places(exp, rw3_places([(RW3_HOME, "Home")]))
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let old_hs = rw7_chunks_of_row(rep, wal_file)
+  let old_snaps = scow_snap_names_for_path(rep, wal_file)
+  debug_assert(old_hs.length() == 1 && old_snaps.length() == 1, "baseline wal packed with 1 snapshot")
+
+  // Overwrite WAL with EXACT same byte size and EXACT same millisecond mtime, mark dirty, force repack.
+  debug_assert(station_sys::write_file_mode(wal_file, w1), "write w1")
+  debug_assert(builders_replica::c_utimes(wal_file, mtime_sec) == 0, "utimes w1")
+  zrm_set_meta(rep, "full_transcripts_at", "")
+  let edb = rcc_attach(rep + "/export.db")
+  debug_assert(edb.run("UPDATE transcript_files SET mtime = -1 WHERE path = ?", [base_codec::json_str(wal_file)]).is_ok(), "dirty wal row")
+  edb.close()
+  let _ = rw7_drain_bounded(exp, rcc_told())
+  let new_hs = rw7_chunks_of_row(rep, wal_file)
+  let new_snaps = scow_snap_names_for_path(rep, wal_file)
+  debug_assert(new_hs.length() == 1 && new_hs[0] != old_hs[0], "force repack produced new WAL chunk hash (no stale snapshot reuse)")
+  let got_w1 = scow_sources(exp, new_hs)
+  debug_assert(got_w1.length() == 1, "new WAL chunk available")
+  debug_assert(new_snaps.length() == 2 && new_snaps[0] != new_snaps[1], "created a distinct new snapshot name")
+  debug_assert(
+    rw7_count_rows(rep + "/export.db", "SELECT COUNT(*) AS n FROM transcript_snapshots WHERE snap_name = '" + old_snaps[0] + "' AND gone_at IS NOT NULL") == 1,
+    "previous WAL snapshot marked gone",
+  )
+  exp.close()
+  host_native::release_shell()
+  rig.close()
+}
+
+test "hot_chunk_hashes classifies 1000 old non-.jsonl files cold and only 5 recent files hot" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let rig = W8hRig::new("s3-hot-recency")
+  let data_dir = rig.root + "/data"
+  let rep = data_dir + "/rep"
+  debug_assert(station_sys::mkdir_p(data_dir), "mkdir data")
+  let exp_db = data_dir + "/stillfail.db"
+  let src_db = rw3_open_db(exp_db)
+  let _ = rw3_insert_chat(src_db, data_dir, "chat:hot", Some(RW3_HOME), 1)
+  src_db.close()
+
+  let now_ms = AtomicInt::new(0)
+  let base_now = 1700000000000.0
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell hot")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now + now_ms.load().to_double() }, chunk_bytes=1024,
+  ))
+  let edb = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let old_mtime = base_now - 30.0 * 86400000.0
+  let recent_mtime = base_now - 3600000.0
+  let all_hashes : Array[String] = []
+  let expected_hot : Map[String, Bool] = Map::new()
+  let exts = [".db", ".json", ".bin", ".log", ".md"]
+  debug_assert(edb.tx_err(fn(st : sql_db::Db) -> Result[Unit, String] {
+    for i in 0..<1000 {
+      let h = "old-" + i.to_string()
+      all_hashes.push(h)
+      let p = data_dir + "/static-" + i.to_string() + exts[i % exts.length()]
+      match st.run(
+        "INSERT INTO transcript_files(ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, NULL, 1024, ?, 420, ?)",
+        [base_codec::json_str(RW3_HOME), base_codec::json_str(p), sql_db::double_to_json(old_mtime), base_codec::json_str("[\"" + h + "\"]")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    let rec_exts = [".db", ".db-wal", ".json", ".bin", ".jsonl"]
+    for i in 0..<5 {
+      let h = "hot-" + i.to_string()
+      all_hashes.push(h)
+      expected_hot.set(h, true)
+      let p = data_dir + "/active-" + i.to_string() + rec_exts[i]
+      match st.run(
+        "INSERT INTO transcript_files(ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, NULL, 1024, ?, 420, ?)",
+        [base_codec::json_str(RW3_HOME), base_codec::json_str(p), sql_db::double_to_json(recent_mtime), base_codec::json_str("[\"" + h + "\"]")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    Ok(())
+  }, fn(e) { e.message }).is_ok(), "seed 1005 rows")
+  edb.close()
+
+  let hot = exp.hot_chunk_hashes(all_hashes)
+  debug_assert(hot.length() == 5, "expected exactly 5 hot chunks (not 1000+ old static files), got " + hot.length().to_string())
+  for h in hot {
+    debug_assert(expected_hot.contains(h), "unexpected hot chunk: " + h)
+  }
+
+  // Advance clock by 25h: previously recent 1h files are now >24h old and must drop out after refresh.
+  now_ms.store(25 * 3600000)
+  let aged = exp.hot_chunk_hashes(all_hashes)
+  debug_assert(aged.length() == 0, "after 25h refresh, 0 chunks remain hot, got " + aged.length().to_string())
+
+  exp.close()
+  host_native::release_shell()
+  rig.close()
+}

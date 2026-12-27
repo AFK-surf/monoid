@@ -70,12 +70,15 @@ struct SealCarry {
   archive_ids : Map[String, String]
   all_paths : Array[String]
   all_paths_seen : Map[String, Bool]
+  verify_paths : Map[String, Bool]
+  mut swept : Bool
 }
 
 fn SealCarry::new() -> SealCarry {
   SealCarry::{
     cas: Map::new(), bundles: Map::new(), chats: Map::new(),
     archive_ids: Map::new(), all_paths: [], all_paths_seen: Map::new(),
+    verify_paths: Map::new(), swept: false,
   }
 }
 
@@ -136,7 +139,9 @@ struct SealStagedPass {
   broken_priors : Map[String, SealBrokenPrior]
   present : Map[String, Bool]
   prewritten_leaves : Map[String, PrewrittenLeaf]
+  mut prewritten_root : Option[PrewrittenRoot]
   prewrite_paths : Array[String]
+  verified_sweep_paths : Map[String, Int64]
   mut prewrite_aborted : Bool
   staged_archives : Array[SealStagedArchive]
   mut took : Int
@@ -181,7 +186,9 @@ fn SealStagedPass::new(
     broken_priors: Map::new(),
     present: Map::new(),
     prewritten_leaves: Map::new(),
+    prewritten_root: None,
     prewrite_paths: [],
+    verified_sweep_paths: Map::new(),
     prewrite_aborted: false,
     staged_archives: [],
     took: 0,
@@ -738,6 +745,10 @@ fn seal_run_stage(
   stager.took = took
   if stager.staged_archives.length() == 0 { return Ok(stager) }
   stager.pack_bundles(arch, carry)?
+  let round_swept = catalog_sweep_seq(t, ws, arch.cfg.origin) != plan.sweep_seq
+  if !seal_verify_staged_unlocked(stager, carry, round_swept, plan.cat.client.catalog_time())? {
+    return Err(SEAL_RETRY_SENTINEL)
+  }
   match stager.prefetch_commit_leaves(arch) {
     Ok(_) => ()
     Err(e) if e == "Archive cancelled" || arch.is_stopping() => return Err(e)

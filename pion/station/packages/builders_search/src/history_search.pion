@@ -618,7 +618,7 @@ fn HistoriesStepper::collect_session_entries_with(
   let latest : Array[HistStep] = []
   let oldest = [0]
   let entry_idx = [0]
-  let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
+  let (eligible_pats, eligible_flags, _) = compile_collect_prefilter(driver.standard_parse_line, self.words)
   let fast_stack : Array[Int] = []
   for pi in 0..<paths.length() {
     let (fpath, runtime) = paths[pi]

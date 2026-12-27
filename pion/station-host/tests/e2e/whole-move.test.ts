@@ -10,7 +10,7 @@
 // one worker of its Comma connect, there as it started or added since. Under scripts/native.ts run (mesh runner
 // archive-rs reader launcher), as fault-replica-retire-move.test.ts.
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, readFileSync, rmdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -196,9 +196,185 @@ async function wholeMove(door: number, to: string, previous?: number) {
   }, () => "", 30_000);
 }
 
-test("a whole move whose login's id there could not be kept here finishes once it can, the connect bound to it", { skip }, async () => {
+const loginRecords = (data: string, file: "given" | "mapped") => {
+  const path = join(data, "move", "accounts-" + file + ".json");
+  return existsSync(path) ? Object.values(JSON.parse(readFileSync(path, "utf8"))) : [];
+};
+
+async function bringBack(door: number, from: string, previous: number, pick: { module: string; item: string } | { all: true } = { all: true }) {
+  const res = await http(door, "/admin-api/move/back", { body: { from, ...pick } });
+  assert.equal(res.status, 202, res.text);
+  return given("the return ended", async () => {
+    const last = await ended(door, from)();
+    return last && last.how === "back" && last.at !== previous && last;
+  }, () => "", 30_000);
+}
+
+for (const single of [false, true]) {
+  test("a routed Feishu chat comes back " + (single ? "alone while its connect stays there" : "with its unshared login before its connect"), { skip, timeout: 90_000 }, async () => {
+    const { a, b, store, stations: [source, dest] } = await pair(["source", "dest"], [
+      { language: "en", profiles: [r5Login("source")], connects: [{ ...r5Connect, mode: "multi-session" }] },
+      { language: "en", profiles: [] },
+    ]);
+    try {
+      // The session belongs to f1 but has only its own chat thread. An external
+      // Feishu thread would have to stay here under the forward move rules.
+      const key = "chat:c1";
+      const db = store(a.data);
+      const room = join(a.data, "sessions/chat/c1/workspace");
+      mkdirSync(room, { recursive: true });
+      db.insertSession({ key, connect: "f1", profile: "p", workspace: room, token: "fixture", ws: "w1" });
+      db.joinThread(db.openThread("CHAT", "1.1", { home: key }), key);
+      const cfg = (data: string) => readJson(join(data, "config.json"));
+      const chat = "chats " + key;
+      const login = "own:p@" + a.id;
+      const account = "accounts " + login;
+      const connect = "connects f1@" + a.id;
+      const live = (data: string) => rows<{ profile: string }>(data,
+        "SELECT profile FROM sessions WHERE key = ? AND COALESCE(ws, 'w1') = 'w1'", key).map((r) => r.profile);
+      const first = await wholeMove(source.door, b.id);
+      assert.equal(first.failed, null, JSON.stringify(first));
+      assert.deepEqual(first.refused, [], JSON.stringify(first));
+      assert.ok(first.done.includes(chat) && first.done.indexOf(chat) < first.done.indexOf(connect), JSON.stringify(first));
+      assert.deepEqual(live(b.data), ["p"]);
+      assert.deepEqual(cfg(a.data).profiles, []);
+      const page = await movePage(source.door, b.id);
+      const item = (module: string, id: string) => page.modules.find((m: any) => m.id === module).items.find((x: any) => x.id === id);
+      assert.ok(item("connects", "f1@" + a.id).needs.includes(chat), JSON.stringify(page.modules));
+      assert.ok(item("chats", key).needs.includes(account), JSON.stringify(page.modules));
+
+      const back = await bringBack(source.door, b.id, first.at, single ? { module: "chats", item: key } : undefined);
+      assert.equal(back.failed, null, JSON.stringify(back));
+      assert.deepEqual(back.refused, [], JSON.stringify(back));
+      assert.deepEqual(live(b.data), []);
+      assert.deepEqual(back.stopped, [{ item: { module: "chats", id: key }, waitsFor: { module: "accounts", id: login } }], JSON.stringify(back));
+      if (single) {
+        assert.deepEqual(back.resumed, []);
+        assert.deepEqual(back.done, [chat]);
+        assert.equal(live(a.data).length, 1);
+        assert.equal(cfg(b.data).connects[0].id, "f1@" + a.id);
+        assert.equal(cfg(b.data).profiles[0].id, "p");
+      } else {
+        assert.deepEqual(back.done.filter((s: string) => [chat, account, connect].includes(s)), [chat, account, connect], JSON.stringify(back));
+        assert.deepEqual(back.resumed, [chat], JSON.stringify(back));
+        assert.deepEqual(live(a.data), ["p"]);
+        assert.equal(cfg(a.data).profiles[0].access.key, "source-fixture");
+        assert.deepEqual(cfg(a.data).connects.map((c: any) => [c.id, c.bind.profile]), [["f1", "p"]]);
+        assert.deepEqual(cfg(b.data).connects ?? [], []);
+        assert.deepEqual(cfg(b.data).profiles, []);
+      }
+    } finally { await Promise.all([source.stop(), dest.stop()]); }
+  });
+}
+
+test("bringing everything back leaves an independently signed-in Codex account on the destination", { skip, timeout: 90_000 }, async () => {
+  const profile = (id: string) => ({ id, name: id, runtime: "codex", home: "homes/" + id, access: { kind: "subscription" } });
+  const connect = { ...r5Connect, bind: { runtime: "codex", profile: "p" } };
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [
+    { language: "en", profiles: [profile("p")], connects: [connect] },
+    { language: "en", profiles: [profile("own")] },
+  ]);
+  try {
+    const sub = Buffer.from(JSON.stringify({ sub: "fixture-user" })).toString("base64url");
+    const signIn = (data: string, id: string) => {
+      const home = join(data, "homes", id);
+      mkdirSync(home, { recursive: true });
+      const file = join(home, "auth.json");
+      writeFileSync(file, JSON.stringify({ tokens: { account_id: "fixture-account", id_token: "h." + sub + ".s", refresh_token: "fixture-" + id } }));
+      return file;
+    };
+    signIn(a.data, "p");
+    const file = signIn(b.data, "own");
+    const original = readFileSync(file, "utf8");
+    const first = await wholeMove(source.door, b.id);
+    assert.equal(first.failed, null, JSON.stringify(first));
+    assert.deepEqual(loginRecords(a.data, "mapped"), ["own"], "the destination reused its own profile");
+    assert.deepEqual(loginRecords(a.data, "given"), []);
+    assert.equal(readJson(join(b.data, "config.json")).connects[0].bind.profile, "own");
+    const back = await bringBack(source.door, b.id, first.at);
+    // No copy is available here. The connect must stay there too, without taking the login.
+    assert.deepEqual(back.done, [], JSON.stringify(back));
+    assert.equal(back.failed?.item, "connects f1@" + a.id);
+    assert.match(back.failed?.error ?? "", /no login own/);
+    assert.equal(readJson(join(b.data, "config.json")).connects[0].bind.profile, "own");
+    assert.deepEqual(readJson(join(b.data, "config.json")).profiles.map((p: any) => p.id), ["own"]);
+    assert.equal(readFileSync(file, "utf8"), original);
+    assert.deepEqual(readJson(join(a.data, "config.json")).profiles, []);
+  } finally { await Promise.all([source.stop(), dest.stop()]); }
+});
+
+test("bringing everything back after one connect moved leaves the borrowed login with its host", { skip, timeout: 90_000 }, async () => {
+  const { bind: _bind, ...connect } = r5Connect;
+  const { a, b, stations: [source, dest] } = await pair(["source", "dest"], [
+    { language: "en", profiles: [], connects: [connect] }, { language: "en", profiles: [r5Login("theirs")] },
+  ]);
+  const profiles = (data: string) => readJson(join(data, "config.json"))?.profiles;
+  try {
+    const share = await http(dest.door, "/admin-api/profiles/p/share", { body: { shared: true } });
+    assert.equal(share.status, 200, share.text);
+    const copy = await given("borrowed login", () => profiles(a.data)?.find((p: any) => p.share?.host === b.id && p.share.borrowed), source.err);
+    const bind = await http(source.door, "/admin-api/connects/f1", { method: "PUT", body: { bind: { runtime: "claude", profile: copy.id } } });
+    assert.equal(bind.status, 200, bind.text);
+    const id = "f1@" + a.id;
+    const move = await http(source.door, "/admin-api/move", { body: { to: b.id, module: "connects", item: id } });
+    assert.equal(move.status, 202, move.text);
+    const first = await given("connect moved", ended(source.door, b.id), source.err, 30_000);
+    assert.equal(first.failed, null, JSON.stringify(first));
+    assert.deepEqual(loginRecords(a.data, "mapped"), ["p"]);
+    assert.deepEqual(loginRecords(a.data, "given"), []);
+    const back = await bringBack(source.door, b.id, first.at);
+    assert.equal(back.failed, null, JSON.stringify(back));
+    assert.deepEqual(back.done, ["connects " + id]);
+    assert.equal(readJson(join(a.data, "config.json")).connects[0].bind.profile, copy.id);
+    assert.equal(profiles(a.data).find((p: any) => p.id === copy.id).share.borrowed, true);
+    const host = profiles(b.data).find((p: any) => p.id === "p");
+    assert.equal(host.share.id, copy.share.id);
+    assert.notEqual(host.share.borrowed, true);
+  } finally { await Promise.all([source.stop(), dest.stop()]); }
+});
+
+for (const how of ["all", "one", "legacy"] as const) {
+  test("a shared login given away with the station comes back from its borrowed copy (" + how + ")", { skip, timeout: 90_000 }, async () => {
+    const { a, b, stations: [source, dest] } = await r5Stations();
+    const profile = (data: string, id: string) => readJson(join(data, "config.json")).profiles.find((p: any) => p.id === id);
+    try {
+      const share = await http(source.door, "/admin-api/profiles/p/share", { body: { on: true, allow: [a.id, b.id] } });
+      assert.equal(share.status, 200, share.text);
+      const sid = profile(a.data, "p").share.id;
+      const first = await wholeMove(source.door, b.id);
+      assert.equal(first.failed, null, JSON.stringify(first));
+      assert.ok(first.done.includes("accounts share:" + sid), JSON.stringify(first));
+      assert.equal(profile(a.data, "p").share.borrowed, true);
+      assert.equal(profile(a.data, "p").share.host, b.id);
+      assert.deepEqual(loginRecords(a.data, "mapped"), [], "the binding was released");
+      const hosted = readJson(join(b.data, "config.json")).profiles.find((p: any) => p.share?.id === sid);
+      assert.notEqual(hosted.share.borrowed, true);
+      assert.deepEqual(loginRecords(a.data, "given"), [hosted.id]);
+      // Before the upgrade only the completed forward turn identified this handover.
+      if (how === "legacy") unlinkSync(join(a.data, "move", "accounts-given.json"));
+      const back = await bringBack(source.door, b.id, first.at, how === "all" ? undefined : { module: "accounts", item: "share:" + sid });
+      assert.equal(back.failed, null, JSON.stringify(back));
+      assert.ok(back.done.includes("accounts share:" + sid), JSON.stringify(back));
+      if (how === "all") {
+        assert.ok(back.done.includes("connects f1@" + a.id), JSON.stringify(back));
+        assert.equal(readJson(join(a.data, "config.json")).connects[0].bind.profile, "p");
+      } else {
+        assert.deepEqual(back.done, ["accounts share:" + sid]);
+      }
+      const restored = profile(a.data, "p");
+      assert.equal(restored.share.id, sid);
+      assert.notEqual(restored.share.borrowed, true);
+      assert.equal(restored.access.key, "source-fixture");
+      assert.deepEqual(loginRecords(a.data, "given"), []);
+      assert.deepEqual(loginRecords(b.data, "given"), [], "a return is not a second outgoing move");
+      assert.equal(profile(b.data, "p").access.key, "target-fixture");
+    } finally { await Promise.all([source.stop(), dest.stop()]); }
+  });
+}
+
+async function retryLoginRecord(record: "mapped" | "given") {
   const { a, b, stations: [source] } = await r5Stations();
-  const path = join(a.data, "move", "accounts-mapped.json");
+  const path = join(a.data, "move", "accounts-" + record + ".json");
   // (only this station's keeping of its logins' ids there fails: a directory where its file goes)
   mkdirSync(path, { recursive: true });
   const first = await wholeMove(source.door, b.id);
@@ -210,7 +386,11 @@ test("a whole move whose login's id there could not be kept here finishes once i
   const third = second.failed ? await wholeMove(source.door, b.id, second.at) : second;
   assert.equal(third.failed, null);
   assert.equal(readJson(join(b.data, "config.json")).connects[0].bind.profile, there.id);
-});
+  assert.deepEqual(loginRecords(a.data, "given"), [there.id]);
+}
+
+test("a whole move whose login's id there could not be kept here finishes once it can, the connect bound to it", { skip }, () => retryLoginRecord("mapped"));
+test("a whole move retries a failed host handover record before releasing the bound connect", { skip }, () => retryLoginRecord("given"));
 
 test("a station that lost the login a connect is bound to there since does not take the connect", { skip }, async () => {
   const { a, b, stations: [source] } = await r5Stations();

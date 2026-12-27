@@ -1,0 +1,81 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// A present, possibly empty, set of full commit ids. Never pass anything the peer sent to git.
+fn repo_peer_commits(has : base_codec::Json) -> Option[Map[String, Bool]] {
+  let ids : Map[String, Bool] = Map::new()
+  let entries = match has { Arr(xs) => xs; _ => return None }
+  for entry in entries {
+    let id = match entry { Str(v) => v; _ => return None }
+    if id.length() != 40 && id.length() != 64 { return None }
+    for i in 0..<id.length() { if !is_hex(id.code_unit_at(i)) { return None } }
+    ids.set(id, true)
+  }
+  Some(ids)
+}
+
+fn repo_checkout_clean(w : World, dir : String, stop : host_runtime::CancelToken) -> Bool {
+  repo_git(w, dir, ["status", "--porcelain", "--untracked-files=normal", "--ignore-submodules=none"], stop=stop, inspect=true) == Ok("")
+}
+
+// Linked worktrees keep the clone even with a clean checkout. The one exception is a clean room
+// left on disk by a chat that already moved away. A live or arriving chat using the same
+// path, a preset or a running job takes precedence, also across workspace boundaries.
+fn repo_worktrees_free(w : World, data : String, url : String, dir : String, stop : host_runtime::CancelToken) -> Bool {
+  let db = match sql_db::Db::attach(data + "/stillfail.db", wait_ms=5000) { Ok(d) => d; Err(_) => return false }
+  let away : Array[String] = []
+  let refs = shared_repo_refs(stop, db, data,
+    fn() -> Option[Array[String]] { agent_homes_list(w, data) },
+    fn(p : String) -> StrictJson { read_json_object_strict(w, p) },
+    dropping=url, away=away)
+  db.close()
+  let used = match refs { Ok(Some(paths)) => paths; _ => return false }
+  let root = match real(dir) { Some(p) => p; None => return false }
+  for p in used { if within(p, dir) || within(p, root) { return false } }
+  let admin = dir + "/.git/worktrees"
+  if stat(admin).kind == 0 { return true }
+  if stat(admin).kind != 1 { return false }
+  let names = match station_sys::read_dir(admin) { Some(xs) => xs; None => return false }
+  for name in names {
+    if host_runtime::cancelled(stop) { return false }
+    let target = match fs_read(w, admin + "/" + name + "/gitdir") { Ok(s) => s.trim(); Err(_) => return false }
+    if !safe_absolute(target) || path_base(target) != ".git" { return false }
+    let wd = match resolved_parent(path_parent(target)) { Some(p) => p; None => return false }
+    for p in used { if within(wd, p) || within(p, wd) { return false } }
+    let mut gone = false
+    for p in away { if within(wd, p) { gone = true; break } }
+    // A hand-over without files can leave changes in the room. A submodule's own
+    // repository lives in this clone, even when its checkout looks clean.
+    if !gone || stat(admin + "/" + name + "/modules").kind != 0 { return false }
+    match stat(wd).kind {
+      0 => ()
+      1 => if !repo_checkout_clean(w, wd, stop) { return false }
+      _ => return false
+    }
+  }
+  true
+}
+
+fn repo_can_drop(w : World, data : String, url : String, dir : String, has : base_codec::Json, stop : host_runtime::CancelToken) -> Bool {
+  let kept = match repo_peer_commits(has) { Some(m) => m; None => return false }
+  if path_parent(dir) != move_repos_dir(data) || !safe_absolute(dir) || !is_real_dir(move_repos_dir(data)) { return false }
+  if !is_real_dir(dir) || !is_real_dir(dir + "/.git") { return false }
+  if stat(dir + "/.git/modules").kind != 0 { return false }
+  let read = fn(args : Array[String]) -> Result[String, String] {
+    repo_git(w, dir, args, stop=stop, inspect=true)
+  }
+  match read(["remote", "get-url", "origin"]) { Ok(s) if s.trim() == url => (); _ => return false }
+  if read(["for-each-ref", "refs/stash"]) != Ok("") { return false }
+  // --all includes detached worktree heads. Keep commits still reachable through a reflog too.
+  // A single extra commit suffices, so a large local history need not be read in full.
+  let limit = "--max-count=" + (kept.length() + 1).to_string()
+  let ids = match read(["rev-list", limit, "--all", "--reflog", "--not", "--remotes"]) { Ok(s) => s; Err(_) => return false }
+  for id in ids.split("\n") {
+    if id != "" && !kept.contains(id) { return false }
+  }
+  if !repo_checkout_clean(w, dir, stop) { return false }
+  // Check live use last. A new worktree can arrive while history is being walked.
+  repo_worktrees_free(w, data, url, dir, stop)
+}

@@ -37,11 +37,12 @@ struct LiveCarry {
   bundle_entries : Map[String, LiveStagedBundle]
   bundles : Map[String, LiveStagedBundle]
   logs : Map[String, LiveStagedLog]
+  verify_paths : Map[String, Bool]
   mut swept : Bool
 }
 
 fn LiveCarry::new() -> LiveCarry {
-  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), swept: false }
+  LiveCarry::{ cas: Map::new(), bundle_entries: Map::new(), bundles: Map::new(), logs: Map::new(), verify_paths: Map::new(), swept: false }
 }
 
 struct LiveStagedPass {
@@ -62,6 +63,7 @@ struct LiveStagedPass {
   logs_by_batch : Map[String, LiveStagedLog]
   resolved_logs : Map[String, String]
   verified_logs : Map[String, Bool]
+  verified_sweep_paths : Map[String, Int64]
   uploaded_paths : Array[String]
   present : Map[String, Bool]
   newly_written : Map[String, Bool]
@@ -94,6 +96,7 @@ fn LiveStagedPass::new(view : LiveView) -> Result[LiveStagedPass, String] {
     logs_by_batch: Map::new(),
     resolved_logs: Map::new(),
     verified_logs: Map::new(),
+    verified_sweep_paths: Map::new(),
     uploaded_paths: [],
     present: Map::new(),
     newly_written: Map::new(),
@@ -466,91 +469,6 @@ fn live_run_stage(level : S3Level, data : String, head : station_replica::Head,
   Ok(stager)
 }
 
-fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contended : Bool,
-  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
-  adopted_new : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
-  if prev_set.contains(c.path) {
-    let _ = carry.cas.remove(c.stored)
-    return Ok(false)
-  }
-  if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
-    if !live_sweep_check_object(cat, c.path, c.uploaded_at_ms, swept, now_ms)? {
-      let _ = carry.cas.remove(c.stored)
-      return Ok(false)
-    }
-  }
-  match cat.get("c:" + c.stored)? {
-    Some(prior) if prior == "b:s:" + c.stored => {
-      if live_small_prior_ok(cat, inv, c.stored, prior, contended, prev_set)? {
-        inv.present.set(c.stored, true)
-        return Ok(true)
-      }
-      cat.forget_small(c.stored)?
-    }
-    Some(prior) => {
-      if !prev_set.contains(prior) && (inv.present.contains(c.stored) || live_cas_ok(cat, inv, c.stored, prior, contended)?) {
-        inv.present.set(c.stored, true)
-        return Ok(true)
-      }
-      cat.retire(prior)?
-      cat.set("c:" + c.stored, None)?
-    }
-    None => ()
-  }
-  cat.allocated.set(c.path, true)
-  cat.uploaded(c.path, c.proof)?
-  cat.set("c:" + c.stored, Some(c.path))?
-  if let Some(m) = adopted_new { m.set(c.stored, true) }
-  inv.present.set(c.stored, true)
-  Ok(true)
-}
-
-fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, contended : Bool,
-  swept : Bool, now_ms : Int64, carry : LiveCarry, prev_set : Map[String, Bool],
-  checked_broken : Option[Map[String, Bool]] = None,
-  adopted_new : Option[Map[String, Bool]] = None, adopted_bundles : Option[Array[(LiveStagedBundle, Array[String])]] = None) -> Result[Bool, String] {
-  if prev_set.contains(b.path) {
-    live_drop_carry_bundle(carry, b)
-    return Ok(false)
-  }
-  if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
-    if !live_sweep_check_object(cat, b.path, b.uploaded_at_ms, swept, now_ms)? {
-      live_drop_carry_bundle(carry, b)
-      return Ok(false)
-    }
-  }
-  let adopt : Array[String] = []
-  for stored in b.entries {
-    match cat.get("c:" + stored)? {
-      Some(prior) if prior == "b:s:" + stored => {
-        let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
-        if !pre_broken && live_small_prior_ok(cat, inv, stored, prior, contended, prev_set)? { inv.present.set(stored, true); continue }
-        cat.forget_small(stored)?
-        adopt.push(stored)
-      }
-      Some(prior) => {
-        if !prev_set.contains(prior) && (inv.present.contains(stored) || live_cas_ok(cat, inv, stored, prior, contended)?) { inv.present.set(stored, true); continue }
-        cat.retire(prior)?
-        cat.set("c:" + stored, None)?
-        adopt.push(stored)
-      }
-      None => adopt.push(stored)
-    }
-  }
-  if adopt.length() > 0 {
-    cat.allocated.set(b.path, true)
-    cat.uploaded(b.path, b.proof)?
-    for stored in adopt {
-      cat.set("b:s:" + stored, Some(b.locator))?
-      cat.set("c:" + stored, Some("b:s:" + stored))?
-      if let Some(m) = adopted_new { m.set(stored, true) }
-      inv.present.set(stored, true)
-    }
-    if let Some(ab) = adopted_bundles { ab.push((b, adopt)) }
-  }
-  Ok(true)
-}
-
 enum LiveCommitOutcome {
   Committed(LivePass)
   Stepped
@@ -595,6 +513,8 @@ fn live_commit_pass(
     if let Some(cs) = commit_stats { cs.contended = contended; cs.cat = Some(cat) }
     cat.last_stats.leaf_gets = 0
     cat.last_stats.head_gets = 0
+    cat.last_stats.head_bytes_calls = 0
+    cat.last_stats.refs_calls = 0
     let has_legacy_reuse = match legacy_reuse_check { Some(c) => c.entries.length() > 0; None => false }
     if round_swept && (plan.verified_cas.length() > 0 || plan.verified_small.length() > 0 || plan.existing.length() > 0 || stager.verified_logs.length() > 0 || has_legacy_reuse) {
       return Ok(Retry(true))
@@ -637,11 +557,13 @@ fn live_commit_pass(
     let adopted_new : Map[String, Bool] = Map::new()
     let adopted_bundles : Array[(LiveStagedBundle, Array[String])] = []
     for c in stager.cas_order {
-      if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new))? { return Ok(Retry(false)) }
+      if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new),
+        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? { return Ok(Retry(false)) }
     }
     let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set)?
     for b in stager.bundles {
-      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles))? { return Ok(Retry(false)) }
+      if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles),
+        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? { return Ok(Retry(false)) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
@@ -678,12 +600,23 @@ fn live_commit_pass(
     match current {
       Some(old) if stager.stepped && !old.head.partial => {
         if stager.sent > 0 || stager.cas_order.length() > 0 || stager.bundles.length() > 0 {
-          let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
           let t_head0 = live_cs_lap(commit_stats, 2, t_seg)
           head_started = true
           if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
           cat.unpublished = Some([])
-          let pub_res = s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
+          let step_plan = if !contended && !round_swept && !obj_swept {
+            live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, true,
+              old.head.gen, old.head.to, old.head.partial, false, true, old.head.batches, old.logs, stager)
+          } else {
+            None
+          }
+          let pub_res = match step_plan {
+            Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
+            None => {
+              let (claimed, claims) = live_claimed(old, head, tf, meta, inv.present)
+              s3_step("head", fn() { view.publish(heads, claimed, claims, false, logs=old.logs, keep_ledger=true, settled=settled, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
+            }
+          }
           if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
           if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
           cat.unpublished = None
@@ -702,10 +635,8 @@ fn live_commit_pass(
     if plan.legacy.length() > 0 && !live_verify_contended_legacy_reuse(cat, plan, adopted_new, meta, legacy_reuse_check, contended, prev_set)? { return Ok(Retry(true)) }
     t_seg = live_cs_lap(commit_stats, 2, t_seg)
     seg_kind = 3
-    let transcripts : Map[String, Int64] = Map::new()
-    for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
-    let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: head.partial || plan.partial || stager.stepped }
-    let retire_older = retire && !wire.partial && stager.missing == 0
+    let wire_partial = head.partial || plan.partial || stager.stepped
+    let retire_older = retire && !wire_partial && stager.missing == 0
     let prior_objects = if contended { live_head_objects(heads)? } else { plan.prior_objects }
     let fresh_old_logs = match heads.get(gen) { Some(h) => h.logs; None => Map::new() }
     if contended || (plan.retire_planned && !retire_older) {
@@ -721,7 +652,7 @@ fn live_commit_pass(
       }
     }
     let logs : Map[String, String] = Map::new()
-    for batch in wire.batches {
+    for batch in head.batches {
       if !station_replica::is_batch(batch) || logs.contains(batch) { return Err("Invalid or duplicate S3 batch") }
       if contended {
         match fresh_old_logs.get(batch) {
@@ -742,9 +673,13 @@ fn live_commit_pass(
           Some(l) => {
             if prev_set.contains(l.path) { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             let t_sw = clock_monotonic_us() / 1000L
-            let sw_res = live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)
+            let sw_res = live_sweep_check_or_defer(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms, carry,
+              contended=contended, round_swept=round_swept, defer_sweep_head=allow_contended_retry, verified_sweep=Some(stager.verified_sweep_paths))
             sweep_acc += clock_monotonic_us() / 1000L - t_sw
-            if !sw_res? { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
+            if !sw_res? {
+              if !carry.verify_paths.contains(l.path) { let _ = carry.logs.remove(batch) }
+              return Ok(Retry(false))
+            }
             if prior_objects.contains(l.path) { return Err("Duplicate S3 log key") }
             logs.set(batch, l.path)
             continue
@@ -760,9 +695,13 @@ fn live_commit_pass(
             if prev_set.contains(l.path) { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             if obj_swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
               let t_sw = clock_monotonic_us() / 1000L
-              let sw_res = live_sweep_check_object(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms)
+              let sw_res = live_sweep_check_or_defer(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms, carry,
+                contended=contended, round_swept=round_swept, defer_sweep_head=allow_contended_retry, verified_sweep=Some(stager.verified_sweep_paths))
               sweep_acc += clock_monotonic_us() / 1000L - t_sw
-              if !sw_res? { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
+              if !sw_res? {
+                if !carry.verify_paths.contains(l.path) { let _ = carry.logs.remove(batch) }
+                return Ok(Retry(false))
+              }
             }
             logs.set(batch, l.path)
           }
@@ -771,25 +710,39 @@ fn live_commit_pass(
       }
     }
     live_cs_finish_logs(commit_stats, t_seg, sweep_acc); seg_kind = -1
+    let main_plan = if !contended && !round_swept && !obj_swept {
+      live_match_prewritten_plan(cat, prewrite, pw_head_valid, plan.mod_seq, false,
+        head.gen, head.to, wire_partial, retire_older, false, head.batches, logs, stager)
+    } else {
+      None
+    }
     let t_head0 = clock_monotonic_us() / 1000L
     head_started = true
     if let Some(cs) = commit_stats { cs.pre_head_ms = t_head0 - t_enter }
     cat.unpublished = Some([])
-    let pub_res = s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
+    let pub_res = match main_plan {
+      Some(pp) => s3_step("head", fn() { view.publish_prewritten(heads, pp, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_root=pw_root_valid, commit_now=commit_now) })
+      None => {
+        let transcripts : Map[String, Int64] = Map::new()
+        for hash in tf.keys() { if inv.present.contains(hash) || meta.contains(hash) { transcripts.set(hash, tf[hash]) } }
+        let wire = station_replica::Head::{ ..head, transcript_files: Some(transcripts), transcript_manifest: None, partial: wire_partial }
+        s3_step("head", fn() { view.publish(heads, wire, meta, retire_older, logs=logs, settled=settled, archive_releases=archive_releases, prewritten=pw_valid, on_adopt_prewritten=on_adopt, defer_delete=true, prewritten_head=pw_head_valid, prewritten_root=pw_root_valid, commit_now=commit_now) })
+      }
+    }
     if let Some(cs) = commit_stats { cs.head_ms = clock_monotonic_us() / 1000L - t_head0 }
     if pub_res.is_err() { live_note_publish_err(cat, prewrite) }
     cat.unpublished = None
     pub_res?
     live_record_committed_packs(verified_packs, adopted_bundles, target, ws, head.origin, plan.sweep_seq, obj_swept || cat.replayed, now_mono_ms)
     for hash in inv.present.keys() { proven.set(hash, true) }
-    if stager.files_left || plan.partial || stager.stepped || wire.partial {
+    if stager.files_left || plan.partial || stager.stepped || wire_partial {
       on_landed(live_step_landed_chunks(tf, inv.present, stager.newly_written))
     }
     if stager.files_left {
       carry.clear()
       return Ok(Stepped)
     }
-    Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire.partial }))
+    Ok(Committed(LivePass::{ cat: cat, heads: heads, missing: stager.missing, partial: plan.partial || stager.stepped, single: single, wire_partial: wire_partial }))
   }()
   if !head_started { live_cs_settle_exit(commit_stats, seg_kind, t_enter, t_seg, sweep_acc) }
   res

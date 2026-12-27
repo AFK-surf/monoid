@@ -168,7 +168,7 @@ fn build_snapshot_core(
   cfg : base_codec::Json,
   raw_connects : Array[base_codec::Json],
   lent : LentLog,
-  mapped : Map[String, String],
+  given : Map[String, String],
   pending_accounts : Array[String],
   peer_settings : Map[String, base_codec::Json],
   peer_settings_err : String,
@@ -176,6 +176,7 @@ fn build_snapshot_core(
   peer_accounts : Option[base_codec::Json] = None,
   peer_accounts_err : String = "",
   share_moves : Bool = true,
+  repo_dirs~ : Map[String, String] = Map::new(),
 ) -> Result[MoveSnapshot, String] {
   let moving_key = match moving { Obj(_) => jstr(moving, "id"); _ => "" }
   let item = jstr(jget(last, "failed"), "item")
@@ -199,6 +200,7 @@ fn build_snapshot_core(
   let chat_runtimes : Map[String, Array[String]] = Map::new()
   let (_, failed_why_here) = failed_here
   let failed_outs = LazyFailedOuts::new(data, to)
+  let gone = gone_accounts(load_accounts_known(data), here, profiles, given, peer_accounts, peer_accounts_err)
   let chats = chat_items(
     data,
     db,
@@ -221,14 +223,15 @@ fn build_snapshot_core(
     name=name,
     sizes=sizes,
     chat_runtimes=Some(chat_runtimes),
-    mapped=mapped,
+    gone=gone,
   )?
   // Include connect-bound, service, and pending-host-move profiles via shared `whole_account_entries`.
   for entry in whole_account_entries(cfg, here, home, ws, used, pending_accounts) {
     let (pid, _, _) = entry
     if !used.contains(pid) { used.push(pid) }
   }
-  for pid in mapped.keys() { if !used.contains(pid) { used.push(pid) } }
+  for pid in given.keys() { if !used.contains(pid) { used.push(pid) } }
+  for pid in last_given_shares(profiles, last, ws, to).keys() { if !used.contains(pid) { used.push(pid) } }
   let logins = account_items(
     lang,
     here,
@@ -236,7 +239,7 @@ fn build_snapshot_core(
     profiles,
     used,
     lent,
-    mapped,
+    gone,
     chats_by_profile,
     name,
     peer_accounts=peer_accounts,
@@ -260,6 +263,7 @@ fn build_snapshot_core(
     peer_accounts=peer_accounts,
     peer_accounts_err=peer_accounts_err,
   )?
+  for r in discovered_repos { repo_dirs.set(r.0, r.1) }
   let repos = repo_items_from(data, ws, to, discovered_repos)
   let vaults = vault_items(data, db, ws)?
   let settings = setting_items(data, lang, cfg, peer_settings, peer_settings_err)
@@ -298,11 +302,16 @@ fn build_snapshot(
   peer_accounts : Option[base_codec::Json] = None,
   peer_accounts_err : String = "",
   share_moves : Bool = true,
+  repo_dirs~ : Map[String, String] = Map::new(),
 ) -> Result[MoveSnapshot, String] {
   let cfg = read_json(w, data + "/config.json")?
   let raw_connects = connects_in_cfg(cfg, home, ws)
+  if to != "" {
+    let previous = if jstr(last, "how") != "back" && jstr(last, "station") == to && jstr(last, "ws") == ws { json_strings(jget(last, "done")) } else { [] }
+    for c in connects_away(directory_of(w, data, ws), here, to, raw_connects, plugins_moved(data, ws), previous) { raw_connects.push(c) }
+  }
   let lent = lent_load(w, data)?
-  let mapped = if to != "" { mapped_of(w, data, ws, to).unwrap_or(Map::new()) } else { Map::new() }
+  let given = if to != "" { given_of(w, data, ws, to).unwrap_or(Map::new()) } else { Map::new() }
   let pending = hosts_pending(w, data, to, ws)?
   build_snapshot_core(
     data,
@@ -318,7 +327,7 @@ fn build_snapshot(
     cfg,
     raw_connects,
     lent,
-    mapped,
+    given,
     pending,
     peer_settings,
     peer_settings_err,
@@ -326,6 +335,7 @@ fn build_snapshot(
     peer_accounts=peer_accounts,
     peer_accounts_err=peer_accounts_err,
     share_moves=share_moves,
+    repo_dirs=repo_dirs,
   )
 }
 
@@ -346,8 +356,9 @@ pub fn build_move_snapshot(
   sizes : Option[MoveSizes] = None,
   peer_accounts : Option[base_codec::Json] = None,
   peer_accounts_err : String = "",
+  repo_dirs~ : Map[String, String] = Map::new(),
 ) -> Result[MoveSnapshot, String] {
-  build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err)
+  build_snapshot(w, data, db, lang, here, home, to, ws, moving, last, name, peer_settings, peer_settings_err, sizes=sizes, peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, repo_dirs=repo_dirs)
 }
 
 // GET /move's page for `ws` toward `to` (routes.ts `moveView`), its items paged by `read`.

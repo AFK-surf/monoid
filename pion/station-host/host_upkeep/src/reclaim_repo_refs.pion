@@ -14,12 +14,37 @@ fn shared_repo_refs(
   data : String,
   homes_of : () -> Option[Array[String]],
   read : (String) -> StrictJson,
+  dropping~ : String = "",
+  away~ : Array[String] = [],
 ) -> Result[Option[Array[String]], String] {
   let refs : Array[String] = []
+  let mut unreadable = false
   let add_ref = fn(p : String) -> Unit {
     if p == "" { return }
     refs.push(p)
-    match real(p) { Some(r) if r != p => refs.push(r); _ => () }
+    match real(p) {
+      Some(r) => if r != p { refs.push(r) }
+      None => if dropping != "" {
+        // A missing leaf may be under a link into this clone. Unreadable ancestors are unsafe.
+        match resolved_parent(p) { Some(r) => if r != p { refs.push(r) }; None => unreadable = true }
+      }
+    }
+  }
+  let add_dirs = fn(preset : base_codec::Json, in_room : Bool) -> Unit {
+    if !(preset is Obj(_)) { unreadable = true; return }
+    match base_codec::json_get(preset, "dirs") {
+      Some(Arr(dirs)) => {
+        for dir in dirs {
+          if in_room && station_common::json_str_field(dir, "elsewhere").unwrap_or("") != "" { continue }
+          match station_common::json_str_field(dir, "path") {
+            Some(p) if p != "" => add_ref(p)
+            _ => unreadable = true
+          }
+        }
+      }
+      None | Some(Null) => ()
+      _ => unreadable = true
+    }
   }
 
   let homes = match homes_of() { Some(h) => h; None => return Ok(None) }
@@ -31,25 +56,19 @@ fn shared_repo_refs(
       Valid(obj) => match base_codec::json_get(obj, "presets") {
         None | Some(Null) => ()
         Some(Arr(presets)) => {
-          for preset in presets {
-            match base_codec::json_get(preset, "dirs") {
-              Some(Arr(dirs)) => {
-                for dir in dirs {
-                  match station_common::json_str_field(dir, "path") { Some(p) => add_ref(p); None => () }
-                }
-              }
-              _ => ()
-            }
-          }
+          for preset in presets { add_dirs(preset, false) }
         }
         _ => return Ok(None)
       }
     }
   }
 
+  // A move leaves a room behind. Only the receiving station uses it now. A room arriving here
+  // (coming:) is already ours to protect, even before it is shown in the workspace.
+  let columns = if dropping == "" { "" } else { ", ws" }
   let mut after_key = ""
   while true {
-    let rows = match db.all("SELECT key, workspace, cwd, archived_at FROM sessions WHERE key>? ORDER BY key LIMIT 256", [base_codec::json_str(after_key)]) {
+    let rows = match db.all("SELECT key, workspace, cwd, archived_at" + columns + " FROM sessions WHERE key>? ORDER BY key LIMIT 256", [base_codec::json_str(after_key)]) {
       Ok(rs) => rs
       Err(_) => return Ok(None)
     }
@@ -58,6 +77,19 @@ fn shared_repo_refs(
       after_key = match row.get("key") { Some(Str(k)) => k; _ => "" }
       let ws = match row.get("workspace") { Some(Str(s)) => s; _ => "" }
       let cwd = match row.get("cwd") { Some(Str(s)) => s; _ => "" }
+      if dropping != "" {
+        let owner = match row.get("ws") { Some(Str(name)) => name; _ => "" }
+        // Hand-over carries only a station room. A person's own directory stays in use.
+        if in_own_room(ws) {
+          let room = room_of_workspace(ws)
+          if owner.starts_with("handed:") || owner.starts_with("retired:") {
+            away.push(room)
+            if let Some(r) = real(room) { away.push(r) }
+            continue
+          }
+          add_ref(room)
+        }
+      }
       add_ref(ws)
       add_ref(cwd)
       let archived = match row.get("archived_at") { Some(Null) | None => false; _ => true }
@@ -65,24 +97,14 @@ fn shared_repo_refs(
         match read(ws + "/.stillfail-preset.json") {
           Bad => return Ok(None)
           Missing => ()
-          Valid(obj) => match base_codec::json_get(obj, "dirs") {
-            Some(Arr(dirs)) => {
-              for dir in dirs {
-                let elsewhere = station_common::json_str_field(dir, "elsewhere").unwrap_or("")
-                if elsewhere == "" {
-                  match station_common::json_str_field(dir, "path") { Some(p) => add_ref(p); None => () }
-                }
-              }
-            }
-            _ => ()
-          }
+          Valid(obj) => add_dirs(obj, true)
         }
       }
     }
     if rows.length() < 256 { break }
   }
 
-  match db.all("SELECT cwd FROM jobs WHERE state='running' OR (state='exited' AND port IS NOT NULL)", []) {
+  match db.all("SELECT cwd FROM jobs WHERE state IN ('running','starting') OR (state='exited' AND port IS NOT NULL)", []) {
     Ok(rows) => { for row in rows { match row.get("cwd") { Some(Str(p)) => add_ref(p); _ => () } } }
     Err(_) => return Ok(None)
   }
@@ -92,11 +114,13 @@ fn shared_repo_refs(
     Missing => ()
     Valid(Obj(entries)) => {
       for pair in entries {
-        let (_, v) = pair
+        let (url, v) = pair
+        if dropping != "" && url == dropping { continue }
         match station_common::json_str_field(v, "dir") { Some(d) => add_ref(d); None => () }
       }
     }
     Valid(_) => ()
   }
+  if dropping != "" && unreadable { return Ok(None) }
   Ok(Some(refs))
 }

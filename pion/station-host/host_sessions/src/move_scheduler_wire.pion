@@ -547,15 +547,6 @@ fn chat_skip_reason_local(
   None
 }
 
-fn move_waits_json(wf : station_replica::MoveWaits) -> base_codec::Json {
-  let label = match wf.label { Some(l) if l != "" => l; _ => wf.id }
-  base_codec::json_obj([
-    ("module", base_codec::json_str(wf.module_id)),
-    ("id", base_codec::json_str(wf.id)),
-    ("label", base_codec::json_str(label)),
-  ])
-}
-
 fn stopped_for_of_back(request : base_codec::Json) -> String {
   let sf = prop(request, "stoppedFor")
   if !(sf is Obj(_)) { return "" }
@@ -786,6 +777,7 @@ fn MoveHandle::build_scheduled_move_modules(
   extra_stopped : Array[base_codec::Json],
   extra_failures : Array[base_codec::Json],
   extra_notes~ : Array[base_codec::Json] = [],
+  repo_dirs~ : Map[String,String] = Map::new(),
   moved_connects~ : Array[String] = [],
   skip_connects~ : Bool = false,
   skip_repos~ : Bool = false,
@@ -811,33 +803,10 @@ fn MoveHandle::build_scheduled_move_modules(
     }
   }
 
-  let back_peer_step = fn(mod_name : String, item_id : String, src : String, stopped_for : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-    let wire_id = if mod_name == "accounts" { resolve_account_back_id(w, data, ws, here_id, src, item_id) } else { item_id }
-    let told = "back:" + mod_name + ":" + wire_id + ":" + host_upkeep::random_hex(6)
-    let bfields : Array[(String, base_codec::Json)] = [
-      ("method", base_codec::json_str("move.back")),
-      ("workspace", base_codec::json_str(ws)),
-      ("module", base_codec::json_str(mod_name)),
-      ("id", base_codec::json_str(wire_id)),
-      ("to", base_codec::json_str(here_id)),
-      ("told", base_codec::json_str(told)),
-    ]
-    if mod_name == "chats" && ask_history { bfields.push(("askHistory", base_codec::json_bool(true))) }
-    if mod_name == "chats" && (history == "with" || history == "without") { bfields.push(("history", base_codec::json_str(history))) }
-    if mod_name == "chats" {
-      match stopped_for {
-        Some(wf) => bfields.push(("stoppedFor", move_waits_json(wf)))
-        None => ()
-      }
-    }
-    let suffix = "@" + here_id
-    if mod_name == "accounts" && item_id.starts_with("own:") && item_id.ends_with(suffix) {
-      bfields.push(("restoreId", base_codec::json_str(item_id.slice(4, item_id.length() - suffix.length()))))
-    }
-    match self.ask_step(lang, plane, ws, src, base_codec::json_obj(bfields), told) {
-      Ok(said) => { if mod_name == "chats" { back_noted(extra_notes, item_id, said) }; Ok(()) }
-      Err(e) => Err(if mod_name == "chats" { self.back_refused(lang, plane, ws, src, e) } else { e })
-    }
+  let undo = fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
+    self.back_one(w, data, lang, plane, box, here_id, home, ws, src, it, ask_history, history, extra_notes, [], undo=true, repo_dir=repo_dirs.get(it.id).unwrap_or(""))?
+    let _ = moved_state.remove(it.module_id + " " + it.id)
+    Ok(())
   }
 
   [
@@ -852,17 +821,7 @@ fn MoveHandle::build_scheduled_move_modules(
           f => Err(field(f, "error"))
         }
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        // Shared cross-request remote-backed + local cleanup state on `MoveHandle`:
-        // a local cleanup failure keeps the pending cleanup marker so retries (even in a new request)
-        // skip repeating the remote `move.back` RPC and succeed once local cleanup completes.
-        let _ = self.back_account_with_cleanup(
-          w, data, home, here_id, ws, src, it.id, box,
-          fn() -> Result[Unit, String] { back_peer_step("accounts", it.id, src, None) },
-        )?
-        let _ = moved_state.remove("accounts " + it.id)
-        Ok(())
-      },
+      undo,
       state_of),
     noop_move_module("repos", [],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
@@ -876,11 +835,7 @@ fn MoveHandle::build_scheduled_move_modules(
           f => Err(field(f, "error"))
         }
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        self.back_single_repo(w, data, plane, src, ws, it.id)?
-        let _ = moved_state.remove("repos " + it.id)
-        Ok(())
-      },
+      undo,
       state_of),
     noop_move_module("vault", [],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
@@ -894,22 +849,7 @@ fn MoveHandle::build_scheduled_move_modules(
           f => Err(field(f, "error"))
         }
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        let done_v : Array[base_codec::Json] = []
-        let refused_v : Array[base_codec::Json] = []
-        let failures_v : Array[base_codec::Json] = []
-        match self.back_single_vault_with_deps(w, data, plane, box, src, ws, it.id, eff_with_needs, done_v, refused_v, failures_v, extra_notes) {
-          Ok(true) => {
-            let _ = moved_state.remove("vault " + it.id)
-            Ok(())
-          }
-          Ok(false) => {
-            let why = if refused_v.length() > 0 { field(refused_v[0], "why") } else { "vault rollback refused" }
-            Err(if why != "" { why } else { "vault rollback refused" })
-          }
-          Err(e) => Err(e)
-        }
-      },
+      undo,
       state_of),
     noop_move_module("settings", [],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
@@ -923,11 +863,7 @@ fn MoveHandle::build_scheduled_move_modules(
           f => Err(field(f, "error"))
         }
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        self.back_single_setting(w, data, plane, src, ws, it.id)?
-        let _ = moved_state.remove("settings " + it.id)
-        Ok(())
-      },
+      undo,
       state_of),
     noop_move_module("chats", ["accounts", "repos", "vault"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
@@ -1004,18 +940,7 @@ fn MoveHandle::build_scheduled_move_modules(
           peer_accounts=peer_accounts, peer_accounts_err=peer_accounts_err, here=here_id, w_opt=Some(w),
         )
       },
-      fn(it : station_replica::MoveItem, src : String, wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        back_peer_step("chats", it.id, src, wf)?
-        chat_back_shown(data, lang, plane, ws, src, it.id)?
-        let _ = moved_state.remove("chats " + it.id)
-        let done_back : Array[base_codec::Json] = []
-        self.finish_chat_back_with(
-          data, it.id,
-          fn(k : String) -> Unit { self.lent_back(w, data, plane, ws, k, []) },
-          fn(ks : Array[String]) -> Unit { self.follow_jobs_back(w, data, plane, box, src, ws, ks, done_back) },
-        )
-        Ok(())
-      },
+      undo,
       state_of, has_stop=true),
     noop_move_module("connects", ["chats"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
@@ -1053,11 +978,7 @@ fn MoveHandle::build_scheduled_move_modules(
           f => Err(field(f, "error"))
         }
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        back_peer_step("connects", it.id, src, None)?
-        let _ = moved_state.remove("connects " + it.id)
-        Ok(())
-      },
+      undo,
       state_of),
     noop_move_module("jobs", ["chats"],
       fn(_ws : String, _to : String) -> Result[Array[station_replica::MoveItem], String] {
@@ -1073,11 +994,7 @@ fn MoveHandle::build_scheduled_move_modules(
           f => Err(field(f, "error"))
         }
       },
-      fn(it : station_replica::MoveItem, src : String, _wf : Option[station_replica::MoveWaits]) -> Result[Unit, String] {
-        self.back_single_job(w, data, plane, box, src, ws, it.id)?
-        let _ = moved_state.remove("jobs " + it.id)
-        Ok(())
-      },
+      undo,
       state_of),
   ]
 }
@@ -1107,6 +1024,7 @@ fn MoveHandle::run_scheduled_go(
   skip_modules~ : Array[String] = [],
   peer_settings~ : Map[String, base_codec::Json] = Map::new(),
   peer_settings_err~ : String = "",
+  repo_dirs~ : Map[String,String] = Map::new(),
 ) -> Unit {
   let (here_id, home) = here_of(plane)
   let whole = item == ""
@@ -1214,7 +1132,7 @@ fn MoveHandle::run_scheduled_go(
     w, data, lang, plane, box, to, name, ws, here_id, home, whole, eff_mod, item,
     eff_with_needs, arrive_stopped, ask_history, history, wait_busy,
     peer_accounts, peer_accounts_err, chat_keys, moved_state, lent, extra_done, extra_stopped, extra_failures, extra_notes=extra_notes,
-    moved_connects=moved_non_routed,
+    repo_dirs=repo_dirs, moved_connects=moved_non_routed,
     skip_connects=skip_connects,
     skip_repos=skip_repos,
     skip_vault=skip_vault,

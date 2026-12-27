@@ -70,3 +70,27 @@ test "updates serverless: a feed alone not read between two readings leaves when
   })
   let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
 }
+
+test "updates serverless: update the image CLIs in the persistent home ahead of the image" (w : World) {
+  station_sys::set_world(w)
+  let root = us_root("image")
+  let home = root + "/home"
+  let bin = home + "/.local/bin"
+  let tools = root + "/tools"
+  um_make_exec(tools + "/npm", "#!/bin/sh\nexit 0\n")
+  let path = bin + ":" + tools
+  for entry in [("codex", "@openai/codex", "codex.js"), ("claude", "@anthropic-ai/claude-code", "claude.exe")] {
+    let (kind, pkg, file) = entry
+    let image = Found::{ on_path: tools + "/" + kind, real: "/opt/sbx-agents/node_modules/" + pkg + "/bin/" + file }
+    match how_to_update_for_os(path, "", kind, image, "linux", serverless_home=home) {
+      Plan::Do(h) => debug_assert(h.program == tools + "/npm" && h.args.to_array() == ["install", "-g", pkg + "@latest", "--prefix", home + "/.local"], kind + " installs in the persistent home")
+      Plan::Unable(why, _) => panic(kind + ": " + why)
+    }
+    let project = Found::{ ..image, real: root + "/node_modules/" + pkg + "/bin/" + file }
+    debug_assert(how_to_update_for_os(path, "", kind, project, "linux", serverless_home=home) is Unable("station.updates.npmRootUnknown", _), "leave project packages alone")
+    debug_assert(how_to_update_for_os(path, "", kind, image, "linux") is Unable("station.updates.npmRootUnknown", _), "only on a serverless station")
+    debug_assert(how_to_update_for_os(tools + ":" + path, "", kind, image, "linux", serverless_home=home) is Unable("station.updates.npmRootUnknown", _), "the image would still run")
+    debug_assert(how_to_uninstall_for_os(path, home, "", kind, image, "linux") is Unable("station.updates.npmRootUnknown", _), "leave the image in place")
+  }
+  let _ = host_upkeep::remove_tree_under_root(station_sys::tmpdir(), root)
+}

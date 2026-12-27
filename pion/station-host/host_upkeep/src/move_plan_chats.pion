@@ -272,7 +272,7 @@ fn chat_items(
   name : (String) -> String = fn(id : String) -> String { id },
   sizes : Option[MoveSizes] = None,
   chat_runtimes : Option[Map[String, Array[String]]] = None,
-  mapped : Map[String, String] = Map::new(),
+  gone : Map[String, GoneAccount] = Map::new(),
 ) -> Result[Array[base_codec::Json], String] {
   let out : Array[base_codec::Json] = []
   let (failed_key, _) = failed
@@ -287,7 +287,8 @@ fn chat_items(
     let routed = match jget(c, "routed") { Bool(b) => b; _ => false }
     if !routed {
       let item = if cid.contains("@") { cid } else { cid + "@" + here }
-      non_routed_connects.set(cid, item)
+      let route = if cid.ends_with("@plugin") { plugin_route_id(ws, cid.slice(0, cid.length() - "@plugin".length())) } else { cid }
+      non_routed_connects.set(route, item)
     }
   }
   let mut after = ""
@@ -426,12 +427,15 @@ fn chat_items(
               if !list.contains(chat_id) { list.push(chat_id); chats_by_profile.set(pid, list) }
             }
           }
-          None => if to != "" && mapped.get(pid).is_some() {
-            push_need("accounts own:" + pid + "@" + here)
-            if station == "" {
-              let list = chats_by_profile.get(pid).unwrap_or([])
-              if !list.contains(chat_id) { list.push(chat_id); chats_by_profile.set(pid, list) }
+          None => match gone.get(pid) {
+            Some(g) => {
+              push_need("accounts " + g.id)
+              if station == "" {
+                let list = chats_by_profile.get(pid).unwrap_or([])
+                if !list.contains(chat_id) { list.push(chat_id); chats_by_profile.set(pid, list) }
+              }
             }
+            None => ()
           }
         }
       }

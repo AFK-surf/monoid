@@ -40,6 +40,9 @@ fn mwp_seed_worktree(base : String, name : String, ws_dir : String, url : String
   let wt_meta = repo + "/.git/worktrees/" + name
   let wt_dir = ws_dir + "/" + name
   mwp_check(station_sys::mkdir_p(wt_meta), "mkdir wt_meta")
+  // An empty git repository, so the check for unpushed commits can distinguish it from a broken one.
+  mwp_check(station_sys::mkdir_p(repo + "/.git/refs/heads") && station_sys::mkdir_p(repo + "/.git/objects"), "empty git")
+  mwp_check(station_sys::write_file_atomic(repo + "/.git/HEAD", "ref: refs/heads/main\n".to_bytes()), "git HEAD")
   mwp_check(station_sys::mkdir_p(wt_dir), "mkdir wt_dir")
   mwp_check(
     station_sys::write_file_atomic(repo + "/.git/config", ("[remote \"origin\"]\n\turl = " + url + "\n").to_bytes()),
@@ -187,8 +190,7 @@ test "whole move: vault ungranted owners, settings conflict/unanswered localizat
   }
 
   // `move.back` `stoppedFor` round-trip.
-  let wf = station_replica::MoveWaits::{ module_id: "accounts", id: "share:sh-1", label: Some("Demo"), at: Some("st-b") }
-  let raw_back = base_codec::json_obj([("stoppedFor", move_waits_json(wf))])
+  let raw_back = base_codec::json_obj([("stoppedFor", base_codec::json_obj([("module",base_codec::json_str("accounts")), ("id",base_codec::json_str("share:sh-1")), ("label",base_codec::json_str("Demo"))]))])
   let decoded = stopped_for_of_back(raw_back)
   let parsed = match base_codec::json_parse(decoded) { Ok(j) => j; Err(e) => panic(e) }
   mwp_check(field(parsed, "module") == "accounts" && field(parsed, "id") == "share:sh-1" && field(parsed, "label") == "Demo", "stoppedFor round-trip mismatch: " + decoded)

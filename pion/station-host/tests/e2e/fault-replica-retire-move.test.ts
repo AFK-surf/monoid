@@ -129,8 +129,8 @@ test("a station's retirement previewed as what it holds, its start refused while
   assert.equal(moveFailed(done.last), false, moveResult);
   assert.equal(itemOf(done, "connects", `f1@${a.id}`)?.state, "there", JSON.stringify(done));
   const account = done.modules.find((m: any) => m.id === "accounts")?.items ?? [];
-  // Unshared account moved with no borrowed copy left behind and `mapped_clear` ran once the whole move finished.
-  assert.deepEqual(account, [], JSON.stringify(account));
+  // The original station keeps the move record so it can ask for this login back. Its profile is gone below.
+  assert.deepEqual(account, [{ id: `own:lk@${a.id}`, label: "Leaving key", state: "there", needs: [] }], moveResult);
 
   // the chats there beside its own, their messages and rooms as they were (nested, executable)
   for (const k of [l1.key, l2.key]) assert.equal(handedTo(a.data, k)?.station, b.id, k);

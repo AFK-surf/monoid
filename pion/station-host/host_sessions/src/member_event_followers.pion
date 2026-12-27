@@ -68,6 +68,11 @@ fn unfollow_keys(buckets : Map[String, EventTokens], token : Int64, keys : Array
   }
 }
 
+// Whether someone has the session open (one stream or another names it), not only follows whatever runs.
+fn EventFollowers::has_open(self : EventFollowers, session : String) -> Bool {
+  self.live.contains(session) || self.local_live.contains(session)
+}
+
 fn MemberEvents::register_member(self : MemberEvents, token : Int64, c : EventClient) -> Unit {
   // A replacement that keeps ping enabled must not postpone a heartbeat already due.
   if !c.noping && !self.wants_ping() { self.next_ping = events_now() + PING_MS }
@@ -86,7 +91,10 @@ fn MemberEvents::register_member(self : MemberEvents, token : Int64, c : EventCl
   if !c.logs.is_empty() { f.logs.add(token) }
   if c.logins.length() > 0 { f.logins.add(token) }
   if c.rates { f.rates.add(token) }
-  if c.running && !c.spare { f.running.add(token) } else { follow_keys(f.live, token, c.live) }
+  if c.running && !c.spare { f.running.add(token) } else {
+    follow_keys(f.live, token, c.live)
+    self.samples.looks.open(c.live)
+  }
   if let Some(before) = old { for unsub in before.live_subs { unsub() } }
 }
 

@@ -807,16 +807,7 @@ pub fn MoveScheduler::move_forward(
   let chosen : Array[PlannedItem] = []
   for i in 0..<plan.items.length() {
     let p = plan.items[i]
-    let matched = if sel.all {
-      true
-    } else {
-      match (sel.module_id, sel.item) {
-        (Some(mid), Some(iid)) => p.item.module_id == mid && p.item.id == iid
-        (Some(mid), None) => p.item.module_id == mid
-        _ => false
-      }
-    }
-    if matched {
+    if sel.names(p.item) {
       chosen.push(p)
     }
   }

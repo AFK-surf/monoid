@@ -319,9 +319,9 @@ test "console_only plan marks unmatched accounts consoleManaged and prunes pool-
   let profiles = [p_cc, p_cx]
   let peer_ans = mco_j("{\"here\":{\"own:p-cc@st-src\":\"pool-cc\",\"own:p-cx@st-src\":null},\"hosts\":{\"own:p-cc@st-src\":false},\"machines\":{\"machine:m-cc\":\"pool-cc\"},\"consoleOnly\":true}")
   let lent = LentLog::{ path: "", bases: Map::new(), items: Map::new(), intents: Map::new(), before: "" }
-  let mapped : Map[String, String] = Map::new()
+  let gone : Map[String, GoneAccount] = Map::new()
   let chats_by_p : Map[String, Array[String]] = Map::new()
-  let items = account_items(lang, st_src, st_pool, profiles, ["p-cc", "p-cx"], lent, mapped, chats_by_p, fn(id) { id }, peer_accounts=Some(peer_ans))
+  let items = account_items(lang, st_src, st_pool, profiles, ["p-cc", "p-cx"], lent, gone, chats_by_p, fn(id) { id }, peer_accounts=Some(peer_ans))
   let expected_cannot = lang.tr("station.refused.profile.consoleManaged", [])
   for it in items {
     debug_assert(jstr(it, "cannot") == expected_cannot, "non-hosted account under consoleOnly must have consoleManaged cannot: " + jstr(it, "id"))

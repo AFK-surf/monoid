@@ -1,0 +1,6 @@
+import "sync"
+
+// The web host offers system dictation and station providers only.
+fn builtin_stt_resolve_k(_d : SttDevice, _ask : sync::SttDeviceAsk, _told : sync::SttDeviceTold, k : (Result[(String, String), (String, String)]) -> Unit) -> Unit {
+  k(Err(("unsupported", "")))
+}

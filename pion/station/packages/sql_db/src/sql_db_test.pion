@@ -3107,6 +3107,8 @@ test "file_stamp LRU keeps a hot entry whose seq bumped at full capacity" {
           wave_has_pre: false,
           wave_pre: file_stamp_zero(),
           wave_pre_cause: MWAVE_CAUSE_NONE,
+          wave_pre_delta: 0,
+          wave_pre_non_main: false,
           wave_expected_steps: 0,
           wave_dirty: false,
           wave_dirty_reason: EXT_REASON_NONE,
@@ -3163,6 +3165,8 @@ test "file_stamp_finish_wave allows fresh WAL salt only once after pure truncate
     wave_has_pre: true,
     wave_pre: pre,
     wave_pre_cause: MWAVE_CAUSE_NONE,
+    wave_pre_delta: 0,
+    wave_pre_non_main: false,
     wave_expected_steps: 1,
     wave_dirty: false,
     wave_dirty_reason: EXT_REASON_NONE,
@@ -3201,6 +3205,8 @@ test "file_stamp_decide covers Unchanged, InFlight non-mutation, missing stamp, 
     wave_has_pre: false,
     wave_pre: file_stamp_zero(),
     wave_pre_cause: MWAVE_CAUSE_NONE,
+    wave_pre_delta: 0,
+    wave_pre_non_main: false,
     wave_expected_steps: 0,
     wave_dirty: false,
     wave_dirty_reason: EXT_REASON_NONE,
@@ -3330,6 +3336,8 @@ test "file_stamp_finish_wave refuses B2 rescue on SQLITE_IOERR and counts failed
     wave_has_pre: true,
     wave_pre: pre,
     wave_pre_cause: MWAVE_CAUSE_NONE,
+    wave_pre_delta: 0,
+    wave_pre_non_main: false,
     wave_expected_steps: 0,
     wave_dirty: true,
     wave_dirty_reason: EXT_REASON_UNTRACKED,
@@ -3377,6 +3385,8 @@ test "file_stamp_finish_wave always rereads on overlap so stale observed cannot 
     wave_has_pre: true,
     wave_pre: s0,
     wave_pre_cause: MWAVE_CAUSE_NONE,
+    wave_pre_delta: 0,
+    wave_pre_non_main: false,
     wave_expected_steps: 1,
     wave_dirty: false,
     wave_dirty_reason: EXT_REASON_NONE,
@@ -3410,6 +3420,8 @@ test "file_stamp_finish_wave B2 rescues only zero-step tracked deterministic fai
     wave_has_pre: true,
     wave_pre: pre,
     wave_pre_cause: MWAVE_CAUSE_NONE,
+    wave_pre_delta: 0,
+    wave_pre_non_main: false,
     wave_expected_steps: 0,
     wave_dirty: true,
     wave_dirty_reason: EXT_REASON_FAILED,
@@ -3456,6 +3468,8 @@ test "file_stamp_forget_path is idempotent when no stamp or in-flight wave remai
         wave_has_pre: false,
         wave_pre: file_stamp_zero(),
         wave_pre_cause: MWAVE_CAUSE_NONE,
+        wave_pre_delta: 0,
+        wave_pre_non_main: false,
         wave_expected_steps: 0,
         wave_dirty: false,
         wave_dirty_reason: EXT_REASON_NONE,
@@ -3502,6 +3516,8 @@ test "file_open_conns_begin_close and end_close bracket closing_conns and dirty 
         wave_has_pre: true,
         wave_pre: pre,
         wave_pre_cause: MWAVE_CAUSE_NONE,
+        wave_pre_delta: 0,
+        wave_pre_non_main: false,
         wave_expected_steps: 1,
         wave_dirty: false,
         wave_dirty_reason: EXT_REASON_NONE,
@@ -3644,4 +3660,126 @@ test "mWave sub-causes conserve mismatch_wave total" {
   let ds = e1.mismatch_wave_step - e0.mismatch_wave_step
   expect(dd == 1 && dp == 1 && ds == 1 && dm == 3, "each mWave sub-cause incremented once")
   expect(e1.mismatch_wave == e1.mismatch_wave_dms + e1.mismatch_wave_pre + e1.mismatch_wave_step, "mWave sum invariant")
+  let d_sum = (e1.mismatch_delta_commit - e0.mismatch_delta_commit) +
+  (e1.mismatch_delta_trunc - e0.mismatch_delta_trunc) +
+  (e1.mismatch_delta_reset - e0.mismatch_delta_reset) +
+  (e1.mismatch_delta_none - e0.mismatch_delta_none) +
+  (e1.mismatch_delta_other - e0.mismatch_delta_other)
+  expect(d_sum == (e1.mismatch_token - e0.mismatch_token) + dp, "mDelta sum conserved for mWavePre with default delta_kind")
+  expect(e1.mismatch_delta_other - e0.mismatch_delta_other == 1, "unset delta_kind falls into mDeltaOther")
+}
+
+test "classify_stamp_delta covers all 5 classes and is_non_main_db handles POSIX and Windows paths" {
+  let pack_w3 = fn(salt0_be : Int64, salt1 : Int64) -> Int64 {
+    let s0_le = ((salt0_be & 0xFFL) << 24L) |
+    (((salt0_be >> 8L) & 0xFFL) << 16L) |
+    (((salt0_be >> 16L) & 0xFFL) << 8L) |
+    ((salt0_be >> 24L) & 0xFFL)
+    (s0_le << 32L) | (salt1 & 0xFFFFFFFFL)
+  }
+  let mk = fn(mode : Int64, chg : Int64, mx : Int64, npg : Int64, w2 : Int64, w3 : Int64) -> FileStamp {
+    FileStamp::{
+      w0: (mode << 32L) | (chg & 0xFFFFFFFFL),
+      w1: (mx << 32L) | (npg & 0xFFFFFFFFL),
+      w2,
+      w3,
+    }
+  }
+  let base_w3 = pack_w3(0x00000010L, 0x11223344L)
+  let base_wal = mk(2L, 5L, 2L, 40L, 999L, base_w3)
+
+  // None -> MDELTA_NONE
+  expect(classify_stamp_delta(base_wal, None) == MDELTA_NONE, "None -> MDELTA_NONE")
+
+  // Pure CKPT_TRUNCATE -> MDELTA_TRUNC
+  let trunc_wal = mk(2L, 5L, 0L, 40L, 999L, pack_w3(0x99887766L, 0x55443322L))
+  expect(classify_stamp_delta(base_wal, Some(trunc_wal)) == MDELTA_TRUNC, "pure CKPT_TRUNCATE -> MDELTA_TRUNC")
+
+  // Same-salt WAL append -> MDELTA_COMMIT
+  let append_wal = mk(2L, 6L, 3L, 40L, 1001L, base_w3)
+  expect(classify_stamp_delta(base_wal, Some(append_wal)) == MDELTA_COMMIT, "same-salt WAL append -> MDELTA_COMMIT")
+
+  // Single-round salt0 wrap -> MDELTA_COMMIT
+  let wrap1_wal = mk(2L, 7L, 1L, 41L, 1002L, pack_w3(0x00000011L, 0xAABBCCDDL))
+  expect(classify_stamp_delta(base_wal, Some(wrap1_wal)) == MDELTA_COMMIT, "single salt0 wrap -> MDELTA_COMMIT")
+
+  // Multi-round salt0 wrap including 32-bit overflow -> MDELTA_COMMIT
+  let hi_wal = mk(2L, 20L, 4L, 41L, 123L, pack_w3(0xFFFFFFFEL, 0x10203040L))
+  let hi_wrap = mk(2L, 25L, 2L, 42L, 456L, pack_w3(0x00000002L, 0x50607080L))
+  expect(classify_stamp_delta(hi_wal, Some(hi_wrap)) == MDELTA_COMMIT, "32-bit salt0 wrap (step=4) -> MDELTA_COMMIT")
+
+  // Boundary: salt0 step 1024 -> COMMIT; salt0 step 1025 with reset iChange -> RESET
+  let step_1024 = mk(2L, 9L, 2L, 40L, 777L, pack_w3(0x00000010L + 1024L, 0x99999999L))
+  let step_1025 = mk(2L, 3L, 2L, 40L, 777L, pack_w3(0x00000010L + 1025L, 0x99999999L))
+  expect(classify_stamp_delta(base_wal, Some(step_1024)) == MDELTA_COMMIT, "salt0 step 1024 -> MDELTA_COMMIT")
+  expect(classify_stamp_delta(base_wal, Some(step_1025)) == MDELTA_RESET, "salt0 step 1025 with reset iChange -> MDELTA_RESET")
+
+  // External commit combined with CKPT_TRUNCATE re-randomizes salt while keeping iChange continuous -> MDELTA_COMMIT
+  let trunc_base = mk(2L, 6L, 0L, 40L, 999L, base_w3)
+  let after_trunc_commit = mk(2L, 7L, 1L, 40L, 1005L, pack_w3(0x44556677L, 0x8899AABBL))
+  expect(classify_stamp_delta(trunc_base, Some(after_trunc_commit)) == MDELTA_COMMIT, "commit after truncate with random salt -> MDELTA_COMMIT")
+  let commit_base = mk(2L, 6L, 2L, 40L, 999L, base_w3)
+  let commit_then_trunc = mk(2L, 7L, 0L, 41L, 1005L, pack_w3(0x77665544L, 0xBBAA9988L))
+  expect(classify_stamp_delta(commit_base, Some(commit_then_trunc)) == MDELTA_COMMIT, "commit followed by truncate with random salt -> MDELTA_COMMIT")
+
+  // iChange == 1 or random salt reset -> MDELTA_RESET
+  let chg1_wal = mk(2L, 1L, 1L, 40L, 555L, pack_w3(0x00000011L, 0x22334455L))
+  expect(classify_stamp_delta(base_wal, Some(chg1_wal)) == MDELTA_RESET, "iChange==1 with salt0+1 -> MDELTA_RESET")
+  let rand_salt = mk(2L, 3L, 1L, 40L, 555L, pack_w3(0x44556677L, 0x8899AABBL))
+  expect(classify_stamp_delta(base_wal, Some(rand_salt)) == MDELTA_RESET, "random salt with reset iChange -> MDELTA_RESET")
+  let zero_salt_prev = mk(2L, 5L, 0L, 40L, 0L, 0L)
+  let zero_salt_next = mk(2L, 6L, 1L, 40L, 111L, pack_w3(0x00000001L, 0x12345678L))
+  expect(classify_stamp_delta(zero_salt_prev, Some(zero_salt_next)) == MDELTA_RESET, "prev.w3==0 -> MDELTA_RESET")
+  let chg1_same_salt = mk(2L, 1L, 2L, 40L, 999L, base_w3)
+  expect(classify_stamp_delta(base_wal, Some(chg1_same_salt)) == MDELTA_RESET, "iChange==1 same salt -> MDELTA_RESET")
+
+  // Rollback mode 1 -> MDELTA_COMMIT vs MDELTA_OTHER
+  let rb_prev = mk(1L, 3L, 0L, 10L, 0L, 0L)
+  let rb_next = mk(1L, 4L, 0L, 10L, 0L, 0L)
+  let rb_same = mk(1L, 3L, 0L, 11L, 0L, 0L)
+  expect(classify_stamp_delta(rb_prev, Some(rb_next)) == MDELTA_COMMIT, "rollback chg changed -> MDELTA_COMMIT")
+  expect(classify_stamp_delta(rb_prev, Some(rb_same)) == MDELTA_OTHER, "rollback same chg -> MDELTA_OTHER")
+
+  // Mode flip and other WAL anomalies -> MDELTA_OTHER
+  expect(classify_stamp_delta(base_wal, Some(rb_next)) == MDELTA_OTHER, "mode 2->1 -> MDELTA_OTHER")
+  expect(classify_stamp_delta(rb_prev, Some(append_wal)) == MDELTA_OTHER, "mode 1->2 -> MDELTA_OTHER")
+  let wal_same_chg_diff_mx = mk(2L, 5L, 3L, 40L, 1005L, base_w3)
+  expect(classify_stamp_delta(base_wal, Some(wal_same_chg_diff_mx)) == MDELTA_OTHER, "same chg same salt -> MDELTA_OTHER")
+  let wal_mx0_diff_cksum = mk(2L, 5L, 0L, 40L, 1000L, base_w3)
+  expect(classify_stamp_delta(base_wal, Some(wal_mx0_diff_cksum)) == MDELTA_OTHER, "mx==0 changed cksum -> MDELTA_OTHER")
+
+  // is_non_main_db on POSIX and Windows paths
+  expect(!is_non_main_db("stillfail.db"), "bare stillfail.db is main")
+  expect(!is_non_main_db("/data/station/stillfail.db"), "POSIX stillfail.db is main")
+  expect(!is_non_main_db("C:\\Users\\demo\\stillfail.db"), "Windows stillfail.db is main")
+  expect(is_non_main_db("other.db"), "other.db is non-main")
+  expect(is_non_main_db("/data/station/my_stillfail.db"), "prefixed POSIX db is non-main")
+  expect(is_non_main_db("C:\\Users\\demo\\aux-stillfail.db"), "prefixed Windows db is non-main")
+  expect(is_non_main_db("/data/station/stillfail.db-wal"), "wal suffix is non-main")
+
+  // Conservation across all delta kinds + non_main orthogonal counter (and no bump for non-TOKEN/PRE)
+  let c0 = ext_gen_bump_counts()
+  record_ext_gen_mismatch(EXT_MISMATCH_TOKEN, delta_kind=MDELTA_COMMIT, non_main=false)
+  record_ext_gen_mismatch(EXT_MISMATCH_TOKEN, delta_kind=MDELTA_TRUNC, non_main=true)
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_PRE, delta_kind=MDELTA_RESET, non_main=true)
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_PRE, delta_kind=MDELTA_NONE, non_main=false)
+  record_ext_gen_mismatch(EXT_MISMATCH_TOKEN, delta_kind=MDELTA_OTHER, non_main=false)
+  record_ext_gen_mismatch(EXT_MISMATCH_CHECK, delta_kind=MDELTA_COMMIT, non_main=true)
+  record_ext_gen_mismatch(EXT_MISMATCH_TRUNC, delta_kind=MDELTA_TRUNC, non_main=true)
+  record_ext_gen_mismatch(EXT_MISMATCH_VERIFY, delta_kind=MDELTA_RESET, non_main=true)
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_DMS, delta_kind=MDELTA_COMMIT, non_main=true)
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_NONE, delta_kind=MDELTA_COMMIT, non_main=true)
+  let c1 = ext_gen_bump_counts()
+  let d_commit = c1.mismatch_delta_commit - c0.mismatch_delta_commit
+  let d_trunc = c1.mismatch_delta_trunc - c0.mismatch_delta_trunc
+  let d_reset = c1.mismatch_delta_reset - c0.mismatch_delta_reset
+  let d_none = c1.mismatch_delta_none - c0.mismatch_delta_none
+  let d_other = c1.mismatch_delta_other - c0.mismatch_delta_other
+  let d_non_main = c1.mismatch_delta_non_main - c0.mismatch_delta_non_main
+  let d_tok = c1.mismatch_token - c0.mismatch_token
+  let d_pre = c1.mismatch_wave_pre - c0.mismatch_wave_pre
+  expect(d_commit == 1 && d_trunc == 1 && d_reset == 1 && d_none == 1 && d_other == 1, "each delta bucket incremented once")
+  expect(d_non_main == 2, "non_main incremented only for token/pre: " + d_non_main.to_string())
+  expect(d_tok == 3 && d_pre == 2, "token and wave_pre counts")
+  expect(d_commit + d_trunc + d_reset + d_none + d_other == d_tok + d_pre, "delta sum strictly equals mToken + mWavePre")
 }

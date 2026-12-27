@@ -393,38 +393,27 @@ fn move_tool_outcome_words(last : base_codec::Json, how : String, station : Stri
   parts.join(" ")
 }
 
-// Resolves a pre-move `own:<pid>@<here>` account item ID to its current hosted identity on `from`:
-// 1. Shareable account: local `pid` has `share.borrowed == true && share.host == from` -> `share:<share_id>`.
-// 2. Non-shareable account (e.g. Kimi, gone from local config.json after move): persisted `accounts-mapped.json`
-//    maps `(ws, from, pid) -> there_pid` -> `own:<there_pid>@<from>`.
-// Never guesses by name prefix.
-fn resolve_account_back_id(w : World, data : String, ws : String, here : String, from : String, item : String) -> String {
+// A genuine handover may have acquired a new profile id on the peer.
+// Never resolve a borrowed login through a connect's binding record.
+fn resolve_account_back_id(w : World, data : String, ws : String, here : String, from : String, item : String) -> Result[(String, String), String] {
   let suffix = "@" + here
-  if !item.starts_with("own:") || !item.ends_with(suffix) { return item }
+  if !item.starts_with("own:") || !item.ends_with(suffix) {
+    return Ok((item, host_upkeep::given_pid(w, data, here, ws, from, item)?.unwrap_or("")))
+  }
   let pid = item.slice(4, item.length() - suffix.length())
-  if pid == "" { return item }
+  let given = host_upkeep::given_of(w, data, ws, from)?
+  // A forward rollback can still name the original item directly.
+  let there = match given.get(pid) { Some(id) => id; None => return Ok((item, pid)) }
   let cfg = base_codec::json_obj(read_config_obj(w, data))
-  match base_codec::json_get(cfg, "profiles") {
-    Some(Arr(ps)) => {
-      for p in ps {
-        if field(p, "id") != pid { continue }
-        let sh = prop(p, "share")
-        if prop(sh, "borrowed") is Bool(true) && field(sh, "host") == from {
-          let sid = field(sh, "id")
-          if sid != "" { return "share:" + sid }
-        }
-      }
+  for p in json_arr_or_empty(prop(cfg, "profiles")) {
+    if field(p, "id") != pid { continue }
+    let sh = prop(p, "share")
+    let sid = field(sh, "id")
+    if prop(sh, "borrowed") is Bool(true) && field(sh, "host") == from && sid != "" {
+      return Ok(("share:" + sid, pid))
     }
-    _ => ()
   }
-  match host_upkeep::mapped_of(w, data, ws, from) {
-    Ok(m) => match m.get(pid) {
-      Some(there_pid) if there_pid != "" => return "own:" + there_pid + "@" + from
-      _ => ()
-    }
-    Err(_) => ()
-  }
-  item
+  Ok(("own:" + there + "@" + from, pid))
 }
 
 fn live_chats_on_profile(data : String, home : String, ws : String, pid : String) -> Array[String] {
@@ -448,7 +437,7 @@ fn live_chats_on_profile(data : String, home : String, ws : String, pid : String
 // Single-item move of an `accounts` item (strictly matched by exact full account identity, Node `station.ts:923`).
 // When the login cannot stay usable here (e.g. non-shareable Kimi), dependent live chats are stopped and held until
 // the account returns (matching Node `move-accounts.test.ts:1021`).
-fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, item : String, done : Array[base_codec::Json], stopped : Array[base_codec::Json], restore_id : String = "", resumed_out~ : Option[Array[String]] = None, share_send~ : Option[(host_upkeep::ShareMsg) -> Bool] = None) -> base_codec::Json {
+fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, plane : host_mesh::PlaneInbox, box : host_runtime::Mailbox[Request], to : String, ws : String, item : String, done : Array[base_codec::Json], stopped : Array[base_codec::Json], returning~ : Bool = false, restore_id~ : String = "", resumed_out~ : Option[Array[String]] = None, share_send~ : Option[(host_upkeep::ShareMsg) -> Bool] = None) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
   let share = match self.account_mover(share_send) {
@@ -492,7 +481,7 @@ fn MoveHandle::move_single_account(self : MoveHandle, w : World, data : String, 
     let waits = base_codec::json_obj([("module", base_codec::json_str("accounts")), ("id", base_codec::json_str(item)), ("label", base_codec::json_str(wait_label)), ("at", base_codec::json_str(to))])
     if let Err(e) = host_upkeep::note_arrived_stopped(data, dep_chats, ws, waits) { io_eprintln(w, "move: " + e) }
   }
-  match move_account_host(lang, stop, share, matched_pid, to, ws, restore_id, uncertain=keep_waits) {
+  match move_account_host(lang, stop, share, matched_pid, to, ws, if returning { Some(restore_id) } else { None }, uncertain=keep_waits) {
     Err(e) => return failed_item("accounts", item, e)
     Ok(_) => ()
   }
@@ -568,6 +557,7 @@ fn MoveHandle::move_single_connect(
   peer_accounts~ : Option[base_codec::Json] = None,
   peer_accounts_err~ : String = "",
   peer_ask~ : Option[(base_codec::Json) -> Result[base_codec::Json, host_upkeep::PeerFail]] = None,
+  returning~ : Bool = false,
 ) -> base_codec::Json {
   let (here, home) = here_of(plane)
   let lang = host_upkeep::config_lang(w, data)
@@ -639,7 +629,15 @@ fn MoveHandle::move_single_connect(
       Ok(m) => m
       Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
     }
-    match host_upkeep::hosted_there(w, data, home, ws, to, m, ask_fn) {
+    let bind = fn() -> Result[Unit, String] {
+      host_upkeep::hosted_there(w, data, home, ws, to, m, ask_fn)?
+      if returning {
+        let pid = field(prop(raw_after.unwrap_or(base_codec::json_null()), "bind"), "profile")
+        host_upkeep::return_shared_binding(w, data, pid, m, ask_fn)?
+      }
+      Ok(())
+    }
+    match bind() {
       Ok(_) => ()
       Err(e) => { if box.send(Request::ConnectsResume) { wake() }; host_upkeep::connect_asking_end(data, matched_id); return failed_item("connects", item, e) }
     }

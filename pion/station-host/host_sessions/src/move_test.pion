@@ -348,7 +348,7 @@ test "MoveHandle turn_loop publishes held_plan on Go before run_scheduled_go and
     last: base_codec::json_null(),
   }
   let _ = h.take("w1")
-  h.publish_held_plan_with("w1", "st-b", fn() -> Result[host_upkeep::MoveSnapshot, String] { Ok(snap) })
+  let _ = h.publish_held_plan_with("w1", "st-b", fn() -> Result[host_upkeep::MoveSnapshot, String] { Ok(snap) })
   let read = host_upkeep::MoveRead::{ to: "st-b", module: None, after: None, limit: 20 }
   match h.page_from_held("w1", "st-b", read, base_codec::json_null(), base_codec::json_null()) {
     Some(rep) => debug_assert(rep.status == 200 && rep.body.contains("c-go"), "publish_held_plan_with must populate held_plan: " + rep.body)

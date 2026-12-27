@@ -156,28 +156,49 @@ pub fn forget_import(db : sql_db::Db, id : String) -> Result[Unit,sql_db::SqlErr
   Ok(())
 }
 
-// Hand-over `id`'s record, null with none.
+// Only a missing row means there is no record. An unreadable record may belong to a chat already in sight.
 fn import_note(db : sql_db::Db, id : String) -> Result[base_codec::Json,sql_db::SqlError] {
   match station_store::load_handover_in(db,id)? {
-    Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Ok(j); Err(_) => Ok(base_codec::json_null()) }
+    Some(raw) => match base_codec::json_parse(raw) {
+      Ok(j) if j is Obj(_) && (base_codec::json_get(j,"shown") is None || jget(j,"shown") is Bool(_)) => Ok(j)
+      _ => Err(sql_db::sql_error(1,"cannot read the import record for hand-over " + id))
+    }
     None => Ok(base_codec::json_null())
   }
 }
 
-// Which chats the show of hand-over `id` found said to be at another station until then (`show_chat_in_db`), kept in its
-// record in the show's own transaction. None of them, or no record: nothing is kept (a record that does not say what was
-// put in here refuses a drop).
-fn keep_back(db : sql_db::Db, id : String, back : Array[String]) -> Result[Unit,sql_db::SqlError] {
-  if back.length() == 0 { return Ok(()) }
-  match import_note(db,id)? {
-    Obj(fields) => {
-      let kept : Array[(String,base_codec::Json)] = []
-      for f in fields { kept.push(f) }
-      base_codec::json_obj_set(kept,"back",station_common::json_str_arr(back))
-      station_store::save_handover_in(db,id,base_codec::json_stringify(base_codec::json_obj(kept)))
-    }
-    _ => Ok(())
-  }
+// The transaction that makes the chats visible also records the show and which chats came back.
+// Even a hand-over without a page needs this record to protect its files from a drop.
+fn mark_shown(db : sql_db::Db, id : String, back : Array[String]) -> Result[Unit,sql_db::SqlError] {
+  let fields = obj_fields(import_note(db,id)?)
+  base_codec::json_obj_set(fields,"shown",base_codec::json_bool(true))
+  base_codec::json_obj_set(fields,"back",station_common::json_str_arr(back))
+  station_store::save_handover_in(db,id,base_codec::json_stringify(base_codec::json_obj(fields)))
 }
 
 fn kept_back(db : sql_db::Db, id : String) -> Result[Array[String],sql_db::SqlError] { Ok(strs(jget(import_note(db,id)?,"back"))) }
+
+fn HandIns::show_committed(self : HandIns, id : String) -> Result[Bool,String] {
+  let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let note = import_note(db,id)
+  db.close()
+  match note { Ok(j) => Ok(jtrue(j,"shown")); Err(e) => Err(e.message) }
+}
+
+// Check the marker under the same write lock as the undo. False means the chat was shown, so keep its files too.
+fn drop_unshown(db : sql_db::Db, id : String) -> Result[Bool,sql_db::SqlError] {
+  db.tx(fn(t : sql_db::Db) -> Result[Bool,sql_db::SqlError] {
+    let note = import_note(t,id)?
+    if jtrue(note,"shown") { return Ok(false) }
+    if note is Obj(_) {
+      // A station can still have an incomplete import from the Node host.
+      let state = match base_codec::json_get(note,"state") {
+        Some(s) => import_state_of(s)
+        None => match node_import_state(note) { Some(s) => s; None => return Err(sql_db::sql_error(1,"hand-over " + id + " kept in a form this station does not read: kept for the station that wrote it")) }
+      }
+      station_store::drop_import_in_tx(t,state)?
+    }
+    forget_import(t,id)?
+    Ok(true)
+  })
+}

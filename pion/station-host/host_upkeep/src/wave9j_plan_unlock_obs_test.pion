@@ -457,8 +457,8 @@ test "wave9j: seal_commit_pass resets last_stats counters and write_page counts 
   let used_cat = match stats_cat[0] { Some(c) => c; None => panic("missing stats_cat") }
   debug_assert(used_cat.last_stats.leaf_gets == 0 && used_cat.last_stats.head_gets == 0,
     "seal_commit_pass must reset unlocked leaf_gets/head_gets, got " + used_cat.commit_detail())
-  debug_assert(used_cat.last_stats.write_puts == 1 && used_cat.last_stats.pw_hit == 1 && used_cat.last_stats.pw_root == "none",
-    "seal_commit_pass must reset write_puts (3->0) and count only 1 C1 root PUT, got " + used_cat.commit_detail())
+  debug_assert(used_cat.last_stats.write_puts == 0 && used_cat.last_stats.pw_hit == 1 && used_cat.last_stats.pw_root == "hit",
+    "seal_commit_pass must reset write_puts (3->0) and adopt prewritten C1 root with 0 PUTs, got " + used_cat.commit_detail())
 
   // 3) ArchiveMarkStats uses mark_scan_a_ms / mark_head_gets without colliding with CatalogCommitStats keys.
   let ms = ArchiveMarkStats::new()

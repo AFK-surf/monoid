@@ -64,7 +64,7 @@ fn ref_bytes_of(s : String, from : Int, to : Int) -> String {
 
 /// A chat's title, as a reference shows it: its start, on one line (`refs.ts` `title`).
 pub fn ref_title(lang : String, full : String) -> String {
-  words::ref_title(lang, full)
+  words::ref_title(full, fn() { i18n::tr(lang, "core-logic.refs.untitled") })
 }
 
 /// A chat's page: under `base`, its station's pages, then the chat (`refs.ts` `link`).
