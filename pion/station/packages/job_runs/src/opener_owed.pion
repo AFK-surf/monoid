@@ -62,22 +62,24 @@ fn unless_old(done : Result[Int, sql_db::SqlError]) -> Result[Int, sql_db::SqlEr
   }
 }
 
-/// Strikes `id` off what the leader of `child` is owed: read, or never to be told. `sent`: how many stations had it before
-/// when another was asked to take it, whose answer says nothing of one that came back since (`opener_owed_raised`).
-pub fn opener_owed_strike(on : RunsDb, child_station : String, child : String, id : String, sent~ : Int = 1000000) -> Result[Int, sql_db::SqlError] {
+/// Strikes `id` off what the leader of `child` is owed: read, or never to be told.
+pub fn opener_owed_strike(on : RunsDb, child_station : String, child : String, id : String) -> Result[Int, sql_db::SqlError] {
   unless_old((on.run)(
-    "UPDATE opened_chats SET owed=(SELECT NULLIF(json_group_array(json(j.value)),'[]') FROM json_each(owed) j WHERE json_extract(j.value,'$.id')!=?3 OR COALESCE(json_extract(j.value,'$.over'),0)>?4)" +
+    "UPDATE opened_chats SET owed=(SELECT NULLIF(json_group_array(json(j.value)),'[]') FROM json_each(owed) j WHERE json_extract(j.value,'$.id')!=?3)" +
     " WHERE child_station=?1 AND child=?2 AND json_valid(owed)",
-    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id), base_codec::json_int(sent)],
+    [base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(id)],
   ))
 }
 
-/// How many stations had `id` before this one, which owes it leader `parent` of `child`; None: it owes no such.
-pub fn opener_owed_over(on : RunsDb, child_station : String, child : String, parent : String, id : String) -> Result[Option[Int], sql_db::SqlError] {
-  let rows = (on.all)("SELECT COALESCE(json_extract(j.value,'$.over'),0) AS n FROM opened_chats, json_each" + KEPT + " j WHERE opened_chats.child_station=?1 AND opened_chats.child=?2 AND opened_chats.parent=?3 AND json_extract(j.value,'$.id')=?4", [
+/// Where `id` is owed leader `parent` of `child` here, and how many stations had it before this one: the row naming
+/// `child_station`, or the one it gave way to as its chat went or came. None: it is owed no such.
+pub fn opener_owed_at(on : RunsDb, child_station : String, child : String, parent : String, id : String) -> Result[Option[(String, Int)], sql_db::SqlError] {
+  let rows = (on.all)("SELECT opened_chats.child_station AS station,COALESCE(json_extract(j.value,'$.over'),0) AS n FROM opened_chats, json_each" + KEPT + " j WHERE opened_chats.child=?2 AND opened_chats.parent=?3 AND json_extract(j.value,'$.id')=?4 ORDER BY opened_chats.child_station=?1 DESC LIMIT 1", [
     base_codec::json_str(child_station), base_codec::json_str(child), base_codec::json_str(parent), base_codec::json_str(id),
   ])?
-  Ok(if rows.length() == 0 { None } else { match sql_db::row_val(rows[0], "n") { Num(n, _) => Some(n.to_int()); _ => Some(0) } })
+  if rows.length() == 0 { return Ok(None) }
+  let station = match sql_db::row_val(rows[0], "station") { Str(s) => s; _ => child_station }
+  Ok(Some((station, match sql_db::row_val(rows[0], "n") { Num(n, _) => n.to_int(); _ => 0 })))
 }
 
 /// `id`, owed here already, came back from a station it was handed on to: `owed` says how many had it and what became of it

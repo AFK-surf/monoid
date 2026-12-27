@@ -29,42 +29,49 @@ fn opener_told_most(t : sql_db::Db, key : HubRelayDedupKey, way : String, worksp
   Ok(match row { Some(r) => match sql_db::row_val(r, "n") { Num(n, _) => n.to_int(); _ => -1 }; None => -1 })
 }
 
-/// A station asks this one to take `owed` over, which `over` had before: kept in the row of `child` on `station` for its
-/// leader `key.target`. True: the leader is to be told it. False: it was taken before, and is owed still or was read.
-/// Whoever asks may not have heard the answer, or ask by another way than one that asked already, so what counts is what
-/// became of it here. One this station owes still is that one, come back or not. One it owes no more is taken again only
-/// where the last it did with it was to hand it on, and it comes back from there (each that takes it over raises `over`).
-pub fn opener_owed_accept(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, owed : base_codec::Json, over : Int, at : Int64) -> Result[Bool, sql_db::SqlError] {
+/// Whether what a station asks this one to take over (`owed`, which `over` had before) was taken here already, and is owed
+/// still or was read: nobody is to be told it. Whoever asks may not have heard the answer, or ask by another way than one
+/// that asked already, so what counts is what became of it here. One this station owes still is that one, come back or not.
+/// One it owes no more comes back only where the last it did with it was to hand it on, and it comes from there (each that
+/// takes it over raises `over`).
+pub fn opener_owed_seen(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, owed : base_codec::Json, over : Int, at : Int64) -> Result[Bool, sql_db::SqlError] {
   let on = owed_moves_db(t, child)
   let id = job_runs::opener_owed_id_of(owed)
-  if job_runs::opener_owed_over(on, station, child, key.target, id)? is Some(had) {
+  if job_runs::opener_owed_at(on, station, child, key.target, id)? is Some((row, had)) {
     if over >= had {
       let _ = hub_relay_put_tx(t, key, at)?
       let _ = hub_relay_put_tx(t, opener_told_nth(key, ".in", over), at)?
-      let _ = job_runs::opener_owed_raised(on, station, child, id, owed)?
+      let _ = job_runs::opener_owed_raised(on, row, child, id, owed)?
     }
-    return Ok(false)
+    return Ok(true)
   }
-  if !hub_relay_put_tx(t, key, at)? {
-    let (came, went) = (opener_told_most(t, key, ".in")?, opener_told_most(t, key, ".on")?)
-    // (taken by a station from before `.in`: it wrote down `.over` alone, and never that it handed one on)
-    let back = if came < 0 { over > 0 && over > went && over > opener_told_most(t, key, ".over", workspace=key.workspace_id)? } else { went > came && over > went }
-    if !back { return Ok(false) }
-  }
-  let _ = hub_relay_put_tx(t, opener_told_nth(key, ".in", over), at)?
-  job_runs::opener_owe(on, station, child, owed)
+  if !hub_relay_lookup(t, key)? { return Ok(false) }
+  let (came, went) = (opener_told_most(t, key, ".in")?, opener_told_most(t, key, ".on")?)
+  // (taken by a station from before `.in`: it wrote down `.over` alone, and never that it handed one on)
+  let back = if came < 0 { over > 0 && over > went && over > opener_told_most(t, key, ".over", workspace=key.workspace_id)? } else { went > came && over > went }
+  Ok(!back)
 }
 
-/// Another station took notice `id` over, which `over` had before it was asked to: owed here no more, and written down as
-/// handed on. One that came back meanwhile stays owed, and one read here meanwhile was not handed on.
-pub fn opener_owed_handed_on(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, id : String, over : Int, at : Int64) -> Result[Unit, sql_db::SqlError] {
+/// The same, kept in the row of `child` on `station` for its leader `key.target` where it was not. True: the leader is to be
+/// told it.
+pub fn opener_owed_accept(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, owed : base_codec::Json, over : Int, at : Int64) -> Result[Bool, sql_db::SqlError] {
+  if opener_owed_seen(t, key, station, child, owed, over, at)? { return Ok(false) }
+  let _ = hub_relay_put_tx(t, key, at)?
+  let _ = hub_relay_put_tx(t, opener_told_nth(key, ".in", over), at)?
+  job_runs::opener_owe(owed_moves_db(t, child), station, child, owed)
+}
+
+/// Another station answered for notice `id`, which `over` had before it was asked: owed here no more, by whichever row owes it
+/// now (its chat may have come here meanwhile). `taken`: it took it over, which is written down; else it refused. One that
+/// came back meanwhile stays owed, and one read here meanwhile was not handed on.
+pub fn opener_owed_answered(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, id : String, over : Int, taken : Bool, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let on = owed_moves_db(t, child)
-  match job_runs::opener_owed_over(on, station, child, key.target, id)? {
-    Some(had) if had <= over => ()
+  let row = match job_runs::opener_owed_at(on, station, child, key.target, id)? {
+    Some((row, had)) if had <= over => row
     _ => return Ok(())
   }
-  let _ = hub_relay_put_tx(t, opener_told_nth(key, ".on", over), at)?
-  let _ = job_runs::opener_owed_strike(on, station, child, id)?
+  if taken { let _ = hub_relay_put_tx(t, opener_told_nth(key, ".on", over), at)? }
+  let _ = job_runs::opener_owed_strike(on, row, child, id)?
   Ok(())
 }
 
