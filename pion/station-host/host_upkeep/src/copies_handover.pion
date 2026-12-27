@@ -610,7 +610,9 @@ fn Copies::hand_over_origin(
       if unreached_peers.contains(peer) { all = false; broke = true; continue }
       step += 1
       let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-        self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
+        let res = self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
+        if let Err(f) = res { note_unreached_failure(unreached_peers, peer, f) }
+        res
       }
       // (the chats deleted since either copy was made: none is handed on, and the list goes with the copy)
       let shared = self.handle.deleted_shared(root, ws, origin, peer_ask)
@@ -653,10 +655,6 @@ fn Copies::hand_over_origin(
           left = true
           break
         }
-        match failed {
-          Some(f) if f.unreached || f.why == "peer request timed out" => unreached_peers.set(peer, true)
-          _ => ()
-        }
       }
     }
     if left { continue }
@@ -679,13 +677,16 @@ fn Copies::hand_over_origin(
         let (at, lists) = match verified_at.get(peer) { Some(x) => x; None => continue }
         if at >= last_upload { continue }
         if stopped() { return None }
-        match place_held_with(fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
-          self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
-        }, ws, origin, in_step=fn(f) { copies_step("parse", f) }) {
+        if unreached_peers.contains(peer) { still_all = false; let _ = verified_at.remove(peer); continue }
+        let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] {
+          let res = self.lan_noted(peer, ask(ws, peer, r, b), now_ms())
+          if let Err(f) = res { note_unreached_failure(unreached_peers, peer, f) }
+          res
+        }
+        match place_held_with(peer_ask, ws, origin, in_step=fn(f) { copies_step("parse", f) }) {
           Ok(h) => {
             let by = Comparing::new(stopped=stopped)
             let there = copies_step("compare", fn() { by.held(h) })
-            let peer_ask = fn(r : base_codec::Json, b : Option[Bytes]) -> Result[host_mesh::PeerAnswer, Failed] { ask(ws, peer, r, b) }
             if !holds_all_kept_with(mine, there, mine_transcripts(root, ws, origin, stopped), place_transcripts(peer_ask, ws, origin), by=by, lists=lists) {
               if stopped() { return None }
               still_all = false

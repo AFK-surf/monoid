@@ -10,6 +10,40 @@ import "station_sys"
 
 let HAND_STEP_BUDGET_MS : Int64 = 10000L
 
+struct HandoverSlice {
+  mut cursor : String
+  unreached : Map[String, Bool]
+  mut min_due_at : Int64
+  mut rescan : Bool
+}
+
+fn HandoverSlice::new() -> HandoverSlice {
+  HandoverSlice::{ cursor: "", unreached: Map::new(), min_due_at: -1L, rescan: false }
+}
+
+fn HandoverSlice::note_peer_heard(self : HandoverSlice, peer : String) -> Unit {
+  let _ = self.unreached.remove(peer)
+  if self.cursor != "" { self.rescan = true }
+}
+
+fn HandoverSlice::note_topology_change(self : HandoverSlice) -> Unit {
+  self.unreached.clear()
+  if self.cursor != "" { self.rescan = true }
+}
+
+fn HandoverSlice::reset(self : HandoverSlice) -> Unit {
+  self.cursor = ""
+  self.unreached.clear()
+  self.min_due_at = -1L
+  self.rescan = false
+}
+
+fn note_unreached_failure(unreached_peers : Map[String, Bool], peer : String, f : Failed) -> Unit {
+  if f.why != host_mesh::NOT_LAN_WHY && f.why != host_mesh::NOT_DIRECT_WHY && (f.unreached || f.why == "peer request timed out") {
+    unreached_peers.set(peer, true)
+  }
+}
+
 struct HandoverEntry {
   ws : String
   roster : Array[String]
@@ -75,6 +109,8 @@ fn finish_handover_slice(
   visited : Map[String, Bool],
   seen : Map[String, Bool],
   cursor_was : String,
+  rescan : Bool,
+  slice_min_due_at : Int64,
   now : Int64,
   min_wait : Option[Int64],
 ) -> Option[Int64] {
@@ -87,16 +123,22 @@ fn finish_handover_slice(
   for k in hand_backoff_sets.keys() { if !kept.contains(k) { gone.push(k) } }
   for k in gone { let _ = hand_backoff_sets.remove(k) }
   if cursor_was == "" { return min_wait }
+  if rescan { return Some(1L) }
   let mut wait = min_wait
-  for k in hand_backoff.keys() {
-    if !kept.contains(k) || visited.contains(k) { continue }
+  for k in kept.keys() {
+    if visited.contains(k) { continue }
+    if !hand_backoff.contains(k) { return Some(1L) }
     match hand_backoff.get(k) {
       Some((_, at, _)) => {
         let w1 = if at > now { at - now } else { 1L }
         wait = match wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) }
       }
-      None => ()
+      None => return Some(1L)
     }
+  }
+  if slice_min_due_at >= 0L {
+    let sw = if slice_min_due_at > now { slice_min_due_at - now } else { 1L }
+    wait = match wait { Some(cur) if cur < sw => Some(cur); _ => Some(sw) }
   }
   wait
 }
@@ -113,13 +155,12 @@ fn Copies::hand_over_kept_wait_on(
   if self.here == "" || !self.known_rosters { return None }
   let root = kept_root(self.real)
   let started = now_ms()
-  let cursor_was = self.hand_cursor
+  let cursor_was = self.hand_slice.cursor
   let mut min_wait : Option[Int64] = None
   let seen : Map[String, Bool] = Map::new()
   // (the copies kept here, whoever should keep them: their retries by set of keepers kept while they are)
   let kept : Map[String, Bool] = Map::new()
   let visited : Map[String, Bool] = Map::new()
-  let unreached_peers : Map[String, Bool] = Map::new()
   let entries = match collect_handover_entries(root, self.workspaces, self.of, self.here, self.stop, self.handle.stop_token, kept) { Some(xs) => xs; None => return None }
   let mut attempted_any = false
   let start_idx = handover_start_index(entries, cursor_was)
@@ -128,16 +169,22 @@ fn Copies::hand_over_kept_wait_on(
     let e = entries[idx]
     visited.set(e.key, true)
     let attempts : Array[Int] = [0]
-    match self.hand_over_origin(ask, now_ms, root, e.ws, e.roster, e.origin, seen, unreached_peers=unreached_peers, attempts=attempts) {
-      Some(w) => { let w1 = if w > 0L { w } else { 1L }; min_wait = match min_wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) } }
+    match self.hand_over_origin(ask, now_ms, root, e.ws, e.roster, e.origin, seen, unreached_peers=self.hand_slice.unreached, attempts=attempts) {
+      Some(w) => {
+        let w1 = if w > 0L { w } else { 1L }
+        min_wait = match min_wait { Some(cur) if cur < w1 => Some(cur); _ => Some(w1) }
+        self.hand_slice.min_due_at = earliest(self.hand_slice.min_due_at, now_ms() + w1)
+      }
       None => ()
     }
     if attempts[0] > 0 { attempted_any = true }
     if budget_ms >= 0L && attempted_any && idx + 1 < entries.length() && now_ms() - started >= budget_ms {
-      self.hand_cursor = e.key
+      self.hand_slice.cursor = e.key
       return Some(1L)
     }
   }
-  self.hand_cursor = ""
-  finish_handover_slice(self.hand_backoff, self.hand_backoff_sets, kept, visited, seen, cursor_was, now_ms(), min_wait)
+  let rescan = self.hand_slice.rescan
+  let slice_min_due_at = self.hand_slice.min_due_at
+  self.hand_slice.reset()
+  finish_handover_slice(self.hand_backoff, self.hand_backoff_sets, kept, visited, seen, cursor_was, rescan, slice_min_due_at, now_ms(), min_wait)
 }
