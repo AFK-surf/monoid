@@ -1751,17 +1751,22 @@ fn confirm_menu_run(serial : Int, level_n : Int, run : () -> Unit) -> Unit {
 }
 
 ///|
+/// Invalidate a pending choice without closing the branch that is still on screen.
+fn menu_cancel_held(p : Presented, depth : Int) -> Bool {
+  guard p.open && p.held_from == Some(depth) else { return false }
+  p.held_from = Option::None
+  p.steps_made += 1
+  true
+}
+
+///|
 /// Clear the descendants of the menu at `depth` (the root is 0).
 fn menu_clear_from(p : Presented, depth : Int) -> Bool {
   let keep = if depth < 0 { 0 } else { depth }
   guard p.open else { return false }
   if keep >= p.menu_more.untracked().length() {
     // An inline branch can take over before the held choice has opened its first panel.
-    guard p.held_from == Some(depth) else { return false }
-    p.held_from = Option::None
-    p.steps_made += 1
-    presented_told()
-    return true
+    return menu_cancel_held(p, depth)
   }
   menu_change(p, keep, Option::None)
   true
@@ -2327,6 +2332,7 @@ pub fn ChoiceHeld::close(self : ChoiceHeld, chosen~ : Bool) -> Unit {
     match collections::arr_search_by(presented_now.v, fn(q) { q.serial == self.serial }) {
       Some(i) => {
         let p = presented_now.v[i]
+        p.held_from = Option::None
         p.ended = true
         p.chosen = true
         close_from(i)

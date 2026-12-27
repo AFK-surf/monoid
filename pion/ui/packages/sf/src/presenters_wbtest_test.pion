@@ -2293,7 +2293,8 @@ test "cascade menu changes a branch once, releases it from the leaf up and resto
   }
   let titles = fn() { collections::arr_map(p.menu_more.untracked(), fn(lv) { lv.title }) }
   push("A")
-  push("B")
+  chosen_in(p.serial, fn() { push("B") }, depth=99)
+  if titles() != ["A", "B"] || menu_clear_from(p, 99) { panic("depth past the end lost a level") }
   push("C")
   chosen_in(p.serial, fn() {
     chosen_in(p.serial, fn() { push("D") }, depth=2)
@@ -2310,8 +2311,11 @@ test "cascade menu changes a branch once, releases it from the leaf up and resto
   if !menu_clear_from(p, 0) || menu_clear_from(p, 0) || p.steps_made != before + 1 || !titles().is_empty() {
     panic("clearing three levels should take one step")
   }
+  push("G")
+  chosen_in(p.serial, fn() { push("H") }, depth=-1)
+  if titles() != ["H"] || !menu_clear_from(p, -1) || !titles().is_empty() { panic("negative depth kept a level") }
   dismissed_now(p.serial)
-  if gone != ["C", "D", "B", "Check", "F", "E", "A", "gone"] { panic("dismissed " + gone.join(", ")) }
+  if gone != ["C", "D", "B", "Check", "F", "E", "A", "G", "H", "gone"] { panic("dismissed " + gone.join(", ")) }
   set_comma_look(false)
 }
 
