@@ -398,13 +398,13 @@ fn Remoting::notify_owed(self : Remoting, parent : String, text : String, owes :
   }
 }
 
-// Another station took `owed` over, or (`taken` false) refused it. False: it is owed here still.
-fn Remoting::owed_answered(self : Remoting, station : String, child : String, ws : String, owed : base_codec::Json, taken : Bool) -> Bool {
+// Another station took `owed` over, or refused it. False: it is owed here still.
+fn Remoting::owed_answered(self : Remoting, station : String, child : String, ws : String, owed : base_codec::Json) -> Bool {
   let id = job_runs::opener_owed_id_of(owed)
   let key = station_store::opener_told_key(ws,field(owed,"parent"),child,id)
   let done = match station_store::hub_inbox_ensure(self.db) {
     Err(e) => Err(e)
-    Ok(_) => self.db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { station_store::opener_owed_answered(t,key,station,child,id,owed_count(owed,"over"),taken,remote_now()) })
+    Ok(_) => self.db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] { station_store::opener_owed_answered(t,key,station,child,id,owed_count(owed,"over"),remote_now()) })
   }
   match done {
     Err(e) => { io_eprintln(self.world(),"what the leader of " + child + " was told is not struck off, and is told again: " + e.message); false }
@@ -420,7 +420,7 @@ fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String
   let refused = fn(why : String) -> Unit {
     let _ = self.opener_asks.remove(key)
     // (one that came back meanwhile is told here)
-    let _ = self.owed_answered(on,child,ws,owed,false)
+    let _ = self.owed_answered(on,child,ws,owed)
     not_told(why)
   }
   let ask = match self.opener_asks.get(key) {
@@ -455,7 +455,7 @@ fn Remoting::ask_owed(self : Remoting, key : String, on : String, child : String
           }
         }
         // (one that cannot be struck off now is not asked again at once)
-        else if self.owed_answered(on,child,ws,owed,true) { let _ = self.opener_asks.remove(key); false } else { put_off("it is taken, and not struck off") }
+        else if self.owed_answered(on,child,ws,owed) { let _ = self.opener_asks.remove(key); false } else { put_off("it is taken, and not struck off") }
       }
       Err(why) => if r.refused && !opener_asked_later(why) { refused(why); false } else { put_off(why) }
     }
@@ -470,7 +470,7 @@ fn Remoting::ask_opener(self : Remoting, note : OpenerNotice, station : String, 
   let child = note.child
   let id = job_runs::opener_owed_id_of(owed)
   let not_told = fn(why : String) -> Unit { self.opener_not_told(owed_turn(id),child,why) }
-  let refused = fn(why : String) -> Unit { let _ = self.owed_answered("",child,note.workspace,owed,false); not_told(why) }
+  let refused = fn(why : String) -> Unit { let _ = self.owed_answered("",child,note.workspace,owed); not_told(why) }
   match opener_remote_check(note,hops) { Some(why) => { let _ = self.opener_asks.remove(owed_key("",child)); refused(why); return false }; None => () }
   let mut at = station
   // (its leader went on: told there, the chat's row made to say so)

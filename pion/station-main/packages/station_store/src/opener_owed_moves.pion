@@ -12,7 +12,7 @@ pub fn opener_told_key(ws : String, parent : String, child : String, id : String
 }
 
 // What this station did with one, by how many stations had it before (`over`): ".in" as it took it over, ".on" as
-// another took it over from here. (Those three name it whole, whatever workspace the row of a chat gone on says.)
+// another took it over from here, or refused to. (Those three name it whole, whatever workspace the row of a chat gone on says.)
 fn opener_told_nth(key : HubRelayDedupKey, way : String, over : Int) -> HubRelayDedupKey {
   let n = over.to_string()
   let mut pad = ""
@@ -62,15 +62,15 @@ pub fn opener_owed_accept(t : sql_db::Db, key : HubRelayDedupKey, station : Stri
 }
 
 /// Another station answered for notice `id`, which `over` had before it was asked: owed here no more, by whichever row owes it
-/// now (its chat may have come here meanwhile). `taken`: it took it over, which is written down; else it refused. One that
-/// came back meanwhile stays owed, and one read here meanwhile was not handed on.
-pub fn opener_owed_answered(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, id : String, over : Int, taken : Bool, at : Int64) -> Result[Unit, sql_db::SqlError] {
+/// now (its chat may have come here meanwhile), and written down as gone on unread, refused too: where it comes back from
+/// another, its leader is told it. One that came back meanwhile stays owed, and one read here meanwhile did not go on.
+pub fn opener_owed_answered(t : sql_db::Db, key : HubRelayDedupKey, station : String, child : String, id : String, over : Int, at : Int64) -> Result[Unit, sql_db::SqlError] {
   let on = owed_moves_db(t, child)
   let row = match job_runs::opener_owed_at(on, station, child, key.target, id)? {
     Some((row, had)) if had <= over => row
     _ => return Ok(())
   }
-  if taken { let _ = hub_relay_put_tx(t, opener_told_nth(key, ".on", over), at)? }
+  let _ = hub_relay_put_tx(t, opener_told_nth(key, ".on", over), at)?
   let _ = job_runs::opener_owed_strike(on, row, child, id)?
   Ok(())
 }

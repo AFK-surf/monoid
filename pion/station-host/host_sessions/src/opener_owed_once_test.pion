@@ -332,9 +332,13 @@ test "opener_owed: one asked over as its chat comes is owed here no more once th
     if refused { oo_refused(a, token, "p opened no chat c") }
     oo_answers(a)
     debug_assert(a.owes() == "", "answered: " + a.owes())
-    if !refused {
-      g.turn_reads("p1")
-      om_moves(g, a)
+    if !refused { g.turn_reads("p1") }
+    om_moves(g, a)
+    if refused {
+      // (read nowhere: one that had it too brings it back)
+      let _ = a.asked(on_ask(2))
+      debug_assert(a.owes() == "/c:t1:all_done" && a.heard("p").length() == 1, "told after all: " + a.owes())
+      a.turn_reads("p2")
     }
     on_none([a, g, c], "once")
   }
@@ -401,4 +405,26 @@ test "opener_owed: a refusal of what the chat's own station asked costs nothing 
   c.close()
   a.close()
   g.close()
+}
+
+test "opener_owed: giving up on a leader that went on and on costs nothing of one that came back meanwhile" (w : World) {
+  station_sys::set_world(w)
+  for back in [false, true] {
+    let (c, a, g) = on_three(w)
+    if back { jno_must_run(c.db, "UPDATE opened_chats SET owed=json_set(owed,'$[0].over',2)", []) }
+    let mut asked = 0
+    while c.plane.input.try_recv() is Ok(Some(msg)) {
+      if msg is host_mesh::PlaneMessage::Ask(_, _, _, _, _, reply) {
+        asked += 1
+        reply.tell(Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("told", base_codec::json_bool(false)), ("movedTo", base_codec::json_str("st-x" + asked.to_string()))]), None)))
+        oo_answers(c)
+        if asked == OPENER_MOVED_HOPS { break }
+      }
+    }
+    debug_assert(asked == OPENER_MOVED_HOPS, "asked " + asked.to_string())
+    debug_assert(c.owes() == (if back { "/c:t1:all_done" } else { "" }), back.to_string() + ": " + c.owes())
+    c.close()
+    a.close()
+    g.close()
+  }
 }
