@@ -537,7 +537,7 @@ fn live_commit_pass(
     } else {
       if let Some(pw) = prewrite {
         if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
-        if !round_swept && !obj_swept && !pw.aborted && (pw.adopt_present.length() > 0 || pw.adopt_broken.length() > 0) {
+        if !round_swept && !pw.aborted && (pw.adopt_present.length() > 0 || pw.adopt_broken.length() > 0) {
           inv = LiveInventory::{ present: inv.present.copy(), broken: inv.broken.copy() }
           for k in pw.adopt_broken.keys() { if !inv.present.contains(k) { inv.broken.set(k, true) } }
           for k in pw.adopt_present.keys() { if !inv.broken.contains(k) { inv.present.set(k, true) } }

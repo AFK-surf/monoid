@@ -304,3 +304,59 @@ test "zero locked io: direct hot rollback invalidates carry and defers delete; c
     " range=" + locked_range_get.to_string() + " del=" + locked_delete.to_string())
   brd_rm_rf(rig.root)
 }
+
+test "zero locked io: carry.swept from earlier round without new sweep reuses adopt results with 0 locked HEADs" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-carry-swept")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, cas_stored, cas_packed, _) = zlio_big_pdf_parts(rig, "carry-swept")
+  let writer = lpu_open(plain.client)
+  let cas_prior_key = writer.allocate("cas")
+  let cas_sealed = live_ok(station_replica::sfb1_seal(writer.key, writer.ctx("cas/" + cas_stored), cas_packed, live_ok(ca_nonce())))
+  live_ok(writer.upload(cas_prior_key, cas_sealed))
+  live_ok(writer.set("c:" + cas_stored, Some(cas_prior_key)))
+  live_ok(writer.commit([], 1700000000000L))
+
+  let mut locked_head = 0
+  let mut locked_range_get = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    if catalog_write_locks_held() > 0 {
+      if method == "HEAD" { locked_head += 1 }
+      if coc_is_range_get(method, h) { locked_range_get += 1 }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let carry = LiveCarry::new()
+  // Simulate an earlier round's sweep (carry.swept stays true, while plan.sweep_seq already reflects it).
+  carry.swept = true
+  let now_ms = level.client.catalog_time()
+  let cas_new_key = stager.allocate("cas")
+  let cas_new_w = w9k_put_dummy_obj(level, cas_new_key, cas_packed)
+  let sc = LiveStagedCas::{ stored: cas_stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: now_ms }
+  stager.cas_order.push(sc)
+  carry.cas.set(cas_stored, sc)
+  stager.verified_sweep_paths.set(cas_new_key, now_ms)
+  let plan = coa_empty_plan(cat, view, rig.target)
+  let pw = live_empty_prewrite()
+  pw.adopt_present.set(cas_stored, true)
+  let out = live_ok(with_catalog_write_lock(rig.target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() { Ok(cat) }, plan, stager, carry, Map::new(), fn(f) { f() },
+      prewrite=Some(pw), allow_contended_retry=true)
+  }, op="zlio_carry_swept"))
+  match out {
+    Committed(_) => ()
+    Retry(c) => panic("carry.swept without new sweep must not livelock with Retry(" + c.to_string() + ")")
+    Stepped => panic("unexpected Stepped")
+  }
+  debug_assert(locked_head == 0 && locked_range_get == 0,
+    "expected 0 locked HEADs/Range GETs with stale carry.swept, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + cas_stored)) == Some(cas_prior_key), "existing CAS prior preserved")
+  brd_rm_rf(rig.root)
+}
