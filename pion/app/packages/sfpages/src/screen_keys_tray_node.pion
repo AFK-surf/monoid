@@ -68,15 +68,25 @@ fn foot_keep(u : ScreenUi, p : (Double, Double), at : Double) -> Unit {
 }
 
 ///|
-/// 全键盘 come up over the picture's foot at `at`: the picture moved up by as little as clears it where it fits over it
-/// (where it does not, the pointer kept in sight over it is all: foot_keep). Its fit as it was: put away, the picture
-/// goes back as the room under it does (Zoom::pan_under_bars).
-fn foot_clear(u : ScreenUi, at : Double) -> Unit {
+/// 全键盘 come up over the picture's foot at `at`: the picture moved up by as little as clears it where it fits over it;
+/// where the picture is taller than the room left over it (e.g. a landscape desktop on Duo), keep the active input
+/// anchor (`focus_anchor`) in sight above the deck. Its fit as it was: put away, the picture goes back as the room under
+/// it does (Zoom::pan_under_bars).
+fn foot_clear(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
   let foot = signals::untracked(fn() { u.foot_over() })
   let r = u.shown_at(at)
   let room = u.box_h.untracked() - foot
-  guard foot > 0.0 && r.h > 0.0 && r.h <= room && r.y + r.h > room else { return }
-  u.zoom.pan(0.0, room - (r.y + r.h), at=at)
+  guard foot > 0.0 && r.h > 0.0 else { return }
+  if r.h <= room {
+    if r.y + r.h > room {
+      u.zoom.pan(0.0, room - (r.y + r.h), at=at)
+    }
+  } else {
+    match signals::untracked(fn() { focus_anchor(s, u) }) {
+      Some(p) => foot_keep(u, p, at)
+      Option::None => ()
+    }
+  }
 }
 
 ///|

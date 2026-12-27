@@ -35,9 +35,9 @@ fn foot_rests(r : ScreenRig, what : String) -> Unit {
 }
 
 ///|
-/// ⌘ locked on the keys row.
+/// Meta (⌘ on Mac, Win elsewhere) locked on the keys row.
 fn foot_lock(r : ScreenRig) -> Unit {
-  let key = tr("android-misc.screen.key.command")
+  let key = if combos_mac(screen_os(r.sess().src, r.sess().station)) { tr("android-misc.screen.key.command") } else { "Windows" }
   for _ in 0..<2 {
     r.press_key(key)
     r.t.draw()

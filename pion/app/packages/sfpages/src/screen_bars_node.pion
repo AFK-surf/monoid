@@ -1175,20 +1175,35 @@ struct RowKey {
 }
 
 ///|
-/// The keys row's keys, in their order: the mouse's buttons, then those used most to its start, the arrows together at
-/// its end.
-fn screen_row_keys() -> Array[RowKey] {
+/// The keys row's keys, in their order: the mouse's buttons, then those used most to its start (named as the station's
+/// system names its modifiers: `⌘ ⌃ ⌥ ⇧` on a Mac, `Ctrl Win Alt Shift` elsewhere), the arrows together at its end.
+fn screen_row_keys(mac : Bool) -> Array[RowKey] {
   let k = fn(label : String, name : String, key : String, code : String, mod_ : Int, icon : String) -> RowKey { RowKey::{ label: label, name: name, key: key, code: code, mod_: mod_, icon: icon, button: 0 } }
   let b = fn(name : String, icon : String, button : Int) -> RowKey { RowKey::{ label: "", name: name, key: "", code: "", mod_: 0, icon: icon, button: button } }
+  let mods = if mac {
+    [
+      k("⌘", sf::t("android-misc.screen.key.command"), "", "", mod_meta, ""),
+      k("⌃", sf::t("android-misc.screen.key.control"), "", "", mod_ctrl, ""),
+      k("⌥", sf::t("android-misc.screen.key.option"), "", "", mod_alt, ""),
+      k("⇧", sf::t("android-misc.screen.key.shift"), "", "", mod_shift, ""),
+    ]
+  } else {
+    [
+      k("Ctrl", sf::t("android-misc.screen.key.control"), "", "", mod_ctrl, ""),
+      k("Win", "Windows", "", "", mod_meta, ""),
+      k("Alt", "Alt", "", "", mod_alt, ""),
+      k("Shift", sf::t("android-misc.screen.key.shift"), "", "", mod_shift, ""),
+    ]
+  }
   [
     b(sf::t("android-misc.screen.key.mouseLeft"), "mouse-left", btn_primary),
     b(sf::t("android-misc.screen.key.mouseRight"), "mouse-right", btn_secondary),
     k("Esc", "Esc", "Escape", "Escape", 0, ""),
     k("Tab", "Tab", "Tab", "Tab", 0, ""),
-    k("⌘", sf::t("android-misc.screen.key.command"), "", "", mod_meta, ""),
-    k("⌃", sf::t("android-misc.screen.key.control"), "", "", mod_ctrl, ""),
-    k("⌥", sf::t("android-misc.screen.key.option"), "", "", mod_alt, ""),
-    k("⇧", sf::t("android-misc.screen.key.shift"), "", "", mod_shift, ""),
+    mods[0],
+    mods[1],
+    mods[2],
+    mods[3],
     k("", sf::t("android-misc.screen.key.left"), "ArrowLeft", "ArrowLeft", 0, "arrow-left"),
     k("", sf::t("android-misc.screen.key.up"), "ArrowUp", "ArrowUp", 0, "arrow-up"),
     k("", sf::t("android-misc.screen.key.down"), "ArrowDown", "ArrowDown", 0, "arrow-down"),
@@ -1199,10 +1214,10 @@ fn screen_row_keys() -> Array[RowKey] {
 ///|
 /// The mouse's two buttons (clicked where the pointer is: the trackpad's, else the screen's own; 左键 held locks it
 /// for dragging where the screen is no simulator's), the keys a phone's keyboard has not (Esc, Tab, the arrows) and the
-/// modifiers (⌘ ⌃ ⌥ ⇧: held, shown solid, for the next key or click, typed or here; pressed again, locked through all
-/// of them till pressed a third time: KeyPadMods), in a row in `parent` as wide as they are. Where it has not the room
-/// for them all it scrolls across, each in its place always: nothing turned, nothing put out by a key held. A key
-/// pressed takes nothing from the keyboard.
+/// modifiers (⌘ ⌃ ⌥ ⇧ on a Mac, Ctrl Win Alt Shift elsewhere: held, shown solid, for the next key or click, typed or
+/// here; pressed again, locked through all of them till pressed a third time: KeyPadMods), in a row in `parent` as wide
+/// as they are. Where it has not the room for them all it scrolls across, each in its place always: nothing turned,
+/// nothing put out by a key held. A key pressed takes nothing from the keyboard.
 fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   let mouse = match mouse { Some(v) => v, None => true }
 
@@ -1214,21 +1229,24 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   parent.owns(fn() { u.held.unlock() }) |> ignore
   parent.box(fn(host) {
     host.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-    host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
-      sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-      // (a finger slid off a key up or down: its press called off; across, the row scrolls)
-      row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
-      for k in screen_row_keys() {
-        if k.button == 0 || mouse {
-          row.box(fn(slot) {
-            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-            row_key_node(slot, s, u, k)
-          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-          |> ignore
+    host.pick(at_once=true, fn() { combos_mac(screen_os(s.src, s.station)) }, fn(p, mac) {
+      p.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+      p.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
+        sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+        // (a finger slid off a key up or down: its press called off; across, the row scrolls)
+        row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
+        for k in screen_row_keys(mac) {
+          if k.button == 0 || mouse {
+            row.box(fn(slot) {
+              slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+              row_key_node(slot, s, u, k)
+            }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+            |> ignore
+          }
         }
-      }
-    })
-    |> ignore
+      })
+      |> ignore
+    }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }

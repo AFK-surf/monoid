@@ -1,0 +1,183 @@
+import "codec"
+import "collections"
+import "sf"
+import "signals"
+import "ui"
+import "view"
+
+// PR 1 foundation tests for #17984:
+// 1. OS-aware keys_row_node (macOS ⌘ ⌃ ⌥ ⇧ vs Windows/Linux Ctrl Win Alt Shift, single-line zero clipping/overflow).
+// 2. Full keyboard deck auto-hides when soft keyboard inset rises without pg.typing_on().
+// 3. focus_anchor falls back to u.tapped_at when remote typing hides the pointer, lifting the tapped input row clear of
+//    the floating keys row (system keyboard) and clear of the full deck on tall/landscape desktops (unfolded Duo 951×669)
+//    without fighting subsequent manual pans.
+// 4. Redundant floating mouse buttons hide while input_deck is open (since the deck includes a trackpad) and return on close.
+
+///|
+test "17984: keys_row_node adapts modifier labels and accessible names to station OS with single-line zero clipping" {
+  for pose in [(466.0, 678.0), (951.0, 669.0), (390.0, 844.0)] {
+    let (w, h) = pose
+    for os in ["Windows 11 Pro", "Ubuntu 24.04", "macOS 26.6.2"] {
+      let mac = combos_mac(os)
+      let r = screen_rig(w=w, h=h, os=os, comma=true)
+      desktop_live(r)
+      r.tap_label(tr("android-misc.screen.keyboard"))
+      let kb = if w > h { 220.0 } else { 266.0 }
+      r.t.set_ime_inset(kb)
+      r.t.resize(w, h - kb)
+      r.t.run_for(ui::move_most_ms)
+      let expected_caps = if mac { ["⌘", "⌃", "⌥", "⇧"] } else { ["Ctrl", "Win", "Alt", "Shift"] }
+      let expected_names = if mac {
+        [tr("android-misc.screen.key.command"), tr("android-misc.screen.key.control"), tr("android-misc.screen.key.option"), tr("android-misc.screen.key.shift")]
+      } else {
+        [tr("android-misc.screen.key.control"), "Windows", "Alt", tr("android-misc.screen.key.shift")]
+      }
+      for cap in expected_caps {
+        if r.t.find(cap) is Option::None {
+          panic("missing keycap \{cap} for \{os} at \{w}×\{h}")
+        }
+      }
+      for name in expected_names {
+        let found = collections::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.role is view::Role::Button && s.label == name })
+        match found {
+          Some(n) => {
+            // Single-line pill: height stays compact (<= 44pt) and never wraps or clips
+            if !(n.rect.3 <= 44.0 && n.rect.2 >= 36.0) {
+              panic("bad pill geometry for \{name} (\{os} \{w}×\{h}): \{n.rect.2}×\{n.rect.3}")
+            }
+          }
+          Option::None => panic("missing accessible button \{name} for \{os} at \{w}×\{h}")
+        }
+      }
+      // Pressing Ctrl/Win/Alt on non-Mac sends the right modifier bits
+      if !mac {
+        r.press_key("Windows")
+        if !(r.ui().held.held_now() == mod_meta) { panic("Win did not arm mod_meta") }
+        r.press_key("Windows")
+        r.press_key("Windows")
+        r.press_key("Alt")
+        if !(r.ui().held.held_now() == mod_alt) { panic("Alt did not arm mod_alt") }
+        r.press_key("Alt")
+        r.press_key("Alt")
+      }
+      { let f = r.t.words_over_now(); if f != [] { panic("\{os} \{w}×\{h} words_over: " + f.join("; ")) } }
+      { let f = r.t.squeeze_faults(); if f != [] { panic("\{os} \{w}×\{h} squeeze: " + f.join("; ")) } }
+      { let f = r.t.audit(); if f != [] { panic("\{os} \{w}×\{h} audit: " + f.join("; ")) } }
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984: full keyboard deck auto-hides when soft keyboard inset rises alone without pg.typing_on" {
+  for pose in [(466.0, 678.0), (951.0, 669.0)] {
+    let (w, h) = pose
+    let r = deck_rig(w=w, h=h, os="macOS 26.6.2")
+    deck_up(r)
+    if !deck_shown(r) { panic("deck not shown at \{w}×\{h}") }
+    // Host reports soft keyboard inset directly without pg.typing_on() being toggled
+    r.t.set_ime_inset(260.0)
+    r.t.resize(w, h - 260.0)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) || signals::untracked(fn() { r.ui().deck_h.get() }) != 0.0 {
+      panic("deck stayed open over soft keyboard inset at \{w}×\{h}")
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984: focus_anchor lifts tapped bottom input clear of floating keys row when remote cursor hides, without fighting manual pans" {
+  for fps in [60.0, 120.0, 24.0, 7.0] {
+    let r = screen_rig(w=466.0, h=678.0, touch="direct", os="Windows 11 Pro", comma=true)
+    r.t.set_frame_period(1000.0 / fps)
+    r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1170.0, Option::None)), ("height", codec::Json::Number(2172.0, Option::None))])))])))
+    r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+    r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1170, 2172)
+    r.t.draw()
+    r.t.run_for(ui::move_most_ms)
+    let u = r.ui()
+    // User taps an input field near the bottom of the remote desktop
+    r.tap_at(0.4, 0.90)
+    r.t.run_for(screen_double_tap_ms)
+    if u.tapped_at is Option::None { panic("tapped_at not recorded at \{fps} fps") }
+    // Remote OS hides the mouse cursor while typing
+    r.sess().cursor_shape_now = "none"
+    r.sess().cursor_said.set(r.sess().cursor_said.untracked() + 1)
+    r.t.draw()
+    if !(pointer_now(r.sess(), u) is Option::None) { panic("pointer should be hidden at \{fps} fps") }
+    // Soft keyboard rises with floating keys_capsule_over_node
+    r.t.set_ime_inset(266.0)
+    r.t.resize(466.0, 678.0 - 266.0)
+    r.t.run_for(ui::move_most_ms)
+    let shown = u.shown_at(r.t.time())
+    let anchor = collections::opt_unwrap(u.tapped_at)
+    let anchor_y = shown.y + anchor.1 * shown.h
+    let foot = signals::untracked(fn() { u.foot_over() })
+    let room = u.box_h.get() - foot
+    if !(anchor_y <= room - screen_keep_margin + 1.0 && anchor_y >= 0.0) {
+      panic("tapped input buried under keyboard/keys bar at \{fps} fps: y=\{anchor_y} room=\{room} foot=\{foot}")
+    }
+    // User manually pans up to peek earlier context: viewport must stay where user put it
+    u.zoom.pan(0.0, 140.0, at=r.t.time())
+    r.t.run_for(ui::move_most_ms)
+    let after_pan = u.shown_at(r.t.time())
+    if !(after_pan.y > shown.y + 40.0) {
+      panic("manual pan was yanked back at \{fps} fps: \{after_pan.y} vs \{shown.y}")
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984: unfolded Duo 951x669 full deck lifts tapped bottom terminal above deck and hides redundant floating mouse buttons" {
+  let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1440.0, Option::None)), ("height", codec::Json::Number(900.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1440, 900)
+  r.t.draw()
+  r.t.run_for(ui::move_most_ms)
+  let u = r.ui()
+  // Floating mouse pair is visible before opening full deck
+  if r.labelled(tr("android-misc.screen.key.mouseLeft")) is Option::None {
+    panic("expected floating mouseLeft before deck")
+  }
+  let before = u.shown_at(r.t.time())
+  // Tap bottom terminal prompt, then remote hides cursor
+  r.tap_at(0.4, 0.90)
+  r.t.run_for(screen_double_tap_ms)
+  r.sess().cursor_shape_now = "none"
+  r.sess().cursor_said.set(r.sess().cursor_said.untracked() + 1)
+  r.t.draw()
+  // Open full keyboard deck: picture height > room above deck
+  deck_up(r)
+  let dh = signals::untracked(fn() { u.deck_h.get() })
+  let room = u.box_h.get() - dh
+  if !(before.h > room) { panic("expected tall/landscape desktop r.h > room: \{before.h} vs \{room}") }
+  let after = u.shown_at(r.t.time())
+  let anchor = collections::opt_unwrap(u.tapped_at)
+  let anchor_y = after.y + anchor.1 * after.h
+  if !(anchor_y <= room - screen_keep_margin + 1.0 && after.y < before.y) {
+    panic("unfolded Duo bottom terminal stayed under deck: y=\{anchor_y} room=\{room} before.y=\{before.y} after.y=\{after.y}")
+  }
+  // Redundant floating mouse pair hides while full keyboard deck is open
+  if r.labelled(tr("android-misc.screen.key.mouseLeft")) is Some(_) {
+    panic("redundant floating mouseLeft stayed visible over input_deck")
+  }
+  if r.labelled(tr("android-misc.screen.key.mouseRight")) is Some(_) {
+    panic("redundant floating mouseRight stayed visible over input_deck")
+  }
+  // Closing full deck restores viewport and floating mouse buttons
+  r.tap_label(tr("web-pages.screen.deck.hide"))
+  r.t.run_for(ui::move_most_ms)
+  if r.labelled(tr("android-misc.screen.key.mouseLeft")) is Option::None {
+    panic("floating mouseLeft did not return after closing deck")
+  }
+  let restored = u.shown_at(r.t.time())
+  if !((restored.y - before.y).abs() < 0.5) {
+    panic("viewport did not restore after closing deck: \{restored.y} vs \{before.y}")
+  }
+  screen_done(r.t)
+}

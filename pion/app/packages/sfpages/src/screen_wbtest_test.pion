@@ -808,7 +808,7 @@ test "zoomed in again: the first frame of the new part is drawn where that part 
 
 ///|
 test "a trackpad moves the pointer and clicks where it points; two fingers tapped right-click; the keys row" {
-  let r = screen_rig()
+  let r = screen_rig(os="macOS 26.6.2")
   // a desktop's screen (a page of the station's browser is laid out for the phone, and tapped where it is)
   r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
@@ -868,7 +868,7 @@ test "a trackpad moves the pointer and clicks where it points; two fingers tappe
 
 ///|
 test "the keyboard: words committed go as text, Enter between lines; with ⌘ held a character goes as its key" {
-  let r = screen_rig()
+  let r = screen_rig(os="macOS 26.6.2")
   r.live(others=[])
   r.tap_label("键盘")
   if !(r.t.key_catching()) { panic("assertion failed at screen_wbtest.mbt:838: expected true") }
@@ -921,13 +921,13 @@ test "only looking, a double tap zooms in where it is and another back to fitted
 ///|
 test "the keys row on a phone: no ⋯, one row that scrolls: Esc, Tab and the modifiers whole in sight first, the arrows after them together; every key reached and pressed, over nothing beside it" {
   for w in [430.0, 390.0, 360.0, 320.0] {
-    let r = screen_rig(w=w)
+    let r = screen_rig(w=w, os="macOS 26.6.2")
     r.live(others=[])
     // (the row is the keyboard's, since 2026-11-13: raised from the foot; the mouse's buttons are the foot's)
     r.tap_label(tr("android-misc.screen.keyboard"))
     r.t.run_for(ui::move_most_ms)
     { if !(r.labelled(tr("common.more")) is Option::None) { panic("a ⋯ at \{w}") } }
-    let row = collections::arr_filter(screen_row_keys(), fn(k) { k.button == 0 })
+    let row = collections::arr_filter(screen_row_keys(true), fn(k) { k.button == 0 })
     { if !(collections::arr_map(row, fn(k) { k.code + "\{k.mod_}" }) == ["Escape0", "Tab0", "\{mod_meta}", "\{mod_ctrl}", "\{mod_alt}", "\{mod_shift}", "ArrowLeft0", "ArrowUp0", "ArrowDown0", "ArrowRight0"]) { panic("their order") } }
     let (x0, x1, _) = collections::opt_unwrap(r.keys_row_at())
     let rects = fn() { collections::arr_map(row, fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect }) }
@@ -979,7 +979,7 @@ test "the keys row floating on its side: as wide as its keys where they fit, in 
     r.t.run_for(ui::move_most_ms)
     let (cx, _, cw, _) = collections::opt_unwrap(r.ui().keys_cap).rect()
     let stage = collections::opt_unwrap(r.ui().stage_node).rect()
-    let rects = collections::arr_map(screen_row_keys(), fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect })
+    let rects = collections::arr_map(screen_row_keys(false), fn(k) { collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { s.label == k.name && s.role is view::Role::Button })).rect })
     let last = rects[rects.length() - 1]
     let dismiss = collections::opt_unwrap(collections::arr_iter(r.t.semantics()).find_first(fn(s) { !s.hidden && s.label == tr("web-pages.terminal.hideKeyboard") && s.role is view::Role::Button })).rect
     { if !(close_to(cx + cw / 2.0, stage.0 + stage.2 / 2.0) && cx >= stage.0 && cx + cw <= stage.0 + stage.2) { panic("not in the middle at \{w}: \{cx}, \{cw}") } }
@@ -1827,7 +1827,7 @@ test "this machine's own display is not opened from here: said so, without 重�
 
 ///|
 test "the keys row's mouse buttons click where the pointer is: 右键 a right click, 左键 a left one with ⌘ held round it" {
-  let r = screen_rig()
+  let r = screen_rig(os="macOS 26.6.2")
   r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
@@ -2049,7 +2049,7 @@ test "sideways, driven directly: a tap on a drop row's 在访达中显示 over t
 
 ///|
 test "a modifier held on the keys row goes round what a press on the stage clicks or drags, then is let go" {
-  let r = screen_rig(touch="direct")
+  let r = screen_rig(touch="direct", os="macOS 26.6.2")
   r.live(others=[])
   let meta = fn(j : codec::Json, kind : String) { settings::text(Some(j), "key") == "Meta" && kind_of_input(j) == kind }
   // a tap: ⌘ down, the click, ⌘ up
@@ -2100,7 +2100,7 @@ test "a modifier held on the keys row goes round what a press on the stage click
 
 ///|
 test "a modifier held on the keys row goes round the trackpad's click and its two fingers' right click" {
-  let r = screen_rig()
+  let r = screen_rig(os="macOS 26.6.2")
   r.state("live", others=[], more=({ let pairs : Array[(String, codec::Json)] = [("kind", codec::Json::String("desktop"))]; collections::ordered_map_from_array(pairs) }))
   r.config()
   r.frame(1000.0)
@@ -2134,7 +2134,7 @@ test "a modifier held on the keys row goes round the trackpad's click and its tw
 
 ///|
 test "a modifier held on the keys row is let go as the view stops driving: 只看 and back to 控制 finds none held" {
-  let r = screen_rig()
+  let r = screen_rig(os="macOS 26.6.2")
   r.live(others=[])
   r.press_key("Command")
   if !(r.ui().held.held_now() == mod_meta) { panic("assert_eq failed at screen_wbtest.mbt:2160") }

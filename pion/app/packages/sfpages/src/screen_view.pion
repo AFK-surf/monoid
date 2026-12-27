@@ -604,8 +604,9 @@ fn screen_native_look(p : view::View, pg : ScreenPage) -> Unit {
   p.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
   p.box(fn(fill) {
     fill.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
-    // as sideways: the keys a phone's keyboard has not while it is up, else the mouse's buttons (the stage's foot's)
-    screen_content_node(fill, pg, pair=fn() { !(s.driving_now() && typing_now(fill)) && mouse_shown_now(s) })
+    // as sideways: the keys a phone's keyboard has not while it is up, else the mouse's buttons (hidden while 全键盘 is
+    // up since the deck already includes a full trackpad)
+    screen_content_node(fill, pg, pair=fn() { !(s.driving_now() && (typing_now(fill) || pg.u.input_deck.get())) && mouse_shown_now(s) })
     take_over_over_node(fill, pg)
     keys_capsule_over_node(fill, pg, sides=false)
   }, loc="src/sfpages/screen_view.pion@stillfail")
@@ -618,7 +619,7 @@ fn screen_full_look(p : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   p.box(fn(fill) {
     fill.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
-    screen_stage_node(fill, pg, pair=fn() { !typing_now(fill) && mouse_shown_now(s) })
+    screen_stage_node(fill, pg, pair=fn() { !(typing_now(fill) || pg.u.input_deck.get()) && mouse_shown_now(s) })
     take_over_over_node(fill, pg)
     keys_capsule_over_node(fill, pg, sides=true)
     full_tools_node(fill, pg)
@@ -661,8 +662,8 @@ fn screen_sideways_look(p : view::View, pg : ScreenPage) -> Unit {
     col.show(at_once=true, fn() { browser_shown_now(s) }, fn(b) { browser_bar_node(b, pg) }, loc="src/sfpages/screen_view.pion@stillfail")
     col.box(fn(fill) {
       fill.grow(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").shrink(.Is(1.0), loc="src/sfpages/screen_view.pion@stillfail").basis(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail").min_height(.Is(Some(0.0)), loc="src/sfpages/screen_view.pion@stillfail") |> ignore
-      // (the mouse's buttons, the keyboard down, floating over its foot's corner: the stage's foot's)
-      screen_content_node(fill, pg, pair=fn() { !(s.driving_now() && typing_now(fill)) && mouse_shown_now(s) })
+      // (the mouse's buttons, the keyboard and 全键盘 down, floating over its foot's corner: the stage's foot's)
+      screen_content_node(fill, pg, pair=fn() { !(s.driving_now() && (typing_now(fill) || pg.u.input_deck.get())) && mouse_shown_now(s) })
       take_over_over_node(fill, pg)
       keys_capsule_over_node(fill, pg, sides=false)
     }, loc="src/sfpages/screen_view.pion@stillfail")

@@ -211,6 +211,21 @@ fn pointer_now(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
 }
 
 ///|
+/// Where input is currently anchored on the picture (0..1 each way): the trackpad's pointer while it drives it so, else
+/// the last direct tap on the picture (an input field or terminal prompt clicked before the remote OS hides its cursor
+/// while typing), falling back to the drawn pointer. Followed via `pointer_now`.
+fn focus_anchor(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
+  if pad_points(s, u) {
+    Some(u.pad.at())
+  } else {
+    match u.tapped_at {
+      Some(p) => Some(p)
+      Option::None => pointer_now(s, u)
+    }
+  }
+}
+
+///|
 /// The trackpad's pointer is the one drawn: driving it as a trackpad, once the pad was moved or started where the
 /// station's pointer is (until then the station's own is, where the first press starts it).
 fn pad_points(s : ScreenSess, u : ScreenUi) -> Bool {
@@ -331,7 +346,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
       if turned || (boxed_anew && u.zoom.fitted && (bw != was_w || s.simulator())) {
         refit = true
       } else if boxed_anew {
-        u.zoom.resize_keeping(bw, bh, signals::untracked(fn() { pointer_now(s, u) }), screen_keep_margin, when=at)
+        u.zoom.resize_keeping(bw, bh, signals::untracked(fn() { focus_anchor(s, u) }), screen_keep_margin, when=at)
       }
     }
     u.box_w.set(bw)
@@ -347,15 +362,26 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
     }
     let (zw, zh) = (sf::dmax(0.0, bw - room_w), sf::dmax(0.0, bh - room_h))
     u.zoom_box = (zw, zh)
+    let anchor = signals::untracked(fn() { focus_anchor(s, u) })
     if refit {
-      fit_keyboard_down(u.zoom, zw, zh, kb, at)
+      fit_keyboard_down(u.zoom, zw, zh, kb, anchor, at)
     } else {
       u.zoom.boxed(zw, zh, at=at)
+    }
+    // If the stage shrank for the soft keyboard while a floating bar/tray already sits over its foot, re-lift the
+    // focus anchor clear of that bar now that `u.box_h` and `u.zoom` hold the shrunk stage geometry.
+    if boxed_anew && bh < was_h && signals::untracked(fn() { u.foot_over() }) > 0.0 {
+      match anchor {
+        Some(p) => foot_keep(u, p, at)
+        Option::None => ()
+      }
     }
   })
   // the keys row floating over the stage's foot (sideways, 全屏, the system's bars') and the screen's map in its corner:
   // the picture's foot may be panned up clear of both, what the keyboard came over brought into sight over them, its
   // fit left as it was
+  let foot_bar_was = signals::ref_new(0.0)
+  let foot_f_was = signals::ref_new(0.0)
   stage.reacts(fn() {
     let keys = u.foot_over()
     // (the map's only while the picture, as it comes to rest, is taller than the stage over the row: one that fits in it
@@ -365,16 +391,20 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
     // (told the zoom only at rest: told while it glides or flings, it would stop there)
     // det-ok(layout-drawn-while): whether the zoom still goes as this frame is drawn
     let going = u.zoom.goes_at(stage.drawn_while(fn(t) { u.zoom.goes_at(t) }))
-    if going { Option::None } else { Some(sf::dmax(keys, if tall { u.map_reach.get().1 } else { 0.0 })) }
+    if going { Option::None } else { Some((keys, sf::dmax(keys, if tall { u.map_reach.get().1 } else { 0.0 }))) }
   }, fn(foot) {
     guard !pg.handed_to_window() else { return }
     match foot {
-      Some(f) => {
+      Some((keys, f)) => {
         let at = stage.cause_at()
         u.zoom.pan_under_bars(0.0, f, at=at)
-        // (按键's tray or 全键盘 come up over the pointer: the picture up by as little as shows it)
-        if u.tray_over_now() > 0.0 {
-          match signals::untracked(fn() { pointer_now(s, u) }) {
+        // (the floating keys row, 按键's tray or 全键盘 came up or its clearance grew over the active input anchor:
+        // lift the picture by as little as brings the anchor clear without fighting subsequent manual pans)
+        let grew = keys > foot_bar_was.v + 0.5 || (keys > 0.0 && f > foot_f_was.v + 0.5)
+        foot_bar_was.v = keys
+        foot_f_was.v = if keys > 0.0 { f } else { 0.0 }
+        if grew && keys > 0.0 {
+          match signals::untracked(fn() { focus_anchor(s, u) }) {
             Some(p) => foot_keep(u, p, at)
             Option::None => ()
           }
@@ -421,7 +451,7 @@ fn keyboard_under(stage : view::View, s : ScreenSess, u : ScreenUi) -> Double {
 /// `zoom` fitted at `at` to a stage `w` × `h` whose foot the keyboard covers `kb` of: as it is fitted with the keyboard
 /// down (as large, its top where it is then), the keyboard's height then taken off it as it is when the keyboard comes
 /// up (Zoom::resize_keeping): what was under the keyboard panned up into sight, never the whole made smaller.
-fn fit_keyboard_down(zoom : motion::Zoom, w : Double, h : Double, kb : Double, at : Double) -> Unit {
+fn fit_keyboard_down(zoom : motion::Zoom, w : Double, h : Double, kb : Double, anchor : Option[(Double, Double)], at : Double) -> Unit {
   if kb <= 0.0 {
     zoom.boxed(w, h, at=at)
     zoom.fit_now(at=at)
@@ -429,7 +459,10 @@ fn fit_keyboard_down(zoom : motion::Zoom, w : Double, h : Double, kb : Double, a
   }
   zoom.boxed(w, h + kb, at=at)
   zoom.fit_now(at=at)
-  zoom.resize_keeping(w, h, Some((0.5, 0.0)), 0.0, when=at)
+  match anchor {
+    Some(p) => zoom.resize_keeping(w, h, Some(p), screen_keep_margin, when=at)
+    Option::None => zoom.resize_keeping(w, h, Some((0.5, 0.0)), 0.0, when=at)
+  }
 }
 
 ///|
