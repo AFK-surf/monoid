@@ -187,6 +187,18 @@ fn handoff_handle_chat_prepare(
   }
   // (one called off is no one's: a word of it that comes late stages nothing)
   if handoff_is_abandoned(data, handoff_id)? { return Err("refused: the handoff was called off") }
+  // (taken once: a word of it that comes again is answered as the first was, wherever the chat is by now)
+  match handoff_record(handoff_id_path(data, handoff_id))? {
+    Some(idx) if field(idx, "session") == session_key => {
+      return Ok(base_codec::json_obj([
+        ("ok", base_codec::json_bool(true)),
+        ("session", base_codec::json_str(session_key)),
+        ("thread", prop(idx, "thread")),
+        ("link", prop(idx, "link")),
+      ]))
+    }
+    _ => ()
+  }
   let before = handoff_record(handoff_in_path(data, session_key))?
   // Conflict check + bounce-back (`handed:<ws>`) detection.
   let mut was_handed = false
@@ -217,16 +229,6 @@ fn handoff_handle_chat_prepare(
         ])
       } else if ex_ws == "coming:" + ws {
         match before {
-          Some(m) if field(m, "handoffId") == handoff_id => {
-            let tid = handoff_json_i64(m, "thread", 0L)
-            let link = handoff_session_link(cloud, ws, here, session_key)
-            return Ok(base_codec::json_obj([
-              ("ok", base_codec::json_bool(true)),
-              ("session", base_codec::json_str(session_key)),
-              ("thread", sql_db::int64_to_json(tid)),
-              ("link", base_codec::json_str(link)),
-            ]))
-          }
           // (its origin alone knows whether that one is over: it is told which, calls it off by name and asks again)
           Some(m) if field(m, "state") == "prepared" && field(m, "handoffId") != "" && field(prop(m, "origin"), "station") == peer => {
             return Ok(base_codec::json_obj([("staged", prop(m, "handoffId"))]))
@@ -757,8 +759,9 @@ fn handoff_handle_chat_activate(
   Ok(ok_reply(true, cleared_moved))
 }
 
-/// Target-side self-activation after `session.handoff.chat.status` confirms `"committed"` on origin A.
-/// Keeps `activatedByOrigin: false` so delayed origin `activate` can still deliver delta rows.
+/// Target-side self-activation after `session.handoff.chat.status` confirms `"committed"` on origin A, whose `answer` says the
+/// `HANDOFF_DELTAS` too. Where it says none, as a station from before, `activatedByOrigin` stays false: its late `activate`
+/// still delivers them.
 fn handoff_chat_self_activate(
   w : World,
   s : Scope,
@@ -768,12 +771,16 @@ fn handoff_chat_self_activate(
   data : String,
   session_key : String,
   meta : base_codec::Json,
+  answer~ : String = "",
   remoting~ : Option[Remoting] = None,
 ) -> Result[Unit, String] {
   let ws = field(meta, "workspace")
   let tid = handoff_json_i64(meta, "thread", 0L)
-  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, [], [])?
-  let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(meta, "state", base_codec::json_str("active")))
+  let said = match base_codec::json_parse(answer) { Ok(j) => j; Err(_) => base_codec::json_null() }
+  let of = fn(i : Int) -> Array[base_codec::Json] { values(prop(said, HANDOFF_DELTAS[i])) }
+  let cleared_moved = handoff_chat_activate_db(db, session_key, tid, ws, meta, of(0), of(1), delta_letters=of(2), delta_letter_deliveries=of(3))?
+  let told = with_key(meta, "activatedByOrigin", base_codec::json_bool(!(prop(said, HANDOFF_DELTAS[0]) is Null)))
+  let _ = handoff_write_json(handoff_in_path(data, session_key), with_key(told, "state", base_codec::json_str("active")))
   handoff_settle_prepared(owner, session_key)
   match remoting {
     Some(r) => {
@@ -807,12 +814,6 @@ fn run_handoff_verify_prepared_chat_job(job : HandoffVerifyPreparedChatJob) -> U
     ("handoffId", base_codec::json_str(job.handoff_id)),
   ])
   let rep = job.plane.ask_cancel_reply(job.stop, Some(job.ws), job.origin_station, req, None)
-  let (all_on_here, none_on_here) = match rep.result {
-    Ok(ans) => {
-      let st = field(ans.json(), "status")
-      if st == "committed" { (true, false) } else if st == "not_committed" { (false, true) } else { (false, false) }
-    }
-    Err(_) => (false, false)
-  }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, all_on_here, none_on_here)) { wake() }
+  let (st, answer) = match rep.result { Ok(ans) => (field(ans.json(), "status"), base_codec::json_stringify(ans.json())); Err(_) => ("", "") }
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, st == "committed", st == "not_committed", answer)) { wake() }
 }

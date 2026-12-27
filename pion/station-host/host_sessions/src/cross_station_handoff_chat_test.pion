@@ -245,7 +245,7 @@ test "cross_station_handoff_chat: moving_here blocks concurrent writes, and wher
   debug_assert(!outcome.ok, "uncertain prepare must fail")
   debug_assert(asked_b == 0 && !tried_c, "must NOT blindly try station C after mayHaveRun on B")
   let rec = match handoff_read_json(handoff_out_path(dir_a, key)) { Some(r) => r; None => panic("its record says where it may be") }
-  debug_assert(handoff_call_off_uncommitted(db_a, owner_a, rec) && handoff_read_json(handoff_out_path(dir_a, key)).is_none(), "called off")
+  debug_assert(handoff_move_of(db_a, owner_a, rec) is Ok(None) && handoff_read_json(handoff_out_path(dir_a, key)).is_none(), "called off")
   db_a.close()
 }
 
@@ -336,7 +336,7 @@ test "cross_station_handoff_chat: >500 entries paginate in 2+ pages and bounce-b
   db_b.close()
 }
 
-test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitted->the actor's to call off) and chat.status oracle" (w : World) {
+test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitted->called off by the actor) and chat.status oracle" (w : World) {
   station_sys::set_world(w)
   let dir_a = csh_chat_dir("rec-a")
   let db_a = csh_chat_db(dir_a)
@@ -366,8 +366,8 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
   ]))
   let mut sent_activate = false
   let mut sent_abort = false
-  let found = handoff_recover_outgoing_core(
-    dir_a, "station-a", ImmArray::from_array([]),
+  let found = csh_recover(
+    db_a, csh_chat_owner(dir_a),
     fn(_ws, _cid, _ch, _tts) { Ok("") },
     fn(_ws, _cid, _ch, _tts, _st, _exp) { Ok(()) },
     fn(_ws, _to, req) {
@@ -378,8 +378,8 @@ test "cross_station_handoff_chat: crash recovery (committed->activate, uncommitt
     },
   )
   debug_assert(sent_activate && !sent_abort, "recovery activates the committed, and asks nothing of the other")
-  debug_assert(csh_found(found) == "completed chat:c-committed h-c; aborted chat:c-uncommitted h-u", csh_found(found))
-  debug_assert(handoff_read_json(handoff_out_path(dir_a, "chat:c-uncommitted")).is_some(), "left to the actor")
+  debug_assert(csh_found(found) == "completed chat:c-committed h-c", csh_found(found))
+  debug_assert(handoff_read_json(handoff_out_path(dir_a, "chat:c-uncommitted")).is_none(), "called off by the actor")
   db_a.close()
 }
 

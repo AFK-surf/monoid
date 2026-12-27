@@ -53,12 +53,14 @@ fn HandoffAbortJob::run(self : HandoffAbortJob) -> Unit {
   let _ = self.plane.ask_cancel_reply(self.stop, Some(self.ws), self.to, handoff_abort_request(self.ws, self.handoff_id, self.session), None)
 }
 
+/// (`once`: no other hand-over is ever given that name, so the station asked may keep that it is over)
 fn handoff_abort_request(ws : String, handoff_id : String, session : String) -> base_codec::Json {
   base_codec::json_obj([
     ("method", base_codec::json_str(HANDOFF_ABORT)),
     ("workspace", base_codec::json_str(ws)),
     ("handoffId", base_codec::json_str(handoff_id)),
     ("session", base_codec::json_str(session)),
+    ("once", base_codec::json_bool(true)),
   ])
 }
 
@@ -72,15 +74,4 @@ fn handoff_call_off(owner : TurnOwner, key : String, ws : String, to : String, h
     }
     _ => ()
   }
-}
-
-/// Calls off the move of a chat that its record `rec` is about. False where it went, or cannot be told, and for a platform's
-/// thread (it goes with its route, which its connect's station keeps): those are the recovery's. On the sessions actor
-/// alone, where a move commits: what another thread read of it may be from before that.
-fn handoff_call_off_uncommitted(db : sql_db::Db, owner : TurnOwner, rec : base_codec::Json) -> Bool {
-  if field(rec, "kind") != "chat" { return false }
-  let (key, to, handoff_id) = (field(rec, "session"), field(rec, "to"), field(rec, "handoffId"))
-  if !(handoff_went(db, key, to, handoff_id) is Ok(false)) { return false }
-  handoff_call_off(owner, key, field(rec, "workspace"), to, handoff_id)
-  true
 }

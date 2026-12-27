@@ -161,7 +161,7 @@ test "cross_station_handoff: P0-1 Slack & Feishu real handle_connect_inbound lan
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
 
-test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback retention + recovery rollback, P1-6 sched policy, P1-7 Feishu api fence, P2-1/P2-8" (w : World) {
+test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 a switch not told + recovery goes on with it, P1-6 sched policy, P1-7 Feishu api fence, P2-1/P2-8" (w : World) {
   station_sys::set_world(w)
   let dir = csh_test_dir("r2-fences")
   csh_write_config(dir, true)
@@ -189,7 +189,7 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   )
   debug_assert(!out_old.ok && !route_called && out_old.error.contains("connectRouteCas"), "P1-1: must fail closed when connect host lacks connectRouteCas")
 
-  // P1-2/P1-4: multi-thread Phase 2 failure where rollback fails -> MUST preserve out-*.json and set retain_in_flight=true!
+  // P1-2/P1-4: multi-thread Phase 2 whose second switch says neither -> MUST preserve out-*.json and set retain_in_flight=true!
   let job_rb = CrossStationHandoffJob::{
     ..csh_make_job(dir, "s-rb-fail", "rate_limit", [("station-b", "B")], now),
     threads: ImmArray::from_array([
@@ -212,32 +212,33 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
       if m == HANDOFF_ABORT { return Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))])) }
       Err("unexpected")
     },
-    fn(_c : String, _ch : String, ts : String, st : String, _exp : String) -> Result[Unit, String] {
-      if ts == "om_1" && st == "station-b" { return Ok(()) }
+    fn(_c : String, _ch : String, ts : String, _st : String, _exp : String) -> Result[Unit, String] {
+      if ts == "om_1" { return Ok(()) }
       Err("network error")
     },
   )
   let rb_id = match handoff_read_json(handoff_out_path(dir, "s-rb-fail")) { Some(r) => field(r, "handoffId"); None => "" }
-  debug_assert(!out_rb.ok && out_rb.retain_in_flight && rb_id != "", "P1-2/P1-4: failed rollback must retain out-*.json and in_flight")
+  debug_assert(!out_rb.ok && out_rb.retain_in_flight && rb_id != "", "P1-2/P1-4: a switch not told must retain out-*.json and in_flight")
 
-  // P1-3: unified `handoff_recover_outgoing_core` rolls back partial `om_1` (on B) BEFORE sending `HANDOFF_ABORT`!
-  let mut rb_om1 = false
-  let mut ab_after_rb = false
-  let partial = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array([]),
+  // P1-3: unified `handoff_recover_outgoing_core` has the rest go after `om_1`, which is B's, and lets go of nothing!
+  csh_seed_session(db, "s-rb-fail", "feishu-1", "feishu:feishu-1", "oc_1", "om_1", 0, 1)
+  let switched : Array[String] = []
+  let mut b_asked = false
+  let partial = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, ts : String) -> Result[String, String] {
       if ts == "om_1" { Ok("station-b") } else { Ok("station-a") }
     },
     fn(_ws : String, _c : String, _ch : String, ts : String, st : String, exp : String) -> Result[Unit, String] {
-      if ts == "om_1" && st == "station-a" && exp == "station-b" { rb_om1 = true }
+      switched.push(ts + " " + exp + " to " + st)
       Ok(())
     },
-    fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      if field(req, "method") == HANDOFF_ABORT && rb_om1 { ab_after_rb = true }
+    fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] {
+      b_asked = true
       Ok(base_codec::json_obj([("ok", base_codec::json_bool(true))]))
     },
   )
-  debug_assert(csh_found(partial) == "aborted s-rb-fail " + rb_id && rb_om1 && ab_after_rb, "P1-3: partial recovery must rollback om_1 before abort: " + csh_found(partial))
+  debug_assert(csh_found(partial) == "went s-rb-fail " + rb_id && switched.join(", ") == "om_2 station-a to station-b" && !b_asked, "P1-3: partial recovery must go forward: " + csh_found(partial) + "; " + switched.join(", "))
   let _ = station_sys::unlink(handoff_out_path(dir, "s-rb-fail"))
 
   // P1-6: enforced `SchedPolicy` (`WIRE_PLACE_POLICY`) routes `connect-edge` to edge-labeled `station-c` over less-busy core `station-b`!
@@ -341,7 +342,7 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   scope(w, fn(s : Scope) -> Unit { handle_handoff_prepared_verified(w, s, engine, db, owner, dir, sv2, "ho-v2", false, true) })
   debug_assert(!owner.failover.handoff_prepared.contains(sv2) && handoff_read_json(handoff_in_path(dir, sv2)).is_none(), "P2-A: verified none_on_here expired orphan must be cleaned")
 
-  // P0-A: recovery skips sessions in `skip_sessions` (active Start/Activate job) with ZERO RPCs and preserves out-*.json!
+  // P0-A: recovery skips sessions with an active Start/Activate job with ZERO RPCs and preserves out-*.json!
   let live_out = handoff_out_path(dir, "s-live")
   let _ = handoff_write_json(live_out, base_codec::json_obj([
     ("handoffId", base_codec::json_str("ho-live")), ("session", base_codec::json_str("s-live")), ("workspace", base_codec::json_str("ws-1")),
@@ -350,8 +351,9 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
     ("threads", base_codec::json_arr([base_codec::json_obj([("channel", base_codec::json_str("oc_1")), ("threadTs", base_codec::json_str("om_live"))])])),
   ]))
   let mut live_rpc_called = false
-  let skipped = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array(["s-live"]),
+  owner.failover.handoff_active_jobs.set("s-live", true)
+  let skipped = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { live_rpc_called = true; Ok("station-a") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { live_rpc_called = true; Ok(()) },
     fn(_ws : String, _to : String, _req : base_codec::Json) -> Result[base_codec::Json, String] { live_rpc_called = true; Ok(base_codec::json_obj([])) },
@@ -370,8 +372,8 @@ test "cross_station_handoff: P1-1 mixed-version fail-closed, P1-2/P1-4 rollback 
   ]))
   let mut act_rb_called = false
   let mut act_retry_called = false
-  let past = handoff_recover_outgoing_core(
-    dir, "station-a", ImmArray::from_array([]),
+  let past = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-c") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { act_rb_called = true; Ok(()) },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {

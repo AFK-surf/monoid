@@ -108,7 +108,7 @@ pub enum Request {
   CancelHandoff(String)
   CrossStationHandoffRecovered(ImmArray[(String, String)], ImmArray[(String, String)], ImmArray[(String, String)], Int)
   HandoffLocalRouteCas(String, String, String, String, String, Channel[Result[Unit, String]])
-  HandoffPreparedVerified(String, String, Bool, Bool)
+  HandoffPreparedVerified(String, String, Bool, Bool, String)
   HandoffActivateDone(String, Bool)
   CommaRpc(host_connects::CommaInboundRpc)
   GroupRpc(host_connects::GroupInboundRpc)

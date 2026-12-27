@@ -19,6 +19,9 @@ let HANDOFF_ACTIVATE : String = "session.handoff.activate"
 let HANDOFF_ABORT : String = "session.handoff.abort"
 let HANDOFF_PREPARED_TTL_MS : Int64 = 60000L
 let HANDOFF_COOLDOWN_MS : Int64 = 60000L
+/// How long a session handed here waits for its last station's words before it may go on from here without them.
+let HANDOFF_OWED_MS : Int64 = 600000L
+let HANDOFF_OWED : String = "this chat has just come here, and its last station has not said yet what still waits for it: move it again in a few minutes"
 let HANDOFF_ID_STALE_MS : Int64 = 24L * 3600L * 1000L
 let HANDOFF_RECOVER_BASE_MS : Int64 = 2000L
 let HANDOFF_RECOVER_MAX_MS : Int64 = 60000L
@@ -121,15 +124,6 @@ pub struct HandoffActivateJob {
   pub out_file : String
   // What the source owes of it (`handoff_connect_owed`), as its record keeps it.
   pub messages_json : String
-  pub stop : host_runtime::CancelToken
-  pub plane : host_mesh::PlaneInbox
-  pub box : host_runtime::Mailbox[Request]
-}
-
-pub struct HandoffRecoverJob {
-  pub data : String
-  pub here : String
-  pub skip_sessions : ImmArray[String]
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
@@ -667,6 +661,8 @@ fn handoff_local_route_cas_db(
       Ok(None) => here
       Err(e) => return Err(e.message)
     }
+    // (asked again: it went the first time, and the answer was lost)
+    if cur == station { return Ok(()) }
     if cur != expected {
       return Err("thread route conflict: expected " + expected + ", owned by " + cur)
     }
@@ -683,8 +679,8 @@ fn handoff_hold_prepared(owner : TurnOwner, session_key : String, meta : base_co
 
 fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
   let dir = handoff_dir(data)
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
   let mut look = false
+  let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => { look = true; [] } }
   for name in names {
     if !name.starts_with("in-") || !name.ends_with(".json") { continue }
     match handoff_record(dir + "/" + name) {
@@ -698,134 +694,6 @@ fn handoff_load_prepared_on_start(data : String, owner : TurnOwner) -> Unit {
     }
   }
   if look { owner.failover.handoff_sweep_next_mono = 1L }
-}
-
-/// What a restart cut short on its way from here. A chat whose move did not commit is called off at once; any other is
-/// held for the recovery. (A record that cannot be read names no session: the recovery looks at it again.)
-fn handoff_load_outgoing_on_start(db : sql_db::Db, data : String, owner : TurnOwner) -> Unit {
-  let dir = handoff_dir(data)
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return }
-  for name in names {
-    if !name.starts_with("out-") || !name.ends_with(".json") { continue }
-    let rec = match handoff_record(dir + "/" + name) { Ok(Some(r)) => r; _ => continue }
-    let sk = field(rec, "session")
-    if sk == "" || owner.failover.handoff_in_flight.contains(sk) { continue }
-    if !handoff_call_off_uncommitted(db, owner, rec) { owner.failover.handoff_in_flight.set(sk, -1L) }
-  }
-}
-
-fn handoff_has_outgoing_records(data : String) -> Bool {
-  let dir = handoff_dir(data)
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return false }
-  for name in names { if name.starts_with("out-") && name.ends_with(".json") { return true } }
-  false
-}
-
-/// What the recovery found of the moves on their way from here, each by its session and hand-over. None is settled yet: each
-/// keeps its record until the sessions actor did that (`handle_cross_station_handoff_recovered`).
-struct HandoffsRecovered {
-  completed : Array[(String, String)]
-  aborted : Array[(String, String)]
-  // Threads that are the target's by now, whose session here still owes it its messages (`handoff_connect_go`).
-  went : Array[(String, String)]
-  mut remaining : Int
-}
-
-/// Unified Fence 5 recovery core (shared by `run_handoff_recover_job` and unit tests; never writes SQLite directly).
-fn handoff_recover_outgoing_core(
-  data : String,
-  here : String,
-  skip_sessions : ImmArray[String],
-  read_route_fn : (String, String, String, String) -> Result[String, String],
-  rollback_route_fn : (String, String, String, String, String, String) -> Result[Unit, String],
-  ask_fn : (String, String, base_codec::Json) -> Result[base_codec::Json, String],
-) -> HandoffsRecovered {
-  let found = HandoffsRecovered::{ completed: [], aborted: [], went: [], remaining: 0 }
-  let dir = handoff_dir(data)
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return found }
-  for name in names {
-    if !name.starts_with("out-") || !name.ends_with(".json") { continue }
-    let fpath = dir + "/" + name
-    let rec = match handoff_record(fpath) {
-      Ok(Some(j)) => j
-      Ok(None) => { let _ = station_sys::unlink(fpath); continue }
-      Err(_) => { found.remaining += 1; continue }
-    }
-    let sk = field(rec, "session")
-    let handoff_id = field(rec, "handoffId")
-    // (one that names no session is no one's)
-    if sk == "" { let _ = station_sys::unlink(fpath); continue }
-    // P0-A: never touch sessions whose `Start` or `Activate` job is currently active in `connect_pool`.
-    let mut skipped = false
-    for s in skip_sessions { if s == sk { skipped = true; break } }
-    if skipped { continue }
-    if field(rec, "kind") == "chat" {
-      let r = handoff_recover_chat_out_record(data, rec, ask_fn)
-      if r == 1 { found.completed.push((sk, handoff_id)) } else if r == 2 { found.aborted.push((sk, handoff_id)) } else { found.remaining += 1 }
-      continue
-    }
-    let threads = values(prop(rec, "threads"))
-    if threads.length() == 0 { found.aborted.push((sk, handoff_id)); continue }
-    let ws = field(rec, "workspace")
-    let to_id = field(rec, "to")
-    let target_session = field(rec, "targetSession")
-    let cid = field(rec, "connect")
-    let rec_state = field(rec, "state")
-    let on_target : Array[(String, String)] = []
-    let mut all_on_target = true
-    let mut any_not_target = false
-    let mut read_failed = false
-    for th in threads {
-      let ch = field(th, "channel")
-      let tts = field(th, "threadTs")
-      match read_route_fn(ws, cid, ch, tts) {
-        Ok(o) => {
-          if o == to_id { on_target.push((ch, tts)) } else { all_on_target = false; any_not_target = true }
-        }
-        Err(_) => { read_failed = true; break }
-      }
-    }
-    if read_failed { found.remaining += 1; continue }
-    // P2-C: once past commit point (`state == "activating"`), NEVER roll back to already-left S_A; only retry `activate`.
-    if (rec_state == "activating" || all_on_target) && target_session != "" {
-      // (what it owes is in its record only once it is retired here)
-      match handoff_read_store(data, fn(db : sql_db::Db) -> Result[Bool, String] { handoff_is_gone(db, sk) }) {
-        Ok(true) => ()
-        Ok(false) => { found.went.push((sk, handoff_id)); continue }
-        Err(_) => { found.remaining += 1; continue }
-      }
-      match ask_fn(ws, to_id, base_codec::json_obj([
-        ("method", base_codec::json_str(HANDOFF_ACTIVATE)),
-        ("workspace", base_codec::json_str(ws)),
-        ("handoffId", base_codec::json_str(handoff_id)),
-        ("session", base_codec::json_str(target_session)),
-        ("triggeringMessages", prop(rec, "triggeringMessages")),
-      ])) {
-        Ok(_) => found.completed.push((sk, handoff_id))
-        Err(e) if rec_state == "activating" && any_not_target && (e.contains("unknown handoff session") || e.contains("handoff metadata mismatch")) => {
-          found.completed.push((sk, handoff_id))
-        }
-        Err(_) => { found.remaining += 1 }
-      }
-    } else if any_not_target {
-      // Partial multi-thread switch: CAS-rollback any thread currently owned by `to_id` back to `here` first!
-      let mut rollback_ok = true
-      for pair in on_target {
-        if rollback_route_fn(ws, cid, pair.0, pair.1, here, to_id).is_err() {
-          rollback_ok = false
-          break
-        }
-      }
-      if !rollback_ok { found.remaining += 1; continue }
-      match ask_fn(ws, to_id, handoff_abort_request(ws, handoff_id, target_session)) {
-        Ok(_) => found.aborted.push((sk, handoff_id))
-        Err(_) => { found.remaining += 1 }
-      }
-    } else {
-      found.remaining += 1
-    }
-  }
-  found
 }
 
 /// Checks whether a remote Station connect host advertises `connectRouteCas: true` (P1-1 mixed-version guard).
@@ -906,59 +774,6 @@ fn handoff_read_route_owner_off_actor(
   }
 }
 
-/// Off-actor startup/backoff recovery job (Fence 5).
-fn run_handoff_recover_job(job : HandoffRecoverJob) -> Unit {
-  let cas_checked : Map[String, Bool] = Map::new()
-  let found = handoff_recover_outgoing_core(
-    job.data,
-    job.here,
-    job.skip_sessions,
-    fn(ws : String, cid : String, ch : String, tts : String) -> Result[String, String] {
-      handoff_read_route_owner_off_actor(job.data, job.here, job.plane, job.stop, cas_checked, ws, cid, ch, tts)
-    },
-    fn(ws : String, cid : String, ch : String, tts : String, station : String, expected : String) -> Result[Unit, String] {
-      match remote_connect_of(job.data, cid) {
-        Some((st, _)) if st == station_mesh::HUB_PEER => {
-          let hub_cid = remote_hub_wire_id(job.data, cid)
-          let cur = job.plane.connector_ask(job.stop, ws, "connect.route", base_codec::json_obj([
-            ("connectId", base_codec::json_str(hub_cid)), ("channel", base_codec::json_str(ch)),
-            ("threadTs", base_codec::json_str(tts)), ("read", base_codec::json_bool(true)),
-          ]))?
-          if field(cur, "station") == station { return Ok(()) }
-          if field(cur, "station") != expected { return Err("thread route conflict") }
-          hub_thread_set(job.stop, job.plane, ws, hub_cid, ch, tts, station, prop(cur, "revision"))
-        }
-        Some((st, _)) => {
-          if !cas_checked.get(st).unwrap_or(false) { return Err("remote connect host lacks connectRouteCas") }
-          let (kid, korg) = match cid.index_of("@") {
-            i if i > 0 => (cid.slice(0, i), cid.slice(i + 1, cid.length()))
-            _ => (cid, st)
-          }
-          let req = base_codec::json_obj([
-            ("method", base_codec::json_str("connect.route")), ("workspace", base_codec::json_str(ws)),
-            ("connect", base_codec::json_obj([("id", base_codec::json_str(kid)), ("origin", base_codec::json_str(korg))])),
-            ("channel", base_codec::json_str(ch)), ("threadTs", base_codec::json_str(tts)),
-            ("station", base_codec::json_str(station)), ("expectedStation", base_codec::json_str(expected)),
-          ])
-          let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), st, req, None)
-          match rep.result { Ok(_) => Ok(()); Err(e) => Err(e) }
-        }
-        None => {
-          let reply_ch : Channel[Result[Unit, String]] = Channel::new(1)
-          if !job.box.send(Request::HandoffLocalRouteCas(cid, ch, tts, station, expected, reply_ch)) { return Err("station stopping") }
-          wake()
-          match reply_ch.recv_timeout(5000L) { Ok(Some(res)) => res; _ => Err("timed out waiting for local route CAS") }
-        }
-      }
-    },
-    fn(ws : String, to_id : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
-      let rep = job.plane.ask_cancel_reply(job.stop, Some(ws), to_id, req, None)
-      match rep.result { Ok(ans) => Ok(ans.json()); Err(e) => Err(e) }
-    },
-  )
-  if job.box.send(Request::CrossStationHandoffRecovered(ImmArray::from_array(found.completed), ImmArray::from_array(found.aborted), ImmArray::from_array(found.went), found.remaining)) { wake() }
-}
-
 /// Off-actor route-truth verifier for `prepared` S_B (Fence 4): verifies ALL threads belong to `here` before activating,
 /// and verifies NONE belong to `here` before allowing expired orphan cleanup (P2-A).
 fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
@@ -975,5 +790,5 @@ fn run_handoff_verify_prepared_job(job : HandoffVerifyPreparedJob) -> Unit {
     }
   }
   let (eff_all, eff_none) = if read_failed { (false, false) } else { (all_on_here, none_on_here) }
-  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, eff_all, eff_none)) { wake() }
+  if job.box.send(Request::HandoffPreparedVerified(job.session_key, job.handoff_id, eff_all, eff_none, "")) { wake() }
 }

@@ -135,10 +135,8 @@ pub struct NativeChatActivateJob {
   pub thread_b : Int64
   pub target_link : String
   pub out_file : String
-  pub delta_entries_json : String
-  pub delta_deliveries_json : String
-  pub delta_letters_json : String
-  pub delta_letter_deliveries_json : String
+  // (`HANDOFF_DELTAS`)
+  pub deltas_json : String
   pub stop : host_runtime::CancelToken
   pub plane : host_mesh::PlaneInbox
   pub box : host_runtime::Mailbox[Request]
@@ -740,7 +738,7 @@ fn execute_native_chat_handoff_with(
       subscription_only: job.subscription_only,
     }
   }
-  let prev_meta = handoff_read_json(handoff_in_path(job.data, job.key))
+  let prev_meta = match handoff_record(handoff_in_path(job.data, job.key)) { Ok(m) => m; Err(e) => return fail(e) }
   let cooldown_origin = match prev_meta {
     Some(m) => {
       let rec_at = match base_codec::json_get(m, "receivedAt") { Some(Num(n, _)) => n.to_int64(); _ => 0L }
@@ -948,6 +946,7 @@ fn execute_native_chat_handoff_with(
     if job.defer_transfer {
       return NativeChatHandoffOutcome::{..fail(""),deferred:true,to:to_id,to_name,resolved_runtime:job.runtime,pending_reply:job.pending_reply}
     }
+    if handoff_owed_yet(prev_meta, job.now_ms) { return fail(HANDOFF_OWED) }
     let (pages,exported_max_n,exported_max_letter_n) = match exported {
       Some(p) => p
       None => {

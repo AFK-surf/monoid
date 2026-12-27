@@ -110,6 +110,7 @@ fn handoff_schedule_prepared_sweep_backoff(owner : TurnOwner, now_mono : Int64) 
 
 /// Sessions-actor handler for `Request::HandoffPreparedVerified`, what became of hand-over `handoff_id`: activates ONLY
 /// when all threads are routed here; cleans up ONLY when expired AND no thread is routed here (`none_on_here`, P2-A).
+/// `answer`: what the origin of a chat that is this station's said of it.
 fn handle_handoff_prepared_verified(
   w : World,
   s : Scope,
@@ -121,6 +122,7 @@ fn handle_handoff_prepared_verified(
   handoff_id : String,
   all_on_here : Bool,
   none_on_here : Bool,
+  answer~ : String = "",
   remoting~ : Option[Remoting] = None,
 ) -> Unit {
   let look_again = fn() -> Unit { handoff_schedule_prepared_sweep_backoff(owner, owner.mono_ms()) }
@@ -135,7 +137,7 @@ fn handle_handoff_prepared_verified(
   if field(meta, "state") != "prepared" { handoff_settle_prepared(owner, session_key); return }
   if all_on_here {
     if field(meta, "kind") == "chat" {
-      match handoff_chat_self_activate(w, s, engine, db, owner, data, session_key, meta, remoting~) {
+      match handoff_chat_self_activate(w, s, engine, db, owner, data, session_key, meta, answer~, remoting~) {
         Ok(_) => ()
         Err(e) => { io_eprintln(w, "handoff: " + session_key + " could not begin here yet: " + handoff_outcome_log_err(e)); look_again() }
       }
@@ -163,9 +165,9 @@ fn handle_handoff_prepared_verified(
 fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, now_ms : Int64) -> Array[String] {
   let verified_or_cleaned : Array[String] = []
   let dir = handoff_dir(data)
-  let names = match station_sys::read_dir(dir) { Some(ns) => ns; None => return verified_or_cleaned }
-  let mut earliest_future_exp = 0L
   let mut look_again = false
+  let names = match station_sys::read_dir_strict(dir) { Ok(Some(ns)) => ns; Ok(None) => []; Err(_) => { look_again = true; [] } }
+  let mut earliest_future_exp = 0L
   for name in names {
     let fpath = dir + "/" + name
     if (name.starts_with("id-") || name.starts_with("abandoned-")) && name.ends_with(".json") {
@@ -210,7 +212,9 @@ fn handoff_sweep_stale_files(db : sql_db::Db, owner : TurnOwner, data : String, 
       continue
     }
     if !owner.failover.handoff_prepared.contains(sk) { handoff_hold_prepared(owner, sk, meta) }
-    if field(meta, "kind") == "chat" && field(prop(meta, "origin"), "station") == "" {
+    // (called off by its origin before, and not let go of then)
+    let over = match handoff_is_abandoned(data, field(meta, "handoffId")) { Ok(b) => b; Err(_) => { look_again = true; continue } }
+    if over || (field(meta, "kind") == "chat" && field(prop(meta, "origin"), "station") == "") {
       if handoff_cleanup_staged(db, owner, data, sk, meta) { verified_or_cleaned.push(sk) } else { look_again = true }
       continue
     }
@@ -549,6 +553,7 @@ fn handoff_handle_prepare(
 }
 
 /// Target-side Phase 3 handler (`session.handoff.activate`): verifies origin peer, idempotent when already active, atomic DB tx.
+/// What it is owed may come in several asks (`more`): it begins as it has the last, and the answer to each other says so.
 fn handoff_handle_activate(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -642,12 +647,14 @@ fn handoff_handle_activate(
     Ok(())
   }, fn(e : sql_db::SqlError) -> String { e.message })
   tx_res?
+  for tid in touched_tids { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
+  let answer = base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key))])
+  if prop(request, "more") is Bool(true) { return Ok(with_key(answer, "more", base_codec::json_bool(true))) }
   // (its record alone says it may run: while that cannot be written it is asked again, and takes the same words once)
   let updated_meta = with_key(with_key(meta, "state", base_codec::json_str("active")), "activatedByOrigin", base_codec::json_bool(true))
   if !handoff_write_json(handoff_in_path(data, session_key), updated_meta) { return Err("the handoff could not be kept on the target station") }
   handoff_settle_prepared(owner, session_key)
-  for tid in touched_tids { comma_inbound_rows(owner_rows_sink(owner), tid, [session_key]) }
-  Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("session", base_codec::json_str(session_key))]))
+  Ok(answer)
 }
 
 /// The session `request` is about: the one it names, else the one staged here by the hand-over it names ("": none).
@@ -659,7 +666,8 @@ fn handoff_session_of(data : String, request : base_codec::Json) -> Result[Strin
 }
 
 /// Target-side abort handler (`session.handoff.abort`): the hand-over it names is over. That is kept first, so a word of it
-/// still on its way stages nothing here; then what it staged is let go of, if it was not activated. An error: not yet.
+/// still on its way stages nothing here (but for a station from before, which may give another the same name); then what it
+/// staged is let go of, unless it was activated, which the answer says. An error: not yet.
 fn handoff_handle_abort(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -673,8 +681,8 @@ fn handoff_handle_abort(
   if ws == "" || (req_ws != "" && req_ws != ws) { return Err("not a station of this workspace") }
   let handoff_id = field(request, "handoffId").trim()
   if handoff_id == "" { return Err("invalid handoff: handoffId required") }
-  let answer = fn(aborted : Bool) -> Result[base_codec::Json, String] {
-    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("aborted", base_codec::json_bool(aborted))]))
+  let answer = fn(aborted : Bool, active : Bool) -> Result[base_codec::Json, String] {
+    Ok(base_codec::json_obj([("ok", base_codec::json_bool(true)), ("aborted", base_codec::json_bool(aborted)), ("active", base_codec::json_bool(active))]))
   }
   let session_key = handoff_session_of(data, request)?
   let staged = match (if session_key == "" { None } else { handoff_record(handoff_in_path(data, session_key))? }) {
@@ -685,13 +693,13 @@ fn handoff_handle_abort(
     Some(m) => {
       let expected_origin = field(prop(m, "origin"), "station")
       if expected_origin != "" && expected_origin != peer { return Err("origin station mismatch") }
-      if field(m, "state") == "active" { return answer(false) }
+      if field(m, "state") == "active" { return answer(false, true) }
     }
     None => ()
   }
-  handoff_keep_abandoned(data, handoff_id, session_key, now_ms)?
+  if prop(request, "once") is Bool(true) { handoff_keep_abandoned(data, handoff_id, session_key, now_ms)? }
   match staged {
-    Some(m) => if handoff_cleanup_staged(db, owner, data, session_key, m) { answer(true) } else { Err("what was staged here could not be let go of yet") }
-    None => answer(false)
+    Some(m) => if handoff_cleanup_staged(db, owner, data, session_key, m) { answer(true, false) } else { Err("what was staged here could not be let go of yet") }
+    None => answer(false, false)
   }
 }

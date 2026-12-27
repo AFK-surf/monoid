@@ -31,9 +31,17 @@ fn hpa_says(c : HpaChat, n : Int) -> Unit {
   jno_must_run(c.db, "INSERT INTO deliveries(thread,n,session) VALUES(?1,?2,?3)", [c.thread, base_codec::json_int(n), base_codec::json_str(c.key)])
 }
 
-/// Its agent was given message `n` at `at`.
-fn hpa_given(c : HpaChat, n : Int, at : Int) -> Unit {
+/// A turn of its agent was given message `n` at `at`, and ended with `outcome` soon after.
+fn hpa_given(c : HpaChat, n : Int, at : Int, outcome~ : String = "completed") -> Unit {
   jno_must_run(c.db, "INSERT OR REPLACE INTO deliveries(thread,n,session,delivered_at) VALUES(?1,?2,?3,?4)", [c.thread, base_codec::json_int(n), base_codec::json_str(c.key), base_codec::json_int(at)])
+  jno_must_run(c.db, "INSERT INTO turns(id,session_key,kind,outcome,started_at,ended_at) VALUES(?1||'-'||?2,?1,'message',?3,?4-1,?4+1)", [base_codec::json_str(c.key), base_codec::json_int(n), base_codec::json_str(outcome), base_codec::json_int(at)])
+}
+
+/// Message `n`, `text`, marked as given at `at` with no turn for that.
+fn hpa_marked(c : HpaChat, n : Int, text : String, at : Int) -> Unit {
+  hpa_says(c, n)
+  jno_must_run(c.db, "UPDATE entries SET text=?3 WHERE thread=?1 AND n=?2", [c.thread, base_codec::json_int(n), base_codec::json_str(text)])
+  jno_must_run(c.db, "UPDATE deliveries SET delivered_at=?3 WHERE session=?1 AND n=?2", [base_codec::json_str(c.key), base_codec::json_int(n), base_codec::json_int(at)])
 }
 
 fn hpa_put_aside(c : HpaChat) -> Unit {
@@ -45,11 +53,11 @@ fn hpa_went(c : HpaChat, reason : String) -> base_codec::Json {
   with_key(csh_went(c.key, "h-" + c.key, "there-" + c.key, "om-" + c.key, reason~), "workspace", base_codec::json_str("ws1"))
 }
 
-/// What the recovery of `dir`'s station finds of what is on its way, and what it asks the other station to go on with.
-fn hpa_recovered(dir : String) -> (HandoffsRecovered, String) {
+/// What the recovery finds of what is on its way, and what it asks the other station to go on with.
+fn hpa_recovered(db : sql_db::Db, owner : TurnOwner) -> (HandoffsRecovered, String) {
   let asked : Array[String] = []
-  let found = handoff_recover_outgoing_core(
-    dir, "st1", [],
+  let found = csh_recover(
+    db, owner,
     fn(_ws : String, _c : String, _ch : String, _ts : String) -> Result[String, String] { Ok("station-b") },
     fn(_ws : String, _c : String, _ch : String, _ts : String, _st : String, _exp : String) -> Result[Unit, String] { Ok(()) },
     fn(_ws : String, _to : String, req : base_codec::Json) -> Result[base_codec::Json, String] {
@@ -70,7 +78,7 @@ fn hpa_sent(owner : TurnOwner, c : HpaChat) -> String {
     }
     _ => panic("nobody is asked to go on")
   }
-  let (_, again) = hpa_recovered(owner.data)
+  let (_, again) = hpa_recovered(c.db, hs_owner(owner.data))
   debug_assert(again == HANDOFF_ACTIVATE + " " + sent, "asked again: " + again + ", first: " + sent)
   debug_assert(c.db.first("SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at IS NULL", [base_codec::json_str(c.key)]) is Ok(None), "nothing waits here once it went")
   let _ = station_sys::unlink(handoff_out_path(owner.data, c.key))
@@ -114,20 +122,66 @@ test "handoff_put_aside: the thread's new session is not given what its person c
   }
   for reason in ["rate_limit", "auth"] {
     check(reason, "cancelled, none given", HPA_STAYS, fn(c : HpaChat) -> Unit { hpa_says(c, 2); hpa_put_aside(c) })
+    // (its turn failed before it was given the one that waits)
+    check(reason, "answered, and what waits", "m-2", fn(c : HpaChat) -> Unit { hpa_given(c, 1, 100); hpa_says(c, 2) })
     check(reason, "the one its turn failed on, and what was said meanwhile", "m-3 m-4", fn(c : HpaChat) -> Unit {
       hpa_says(c, 2)
       hpa_put_aside(c)
       hpa_says(c, 3)
-      hpa_given(c, 3, 8500)
+      hpa_given(c, 3, 8500, outcome="failed")
       hpa_says(c, 4)
     })
   }
   // (given to another agent of the thread, not to this one)
   check("manual", "another's", "m-1", fn(c : HpaChat) -> Unit {
-    hpa_given(c, 1, 100)
+    hpa_given(c, 1, 100, outcome="failed")
     hpa_says(c, 2)
-    jno_must_run(c.db, "UPDATE deliveries SET session='other', delivered_at=8500 WHERE session=?1 AND n=2", [base_codec::json_str(c.key)])
+    jno_must_run(c.db, "UPDATE deliveries SET session='other', delivered_at=101 WHERE session=?1 AND n=2", [base_codec::json_str(c.key)])
   })
+  store.close()
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "handoff_put_aside: the last message a turn was given goes along unless that is over, and one no turn was given does not" (w : World) {
+  station_sys::set_world(w)
+  let dir = hs_dir("aside-owed")
+  hs_config(dir, true, false)
+  let store = hs_store(dir)
+  let owner = hs_owner(dir)
+  // (how that turn ended, and what goes: moved by its person, and by itself, where it needs something to begin with)
+  for row in [
+    ("answered", "outcome='completed'", "", "m-1"),
+    ("answered, and waits on", "outcome='completed',declared='waiting'", "m-1", "m-1"),
+    ("failed", "outcome='failed'", "m-1", "m-1"),
+    ("never ended", "ended_at=NULL,outcome=NULL", "m-1", "m-1"),
+    ("stopped by its person", "outcome='aborted',detail='other: stopped'", "", HPA_STAYS),
+    ("its wait given up by its person", "outcome='failed',detail='other: stopped while waiting'", "", HPA_STAYS),
+    // (重试 ends it so, and begins anew)
+    ("asked for again", "outcome='failed',detail='other: stopped'", "m-1", "m-1"),
+    ("cut off, and let be", "outcome='failed',detail='cut_off'", "", HPA_STAYS),
+  ] {
+    for by in [("manual", row.2), ("rate_limit", row.3)] {
+      let got = hpa_goes(w, store.db, owner, by.0, fn(c : HpaChat) -> Unit {
+        hpa_given(c, 1, 100)
+        jno_must_run(c.db, "UPDATE turns SET " + row.1 + " WHERE session_key=?1 AND started_at=99", [base_codec::json_str(c.key)])
+        if row.0 == "cut off, and let be" { jno_must_run(c.db, "INSERT INTO cut_off_let_be(session,turn,at) VALUES(?1,?1||'-1',200)", [base_codec::json_str(c.key)]) }
+        // (one let go of by a stop while no turn was at work, and a word to the station)
+        if row.0 != "never ended" { hpa_marked(c, 2, "said", 8500) }
+        hpa_marked(c, 3, "-stop", 8501)
+      })
+      debug_assert(got == by.1, row.0 + ", " + by.0 + ": " + got)
+    }
+  }
+  // (a record that a station from before left says no reason, but what the other one was to go on with)
+  for named in ["m-1", ""] {
+    let c = hpa_chat(store.db)
+    hpa_given(c, 1, 100)
+    let messages = if named == "" { [] } else { [base_codec::json_obj([("ts", base_codec::json_str(named))])] }
+    let rec = with_key(without_key(hpa_went(c, ""), "reason"), "triggeringMessages", base_codec::json_arr(messages))
+    debug_assert(handoff_connect_go(store.db, owner, c.key, rec, 9100L).is_ok(), "went")
+    let sent = hpa_sent(owner, c)
+    debug_assert(sent == named, "named '" + named + "': " + sent)
+  }
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -147,7 +201,7 @@ test "handoff_put_aside: one cancelled while the thread is handed over is not gi
     hpa_says(c, 4)
   }))
   debug_assert(both == "m-4", "one said meanwhile and cancelled, and one that waits: " + both)
-  let stopped = hpa_goes(w, store.db, owner, "rate_limit", fn(c : HpaChat) -> Unit { hpa_given(c, 1, 8500) }, meanwhile=Some(fn(c : HpaChat) -> Unit {
+  let stopped = hpa_goes(w, store.db, owner, "rate_limit", fn(c : HpaChat) -> Unit { hpa_given(c, 1, 8500, outcome="failed") }, meanwhile=Some(fn(c : HpaChat) -> Unit {
     jno_must_run(c.db, "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at) VALUES('t-'||?1,?1,'message','aborted','other: stopped',8500,8600)", [base_codec::json_str(c.key)])
   }))
   debug_assert(stopped == "", "its turn stopped by its person: " + stopped)
@@ -167,8 +221,7 @@ test "handoff_put_aside: one cancelled once its thread is the other station's is
     // (the station went down right after it switched the thread's route)
     debug_assert(handoff_write_json(handoff_out_path(dir, c.key), hpa_went(c, "manual")), "its record")
     let owner = hs_owner(dir)
-    handoff_load_outgoing_on_start(store.db, dir, owner)
-    let (found, asked) = hpa_recovered(dir)
+    let (found, asked) = hpa_recovered(store.db, owner)
     debug_assert(moving_here(owner, c.key) && csh_found(found) == "went " + c.key + " h-" + c.key && asked == "", "held till it is let go of here: " + csh_found(found) + ", " + asked)
     if cancelled { hpa_put_aside(c) }
     scope(w, fn(s : Scope) -> Unit {

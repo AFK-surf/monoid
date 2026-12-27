@@ -54,6 +54,8 @@ fn handle_connect_route_cas_or_read_db(
           Ok(None) => here
           Err(e) => return Err(e.message)
         }
+        // (asked again: it went the first time, and the answer was lost)
+        if station_opt == Some(cur) { return Ok(()) }
         if cur != expected {
           return Err("thread route conflict: expected " + expected + ", owned by " + cur)
         }

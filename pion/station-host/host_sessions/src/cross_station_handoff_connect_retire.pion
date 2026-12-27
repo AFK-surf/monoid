@@ -13,19 +13,22 @@ import "sql_db"
 import "station_store"
 
 let HANDOFF_CONNECT_MARK_MESSAGES : String = "UPDATE deliveries INDEXED BY deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
-/// Its person's messages it was not given yet, the last first.
-let HANDOFF_CONNECT_WAITING : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.at DESC, d.thread DESC, d.n DESC LIMIT 500"
-/// The one it was given last.
-let HANDOFF_CONNECT_GIVEN : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments, d.thread AS thread, d.n AS n, d.delivered_at AS given FROM deliveries d CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at>=0 AND e.kind='message' AND e.author_kind='person' ORDER BY d.delivered_at DESC, d.n DESC LIMIT 1"
-let HANDOFF_CONNECT_STOPPED_SINCE : String = "SELECT 1 FROM turns WHERE session_key=?1 AND ended_at>=?2 AND detail LIKE 'other: stopped%' LIMIT 1"
+/// Its person's messages it was not given yet, the first first.
+let HANDOFF_CONNECT_WAITING : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments FROM deliveries d INDEXED BY deliveries_pending CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at IS NULL AND e.kind='message' AND e.author_kind='person' ORDER BY e.at, d.thread, d.n"
+/// Those its turns were given, the last first. One marked while none was under way was given to nobody: a stop let go of it.
+let HANDOFF_CONNECT_GIVEN : String = "SELECT t.channel, t.thread_ts, e.ts, e.author, e.text, e.attachments, d.thread AS thread, d.n AS n, d.delivered_at AS given FROM deliveries d CROSS JOIN entries e ON e.thread=d.thread AND e.n=d.n CROSS JOIN threads t ON t.id=d.thread WHERE d.session=?1 AND d.delivered_at>=0 AND e.kind='message' AND e.author_kind='person' AND (SELECT COALESCE(u.ended_at,d.delivered_at)>=d.delivered_at FROM turns u WHERE u.session_key=?1 AND u.started_at<=d.delivered_at AND u.kind<>'title' ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1) ORDER BY d.delivered_at DESC, d.n DESC LIMIT 20"
+/// What became of one given at ?2: whether a turn answered it, one that does not wait, and whether its person stopped one.
+/// (`failed`, 'other: stopped' is one its person asked for again.)
+let HANDOFF_CONNECT_SINCE : String = "SELECT COALESCE(MAX(outcome='completed' AND kind<>'title' AND COALESCE(declared,'')<>'waiting'),0) AS answered, COALESCE(MAX((outcome='aborted' AND detail LIKE 'other: stopped%') OR detail='other: stopped while waiting'),0) AS stopped FROM turns WHERE session_key=?1 AND ended_at>=?2"
 let HANDOFF_CONNECT_ASIDE_SINCE : String = "SELECT 1 FROM deliveries WHERE session=?1 AND delivered_at<0 AND thread=?2 AND n>?3 LIMIT 1"
+let HANDOFF_CONNECT_LET_BE : String = "SELECT 1 FROM cut_off_let_be WHERE session=?1 AND at>=?2 LIMIT 1"
 let HANDOFF_CONNECT_MARK_LETTERS : String = "UPDATE letter_deliveries INDEXED BY letter_deliveries_pending SET delivered_at=?1 WHERE session=?2 AND delivered_at IS NULL"
 
 /// What session `key`, handed over for `reason`, still owes the station its threads go to, as `session.handoff.activate`
-/// takes it: its own person's messages it was not given yet, and before them the one a turn is to go on with there. That is
-/// the last it was given, never another session's of the thread: one its failed turn was on (`rate_limit`, `auth`), or, with
-/// nothing waiting, whatever it said last, unless its person took back a later one. None a person stopped since, and none for
-/// a change of model.
+/// takes it: its own person's messages it was not given yet, all of them, and before them the last its turns were given, unless
+/// one of them answered it (none waits for anything any more), its person stopped it or took back a later one, or its model
+/// is changed. A move that begins by itself, with nothing else to begin with there, says that one though it was answered: what
+/// its turn was on is lost with this session.
 fn handoff_connect_owed(t : sql_db::Db, key : String, reason : String) -> Result[Array[base_codec::Json], String] {
   let k = base_codec::json_str(key)
   let say = fn(r : Map[String, base_codec::Json]) -> base_codec::Json {
@@ -36,37 +39,64 @@ fn handoff_connect_owed(t : sql_db::Db, key : String, reason : String) -> Result
     ])
     if text_column(r, "attachments") != "" { with_key(said, "attachments", sql_db::row_val(r, "attachments")) } else { said }
   }
+  let rows = fn(sql : String, args : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], String] {
+    match t.all(sql, args) { Ok(rs) => Ok(rs); Err(e) => Err(e.message) }
+  }
   let sql = match station_store::pending_read_sql(t, HANDOFF_CONNECT_WAITING) { Ok(q) => q; Err(e) => return Err(e.message) }
-  let waiting = match t.all(sql, [k]) { Ok(rows) => rows; Err(e) => return Err(e.message) }
-  let goes_on = reason == "rate_limit" || reason == "auth"
-  let given = if reason == "model_change" || (waiting.length() > 0 && !goes_on) { None } else {
-    match t.first(HANDOFF_CONNECT_GIVEN, [k]) { Ok(r) => r; Err(e) => return Err(e.message) }
-  }
-  let last = match given {
-    Some(r) => {
-      let since = fn(sql : String, args : Array[base_codec::Json]) -> Result[Bool, String] {
-        match t.first(sql, args) { Ok(found) => Ok(found.is_some()); Err(e) => Err(e.message) }
-      }
-      let over = since(HANDOFF_CONNECT_STOPPED_SINCE, [k, sql_db::row_val(r, "given")])? ||
-      (!goes_on && since(HANDOFF_CONNECT_ASIDE_SINCE, [k, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")])?)
-      if over { None } else { Some(say(r)) }
-    }
-    None => None
-  }
-  // (one request takes them: the last said first, for as long as they fit)
-  let mut room = HANDOFF_CHAT_DELTA_MAX_BYTES
-  let fits = fn(m : base_codec::Json) -> Bool {
-    let size = base_codec::json_stringify(m).to_bytes().length() + 1
-    if size > room { return false }
-    room = room - size
-    true
-  }
   let owed : Array[base_codec::Json] = []
-  match last { Some(m) if fits(m) => owed.push(m); _ => () }
-  let kept : Array[base_codec::Json] = []
-  for r in waiting { let m = say(r); if fits(m) { kept.push(m) } }
-  for i in 0..<kept.length() { owed.push(kept[kept.length() - 1 - i]) }
+  if reason != "model_change" {
+    for r in rows(HANDOFF_CONNECT_GIVEN, [k])? {
+      // (a word to the station, `-stop`, was given to no turn)
+      if thread_command(text_column(r, "text")).is_some() { continue }
+      let given = sql_db::row_val(r, "given")
+      let since = rows(HANDOFF_CONNECT_SINCE, [k, given])?[0]
+      let let_be = match t.first(HANDOFF_CONNECT_LET_BE, [k, given]) {
+        Ok(found) => found.is_some()
+        Err(e) if e.message.contains("no such table") => false
+        Err(e) => return Err(e.message)
+      }
+      let over = int_column(since, "stopped") != 0L || let_be || rows(HANDOFF_CONNECT_ASIDE_SINCE, [k, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")])?.length() > 0
+      let waits = match standing_turn(t, key) { Ok(Some(last)) => text_column(last, "declared") == "waiting"; Ok(None) => false; Err(e) => return Err(e.message) }
+      let answered = int_column(since, "answered") != 0L && !waits
+      if !over && (!answered || (reason != "manual" && rows(sql, [k])?.length() == 0)) { owed.push(say(r)) }
+      break
+    }
+  }
+  for r in rows(sql, [k])? { owed.push(say(r)) }
   Ok(owed)
+}
+
+/// Asks a station (`ask`) to go on with `session`, its session of hand-over `handoff_id`, given `messages`: what that is owed,
+/// the first said first, in as many asks as it takes (each is one peer request). It begins as it has the last of them.
+fn handoff_connect_tell(
+  ask : (base_codec::Json) -> Result[base_codec::Json, String],
+  ws : String,
+  handoff_id : String,
+  session : String,
+  messages : Array[base_codec::Json],
+) -> Result[Unit, String] {
+  let say = fn(page : Array[base_codec::Json], more : Bool) -> Result[base_codec::Json, String] {
+    ask(base_codec::json_obj([
+      ("method", base_codec::json_str(HANDOFF_ACTIVATE)), ("workspace", base_codec::json_str(ws)),
+      ("handoffId", base_codec::json_str(handoff_id)), ("session", base_codec::json_str(session)),
+      ("triggeringMessages", base_codec::json_arr(page)), ("more", base_codec::json_bool(more)),
+    ]))
+  }
+  let mut page : Array[base_codec::Json] = []
+  let mut size = 0
+  for m in messages {
+    let bytes = base_codec::json_stringify(m).to_bytes().length() + 1
+    if page.length() > 0 && size + bytes > HANDOFF_CHAT_DELTA_MAX_BYTES {
+      // (a station from before began with these, and takes no others)
+      if !(prop(say(page, true)?, "more") is Bool(true)) { return Ok(()) }
+      page = []
+      size = 0
+    }
+    page.push(m)
+    size = size + bytes
+  }
+  let _ = say(page, false)?
+  Ok(())
 }
 
 /// Whether session `key` is none of this station's any more: handed on, or gone.
@@ -173,7 +203,9 @@ fn handoff_connect_go(db : sql_db::Db, owner : TurnOwner, key : String, rec : ba
       Ok(rs) => { for r in rs { tids.push(int_column(r, "thread")) } }
       Err(e) => return Err(e.message)
     }
-    messages = base_codec::json_arr(handoff_connect_owed(t, key, field(rec, "reason"))?)
+    // (a record a station from before kept says no reason, but whether there was something to begin with there)
+    let reason = match field(rec, "reason") { "" => if values(prop(rec, "triggeringMessages")).length() > 0 { "rate_limit" } else { "manual" }; said => said }
+    messages = base_codec::json_arr(handoff_connect_owed(t, key, reason)?)
     let moved = handoff_connect_retire_in_tx(t, key, ws, now_ms)?
     let went = with_key(with_key(rec, "state", base_codec::json_str("activating")), "triggeringMessages", messages)
     if handoff_write_json(out_file, went) { Ok(moved) } else { Err("its record could not be written") }
