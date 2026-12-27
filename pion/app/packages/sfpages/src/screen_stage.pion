@@ -211,16 +211,41 @@ fn pointer_now(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
 }
 
 ///|
-/// Where input is currently anchored on the picture (0..1 each way): the trackpad's pointer while it drives it so, else
-/// the last direct tap on the picture (an input field or terminal prompt clicked before the remote OS hides its cursor
-/// while typing), falling back to the drawn pointer. Followed via `pointer_now`.
+/// Record the latest click/tap anchor on the picture (0..1 each way), tagged with the current remote cursor sequence so
+/// a newer remote cursor move supersedes it while a hidden remote cursor (`none`) still falls back to it.
+fn note_tap_anchor(s : ScreenSess, u : ScreenUi, p : (Double, Double)) -> Unit {
+  u.tapped_at = Some(p)
+  u.tapped_cursor_seq = s.cursor_said.untracked()
+  u.user_panned = false
+  u.anchor_told.set(u.anchor_told.untracked() + 1)
+}
+
+///|
+/// Invalidate any cached click/tap anchor (e.g. on control loss, reconnect/end, or frame geometry change).
+fn clear_tap_anchor(u : ScreenUi) -> Unit {
+  if u.tapped_at is Some(_) || u.tapped_cursor_seq != -1 {
+    u.tapped_at = Option::None
+    u.tapped_cursor_seq = -1
+    u.anchor_told.set(u.anchor_told.untracked() + 1)
+  }
+}
+
+///|
+/// Where input is currently anchored on the picture (0..1 each way): the trackpad's pointer while it drives it so;
+/// otherwise the most recent among remote cursor moves (`pointer_now`) and local clicks/taps (`u.tapped_at`), falling
+/// back to `u.tapped_at` when the remote OS hides its cursor while typing (`none`). Followed via `pointer_now` and
+/// `u.anchor_told`.
 fn focus_anchor(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
+  u.anchor_told.get() |> ignore
+  let ptr = pointer_now(s, u)
   if pad_points(s, u) {
     Some(u.pad.at())
   } else {
-    match u.tapped_at {
-      Some(p) => Some(p)
-      Option::None => pointer_now(s, u)
+    match (ptr, u.tapped_at) {
+      (Some(cur), Some(_)) if s.cursor_said.untracked() != u.tapped_cursor_seq => Some(cur)
+      (_, Some(p)) => Some(p)
+      (Some(cur), Option::None) => Some(cur)
+      (Option::None, Option::None) => Option::None
     }
   }
 }
@@ -328,11 +353,19 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
     if over && !u.over_seen {
       refit = true
     }
+    if over {
+      clear_tap_anchor(u)
+    }
     u.over_seen = over
     if sz != u.fit_for {
       refit = true
+      clear_tap_anchor(u)
     }
     let (was_w, was_h, was_kb) = (u.box_w.untracked(), u.box_h.untracked(), u.kb_was)
+    let kb_opened = was_kb <= 0.0 && kb > 0.0
+    if refit || kb_opened {
+      u.user_panned = false
+    }
     let boxed_anew = bw != was_w || bh != was_h
     if (boxed_anew || kb != was_kb) && was_w > 0.0 && was_h > 0.0 && sz == u.fit_for && sz is Some(_) {
       // Turned, or a fitted view given a new width by the system column: fit again. Height alone (the keyboard)
@@ -345,8 +378,10 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
       let turned = bw != was_w && (was_w > was_h + was_kb) != (bw > bh + kb)
       if turned || (boxed_anew && u.zoom.fitted && (bw != was_w || s.simulator())) {
         refit = true
+        u.user_panned = false
       } else if boxed_anew {
-        u.zoom.resize_keeping(bw, bh, signals::untracked(fn() { focus_anchor(s, u) }), screen_keep_margin, when=at)
+        let keep = if !u.user_panned && bh < was_h { signals::untracked(fn() { focus_anchor(s, u) }) } else { Option::None }
+        u.zoom.resize_keeping(bw, bh, keep, screen_keep_margin, when=at)
       }
     }
     u.box_w.set(bw)
@@ -369,8 +404,9 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
       u.zoom.boxed(zw, zh, at=at)
     }
     // If the stage shrank for the soft keyboard while a floating bar/tray already sits over its foot, re-lift the
-    // focus anchor clear of that bar now that `u.box_h` and `u.zoom` hold the shrunk stage geometry.
-    if boxed_anew && bh < was_h && signals::untracked(fn() { u.foot_over() }) > 0.0 {
+    // focus anchor clear of that bar now that `u.box_h` and `u.zoom` hold the shrunk stage geometry — unless the user
+    // has manually panned or zoomed the viewport since the keyboard opened.
+    if !u.user_panned && boxed_anew && bh < was_h && signals::untracked(fn() { u.foot_over() }) > 0.0 {
       match anchor {
         Some(p) => foot_keep(u, p, at)
         Option::None => ()
@@ -400,10 +436,14 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
         u.zoom.pan_under_bars(0.0, f, at=at)
         // (the floating keys row, 按键's tray or 全键盘 came up or its clearance grew over the active input anchor:
         // lift the picture by as little as brings the anchor clear without fighting subsequent manual pans)
+        let opened = foot_bar_was.v <= 0.0 && keys > 0.0
+        if opened {
+          u.user_panned = false
+        }
         let grew = keys > foot_bar_was.v + 0.5 || (keys > 0.0 && f > foot_f_was.v + 0.5)
         foot_bar_was.v = keys
         foot_f_was.v = if keys > 0.0 { f } else { 0.0 }
-        if grew && keys > 0.0 {
+        if grew && keys > 0.0 && !u.user_panned {
           match signals::untracked(fn() { focus_anchor(s, u) }) {
             Some(p) => foot_keep(u, p, at)
             Option::None => ()
@@ -471,6 +511,7 @@ fn fit_keyboard_down(zoom : motion::Zoom, w : Double, h : Double, kb : Double, a
 /// over the keyboard: zoomed past it, back to it (gliding, the tap's point kept where it is as far as the stage lets it);
 /// at it, in from it.
 fn screen_double_tap(u : ScreenUi, kb : Double, ax : Double, ay : Double, at : Double) -> Unit {
+  u.user_panned = true
   let (zw, zh) = u.zoom_box
   let scale = u.zoom.scale_at(at)
   match u.zoom.rect_at(at) {
@@ -912,8 +953,15 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
         sf::style_node(c, fn() { stage_foot() }, loc="src/sfpages/screen_stage.pion@stillfail")
         c|> ignore
         notes(c)
-        // (the screen's map at the foot's end, under what is said there, while the keys row is not over it)
-        screen_minimap_node(c, pg, row=false, under=ui::Space::S4.px(), shown=fn() { !u.keys_over.get() })
+        // (the screen's map at the foot's end, under what is said there, while the keys row is not over it; tucked to
+        // the leading corner when the active focus anchor falls inside its bottom-right footprint, frozen during drag)
+        let map_start = signals::signal(false, same=fn(a, b) { a == b })
+        c.reacts(fn() { minimap_avoid_end(s, u, ui::Space::S4.px()) }, fn(want) {
+          if !u.minimap_dragging {
+            map_start.set(want)
+          }
+        })
+        screen_minimap_node(c, pg, row=false, under=ui::Space::S4.px(), shown=fn() { !u.keys_over.get() }, start=fn() { map_start.get() })
       }, loc="src/sfpages/screen_stage.pion@stillfail")
       |> ignore
     }
@@ -1431,6 +1479,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   // going on stopped; the stage let go of, the same
   stage.reacts(fn() { s.driving_now() }, fn(driving) {
     if !driving {
+      clear_tap_anchor(u)
       u.fling.stop()
       u.edge_pan.stop()
       u.gesture.direct_tap = Option::None
@@ -1584,7 +1633,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           match up_at {
             Some(p) => {
               send(pointer_input("up", p, btn_primary))
-              u.tapped_at = Some(p)
+              note_tap_anchor(s, u, p)
             }
             Option::None => ()
           }
@@ -1628,6 +1677,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
               if t.kind == 1 {
                 let k = if t.spread_was > 0.0 { sp / t.spread_was } else { 1.0 }
                 if fitted() {
+                  u.user_panned = true
                   u.zoom.transform(cx, cy, k, cx - t.fx, cy - t.fy, at=at)
                 }
               } else if t.kind == 2 {
@@ -1635,6 +1685,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
                   Some(u.pad.at())
                 } else if u.zoom.zoomed_at(at) {
                   if fitted() {
+                    u.user_panned = true
                     u.zoom.pan(cx - t.fx, cy - t.fy, at=at)
                   }
                   None
@@ -1697,6 +1748,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
               g.mods_take(u.held, send)
               send(pointer_input("down", u.pad.at(), btn_primary))
               send(pointer_input("up", u.pad.at(), btn_primary))
+              note_tap_anchor(s, u, u.pad.at())
               g.mods_give(send)
               ui::haptic(.KeyboardTap)
             }
@@ -1764,6 +1816,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_primary))
           send(pointer_input("up", u.pad.at(), btn_primary))
+          note_tap_anchor(s, u, u.pad.at())
           // a click felt, as the mouse's buttons are
           ui::haptic(.KeyboardTap)
           screen_tap_open(stage, g, at)
@@ -1784,7 +1837,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
               g.mods_take(u.held, send)
               send(pointer_input("down", p, btn_primary))
               send(pointer_input("up", p, btn_primary))
-              u.tapped_at = Some(p)
+              note_tap_anchor(s, u, p)
               // (where it clicked shown under the finger a moment: screen_tap_ripple_node)
               u.ripple.set(Some((t.sx, t.sy, at)))
               ui::haptic(.KeyboardTap)
@@ -1813,7 +1866,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
             if !locked {
               send(pointer_input("up", p, btn_primary))
             }
-            u.tapped_at = Some(p)
+            note_tap_anchor(s, u, p)
           }
           Option::None => ()
         }
@@ -1823,16 +1876,20 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
             if !locked {
               send(pointer_input("up", p, btn_primary))
             }
-            u.tapped_at = Some(p)
+            note_tap_anchor(s, u, p)
           }
           Option::None => ()
         }
-        2 if g.pad => send(pointer_input("up", u.pad.at(), btn_primary))
+        2 if g.pad => {
+          send(pointer_input("up", u.pad.at(), btn_primary))
+          note_tap_anchor(s, u, u.pad.at())
+        }
         // 长按右键: held still and let go there, a right click where it points (nothing of the left sent)
         5 if g.pad && !called_off => {
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_secondary))
           send(pointer_input("up", u.pad.at(), btn_secondary))
+          note_tap_anchor(s, u, u.pad.at())
           ui::haptic(.ContextClick)
         }
         // its menu opened by holding on, the finger moved to what it chooses there and let go: clicked
@@ -1840,12 +1897,14 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_primary))
           send(pointer_input("up", u.pad.at(), btn_primary))
+          note_tap_anchor(s, u, u.pad.at())
           ui::haptic(.KeyboardTap)
         }
         3 if g.pad && !g.two_moved && !g.two_held && !called_off => {
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_secondary))
           send(pointer_input("up", u.pad.at(), btn_secondary))
+          note_tap_anchor(s, u, u.pad.at())
           ui::haptic(.ContextClick)
         }
         // two fingers scrolling let go still moving (not stopped first): the scroll goes on by itself
@@ -1910,7 +1969,7 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
       match screen_frame_at(g.sx, g.sy, u.shown_at(stage.logic_at()), false) {
         Some(p) => {
           g.mods_take(u.held, send)
-          u.tapped_at = Some(p)
+          note_tap_anchor(s, u, p)
           if s.simulator() {
             send(pointer_input("down", p, btn_primary))
             g.moved_to = Some(p)
@@ -2155,7 +2214,10 @@ fn screen_one_finger(stage : view::View, u : ScreenUi, x : Double, y : Double, a
         direct_dragged(u, x, y, shown, send)
       }
     }
-    2 => if u.fit().w > 0.0 { u.zoom.pan(x - g.lx, y - g.ly, at=at) }
+    2 => if u.fit().w > 0.0 {
+      u.user_panned = true
+      u.zoom.pan(x - g.lx, y - g.ly, at=at)
+    }
     _ => ()
   }
   ignore(stage)
@@ -2171,6 +2233,7 @@ fn pad_finger_moved(u : ScreenUi, speed : Option[Double], dx : Double, dy : Doub
   let pace = pad_speed(speed, (dx * dx + dy * dy).sqrt(), sf::dmax(1.0, dt))
   let gain = pad_gain(pace)
   u.pad.by(dx * gain / shown.w, dy * gain / shown.h)
+  u.user_panned = false
   send(pointer_input("move", u.pad.at(), buttons))
   if u.left_locked.untracked() {
     u.lock_at = u.pad.at()

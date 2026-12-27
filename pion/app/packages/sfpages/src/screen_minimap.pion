@@ -98,6 +98,7 @@ fn minimap_go(pg : ScreenPage, fx : Double, fy : Double, at : Double) -> Unit {
   let foot = signals::untracked(fn() { u.foot_over() })
   let cx = u.box_w.untracked() / 2.0
   let cy = (u.box_h.untracked() - foot) / 2.0
+  u.user_panned = true
   u.zoom.pan(cx - (r.x + p.0 * r.w), cy - (r.y + p.1 * r.h), at=at)
   guard s.input_goes() && s.pad(s.src) else { return }
   // (a tap on the picture before is no first of a double tap now, as screen_finger's own double tap ends it)
@@ -113,6 +114,34 @@ fn minimap_go(pg : ScreenPage, fx : Double, fy : Double, at : Double) -> Unit {
   s.input(s.src, pointer_input("move", p, if locked { btn_primary } else { 0 }))
   if locked {
     u.lock_at = p
+  }
+}
+
+///|
+/// Whether placing the minimap at the stage's bottom-right corner (`under` above `u.tray_over()`) would cover the
+/// active focus anchor (`focus_anchor`) while the stage is wide enough to tuck the minimap at the leading corner
+/// instead. Followed via `focus_anchor`, `u.zoom.told()`, `u.box_w`, `u.box_h`, `u.tray_over()`.
+fn minimap_avoid_end(s : ScreenSess, u : ScreenUi, under : Double) -> Bool {
+  let bw = u.box_w.get()
+  let bh = u.box_h.get()
+  let (mw, mh) = minimap_outer(u)
+  let side = ui::Space::S4.px()
+  let halo = ui::Space::S3.px()
+  guard bw > 2.0 * (side + mw) + halo && bh > 0.0 else { return false }
+  u.zoom.told()
+  let tray = u.tray_over()
+  match focus_anchor(s, u) {
+    Some((px, py)) => {
+      let r = u.shown_at(minimap_at_rest)
+      guard r.w > 0.0 && r.h > 0.0 else { return false }
+      let ax = r.x + px * r.w
+      let ay = r.y + py * r.h
+      let x0 = bw - side - mw - halo
+      let y1 = bh - tray - under + halo
+      let y0 = bh - tray - under - mh - halo
+      ax >= x0 && ay >= y0 && ay <= y1
+    }
+    Option::None => false
   }
 }
 
@@ -220,7 +249,13 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
     // (a finger on it: the view taken where it is on the map, its own press whole, nothing of it the stage's; let go
     // elsewhere than it last was, as Android says the lift's own place, taken there too; called off, nothing more)
     let was = signals::ref_new((0.0, 0.0))
+    m.owns(fn() { u.minimap_dragging = false }) |> ignore
     m.on_drag(captures=true, fn(d) {
+      match d.kind {
+        view::DragIs::Down => u.minimap_dragging = true
+        view::DragIs::Up | view::DragIs::Off => u.minimap_dragging = false
+        _ => ()
+      }
       match d.kind {
         view::DragIs::Off => ()
         view::DragIs::Up if (d.x, d.y) == was.v => ()

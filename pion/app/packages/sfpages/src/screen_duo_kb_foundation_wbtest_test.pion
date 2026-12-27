@@ -181,3 +181,209 @@ test "17984: unfolded Duo 951x669 full deck lifts tapped bottom terminal above d
   }
   screen_done(r.t)
 }
+
+///|
+test "17984: P1-1 opening full keyboard while soft keyboard inset is already up defers mount until inset returns to 0" {
+  let (w, h, kb) = (951.0, 669.0, 260.0)
+  for native in [false, true] {
+    let r = screen_rig(w=w, h=h, touch="direct", os="macOS 26.6.2", comma=true)
+    if native {
+      sf::native_bars.on.set(true)
+      sf::native_bars.side.set(84.0)
+    }
+    desktop_live(r)
+    let u = r.ui()
+    // Soft keyboard is already up before user requests Full Keyboard from Control Center
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    deck_toggled(u)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) || signals::untracked(fn() { u.deck_h.get() }) != 0.0 {
+      panic("input_deck mounted on top of active soft keyboard (native=\{native}): shown=\{deck_shown(r)} deck_h=\{u.deck_h.get()}")
+    }
+    if !(signals::untracked(fn() { u.foot_over() }) == keys_over_clear) {
+      panic("expected foot_over == keys_over_clear while soft keyboard is up (native=\{native}): \{u.foot_over()}")
+    }
+    // Once soft keyboard finishes dismissing (ime_inset -> 0), the deferred deck mounts cleanly
+    r.t.set_ime_inset(0.0)
+    r.t.resize(w, h)
+    r.t.run_for(ui::move_most_ms)
+    if !deck_shown(r) || !(signals::untracked(fn() { u.deck_h.get() }) > 0.0) {
+      panic("deferred input_deck did not mount after ime_inset returned to 0 (native=\{native})")
+    }
+    // Raising soft keyboard while deck is mounted closes deck permanently (does not reappear on dismiss)
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) || u.input_deck.get() {
+      panic("input_deck did not close when soft keyboard rose (native=\{native})")
+    }
+    r.t.set_ime_inset(0.0)
+    r.t.resize(w, h)
+    r.t.run_for(ui::move_most_ms)
+    if deck_shown(r) {
+      panic("closed input_deck unexpectedly reopened when soft keyboard dismissed (native=\{native})")
+    }
+    sf::native_bars.on.set(false)
+    sf::native_bars.side.set(0.0)
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984: P1-2 newer floating-button / pointer click supersedes stale direct tap and clears on control loss or geometry change" {
+  let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1440.0, Option::None)), ("height", codec::Json::Number(900.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1440, 900)
+  r.t.draw()
+  r.t.run_for(ui::move_most_ms)
+  let u = r.ui()
+  // Old direct tap near the top
+  r.tap_at(0.4, 0.1)
+  r.t.run_for(screen_double_tap_ms)
+  // Remote pointer moves to bottom input, then user clicks via floating left mouse button
+  r.say(r.cursor_moved(0.45, 0.93))
+  r.t.draw()
+  r.tap_label(tr("android-misc.screen.key.mouseLeft"))
+  r.t.run_for(screen_double_tap_ms)
+  // Opening full deck must lift the newer (0.45, 0.93) click, not stay pinned to stale (0.4, 0.1)
+  deck_up(r)
+  let room = u.box_h.get() - signals::untracked(fn() { u.deck_h.get() })
+  let after = u.shown_at(r.t.time())
+  let active_y = after.y + 0.93 * after.h
+  if !(active_y <= room - screen_keep_margin + 1.0 && active_y >= 0.0) {
+    panic("newer floating-button click buried under deck: y=\{active_y} room=\{room}")
+  }
+  // Control loss clears stale tapped_at
+  r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.draw()
+  if u.tapped_at is Some(_) {
+    panic("tapped_at was not cleared on control loss")
+  }
+  // Regain control, record a tap, then change frame geometry -> clears stale tapped_at
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.draw()
+  r.tap_at(0.4, 0.2)
+  r.t.run_for(screen_double_tap_ms)
+  if u.tapped_at is Option::None { panic("expected tapped_at after regaining control") }
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1920.0, Option::None)), ("height", codec::Json::Number(1080.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(2000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 2000.0, 1920, 1080)
+  r.t.run_for(ui::move_most_ms)
+  if u.tapped_at is Some(_) {
+    panic("tapped_at was not cleared on frame geometry change")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: P1-3 manual minimap drag and zoomed pan are never yanked back by IME inset jitter or keyboard dismiss" {
+  let (w, h) = (844.0, 390.0)
+  let r = screen_rig(w=w, h=h, touch="direct", os="macOS 26.6.2", comma=true)
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1280.0, Option::None)), ("height", codec::Json::Number(720.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1280, 720)
+  r.t.draw()
+  r.t.run_for(ui::move_most_ms)
+  let u = r.ui()
+  // Tap bottom, hide cursor, raise IME 190
+  r.tap_at(0.4, 0.9)
+  r.t.run_for(screen_double_tap_ms)
+  r.sess().cursor_shape_now = "none"
+  r.sess().cursor_said.set(r.sess().cursor_said.untracked() + 1)
+  r.t.draw()
+  r.t.set_ime_inset(190.0)
+  r.t.resize(w, h - 190.0)
+  r.t.run_for(ui::move_most_ms)
+  // Manually drag minimap toward top of desktop
+  r.map_drag(0.5, 0.25, [(0.5, 0.25)])
+  let y_after_drag = u.shown_at(r.t.time()).y
+  // Tiny IME inset jitter (+0.25 pt) must NOT yank viewport back down to old anchor
+  r.t.set_ime_inset(190.25)
+  r.t.resize(w, h - 190.25)
+  r.t.run_for(ui::move_most_ms)
+  let y_after_nudge = u.shown_at(r.t.time()).y
+  if !((y_after_nudge - y_after_drag).abs() < 1.5) {
+    panic("IME inset +0.25pt yanked manual minimap drag: \{y_after_drag} -> \{y_after_nudge}")
+  }
+  // Zoom to 3.5x and pan to top-left, then dismiss keyboard: must NOT snap back to old (0.4, 0.9) anchor
+  let fit = u.zoom.fit()
+  u.zoom.zoom_to(fit * 3.5, u.box_w.get() / 2.0, u.box_h.get() / 2.0, false, at=r.t.time())
+  r.t.run_for(ui::move_most_ms)
+  r.map_drag(0.15, 0.15, [(0.15, 0.15)])
+  let zoomed_before_dismiss = u.shown_at(r.t.time())
+  r.t.set_ime_inset(0.0)
+  r.t.resize(w, h)
+  r.t.run_for(ui::move_most_ms)
+  let zoomed_after_dismiss = u.shown_at(r.t.time())
+  if !((zoomed_after_dismiss.y - zoomed_before_dismiss.y).abs() < 5.0 && (zoomed_after_dismiss.x - zoomed_before_dismiss.x).abs() < 5.0) {
+    panic("keyboard dismiss snapped zoomed manual pan back: (\{zoomed_before_dismiss.x},\{zoomed_before_dismiss.y}) -> (\{zoomed_after_dismiss.x},\{zoomed_after_dismiss.y})")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: P1-4 hiding floating mouse pair never shifts minimap onto active focus anchor to swallow taps" {
+  // Test right-side spots before opening input_deck across both Sideways and Duo Native (951x669, side=84)
+  for native in [false, true] {
+    for py in [0.30, 0.52, 0.60] {
+      let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+      if native {
+        sf::native_bars.on.set(true)
+        sf::native_bars.side.set(84.0)
+      }
+      r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+      r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1440.0, Option::None)), ("height", codec::Json::Number(900.0, Option::None))])))])))
+      r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+      r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1440, 900)
+      r.t.draw()
+      r.t.run_for(ui::move_most_ms)
+      r.tap_at(0.92, py)
+      r.t.run_for(screen_double_tap_ms)
+      deck_up(r)
+      let from = r.inputs().length()
+      r.tap_at(0.92, py)
+      r.t.run_for(screen_double_tap_ms)
+      let ps = r.places_since(from)
+      if !(ps.length() >= 2 && ps[0].0 == "down" && ps[1].0 == "up") {
+        panic("tap at (0.92, \{py}) swallowed while input_deck open (native=\{native}): got \{ps.length()} pointer events")
+      }
+      sf::native_bars.on.set(false)
+      sf::native_bars.side.set(0.0)
+      screen_done(r.t)
+    }
+  }
+}
+
+///|
+test "17984: P2 dynamic remote OS change updates keys_row_node in place without dropping an in-flight modifier press" {
+  let (w, h, kb) = (466.0, 678.0, 266.0)
+  let os_sig = signals::signal("Windows 11 Pro")
+  let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
+  desktop_live(r)
+  r.tap_label(tr("android-misc.screen.keyboard"))
+  r.t.set_ime_inset(kb)
+  r.t.resize(w, h - kb)
+  r.t.run_for(ui::move_most_ms)
+  let ctrl = collections::opt_unwrap(r.labelled(tr("android-misc.screen.key.control")))
+  // Finger presses down on Ctrl while station reports Windows
+  r.t.touch(0, ctrl.0, ctrl.1)
+  r.t.draw()
+  // Remote OS dynamically switches to macOS mid-press
+  os_sig.set("macOS 26.6.2")
+  r.t.draw()
+  // Finger releases on the same node -> must still complete the modifier press without dropping it
+  r.t.touch(2, ctrl.0, ctrl.1)
+  r.t.run_for(ui::move_most_ms)
+  if !r.ui().held.holds(mod_ctrl) {
+    panic("in-flight Ctrl press was dropped on dynamic OS change")
+  }
+  if r.t.find("⌘") is Option::None || r.t.find("⌃") is Option::None {
+    panic("keys_row_node did not update captions to macOS in place")
+  }
+  screen_done(r.t)
+}

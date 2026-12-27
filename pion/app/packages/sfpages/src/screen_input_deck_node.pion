@@ -1020,6 +1020,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         if !d.two_moved && !d.moved && at - d.down_at <= screen_hold_ms {
           deck_pad_start(s, u)
           click(send, u.pad.at(), btn_secondary, u.held.consume_once())
+          note_tap_anchor(s, u, u.pad.at())
           ui::haptic(.ContextClick)
         } else if d.two_moved && at - d.two_at <= fling_still_ms {
           match d.two_v {
@@ -1035,6 +1036,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
             left_let_go(s, u, Some(u.pad.at()))
           } else {
             click(send, u.pad.at(), btn_primary, u.held.consume_once())
+            note_tap_anchor(s, u, u.pad.at())
           }
           ui::haptic(.KeyboardTap)
         }
@@ -1044,11 +1046,13 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         grab_to(u, false, at)
         if !called_off && !u.left_locked.untracked() {
           click(send, u.pad.at(), btn_secondary, u.held.consume_once())
+          note_tap_anchor(s, u, u.pad.at())
           ui::haptic(.ContextClick)
         }
       } else if d.mode == deck_menu_open_mode {
         if !called_off && d.menu_moved {
           click(send, u.pad.at(), btn_primary, u.held.consume_once())
+          note_tap_anchor(s, u, u.pad.at())
           ui::haptic(.KeyboardTap)
         }
       }
@@ -1083,7 +1087,8 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
   // (let go of as the screen is driven no more or another page is over this one; the system's keyboard, 按键's tray or
   // 全屏's tools opened: never found up later, nor with them)
   st.reacts(fn() { !s.driving_now() || u.covered.get() }, fn(gone) { if gone { hide() } })
-  st.reacts(fn() { pg.typing_on() || typing_now(st) || u.tools_open.get() || u.keys_tray.get() }, at_start=false, fn(on) { if on { hide() } })
+  st.reacts(fn() { pg.typing_on() || u.tools_open.get() || u.keys_tray.get() }, at_start=false, fn(on) { if on { hide() } })
+  st.reacts(fn() { typing_now(st) }, at_start=false, fn(on) { if on { hide() } })
   // (a fixture's, asked as it is made: up once the screen is driven; `deck-shift`, ⇧ locked and ⌃ held for the next
   // key as it comes up)
   st.reacts(fn() { (u.asked_panel.get(), s.driving_now()) }, fn(now) {
@@ -1102,7 +1107,8 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
       |> ignore
     }
   })
-  st.show(at_once=true, fn() { u.input_deck.get() && s.driving_now() && !s.simulator() }, fn(o) {
+  st.show(at_once=true, fn() { u.input_deck.get() && !typing_now(st) && s.driving_now() && !s.simulator() }, fn(o) {
+    u.user_panned = false
     o.over(.Is(true), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore
     // (as 按键's tray: over the foot's capsules upright, the system's foot with it in 全屏)
     let under = fn() {

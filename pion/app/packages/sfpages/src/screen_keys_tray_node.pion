@@ -81,7 +81,7 @@ fn foot_clear(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
     if r.y + r.h > room {
       u.zoom.pan(0.0, room - (r.y + r.h), at=at)
     }
-  } else {
+  } else if !u.user_panned {
     match signals::untracked(fn() { focus_anchor(s, u) }) {
       Some(p) => foot_keep(u, p, at)
       Option::None => ()
