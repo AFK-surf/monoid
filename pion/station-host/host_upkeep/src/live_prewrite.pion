@@ -51,6 +51,7 @@ struct LivePrewrite {
   unpublished_paths : Array[String]
   mut commit_uncertain : Bool
   mut aborted : Bool
+  mut stale_read_err : Option[String]
 }
 
 fn live_empty_prewrite() -> LivePrewrite {
@@ -58,6 +59,7 @@ fn live_empty_prewrite() -> LivePrewrite {
     snap: None, leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
     adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
+    stale_read_err: None,
   }
 }
 
@@ -127,6 +129,7 @@ fn live_precheck_adopt_small_priors(
   contended : Bool,
   prev_set : Map[String, Bool],
   defer_remote_prior : Bool = false,
+  defer_cold_leaf : Bool = false,
   deferred : Option[Array[Bool]] = None,
   verified_present : Option[Map[String, Bool]] = None,
   verified_broken : Option[Map[String, Bool]] = None,
@@ -139,18 +142,28 @@ fn live_precheck_adopt_small_priors(
       if inv.present.contains(stored) || (!contended && inv.broken.contains(stored)) || seen.contains(stored) {
         continue
       }
+      if defer_cold_leaf && !cat.key_loaded("c:" + stored) {
+        if let Some(d) = deferred { d[0] = true }
+        return Ok(Map::new())
+      }
       match cat.get("c:" + stored)? {
-        Some(prior) if prior == "b:s:" + stored => match cat.get(prior)? {
-          Some(loc) => match live_bundle_path(cat, loc) {
-            Ok(bp) if !prev_set.contains(bp) => {
-              seen.set(stored, true)
-              let group = by_loc.get(loc).unwrap_or([])
-              group.push(stored)
-              by_loc.set(loc, group)
-            }
-            _ => ()
+        Some(prior) if prior == "b:s:" + stored => {
+          if defer_cold_leaf && !cat.key_loaded(prior) {
+            if let Some(d) = deferred { d[0] = true }
+            return Ok(Map::new())
           }
-          None => ()
+          match cat.get(prior)? {
+            Some(loc) => match live_bundle_path(cat, loc) {
+              Ok(bp) if !prev_set.contains(bp) => {
+                seen.set(stored, true)
+                let group = by_loc.get(loc).unwrap_or([])
+                group.push(stored)
+                by_loc.set(loc, group)
+              }
+              _ => ()
+            }
+            None => ()
+          }
         }
         _ => ()
       }
@@ -213,6 +226,7 @@ fn live_prewrite_pass(
     snap: Some(snap), leaves: Map::new(), head: None, plan: None, root: None, flush_now_ms: -1L,
     adopt_present: Map::new(), adopt_broken: Map::new(),
     all_paths: [], adopted_paths: [], unpublished_paths: [], commit_uncertain: false, aborted: false,
+    stale_read_err: None,
   }
   let mut adopt_precheck_err : Option[String] = None
   let step_res = fn() -> Result[Unit, String] {
@@ -418,7 +432,8 @@ fn live_prewrite_pass(
       snap.release_caches()
       Err(e)
     }
-    Err(_) => {
+    Err(e) => {
+      if live_is_stale_read_error(e) { pw.stale_read_err = Some(e) }
       pw.aborted = true
       Ok(pw)
     }

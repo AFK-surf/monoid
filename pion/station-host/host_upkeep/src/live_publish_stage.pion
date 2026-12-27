@@ -536,6 +536,9 @@ fn live_commit_pass(
       match deps { Some((checked_inv, checked_meta)) => { inv = checked_inv; meta = checked_meta }; None => return Ok(Retry(true)) }
     } else {
       if let Some(pw) = prewrite {
+        if let Some(err) = pw.stale_read_err {
+          return if allow_contended_retry { Ok(Retry(true)) } else { Err(err) }
+        }
         if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
         if !round_swept && !pw.aborted && (pw.adopt_present.length() > 0 || pw.adopt_broken.length() > 0) {
           inv = LiveInventory::{ present: inv.present.copy(), broken: inv.broken.copy() }
@@ -570,16 +573,16 @@ fn live_commit_pass(
     for c in stager.cas_order {
       if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new),
         defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
-        defer_remote_prior=true)? { return Ok(Retry(false)) }
+        defer_remote_prior=true, defer_cold_leaf=allow_contended_retry)? { return Ok(Retry(false)) }
     }
     let pre_deferred = [false]
     let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set,
-      defer_remote_prior=true, deferred=Some(pre_deferred))?
+      defer_remote_prior=true, defer_cold_leaf=allow_contended_retry, deferred=Some(pre_deferred))?
     if pre_deferred[0] { return Ok(Retry(false)) }
     for b in stager.bundles {
       if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles),
         defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
-        defer_remote_prior=true)? { return Ok(Retry(false)) }
+        defer_remote_prior=true, defer_cold_leaf=allow_contended_retry)? { return Ok(Retry(false)) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]

@@ -383,6 +383,12 @@ fn Catalog::page(self : Catalog, prefix : String) -> Result[Map[String,String],S
   Ok(page)
 }
 
+fn Catalog::key_loaded(self : Catalog, k : String) -> Bool {
+  if catalog_root_key(k) { return true }
+  let prefix = self.bucket(k)
+  !self.pages.contains(prefix) || self.loaded.contains(prefix)
+}
+
 fn Catalog::get(self : Catalog, k : String) -> Result[Option[String],String] {
   if catalog_root_key(k) { return Ok(self.root_rows.get(k)) }
   let page = self.page(self.bucket(k))?

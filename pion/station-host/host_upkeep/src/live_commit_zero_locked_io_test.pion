@@ -320,15 +320,19 @@ test "zero locked io: carry.swept from earlier round without new sweep reuses ad
 
   let mut locked_head = 0
   let mut locked_range_get = 0
+  let mut locked_idx_get = 0
   let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
     if catalog_write_locks_held() > 0 {
       if method == "HEAD" { locked_head += 1 }
       if coc_is_range_get(method, h) { locked_range_get += 1 }
+      if method == "GET" && dcu_url_key(rig.target.bucket, url).contains("/idx/") { locked_idx_get += 1 }
     }
     base_send(method, url, h, body)
   }
   let level = lpu_level(rig.target, send)
   let cat = lpu_open(level.client)
+  // Simulate prewrite leaf warming (in production, `seed_unchanged_leaves` populates `cat.loaded`).
+  debug_assert(live_ok(cat.get("c:" + cas_stored)) == Some(cas_prior_key), "warm c: leaf before lock")
   let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, cat))
   let stager = live_ok(LiveStagedPass::new(view))
   let carry = LiveCarry::new()
@@ -354,8 +358,8 @@ test "zero locked io: carry.swept from earlier round without new sweep reuses ad
     Retry(c) => panic("carry.swept without new sweep must not livelock with Retry(" + c.to_string() + ")")
     Stepped => panic("unexpected Stepped")
   }
-  debug_assert(locked_head == 0 && locked_range_get == 0,
-    "expected 0 locked HEADs/Range GETs with stale carry.swept, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string())
+  debug_assert(locked_head == 0 && locked_range_get == 0 && locked_idx_get == 0,
+    "expected 0 locked HEADs/Range GETs/idx GETs with stale carry.swept, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string() + " idx=" + locked_idx_get.to_string())
   let after = lpu_open(plain.client)
   debug_assert(live_ok(after.get("c:" + cas_stored)) == Some(cas_prior_key), "existing CAS prior preserved")
   brd_rm_rf(rig.root)
@@ -522,6 +526,156 @@ test "zero locked io: contended uncached prior defers with Retry(false), retries
     "expected 0 locked HEADs/Range GETs across contended retry, got head=" + locked_head.to_string() + " range=" + locked_range_get.to_string())
   let after = lpu_open(plain.client)
   debug_assert(live_ok(after.get("x:" + marker_id)) == Some(marker_val), "concurrent marker preserved")
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: uncontended prewrite stale leaf 404 retries unlocked with 0 locked idx GET and HEAD" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-stale-404")
+  let _ = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "stale-404")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+  let seed_ro = lpu_open(plain.client)
+  let c_bucket = seed_ro.bucket("c:" + stored)
+  let c_page_id = seed_ro.pages[c_bucket]
+  debug_assert(c_page_id != "", "c:<stored> lives on a split leaf page")
+
+  let mut armed = false
+  let mut injected_404 = false
+  let mut locked_c_idx_get = 0
+  let mut locked_head = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && method == "HEAD" { locked_head += 1 }
+    if locked && method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == c_page_id {
+      locked_c_idx_get += 1
+    }
+    if armed && !injected_404 && !locked && method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == c_page_id {
+      injected_404 = true
+      return hf4_not_found()
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let head = lps_head(2L, files, Map::new())
+  let mut opens = 0
+  let got = live_publish(level, rig.root, head, fn() {
+    opens += 1
+    let c = lpu_open(level.client)
+    if opens == 1 {
+      // Force live_prewrite_pass to fetch c:<stored>'s leaf page from S3 (uncontended 404).
+      let _ = c.loaded.remove(c_bucket)
+      armed = true
+    }
+    Ok(c)
+  }, fn(hashes) {
+    let found : Map[String, String] = Map::new()
+    for h in hashes { if rig.paths.contains(h) { found.set(h, rig.paths[h]) } }
+    Ok(found)
+  }, fn(_) {}, false, fn(_) {}, None, "", fn(_) {})
+  debug_assert(injected_404, "unlocked prewrite hit injected 404 on c:<stored> leaf")
+  debug_assert(live_ok(got) == 0, "publish recovered after unlocked retry")
+  debug_assert(opens >= 2, "expected unlocked retry after stale leaf 404, got opens=" + opens.to_string())
+  debug_assert(locked_c_idx_get == 0 && locked_head == 0,
+    "expected 0 locked c-leaf GETs and 0 locked HEADs, got idx=" + locked_c_idx_get.to_string() + " head=" + locked_head.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
+  lpu_verify_all(plain.client, head)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+  brd_rm_rf(rig.root)
+}
+
+test "zero locked io: contended leaf page rotation defers cold adopt lookup with 0 locked idx GET and HEAD" (w : World) {
+  station_sys::set_world(w)
+  let rig = LpuRig::new("zlio-cnt-cold-leaf")
+  let _ = w8b_seed_split_live_16(rig)
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let plain = lpu_level(rig.target, base_send)
+  let (_, stored, packed, files) = zlio_big_pdf_parts(rig, "cnt-cold-leaf")
+  let seed = lpu_open(plain.client)
+  let prior_key = seed.allocate("cas")
+  let sealed = live_ok(station_replica::sfb1_seal(seed.key, seed.ctx("cas/" + stored), packed, live_ok(ca_nonce())))
+  live_ok(seed.upload(prior_key, sealed))
+  live_ok(seed.set("c:" + stored, Some(prior_key)))
+  live_ok(seed.commit([], 1700000000000L))
+  let seed_ro = lpu_open(plain.client)
+  let c_bucket = seed_ro.bucket("c:" + stored)
+  let old_c_page = seed_ro.pages[c_bucket]
+  let mut same_bucket_x = ""
+  let mut probe_i = 0
+  while same_bucket_x == "" && probe_i < 2000 {
+    let cand = "x:" + crypto::sha256_hex(("zlio-same-leaf-" + probe_i.to_string()).to_bytes()).slice(0, 32)
+    if seed_ro.bucket(cand) == c_bucket { same_bucket_x = cand }
+    probe_i += 1
+  }
+  debug_assert(same_bucket_x != "", "found x: key in same leaf bucket " + c_bucket)
+  let marker_val = crypto::sha256_hex("same-leaf-concurrent".to_bytes())
+
+  // Rotate c:<stored>'s leaf page ID to simulate a concurrent same-leaf commit.
+  let side = lpu_open(plain.client)
+  live_ok(side.set(same_bucket_x, Some(marker_val)))
+  live_ok(side.commit([], 1700000001000L))
+  let after_side = lpu_open(plain.client)
+  let new_c_page = after_side.pages[c_bucket]
+  debug_assert(new_c_page != "" && new_c_page != old_c_page, "rotated c:<stored> leaf page")
+
+  let mut locked_new_c_get = 0
+  let mut locked_head = 0
+  let target = rig.target
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(target.bucket, url)
+    if catalog_write_locks_held() > 0 {
+      if method == "HEAD" { locked_head += 1 }
+      if method == "GET" && key.contains("/idx/") && dcu_idx_id(key) == new_c_page {
+        locked_new_c_get += 1
+      }
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(target, send)
+  let plan_cat = lpu_open(level.client)
+  let view = live_ok(LiveView::new(level.client, "w1", ORIGIN, plan_cat))
+  let stager = live_ok(LiveStagedPass::new(view))
+  let carry = LiveCarry::new()
+  let cas_new_key = stager.allocate("cas")
+  let cas_new_w = w9k_put_dummy_obj(level, cas_new_key, packed)
+  let sc = LiveStagedCas::{ stored: stored, path: cas_new_key, proof: cas_new_w, uploaded_at_ms: level.client.catalog_time() }
+  stager.cas_order.push(sc)
+  carry.cas.set(stored, sc)
+  let plan = LivePlan::{ ..coa_empty_plan(plan_cat, view, target), mod_seq: catalog_mod_seq(target, "w1", ORIGIN) - 1 }
+  let pw = live_empty_prewrite()
+  let out = live_ok(with_catalog_write_lock(target, "w1", ORIGIN, fn() { false }, fn() {
+    live_commit_pass(level, w8b_make_head(2L, Map::new(), []), false, Map::new(), Map::new(), false, fn(_) {},
+      fn() {
+        let fresh = lpu_open(level.client)
+        let _ = fresh.loaded.remove(c_bucket)
+        Ok(fresh)
+      }, plan, stager, carry, Map::new(), fn(f) { f() },
+      prewrite=Some(pw), allow_contended_retry=true)
+  }, op="zlio_cnt_cold_leaf"))
+  match out { Retry(false) => (); _ => panic("contended cold c-leaf must defer with Retry(false)") }
+  debug_assert(locked_new_c_get == 0 && locked_head == 0,
+    "expected 0 locked GETs on rotated c-leaf and 0 locked HEADs, got idx=" + locked_new_c_get.to_string() + " head=" + locked_head.to_string())
+  debug_assert(carry.cas.contains(stored), "deferred CAS retained in carry")
+
+  // Next unlocked pass converges cleanly and preserves both the concurrent marker and prior CAS.
+  let head = lps_head(2L, files, Map::new())
+  debug_assert(live_ok(lpu_publish(level, rig, head)) == 0, "unlocked retry converges cleanly")
+  debug_assert(locked_new_c_get == 0 && locked_head == 0,
+    "retry kept 0 locked GETs/HEADs, got idx=" + locked_new_c_get.to_string() + " head=" + locked_head.to_string())
+  let after = lpu_open(plain.client)
+  debug_assert(live_ok(after.get(same_bucket_x)) == Some(marker_val), "concurrent same-leaf marker preserved")
   debug_assert(live_ok(after.get("c:" + stored)) == Some(prior_key), "existing CAS prior preserved")
   lpu_verify_all(plain.client, head)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")

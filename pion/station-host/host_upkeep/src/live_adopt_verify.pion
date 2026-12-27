@@ -8,6 +8,7 @@ fn live_sweep_check_or_defer(
   cat : Catalog, path : String, uploaded_at_ms : Int64, swept : Bool, now_ms : Int64,
   carry : LiveCarry, contended : Bool = false, round_swept : Bool = false,
   defer_sweep_head : Bool = false, verified_sweep : Option[Map[String, Int64]] = None,
+  defer_cold_leaf : Bool = false,
 ) -> Result[Bool, String] {
   let age = now_ms - uploaded_at_ms
   let aged = swept || age < 0L || age >= LIVE_SWEEP_VERIFY_MS
@@ -26,6 +27,13 @@ fn live_sweep_check_or_defer(
     }
     let _ = carry.verify_paths.remove(path)
     return live_exists_sink(cat.sink, path)
+  }
+  if !cat.key_loaded("z:" + path) {
+    if verified_ok { return Ok(true) }
+    if defer_cold_leaf {
+      carry.verify_paths.set(path, true)
+      return Ok(false)
+    }
   }
   if !cat.get("z:" + path)?.is_some() { return Ok(true) }
   if verified_ok { return Ok(true) }
@@ -195,6 +203,7 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   defer_sweep_head : Bool = false, round_swept : Bool = false,
   verified_sweep : Option[Map[String, Int64]] = None,
   defer_remote_prior : Bool = false,
+  defer_cold_leaf : Bool = false,
   verified_present : Option[Map[String, Bool]] = None,
   verified_broken : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
   if prev_set.contains(c.path) {
@@ -203,13 +212,16 @@ fn live_adopt_cas(cat : Catalog, inv : LiveInventory, c : LiveStagedCas, contend
   }
   if contended || swept || now_ms - c.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < c.uploaded_at_ms {
     if !live_sweep_check_or_defer(cat, c.path, c.uploaded_at_ms, swept, now_ms, carry,
-      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep,
+      defer_cold_leaf=defer_cold_leaf)? {
       if !carry.verify_paths.contains(c.path) { let _ = carry.cas.remove(c.stored) }
       return Ok(false)
     }
   }
+  if defer_cold_leaf && !cat.key_loaded("c:" + c.stored) { return Ok(false) }
   match cat.get("c:" + c.stored)? {
     Some(prior) if prior == "b:s:" + c.stored => {
+      if defer_cold_leaf && !cat.key_loaded(prior) { return Ok(false) }
       if defer_remote_prior && !inv.present.contains(c.stored) && (contended || !inv.broken.contains(c.stored)) {
         match cat.get(prior)? {
           Some(loc) => {
@@ -264,6 +276,7 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   defer_sweep_head : Bool = false, round_swept : Bool = false,
   verified_sweep : Option[Map[String, Int64]] = None,
   defer_remote_prior : Bool = false,
+  defer_cold_leaf : Bool = false,
   verified_present : Option[Map[String, Bool]] = None,
   verified_broken : Option[Map[String, Bool]] = None) -> Result[Bool, String] {
   if prev_set.contains(b.path) {
@@ -272,15 +285,18 @@ fn live_adopt_bundle(cat : Catalog, inv : LiveInventory, b : LiveStagedBundle, c
   }
   if contended || swept || now_ms - b.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < b.uploaded_at_ms {
     if !live_sweep_check_or_defer(cat, b.path, b.uploaded_at_ms, swept, now_ms, carry,
-      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep)? {
+      contended=contended, round_swept=round_swept, defer_sweep_head=defer_sweep_head, verified_sweep=verified_sweep,
+      defer_cold_leaf=defer_cold_leaf)? {
       if !carry.verify_paths.contains(b.path) { live_drop_carry_bundle(carry, b) }
       return Ok(false)
     }
   }
   let adopt : Array[String] = []
   for stored in b.entries {
+    if defer_cold_leaf && !cat.key_loaded("c:" + stored) { return Ok(false) }
     match cat.get("c:" + stored)? {
       Some(prior) if prior == "b:s:" + stored => {
+        if defer_cold_leaf && !cat.key_loaded(prior) { return Ok(false) }
         let pre_broken = !inv.present.contains(stored) && match checked_broken { Some(m) => m.contains(stored); None => false }
         if !pre_broken {
           if defer_remote_prior && !inv.present.contains(stored) && (contended || !inv.broken.contains(stored)) {
