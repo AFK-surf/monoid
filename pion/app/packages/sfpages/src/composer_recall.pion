@@ -327,7 +327,10 @@ fn recall_go_older(src : sfbase::Source, station : String, th : Double, w : sfba
     // (what was changed of the history read first: the message shown as changed from the start)
     if r.edits_read {
       r.wants_older = false
-      recall_put(w, r, target, -1)
+      // A composition started during the read has no committed edit to cancel this step yet.
+      if !w.field.composing() {
+        recall_put(w, r, target, -1)
+      }
       recall_tell(r)
     }
     return
