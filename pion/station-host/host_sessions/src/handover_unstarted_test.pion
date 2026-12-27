@@ -5,7 +5,7 @@ import "sql_db"
 import "station_sys"
 
 fn hu_input() -> Option[PendingInput] {
-  Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1" })
+  Some(PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1000.1", deferred_marks: [] })
 }
 
 fn hu_count(db : sql_db::Db, sql : String) -> Int64 {

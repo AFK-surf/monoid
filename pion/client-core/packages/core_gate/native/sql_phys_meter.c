@@ -205,7 +205,9 @@ void *phys_sql_open(const char *path) {
     return NULL;
   }
   const char *vfs = phys_vfs_name();
-  if (vfs == NULL || sqlite3_open_v2(path, &p->db, PHYS_OPEN_RW_CREATE_NOMUTEX, vfs) != 0) {
+  int qpsg = 0; /* (the planner stability guarantee, as every app's connection has it) */
+  if (vfs == NULL || sqlite3_open_v2(path, &p->db, PHYS_OPEN_RW_CREATE_NOMUTEX, vfs) != 0 ||
+      sqlite3_db_config(p->db, SQLITE_DBCONFIG_ENABLE_QPSG, 1, &qpsg) != SQLITE_OK || qpsg != 1) {
     if (p->db != NULL) {
       sqlite3_close_v2(p->db);
     }

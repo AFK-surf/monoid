@@ -95,7 +95,7 @@ test "borrowed_failover_suspend: unsupported, auth and open failure wait for bot
     run.opening = true
     run.thread_id = 42L
     run.trigger_ts = "2.3"
-    run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.1" })
+    run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "1.1", deferred_marks: [] })
     let handled = if reason == "open" {
       let _ = owner.active.remove("s")
       let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")

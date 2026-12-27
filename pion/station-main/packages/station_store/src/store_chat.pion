@@ -228,12 +228,14 @@ pub fn mark_handed_delivered_with_pending_db(
 fn mark_handed_rows(t : sql_db::Db, session : String, handed : Array[HandedToken], now_ms : Int64) -> Result[Int, sql_db::SqlError] {
   let now = sql_db::int64_to_json(now_ms)
   let s = base_codec::json_str(session)
+  let clear_d = if t.has_column("deliveries", "held_turn")? { ", held_turn = NULL" } else { "" }
+  let clear_l = if t.has_column("letter_deliveries", "held_turn")? { ", held_turn = NULL" } else { "" }
   let mut marked = 0
   for h in handed {
     let sql = if h.apart {
-      "UPDATE letter_deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+      "UPDATE letter_deliveries SET delivered_at = ?1" + clear_l + " WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
     } else {
-      "UPDATE deliveries SET delivered_at = ?1 WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
+      "UPDATE deliveries SET delivered_at = ?1" + clear_d + " WHERE thread = ?2 AND n = ?3 AND session = ?4 AND delivered_at IS NULL"
     }
     let params = [now, sql_db::int64_to_json(h.thread), sql_db::int64_to_json(h.n), s]
     marked += if h.apart { t.run(sql, params)? } else { t.run_thread_entry(sql, params, h.thread)? }

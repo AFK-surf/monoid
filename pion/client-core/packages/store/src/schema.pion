@@ -404,13 +404,7 @@ pub fn ensure_thread_digest(db : sql::Sql) -> sql::SqlResult[Unit] {
 
 /// Makes `chat_opened_named` and its triggers, and holds it read (`verified_tables`) once they stand.
 pub fn ensure_chat_opened_named(db : sql::Sql) -> sql::SqlResult[Unit] {
-  match db.exec(sql_ensure_chat_opened_named()) {
-    sql::SqlResult::Err(e) => sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => {
-      db.verified_tables.set(CHAT_OPENED_NAMED, true)
-      sql::SqlResult::Ok(())
-    }
-  }
+  install_optional_table(db, CHAT_OPENED_NAMED, sql_ensure_chat_opened_named())
 }
 
 /// DDL for `session_detail` split table (1:1 with `client/core-ts/src/db/schema.ts` `ensureSessionDetail`).
@@ -895,6 +889,8 @@ pub struct AccountDbHandle {
   pub db : sql::Sql
   pub name : String
   pub found_version : Int
+  /// True only when this open created the schema in one transaction.
+  pub created : Bool
   pub read_only : Bool
   /// What it keeps of what agents said in Slack (`slack_said.pion`): whether either table is there.
   pub slack : SlackTables
@@ -915,7 +911,14 @@ fn chat_counts_match(rows : Array[Array[base_codec::Json]]) -> Bool {
 /// and executes zero write statements, the handle held read-only (`Sql::set_read_only`) so no caller writes through
 /// it either. A failure after it opened closes it first.
 /// `slack_read`: what a transcript item says of Slack (`present`'s `read_item`), to fill `slack_said` where it is made now.
-pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(Int, base_codec::Json) -> SlackRead] = None) -> sql::SqlResult[AccountDbHandle] {
+/// Run `on_create` before the first commit. A rebuild keeps the migration steps and the separate rescue commit.
+pub fn open_account_db(
+  sh : shell::Shell,
+  name : String,
+  slack_read : Option[(Int, base_codec::Json) -> SlackRead] = None,
+  rebuilding~ : Bool = false,
+  on_create~ : Option[(AccountDbHandle) -> sql::SqlResult[Unit]] = None,
+) -> sql::SqlResult[AccountDbHandle] {
   let db = match sql::Sql::open(sh, name) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(d) => d
@@ -927,22 +930,41 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     }
     sql::SqlResult::Ok(v) => v
   }
-  let writable = match migrate_from(db, found, true) {
-    sql::SqlResult::Err(e) => {
-      db.close()
-      return sql::SqlResult::Err(e)
+  // A database at version zero can already have data. Only a writable, empty schema qualifies.
+  let create = if found == 0 && !rebuilding {
+    match db.all(EMPTY_WRITABLE_SCHEMA) {
+      sql::SqlResult::Err(e) => { db.close(); return sql::SqlResult::Err(e) }
+      sql::SqlResult::Ok(rows) => !rows.is_empty()
     }
+  } else { false }
+  let result = if create {
+    db.initialize(fn() -> sql::SqlResult[AccountDbHandle] {
+      let h = match open_account_schema(db, name, found, slack_read, true) {
+        sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
+        sql::SqlResult::Ok(h) => h
+      }
+      if let Some(finish) = on_create {
+        if finish(h) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
+      }
+      sql::SqlResult::Ok(h)
+    })
+  } else {
+    open_account_schema(db, name, found, slack_read, false)
+  }
+  if result is sql::SqlResult::Err(_) { db.close() }
+  result
+}
+
+let EMPTY_WRITABLE_SCHEMA : String = "SELECT 1 FROM pragma_query_only WHERE query_only = 0 AND NOT EXISTS (SELECT 1 FROM sqlite_master)"
+
+fn open_account_schema(db : sql::Sql, name : String, found : Int, slack_read : Option[(Int, base_codec::Json) -> SlackRead], created : Bool) -> sql::SqlResult[AccountDbHandle] {
+  let writable = match migrate_from(db, found, true) {
+    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
     sql::SqlResult::Ok(w) => w
   }
   let names : Map[String, Bool] = Map::new()
   if writable {
-    match ensure_open_schema(db, names) {
-      sql::SqlResult::Err(e) => {
-        db.close()
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
-    }
+    if ensure_open_schema(db, names) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
   }
   // The schema read also detects query-only connections at the current version.
   let writable = writable && !db.is_read_only()
@@ -1110,6 +1132,7 @@ pub fn open_account_db(sh : shell::Shell, name : String, slack_read : Option[(In
     db: db,
     name: name,
     found_version: found,
+    created: created,
     read_only: !writable,
     slack: slack,
   })

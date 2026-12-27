@@ -690,7 +690,7 @@ test "patience: a session not open in time is started again three times, then le
     r2_seed_turn(db, key, turn, "a", "message", now + at)
     let run = r2_make_run("a", turn, ["a"])
     run.opening = opening
-    if held { run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1" }) }
+    if held { run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "m-1", deferred_marks: [] }) }
     owner.active.set(key, run)
     actor_handle_ended_with(None, None, engine, db, owner, key, turn, Some(if kind is Silent { CODEX_HEARD_NOTHING } else if kind is Unanswered { "You've hit your usage limit." } else { CODEX_START_SLOW }), dir, now + at, mono + at, fail_kind=kind)
   }
@@ -864,7 +864,7 @@ test "patience: what the turn given up on may have read waits for a person, a no
       dreg_seed_base(db, key, "t1")
       dreg_insert_incoming(db, key, false, 100, "add this too", 2000L)
       let b = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
-      let given = PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest() }
+      let given = PendingInput::{ deliveries: b.deliveries, notices_upto: b.notices_upto, choices: [], widgets: [], moved: false, newest: b.newest(), deferred_marks: [] }
       let run = Running::{ ..r2_make_run("cc1", "t1", ["cc1"]), opening: false, queue: steer_queue("codex") }
       // (Codex took it and did not say it read it, or did not answer whether it took it)
       if how == "accepted" { run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: given, text: "", id: "" }) } else { run.pending = Some(given) }

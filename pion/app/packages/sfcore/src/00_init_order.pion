@@ -22,10 +22,13 @@ pub let on_accounts_told : signals::Ref[(Array[String]) -> Unit] = signals::ref_
 // origin-probes: mbt_val_set_probe=256:33
 let pending_web_auth_checked : signals::Ref[Bool] = signals::ref_new(false)
 
+let web_auto_used : signals::Ref[Bool] = signals::ref_new(false)
+
 let init_signin : Unit = {
   ui::on_reset(fn() {
     signed_in.v = Option::None
     pending_web_auth_checked.v = false
+    web_auto_used.v = false
   })
 }
 

@@ -3,6 +3,7 @@
 // as `globalThis.__mbcore` (core/js.mbt). What the app says is a message's JSON and maybe bytes beside it, as
 // on the native hosts (src/core/core_native.c there); what the worker says back goes to Invar's queue on the channel
 // "core" (the host's `post`), its bytes beside its JSON.
+import { type AccountsFrame, setAuthHint } from "./auth-hint.ts";
 import { type PageWorker, takeWorker } from "./boot-worker.ts";
 import { BETA } from "../channel.ts";
 import { PREVIEW_ORIGIN } from "../previewOrigin.ts";
@@ -155,6 +156,9 @@ function hearErrors(): void {
   });
 }
 
+// The leader sends the same sign-out decision to all tabs with the accounts list.
+let signedOut = false;
+
 /// What worker `from` says, to the app: its JSON without the bytes, and those beside it.
 function toApp(data: unknown, from: PageWorker): void {
   if (typeof data !== "object" || data === null) return;
@@ -165,6 +169,11 @@ function toApp(data: unknown, from: PageWorker): void {
   const id = (data as { id?: unknown }).id;
   // (the reports' and the screens' devices' own calls, screen-peripherals.ts: past REPORT_FIRST too)
   if (typeof id === "number" && id >= REPORT_FIRST) return;
+  if ("accountsAt" in data) {
+    signedOut = setAuthHint(data as AccountsFrame, handedOn);
+    const { accountsAt: _, signedOut: __, ...rest } = data as AccountsFrame;
+    data = rest;
+  }
   peripherals.fromCore(data);
   const message = data as { bytes?: unknown; retired?: boolean; rejoin?: boolean; fault?: { name: string; message: string; stack?: string } };
   // A newer build's core took over: this page is of the older build and loads the newer.
@@ -656,6 +665,7 @@ const hostCalls = (host() as { appCalls?: { tell?(name: string, arg: string): vo
 (host() as { appCalls?: unknown } | undefined)!.appCalls = {
   ...hostCalls,
   said(name: string): string {
+    if (name === "stillfail.page.signOut") return signedOut ? "1" : "";
     if (name === "stillfail.page.origin") return location.origin;
     if (name === "stillfail.page.beta") return BETA ? "1" : "";
     if (name === "stillfail.page.build") return typeof __BUILD__ === "string" ? __BUILD__ : "";

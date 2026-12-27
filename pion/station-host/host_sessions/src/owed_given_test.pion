@@ -14,7 +14,7 @@ let OG_STANDS : Array[String] = ["over before the stop", "over in the stop", "cu
 // The station of `WS_KEY` stops with its store locked, turn "t" standing as `stands`: what it hands on, as the next reads it.
 // `of`: its engine, with what it was handed.
 fn og_stop(dir : String, db : sql_db::Db, owner : TurnOwner, stands : String, of~ : Option[SessionEngine] = None) -> Array[base_codec::Json] {
-  let engine = match of { Some(e) => e; None => r2_test_engine(dir, owner.events) }
+  let engine = match of { Some(e) => e; None => owe_no_wait(r2_test_engine(dir, owner.events)) }
   if stands == OG_STANDS[0] { ea_end(engine, db, owner, dir) }
   if stands == OG_STANDS[1] { debug_assert(owner.box.send(Request::Ended(WS_KEY, "t", None, TurnFailKind::Other)), "told") }
   if stands == OG_STANDS[3] {
@@ -43,7 +43,7 @@ test "owed given: a message given as the store was locked till the station was g
       let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), opening: true, pending: Some(PendingInput::{ ..no_input(), deliveries: batch.deliveries, notices_upto: 7L }) }
       owner.active.set(WS_KEY, run)
       let next = wt_test_owner(dir)
-      let after = r2_test_engine(dir, next.events)
+      let after = owe_no_wait(r2_test_engine(dir, next.events))
       next.failover.owed = after.owed
       let look = fn(at : Int64) -> Array[String] {
         let started : Array[String] = []
@@ -173,7 +173,7 @@ test "owed given: a note refused for good is let go of, and nothing owed is hand
 // then the turn followed).
 fn og_follow(dir : String, db : sql_db::Db, handed : Array[base_codec::Json]) -> (SessionEngine, TurnOwner, Running) {
   let next = wt_test_owner(dir)
-  let engine = r2_test_engine(dir, next.events)
+  let engine = owe_no_wait(r2_test_engine(dir, next.events))
   next.failover.owed = engine.owed
   let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), steerable: true, opening: false, queue: steer_queue("claude") }
   engine.owed.take_up(handed)

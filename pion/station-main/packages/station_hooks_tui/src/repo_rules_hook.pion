@@ -56,10 +56,10 @@ struct WaitingRule {
   mut at : Int
 }
 
-/// Returns true when `arg` (`argv[1]`) refers to `repo-rules-hook.mjs`.
+/// Returns true when `arg` (`argv[1]`) refers to `repo-rules-hook` or `repo-rules-hook.mjs`.
 pub fn is_repo_rules_hook_arg(arg : String) -> Bool {
   let norm = normalize_slashes(arg)
-  norm == "repo-rules-hook.mjs" || ends_with_str(norm, "/repo-rules-hook.mjs")
+  norm == "repo-rules-hook" || norm == "repo-rules-hook.mjs" || ends_with_str(norm, "/repo-rules-hook.mjs")
 }
 
 fn json_str_field(obj : base_codec::Json, key : String) -> Option[String] {

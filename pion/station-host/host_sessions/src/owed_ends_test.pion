@@ -40,6 +40,12 @@ fn owe_station(data : String, db : sql_db::Db, clock~ : ActorClock = ActorClock:
   OweRig::{ data, db, owner, engine, told }
 }
 
+// `engine` waits for no lock on its store: under `owe_locked` it is refused at once, as a stop whose wait ran out is.
+fn owe_no_wait(engine : SessionEngine) -> SessionEngine {
+  match engine.app.gen().resources.db { Some(own) => debug_assert(own.set_busy_timeout_ms(0).is_ok(), "no wait"); None => panic("no store") }
+  engine
+}
+
 // Another connection holds the store's write lock while `body` runs.
 fn owe_locked(db : sql_db::Db, body : () -> Unit) -> Unit {
   let other = match sqlite_ffi::Db::open(db.path(), sqlite_ffi::OPEN_READWRITE, busy_timeout_ms=0) { Ok(d) => d; Err(_) => panic("open") }

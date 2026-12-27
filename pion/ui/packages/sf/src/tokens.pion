@@ -2425,6 +2425,17 @@ pub fn tape_bar_start_of(k : FixedArray[paint::CornerOf], roots : paint::CornerR
 pub fn line_end_in(corner : Double, alone : Double, side? : Double) -> Double {
   let side = match side { Some(v) => v, None => bar_key_side() }
 
+  if comma_look_set.untracked() && (corner - comma_card_corner).abs() <= 0.5 {
+    // Keep bar controls centered on `tape_keys_line` concentric with Comma's 16pt tape card corner and symmetric with
+    // their top inset: 10pt for 28pt icon keys (r=6), 8pt for 32pt controls/pill groups (r=8). When a bar control
+    // grows taller than 32pt (e.g. a segmented control at large font scale) so its top inset falls below
+    // `concentric(16, 8) = 8pt`, step clear of the 16pt corner arc instead.
+    let top_in = tape_line_now() + bar_key_side() / 2.0 - side / 2.0
+    if top_in >= paint::concentric(corner, comma_control_corner) - 0.5 {
+      return top_in
+    }
+    return dmax(alone, corner)
+  }
   if (corner - tape_corner).abs() <= 0.5 || capsule_fits(corner, side) {
     paint::capsule_in(corner, side)
   } else {
@@ -2588,7 +2599,7 @@ pub fn bar_keys_top() -> Double {
 
 ///|
 pub fn tape_line_now() -> Double {
-  if comma_look_set.untracked() { paint::capsule_in(comma_card_corner, 32.0) } else { tape_line }
+  if comma_look_set.untracked() { paint::concentric(comma_card_corner, comma_icon_key_corner) } else { tape_line }
 }
 
 ///|
@@ -2916,6 +2927,9 @@ pub fn mark_yellow() -> Int64 {
 /// own corner is corner_fit's least, (11.2 - 6) × 1.25 = 6.5), the corners themselves as they are now.
 pub fn rail_in_tape(roots? : paint::CornerRoots) -> Double {
   let ground_in = (38.0 - rail_ground_side) / 2.0
+  if comma_look_set.untracked() {
+    return dmax(0.0, paint::concentric(comma_card_corner, comma_menu_row_corner) - ground_in)
+  }
   let at = match roots { Some(v) => v, None => ui::corner_roots() }
   let k = tape_side_corners()[3]
   let corner = k.radius(at)

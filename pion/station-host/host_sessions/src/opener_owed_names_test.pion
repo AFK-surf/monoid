@@ -5,7 +5,7 @@ import "station_sys"
 // another name too.
 
 fn on_pending(n : Int, upto : Int64) -> PendingInput {
-  PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: upto, choices: [], widgets: [], moved: false, newest: "" }
+  PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(n) }], notices_upto: upto, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
 }
 
 // `n` written into turn p1 with every notice up to the station's last, under the name answered. `refused`: the store does

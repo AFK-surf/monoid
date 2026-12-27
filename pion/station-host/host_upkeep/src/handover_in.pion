@@ -215,23 +215,30 @@ fn counted(c : base_codec::Json, table : String, rows : Array[Map[String,base_co
 
 fn strs_of_nums(j : base_codec::Json) -> Array[String] { strs(j) }
 
-// Letters for the chat's sessions not taken where it was, to be taken here: by its threads and letters as they are
-// numbered here (this host keeps them apart from `deliveries`).
+// Letters for the chat's sessions not taken where it was, numbered as here (kept apart from `deliveries`).
 fn letters_for(t : sql_db::Db, state : station_store::HandoverImportState, rows : Array[Map[String,base_codec::Json]]) -> Result[Array[Array[(String,base_codec::Json)]],sql_db::SqlError] {
+  let has_held = ensure_letter_held_column_in_tx(t, rows)?
   let made : Array[Array[(String,base_codec::Json)]] = []
   for r in rows {
     let remote = match sql_db::row_val(r,"thread") { Num(d,_) => d.to_int64(); _ => continue }
     let n = match sql_db::row_val(r,"n") { Num(d,_) => d.to_int64(); _ => continue }
+    let held_val = match r.get("held_turn") { Some(Str(s)) if s != "" => base_codec::json_str(s); _ => base_codec::json_null() }
     for tm in state.threads {
       if tm.remote_id != remote { continue }
       let mut here = n
       for p in tm.ls { let (a,b) = p; if a == n { here = b } }
       // (what it put in, kept for its drop to take out; one left here as the chat went waits again)
       let whose = [("thread",sql_db::int64_to_json(tm.local_id)),("n",sql_db::int64_to_json(here)),("session",sql_db::row_val(r,"session"))]
-      if t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[whose[0].1,whose[1].1,whose[2].1])? > 0 { made.push(whose); continue }
+      let inserted = if has_held {
+        t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session,held_turn) VALUES(?1,?2,?3,?4)",[whose[0].1,whose[1].1,whose[2].1,held_val])?
+      } else {
+        t.run("INSERT OR IGNORE INTO letter_deliveries(thread,n,session) VALUES(?1,?2,?3)",[whose[0].1,whose[1].1,whose[2].1])?
+      }
+      if inserted > 0 { made.push(whose); continue }
       let copy : Map[String,base_codec::Json] = Map::new()
       for kv in whose { copy.set(kv.0,kv.1) }
       copy.set("delivered_at",base_codec::json_null())
+      if has_held { copy.set("held_turn",held_val) }
       station_store::take_row_back(t,state,"letter_deliveries",["thread","n","session"],copy)?
     }
   }
@@ -605,6 +612,9 @@ fn HandIns::rows(self : HandIns, id : String, meta : base_codec::Json, request :
   let page = jstr(request,"page")
   let keys = strs(jget(meta,"keys"))
   let db = match sql_db::Db::attach(self.data + "/stillfail.db",wait_ms=5000) { Ok(d) => d; Err(e) => return Err(e.message) }
+  let mut needs_held = false
+  for p in pages { if p.0 == "turns" || p.0 == "deliveries" || p.0 == "letter_deliveries" { needs_held = true; break } }
+  if needs_held { let _ = station_store::ensure_held_columns(db) }
   let ws = jstr(meta,"ws")
   let r = db.tx_err(fn(t : sql_db::Db) -> Result[Unit,String] {
     let note = match import_note(t,id) { Ok(j) => j; Err(e) => return Err(e.message) }

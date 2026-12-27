@@ -120,14 +120,14 @@ test "parity(parts): in-memory state carries over to next process via handover f
     base_codec::json_null(),
     Some((42000L, 60L)),
     agent="{\"books\":[1,2]}",
-    notices=["carried-notice"],
+    notices=[handed_notice("carried-notice")],
   )
   debug_assert(write_handover_file(run_dir, [snap]).is_ok(), "write_handover_file")
 
   let (claimed, err) = claim_handover_file(run_dir)
   debug_assert(err.is_none() && claimed.has_snapshot, "claim_handover_file clean")
   debug_assert(claimed.agents.get("s1") == Some("{\"books\":[1,2]}"), "carried agent state restored")
-  debug_assert(claimed.notices.get("s1") == Some(["carried-notice"]), "carried notices restored")
+  debug_assert(handed_notice_texts(claimed.notices.get("s1").unwrap_or([])) == ["carried-notice"], "carried notices restored")
   debug_assert(claimed.waiting.get("s1") == Some((42000L, 60L)), "carried waiting timer restored")
 
   // Uncarried session is absent; settle removes the claimed handover file.

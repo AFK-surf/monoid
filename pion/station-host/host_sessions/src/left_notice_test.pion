@@ -27,7 +27,8 @@ fn ln_left(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner 
 // look leaves out what waits there until that is made (`ln_indexed`).
 fn ln_older_store(db : sql_db::Db, at : String) -> Unit {
   let last = int_column(ma_row(db, "SELECT MAX(n) AS n FROM entries WHERE thread=1"), "n").to_int()
-  for n in (last + 1)..<(last + 66) { jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,?1,'message','1.'||?1,'agent','s1','and so on',2)", [base_codec::json_int(n)]) }
+  let more = "WITH RECURSIVE i(n) AS (VALUES(?1) UNION ALL SELECT n+1 FROM i WHERE n<?1+64) "
+  jno_must_run(db, more + "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) SELECT 1,n,'message','1.'||n,'agent','s1','and so on',2 FROM i", [base_codec::json_int(last + 1)])
   for index in ["entries_edits", "entries_target"] { jno_must_run(db, "DROP INDEX IF EXISTS " + index, []) }
   debug_assert(station_store::init_schema(db, 1).is_ok() && builders_legacy::merged_read_ready(db) is Ok(false), at + ": not indexed yet")
 }

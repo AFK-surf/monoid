@@ -66,7 +66,7 @@ test "written ids: the file says which it had, which it never had, and else noth
 }
 
 test "written ids: a line is written under the name its mark says" {
-  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(3), n: base_codec::json_int(4) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   let line = "{\"type\":\"user\",\"message\":{}}"
   debug_assert(line_named(line, mark_name(written_mark("t", Some(p), uuid="u-1"))) == "{\"uuid\":\"u-1\",\"type\":\"user\",\"message\":{}}")
   for mark in ["", "no mark", written_mark("t", Some(p))] { debug_assert(mark_name(mark) == "" && line_named(line, mark_name(mark)) == line, "as it was: " + mark) }
@@ -162,7 +162,7 @@ test "written ids: of the same words said twice, the one it never had is given a
 test "written ids: the names of a turn go as the next begins" (w : World) {
   station_sys::set_world(w)
   let (dir, db, _, name) = wid_gone(w, "wid-next-turn")
-  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(100) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(100) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   let steer = written_id_for(db, WS_KEY, "t", p, 2300L)
   debug_assert(steer != "" && steer != name && wid_names(db).length() == 2, "a name for each write")
   debug_assert(written_ids_begin(db, WS_KEY, "t2").is_ok())
@@ -256,7 +256,7 @@ test "written ids: a turn that waits for its process goes on though nothing of i
 test "written ids: a message named in a turn before is given again where the last turn never had it" (w : World) {
   station_sys::set_world(w)
   let (dir, db, owner, _) = wid_gone(w, "wid-turn-before")
-  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(100) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(100) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Through, 2150L).is_ok())
   // (its turn failed, the next went on with no message of its own and was then written this one, said delivered)
   debug_assert(db.exec("UPDATE turns SET ended_at=2200,outcome='failed' WHERE id='t'; INSERT INTO turns(id,session_key,thread,kind,profile,started_at) VALUES('t2','" + WS_KEY + "',1,'message','cc1',2300)").is_ok())
@@ -270,7 +270,7 @@ test "written ids: a message named in a turn before is given again where the las
 test "written ids: a turn that begins with no message lets go of the names of the one before" (w : World) {
   bpr_run(w, "wid-begins", ["s1"], fn(s, engine, db, owner, told) {
     r2_seed_turn(db, "s1", "t2", BPR_PROFILE, "input", 2000L)
-    let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+    let p = PendingInput::{ deliveries: [InputMark::{ letter: false, thread: base_codec::json_int(1), n: base_codec::json_int(1) }], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
     debug_assert(written_id_for(db, "s1", "t2", p, 2050L) != "" && leave_to_next(db, "s1", "t2", false).is_ok())
     adopt_cut_off_turns_with(s, engine, db, owner, Map::new(), false, 2100L, fn(_s : Scope, _k : String, _t : String, _tid : Int64) -> Unit { panic("not by itself") },
       fn(key : String, turn : String) -> Unit { end_cut_off(w, engine, db, owner, key, turn) }, fn(why : String) -> Unit { panic(why) })

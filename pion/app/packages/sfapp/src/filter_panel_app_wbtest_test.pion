@@ -346,6 +346,95 @@ test "archive funnel works end-to-end across phone pushed, phone bottom-bar root
   t2.run_for(ui::move_most_ms)
   assert_archive_route_funnel_flow(t2, "medium-split-pane")
 }
+
+///|
+fn assert_comma_archive_dot(t : ui::Tester, route_name : String, want_side : Double, want_dx : Double, want_dy : Double) -> Unit {
+  if !sf::comma_look_now() {
+    sf::set_comma_look(false)
+    panic("\{route_name}: expected Comma look active")
+  }
+  let title = sf::t("web-pages.archive.filterTitle")
+  let clear_tag = sf::t("web-main.projects.clear_tag_filter")
+  let active_label = sf::t("web-main.filter.chats.named", args=[("named", "#ui-review")])
+  t.click(.Button, label=title)
+  t.run_for(ui::move_most_ms)
+  t.tap_text("#ui-review")
+  t.run_for(ui::move_most_ms)
+  let btn = match t.query(.Button, label=active_label) {
+    Some(n) => n.rect
+    None => {
+      sf::set_comma_look(false)
+      panic("\{route_name}: missing active funnel button")
+    }
+  }
+  if (btn.2 - want_side).abs() > 0.5 || (btn.3 - want_side).abs() > 0.5 {
+    sf::set_comma_look(false)
+    panic("\{route_name}: funnel size=\{btn.2}x\{btn.3} want=\{want_side}x\{want_side}")
+  }
+  let dots = collections::arr_filter(t.drawn_instances(), fn(a) {
+    (a[2] - 6.0).abs() <= 0.5 && (a[3] - 6.0).abs() <= 0.5 && a[0] >= btn.0 - 0.5 && a[1] >= btn.1 - 0.5 && a[0] + a[2] <= btn.0 + btn.2 + 0.5 && a[1] + a[3] <= btn.1 + btn.3 + 0.5
+  })
+  if dots.is_empty() {
+    sf::set_comma_look(false)
+    panic("\{route_name}: missing 6x6 active filter dot inside funnel rect")
+  }
+  let dx = dots[0][0] - btn.0
+  let dy = dots[0][1] - btn.1
+  if (dx - want_dx).abs() > 0.5 || (dy - want_dy).abs() > 0.5 {
+    sf::set_comma_look(false)
+    panic("\{route_name}: filter dot local=(\{dx}, \{dy}) want=(\{want_dx}, \{want_dy}) inside \{want_side}pt button")
+  }
+  t.click(.Button, label=clear_tag)
+  t.run_for(ui::move_most_ms)
+}
+
+///|
+test "Comma archive funnel dot tracks actual button size across phone pushed, phone bottom-bar root, and medium split-pane routes" {
+  // 1. Phone pushed page (back_bar_lent -> 34pt touch pill key -> dot at (25, 5))
+  new_run()
+  let kept1 : Array[sfbase::Source] = []
+  let made1 = fn() -> sfbase::Source {
+    if kept1.length() == 0 {
+      let s = sffixture::fixture("archived-filter-many")
+      open_fixture_over("archived-filter-many", s)
+      kept1.push(s)
+    }
+    kept1[0]
+  }
+  let t1 = ui::Tester::new(fn(c) { view(c, made1()) }, tree=fn(root) { app_tree(made1())(root) }, w=390.0, h=844.0, platform=1, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/filter_panel_app_wbtest.pion:comma_phone_pushed@stillfail")
+  t1.run_for(ui::move_most_ms)
+  assert_comma_archive_dot(t1, "comma-phone-pushed", 34.0, 25.0, 5.0)
+
+  // 2. Phone bottom-bar root (.Place("archive"), top_bar_actions_lent -> 32pt key -> dot at (23, 5))
+  go_place(0.0, "archive", [["chats", "archive"]], 0)
+  t1.run_for(ui::move_most_ms)
+  if sfbase::app.nav.top() != .Place("archive") {
+    sf::set_comma_look(false)
+    panic("comma-phone-bottom-bar: bottom bar did not reach .Place(\"archive\")")
+  }
+  assert_comma_archive_dot(t1, "comma-phone-bottom-bar", 32.0, 23.0, 5.0)
+  sf::set_comma_look(false)
+
+  // 3. Medium split-pane (pane_bar_actions_lent -> 28pt Comma key -> dot at (19, 3))
+  new_run()
+  let kept2 : Array[sfbase::Source] = []
+  let made2 = fn() -> sfbase::Source {
+    if kept2.length() == 0 {
+      let s = sffixture::fixture("archived-filter-many")
+      open_fixture_over("archived-filter-many", s)
+      kept2.push(s)
+    }
+    kept2[0]
+  }
+  let t2 = ui::Tester::new(fn(c) { view(c, made2()) }, tree=fn(root) { app_tree(made2())(root) }, w=760.0, h=800.0, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/filter_panel_app_wbtest.pion:comma_medium_tape@stillfail")
+  t2.run_for(ui::move_most_ms)
+  sfbase::open_page(.Setting(.Archive))
+  t2.run_for(ui::move_most_ms)
+  page_over(t2, 760.0)
+  t2.run_for(ui::move_most_ms)
+  assert_comma_archive_dot(t2, "comma-medium-split-pane", 28.0, 19.0, 3.0)
+  sf::set_comma_look(false)
+}
 ///|
 test "wide desktop funnel -> tag search -> filter & pick -> return -> close releases leases" {
   new_run()

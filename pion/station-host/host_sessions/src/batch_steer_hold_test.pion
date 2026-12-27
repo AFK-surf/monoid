@@ -231,7 +231,7 @@ test "batch steer hold: Vibe takeover retains each written input and old aggrega
   for i in 1..<3 {
     let marks = [InputMark::{ letter: false, thread: base_codec::json_int(i), n: base_codec::json_int(1) }]
     run.mark_unread_deliveries(marks)
-    let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "batch" }
+    let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "batch", deferred_marks: [] }
     run.queue.written.push(WrittenInput::{ seq: i, notices_after: 0L, pending, text: "", id: "" })
   }
   let handed : Map[String, String] = Map::new()

@@ -248,6 +248,8 @@ fn hz_make_driver(
     text_stat: Some(fn(fpath : String) -> Option[HistFileStamp] { hz_stat_logical(w, fpath) }),
     wall_ms: Some(fn() -> Int64 { wall }),
     zstd_unpack: Some(unpack_fn),
+    hist_sidecar_query: None,
+    hist_sidecar_collect: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: hc_mock_parse_line,
     standard_parse_line: true,

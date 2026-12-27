@@ -2265,7 +2265,7 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     checkPlan([p], { GITHUB_EVENT_NAME: "pull_request" }, (flags) => assert.equal(flags.win_installer_test, "false", `PR win_installer_test false for ${p}`));
   }
   for (const p of [
-    "station/assets/agents/repo-rules-hook.mjs",
+    "station/assets/agents/dsh-bridge.mjs",
     "station/native/rescue/src/main.rs",
     "bin/stillfail",
     "client/i18n/catalog/en/station.json",
@@ -2350,14 +2350,14 @@ test("plan.sh tiers bundle, skips noop check-base/check-linux with inline guards
     });
   }
   {
-    checkPlan(["station/assets/agents/repo-rules-hook.mjs"], {}, (mqAssets) => {
-      assert.equal(mqAssets.station_tests, "true", "merge_group station_tests true for station/assets/agents/repo-rules-hook.mjs");
-      assert.equal(mqAssets.station_tests_pr, "false", "merge_group station_tests_pr false for station/assets/agents/repo-rules-hook.mjs");
+    checkPlan(["station/assets/agents/dsh-bridge.mjs"], {}, (mqAssets) => {
+      assert.equal(mqAssets.station_tests, "true", "merge_group station_tests true for station/assets/agents/dsh-bridge.mjs");
+      assert.equal(mqAssets.station_tests_pr, "false", "merge_group station_tests_pr false for station/assets/agents/dsh-bridge.mjs");
     });
-    checkPlan(["station/assets/agents/repo-rules-hook.mjs"], { GITHUB_EVENT_NAME: "pull_request" }, (prAssets) => {
-      assert.equal(prAssets.station_tests, "false", "PR station_tests deferred to merge_group for station/assets/agents/repo-rules-hook.mjs");
+    checkPlan(["station/assets/agents/dsh-bridge.mjs"], { GITHUB_EVENT_NAME: "pull_request" }, (prAssets) => {
+      assert.equal(prAssets.station_tests, "false", "PR station_tests deferred to merge_group for station/assets/agents/dsh-bridge.mjs");
       assert.equal(prAssets.station_tests_pr, "false", "PR station_tests_pr false when no station/test/*.test.ts changed");
-      assert.equal(prAssets.check_base, "true", "PR check_base stays true for station/assets/agents/repo-rules-hook.mjs");
+      assert.equal(prAssets.check_base, "true", "PR check_base stays true for station/assets/agents/dsh-bridge.mjs");
     });
 
     checkPlan(["station/test/foo.test.ts"], {}, (mqTest) => {

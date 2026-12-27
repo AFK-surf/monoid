@@ -39,7 +39,7 @@ test "phone grant notice wakes a session parked in need_human without writing ch
   debug_assert(batch.messages[0].contains("via=\"station\"") && batch.messages[0].contains(text), "notice xml contains grant text")
   debug_assert(batch.notices_upto == 1L, "notices_upto advances")
 
-  let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: [], widgets: [], moved: false, newest: batch.newest() }
+  let pending = PendingInput::{ deliveries: batch.deliveries, notices_upto: batch.notices_upto, choices: [], widgets: [], moved: false, newest: batch.newest(), deferred_marks: [] }
   debug_assert(commit_pending_input(db, notices, "s-phone", pending, 5001L).is_ok(), "ack notice")
   match pending_batches(db, notices) {
     Ok(bs) => debug_assert(bs.length() == 0, "notice cleared after ack")

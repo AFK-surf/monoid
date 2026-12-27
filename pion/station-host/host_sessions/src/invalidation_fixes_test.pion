@@ -310,7 +310,7 @@ test "invalidation-fixes: steady-state DDL guards, isolated memory template, sco
     choices: [],
     widgets: [],
     moved: false,
-    newest: "",
+    newest: "",deferred_marks: []
   }
   match commit_pending_input(db, notices, "s3", pending, 1000L) {
     Ok(_) => ()

@@ -9,7 +9,7 @@ fn oa_run(turn : String, tid : Int64, ns : Array[Int], opening~ : Bool = true) -
   let mailbox = match made { Ok(m) => m; Err(e) => panic(e) }
   let marks : Array[InputMark] = []
   for n in ns { marks.push(InputMark::{ letter: false, thread: sql_db::int64_to_json(tid), n: base_codec::json_int(n) }) }
-  let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }
+  let pending = PendingInput::{ deliveries: marks, notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }
   Running::{ queue: steer_queue(), progress_post: false, progress_seq: 0L, pending: Some(pending), tried: [], profile: "cc", prompt: "", steerable: false, input: mailbox, unread: false, unread_threads: Map::new(), held: Map::new(), next_held: 0, stop: host_runtime::CancelToken::new(), turn, thread_id: tid, trigger_ts: "", opening, direct_ack: 0, compact: false }
 }
 

@@ -46,7 +46,7 @@ fn tape_page_pane(v : view::View, src : sfbase::Source) -> Unit {
     // (out of the semantics tree while the tape's side is over it, as the old page's tape_behind was)
     .hides(.By(fn() { wide.tape_at.get() != Page }), loc="src/sfdesk/tape_page.pion@stillfail")
     .ground(.By(page_ground), loc="src/sfdesk/tape_page.pion@stillfail")
-    .edge(.By(fn() { (1.0, sf::theme().p.line) }), loc="src/sfdesk/tape_page.pion@stillfail")
+    .edge(.By(fn() { (sf::surface_edge_w(), sf::theme().p.line) }), loc="src/sfdesk/tape_page.pion@stillfail")
     .padding(.By(fn() { (0.0, 0.0, if tape_shown_side() is Option::None { tape_room_now().under } else { 0.0 }, 0.0) }), loc="src/sfdesk/tape_page.pion@stillfail")
     |> ignore
     // (its corners the tape's, those at the window's edge following the window's: linked each, as @sf.corners_radius)
@@ -863,7 +863,13 @@ fn tape_chat_bar_ends() -> ChatBarEnds {
       }
     },
     end: fn(_, finding) {
-      let side = if finding { sfpages::find_field_h } else { sf::bar_key_side() }
+      let side = if finding {
+        sfpages::find_field_h
+      } else if sf::comma_look_now() {
+        sf::bar_group_h()
+      } else {
+        sf::bar_key_side()
+      }
       let base_end = tape_bar_end_room(corners(), side=side)
       if !ui::window_keys_own_now() {
         return base_end
@@ -918,7 +924,12 @@ fn tape_files_ends() -> (Double, Double, Double) {
   let side = tape_shown_side()
   let under = if side is Option::None { tape_room_now().under } else { 0.0 }
   let corners = beside_column(tape_pane_corners(TapePane::Page, side is Some(_)), under)
-  (tape_bar_start_room(corners, true), tape_bar_end_room(corners), sf::tape_bar_over())
+  let start = if sf::comma_look_now() {
+    sf::tape_bar_start_of(corners, ui::tree_corner_roots_now(), bar_in, side=sf::bar_group_h())
+  } else {
+    tape_bar_start_room(corners, true)
+  }
+  (start, tape_bar_end_room(corners), sf::tape_bar_over())
 }
 
 ///|

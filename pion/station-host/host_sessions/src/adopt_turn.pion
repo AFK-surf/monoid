@@ -327,6 +327,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> O
         widgets: [],
         moved: false,
         newest: b.newest(),
+        deferred_marks: b.deferred_marks,
       })
     }
     break

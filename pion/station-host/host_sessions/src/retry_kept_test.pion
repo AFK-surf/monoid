@@ -188,9 +188,9 @@ test "retry kept: a press on what was left for a person is taken though the stor
       let at = by + ", " + when + (if next { ", the next process" } else { "" })
       rk_leave(w, s, engine, db, before, by)
       if when == "beside" {
-        // (come before that wait was over)
+        // (come before that wait was over, so stamped with that turn's id when it stopped)
         jno_must_run(db, "INSERT INTO letters(thread,n,ts,author_kind,author,text,at,letter) VALUES(1,1,'l1','agent','a','the report is in',1,'{}')", [])
-        jno_must_run(db, "INSERT INTO letter_deliveries(thread,n,session) VALUES(1,1,'s1')", [])
+        jno_must_run(db, "INSERT INTO letter_deliveries(thread,n,session,held_turn) VALUES(1,1,'s1','t-s1')", [])
         debug_assert(deliver_pending(w, s, engine, db, before).is_ok() && before.failed_input.contains("s1") && bpr_launched(told).length() == 0, at + ": held")
       }
       if when != "asked" { br_ready(before); rn_store_full(db) }

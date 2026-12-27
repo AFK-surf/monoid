@@ -389,8 +389,8 @@ test "parity(golden-corpus): claude-tui hookKeys composition via build_claude_la
       id + ": build_claude_launch + rewrite_claude_tui_args exact hookKeys",
     )
     debug_assert(
-      base_codec::json_stringify(prop(hooks_j, "PreToolUse")).contains("subagent-hook.mjs"),
-      id + ": build_claude_launch PreToolUse preserves subagent-hook.mjs",
+      base_codec::json_stringify(prop(hooks_j, "PreToolUse")).contains("'subagent-hook'"),
+      id + ": build_claude_launch PreToolUse preserves native subagent-hook",
     )
 
     // 2. Seed --settings from corpus hookSets[0] (PreToolUse) + hookSets[1] (Stop) and merge via rewrite_claude_tui_args

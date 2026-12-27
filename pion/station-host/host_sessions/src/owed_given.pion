@@ -16,7 +16,7 @@ struct GivenInput {
   unread : PendingInput
 }
 
-fn no_input() -> PendingInput { PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" } }
+fn no_input() -> PendingInput { PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] } }
 
 fn PendingInput::is_nothing(self : PendingInput) -> Bool {
   self.deliveries.length() == 0 && self.choices.length() == 0 && self.widgets.length() == 0 && !self.moved

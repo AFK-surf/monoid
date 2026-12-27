@@ -3240,3 +3240,312 @@ test "medium 692x763 chat glass and capture guard in Liquid and Comma looks" {
     }
   }
 }
+
+///|
+test "Medium Comma tape: symmetric top-bar alignment, concentric corners, and 0.5pt panel borders on Touch and Desk" {
+  // Verify Touch (692x763) and Desk (768x1024) Medium tape in Comma look.
+  for cfg in [("touch", 692.0, 763.0, 2, "medium"), ("desk", 768.0, 1024.0, 0, "")] {
+    let (tag, w, h, plat, cls) = cfg
+    let t = screen_in("newchat", (tag, w, h, plat, cls), "zh", comma=true, dark=true, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+    let faults = t.corner_faults()
+    if !faults.is_empty() {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat corner_faults: " + faults.join("; "))
+    }
+    let want_h = sf::band_row_h()
+    let side_panel = collections::arr_filter(t.boxes_held(), fn(b) {
+      b.radius >= 15.0 && b.x <= 10.0 && b.y <= 10.0 && b.w >= 250.0 && b.w <= 420.0 && b.h >= h - 20.0
+    })
+    if side_panel.is_empty() {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat: sidebar tape panel not found")
+    }
+    let sp = side_panel[0]
+    let new_chat = match said_at(t, sf::t("web-main.sidebar.newChat")) {
+      Some(r) => r
+      None => {
+        sf::set_comma_look(false)
+        panic("\{tag} newchat: missing newChat button")
+      }
+    }
+    let search = match said_at(t, sf::t("web-main.switcher.search")) {
+      Some(r) => r
+      None => {
+        sf::set_comma_look(false)
+        panic("\{tag} newchat: missing search button")
+      }
+    }
+    if (new_chat.3 - want_h).abs() > 0.5 || (search.3 - want_h).abs() > 0.5 {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat: height mismatch new=\{new_chat.3} search=\{search.3} want=\{want_h}")
+    }
+    if (new_chat.1 - sp.y - 8.0).abs() > 0.5 || (search.1 - new_chat.1).abs() > 0.5 {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat: top inset mismatch new_dy=\{new_chat.1 - sp.y} search_dy=\{search.1 - sp.y}")
+    }
+    // Filter button sits at right edge of sidebar panel with 8pt inset and matching height (located semantically).
+    let filter_label = sf::t("web-main.filter.chats.named", args=[("named", sf::t("web-main.filter.all"))])
+    let fb = match said_at(t, filter_label) {
+      Some(r) => r
+      None => {
+        sf::set_comma_look(false)
+        panic("\{tag} newchat: missing filter button \{filter_label}")
+      }
+    }
+    if (fb.3 - want_h).abs() > 0.5 || (fb.1 - new_chat.1).abs() > 0.5 {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat: filter mismatch y=\{fb.1} h=\{fb.3} want_y=\{new_chat.1} want_h=\{want_h}")
+    }
+    let right_in = (sp.x + sp.w) - (fb.0 + fb.2)
+    if (right_in - 8.0).abs() > 0.5 {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat: filter right inset=\{right_in} want=8.0")
+    }
+    // Verify literal 0.5pt hairline border on the tape panel (not still.fail's 1.0pt).
+    let has_hairline = collections::arr_iter(t.drawn_instances()).any(fn(a) {
+      a[5] == 0.0 && a[6] > 0.0 && (a[0] - sp.x).abs() <= 1.0 && (a[1] - sp.y).abs() <= 1.0 && (a[2] - sp.w).abs() <= 2.0 && (a[3] - sp.h).abs() <= 2.0 && (a[6] - 0.5).abs() <= 0.05
+    })
+    if !has_hairline {
+      sf::set_comma_look(false)
+      panic("\{tag} newchat: expected 0.5pt tape panel border")
+    }
+    sf::set_comma_look(false)
+  }
+
+  // Inbox (triage-linear) Medium Touch: zero corner faults and header aligned with Page bar.
+  let inbox = screen_in("triage-linear", ("touch", 692.0, 763.0, 2, "medium"), "zh", comma=true, dark=true, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+  let inbox_faults = inbox.corner_faults()
+  if !inbox_faults.is_empty() {
+    sf::set_comma_look(false)
+    panic("inbox corner_faults: " + inbox_faults.join("; "))
+  }
+  let inbox_settings = said_at(inbox, sf::t("web-main.attention.settings"))
+  match inbox_settings {
+    Some(r) => {
+      // 28x28 settings key stands 10pt below the panel top (y = 6 + 10 = 16).
+      if (r.1 - 16.0).abs() > 1.0 || (r.3 - sf::bar_key_side()).abs() > 0.5 {
+        sf::set_comma_look(false)
+        panic("inbox settings key at y=\{r.1} h=\{r.3}, want y=16 h=\{sf::bar_key_side()}")
+      }
+    }
+    None => {
+      sf::set_comma_look(false)
+      panic("inbox: missing settings key")
+    }
+  }
+  sf::set_comma_look(false)
+
+  // Settings Medium Touch: 返回会话 and 搜索 match band_row_h and 8pt top/right insets.
+  let st = screen_in("settings-home", ("touch", 692.0, 763.0, 2, "medium"), "zh", comma=true, dark=true, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+  if !st.corner_faults().is_empty() {
+    let f = st.corner_faults()
+    sf::set_comma_look(false)
+    panic("settings-home corner_faults: " + f.join("; "))
+  }
+  let st_h = sf::band_row_h()
+  match (said_at(st, sf::t("web-pages.settings.nav.backToChats")), said_at(st, sf::t("web-pages.settings.search"))) {
+    (Some(back), Some(search)) => {
+      if (back.3 - st_h).abs() > 0.5 || (search.3 - st_h).abs() > 0.5 || (back.1 - search.1).abs() > 0.5 {
+        sf::set_comma_look(false)
+        panic("settings-home top row mismatch: back_y=\{back.1} back_h=\{back.3} search_y=\{search.1} search_h=\{search.3} want_h=\{st_h}")
+      }
+    }
+    _ => {
+      sf::set_comma_look(false)
+      panic("settings-home: missing backToChats or search button")
+    }
+  }
+  sf::set_comma_look(false)
+
+  // Files Medium Touch: no extra 32pt corner spacer on the right of 添加到收藏.
+  let fl = screen_in("files", ("touch", 692.0, 763.0, 2, "medium"), "zh", comma=true, dark=true, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+  if !fl.corner_faults().is_empty() {
+    let f = fl.corner_faults()
+    sf::set_comma_look(false)
+    panic("files corner_faults: " + f.join("; "))
+  }
+  let fl_panel = collections::arr_filter(fl.boxes_held(), fn(b) {
+    b.radius >= 15.0 && b.x <= 10.0 && b.y <= 10.0 && b.w >= 250.0 && b.w <= 420.0 && b.h >= 740.0
+  })
+  if fl_panel.is_empty() {
+    sf::set_comma_look(false)
+    panic("files: sidebar tape panel not found")
+  }
+  let fl_sp = fl_panel[0]
+  match said_at(fl, sf::t("web-pages.files.addFavorite")) {
+    Some(r) => {
+      let fl_right_in = (fl_sp.x + fl_sp.w) - (r.0 + r.2)
+      if r.1 > 28.0 || fl_right_in > 12.0 {
+        sf::set_comma_look(false)
+        panic("files addFavorite misplaced: y=\{r.1} right_in=\{fl_right_in} (expected <= 12.0, no 32pt corner spacer)")
+      }
+    }
+    None => {
+      sf::set_comma_look(false)
+      panic("files: missing addFavorite button")
+    }
+  }
+  sf::set_comma_look(false)
+
+  // Chat with side panel Medium Touch: zero corner faults on Side, Page, and Panel panes, with Panel brought to front
+  // and its first visible tab clear of the 16pt top-left corner arc.
+  let ct = screen_in("chat-tabs-side", ("touch", 692.0, 763.0, 2, "medium"), "zh", comma=true, dark=true, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+  if !ct.corner_faults().is_empty() {
+    let f = ct.corner_faults()
+    sf::set_comma_look(false)
+    panic("chat-tabs-side corner_faults: " + f.join("; "))
+  }
+  sfdesk::bring_page()
+  ct.run_for(ui::move_most_ms)
+  if !ct.corner_faults().is_empty() {
+    let f = ct.corner_faults()
+    sf::set_comma_look(false)
+    panic("chat-tabs-side page corner_faults: " + f.join("; "))
+  }
+  for _ in 0..<2 {
+    if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+      ct.tap(692.0 - sfdesk::tape_shows / 2.0, 400.0)
+      ct.run_for(ui::move_most_ms)
+    }
+  }
+  if sfdesk::wide.tape_at.get() != sfdesk::TapePane::Panel {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side: failed to bring Panel to front")
+  }
+  if !ct.corner_faults().is_empty() {
+    let f = ct.corner_faults()
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel corner_faults: " + f.join("; "))
+  }
+  let panel_tabs = collections::arr_filter(ct.semantics(), fn(s) { s.role == view::Role::Tab && !s.hidden })
+  if panel_tabs.is_empty() {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel: expected visible tabs in front Panel pane")
+  }
+  let first_tab = collections::arr_iter(panel_tabs).fold(init=panel_tabs[0], fn(acc, s) {
+    if s.rect.0 < acc.rect.0 { s } else { acc }
+  })
+  let panel_cards = collections::arr_filter(ct.boxes_held(), fn(b) {
+    b.radius >= 15.0 && b.h >= 740.0 && b.w >= 250.0 && b.x <= first_tab.rect.0 + 0.5 && b.x + b.w >= first_tab.rect.0 + first_tab.rect.2 - 0.5
+  })
+  if panel_cards.is_empty() {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel: enclosing tape card not found for first tab")
+  }
+  let panel_card = collections::arr_iter(panel_cards).fold(init=panel_cards[0], fn(acc, b) {
+    if b.x > acc.x { b } else { acc }
+  })
+  let tab_left_in = first_tab.rect.0 - panel_card.x
+  if tab_left_in < 16.0 - 0.5 {
+    sf::set_comma_look(false)
+    panic("chat-tabs-side panel: first tab x=\{first_tab.rect.0} card_x=\{panel_card.x} left_in=\{tab_left_in} < 16.0")
+  }
+  sf::set_comma_look(false)
+
+  // Settings Usage Medium Touch at 1.8x font scale: top-bar date segmented control grows past 32pt so it must step
+  // clear of the 16pt top-right tape card arc (>= 16pt from card right) with zero corner faults.
+  let us = screen_in("settings-usage", ("touch", 760.0, 900.0, 2, "medium"), "zh", comma=true, dark=true, font_scale=1.8, moves_held=false, loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+  sfdesk::bring_page()
+  us.run_for(ui::move_most_ms)
+  if !us.corner_faults().is_empty() {
+    let f = us.corner_faults()
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x page corner_faults: " + f.join("; "))
+  }
+  let us_rgs = collections::arr_filter(us.semantics(), fn(s) { s.role == view::Role::RadioGroup && !s.hidden && s.rect.1 < 64.0 })
+  if us_rgs.is_empty() {
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x: missing top-bar date segmented control")
+  }
+  let us_rg = us_rgs[0].rect
+  let us_cards = collections::arr_filter(us.boxes_held(), fn(b) {
+    b.radius >= 15.0 && b.h >= 880.0 && b.w >= 400.0 && b.x <= us_rg.0 + 0.5 && b.x + b.w >= us_rg.0 + us_rg.2 - 0.5
+  })
+  if us_cards.is_empty() {
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x: enclosing page tape card not found")
+  }
+  let us_card = collections::arr_iter(us_cards).fold(init=us_cards[0], fn(acc, b) { if b.x > acc.x { b } else { acc } })
+  let us_right_in = (us_card.x + us_card.w) - (us_rg.0 + us_rg.2)
+  if us_rg.3 <= 32.0 || us_right_in < 16.0 - 0.5 {
+    sf::set_comma_look(false)
+    panic("settings-usage 1.8x: top-bar segmented h=\{us_rg.3} right_in=\{us_right_in} (expected > 32pt and >= 16pt clear of corner arc)")
+  }
+  sf::set_comma_look(false)
+
+  // macOS Medium tape with inset traffic lights at 100% (760pt window) and 50% zoom (380pt window -> 760pt content):
+  // neither the sidebar's first row (新建对话) nor the topmost rail button may overlap the unscaled host traffic lights,
+  // and both zoom levels must remain free of corner faults.
+  for zcfg in [(760.0, 1.0), (380.0, 0.5)] {
+    let (win_w, zoom) = zcfg
+    new_run()
+    let kept : Array[sfbase::Source] = []
+    let made = fn() -> sfbase::Source {
+      if kept.length() == 0 {
+        kept.push(sffixture::fixture("home"))
+      }
+      kept[0]
+    }
+    let mt = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=win_w, h=700.0, platform=0, window_inset=true, corners_held=false, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/tape_wbtest_test.pion:1@stillfail")
+    mt.run_for(ui::move_most_ms)
+    if zoom != 1.0 {
+      let mut steps = 0
+      while (ui::window_zoom() - zoom).abs() > 0.001 && steps < 12 {
+        mt.key(ui::key_of_char(if ui::window_zoom() > zoom { '-' } else { '=' }), mods=ui::mod_cmd)
+        mt.frame_at(mt.time() + ui::move_most_ms)
+        steps += 1
+      }
+      mt.run_for(ui::move_most_ms)
+    }
+    let actual_zoom = ui::window_zoom()
+    let buttons_bottom_win = 22.0 + mt.window_buttons_down().0 + 7.0
+    let mut err = ""
+    if (actual_zoom - zoom).abs() > 0.001 {
+      err = "zoom=\{zoom}: actual window_zoom=\{actual_zoom}"
+    }
+    if err == "" && !sfdesk::wide.tape.get() {
+      err = "zoom=\{zoom}: not on tape"
+    }
+    if err == "" {
+      let cf = mt.corner_faults()
+      if !cf.is_empty() {
+        err = "zoom=\{zoom}: corner_faults: " + cf.join("; ")
+      }
+    }
+    if err == "" {
+      match said_at(mt, sf::t("web-main.sidebar.newChat")) {
+        Some(nc) => {
+          let nc_top_win = nc.1 * actual_zoom
+          if nc_top_win < buttons_bottom_win - 0.1 {
+            err = "zoom=\{zoom}: newChat top_win=\{nc_top_win} overlaps traffic lights bottom_win=\{buttons_bottom_win}"
+          }
+        }
+        None => err = "zoom=\{zoom}: missing newChat"
+      }
+    }
+    if err == "" {
+      let top_rail = collections::arr_iter(collections::arr_filter(mt.all(.Button), fn(n) { !n.hidden && n.rect.0 < 40.0 && n.rect.1 > 0.0 })).fold(init=None, fn(acc : Option[ui::SemNode], n) {
+        match acc {
+          Some(a) if a.rect.1 <= n.rect.1 => acc
+          _ => Some(n)
+        }
+      })
+      match top_rail {
+        Some(rb) => {
+          let rb_top_win = rb.rect.1 * actual_zoom
+          if rb_top_win < buttons_bottom_win - 0.1 {
+            err = "zoom=\{zoom}: top rail button top_win=\{rb_top_win} overlaps traffic lights bottom_win=\{buttons_bottom_win}"
+          }
+        }
+        None => err = "zoom=\{zoom}: missing top rail button"
+      }
+    }
+    if zoom != 1.0 {
+      ui::set_window_zoom(1.0)
+    }
+    sf::set_comma_look(false)
+    if err != "" {
+      panic("macOS Comma tape zoom clearance: " + err)
+    }
+  }
+}

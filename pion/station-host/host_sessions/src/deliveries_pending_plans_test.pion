@@ -69,7 +69,7 @@ fn dpp_asked(db : sql_db::Db, f : () -> Unit) -> Array[(String, Array[base_codec
 }
 
 fn dpp_is_delivery_step(d : String) -> Bool {
-  for name in ["d", "deliveries", "letter_deliveries"] {
+  for name in ["d", "ld", "deliveries", "letter_deliveries"] {
     for verb in ["SCAN ", "SEARCH "] {
       let head = verb + name
       if d == head || d.starts_with(head + " ") { return true }
@@ -222,6 +222,23 @@ test "undelivered input per session reads through the pending indexes, analyzed 
     let got : Array[Bool] = []
     dpp_plans_pending_seek(db, at + "has_pending_delivery", dpp_asked(db, fn() -> Unit { got.push(has_pending_delivery(db, "s7")); got.push(has_pending_delivery(db, "s8")) }))
     debug_assert(got[0] && !got[1], at + "has_pending_delivery: s7 waits, s8 does not")
+
+    let person_after : Array[Bool] = []
+    dpp_plans_pending_seek(db, at + "person_input_arrived_after", dpp_asked(db, fn() -> Unit {
+      person_after.push(person_input_arrived_after(db, "s7", 100L) is Ok(true))
+      person_after.push(person_input_arrived_after(db, "s7", 99999L) is Ok(false))
+      person_after.push(person_input_arrived_after(db, "s7", 99999L, held_turn="t-old", stamped=true) is Ok(true))
+    }))
+    debug_assert(person_after[0] && person_after[1] && person_after[2], at + "person_input_arrived_after: s7 pending msg checked accurately")
+
+    let plan_owner = tar_owner(dir)
+    let pending_after : Array[Bool] = []
+    dpp_plans_pending_seek(db, at + "pending_input_arrived_after", dpp_asked(db, fn() -> Unit {
+      pending_after.push(pending_input_arrived_after(db, plan_owner, "s7", 100L) is Ok(true))
+      pending_after.push(pending_input_arrived_after(db, plan_owner, "s7", 99999L) is Ok(false))
+      pending_after.push(pending_input_arrived_after(db, plan_owner, "s7", 99999L, held_turn="t-old", stamped=true) is Ok(true))
+    }))
+    debug_assert(pending_after[0] && pending_after[1] && pending_after[2], at + "pending_input_arrived_after: s7 pending msg/letter checked accurately")
 
     let newest : Array[String] = []
     dpp_plans_pending(db, at + "cap_latest_person_msg", dpp_asked(db, fn() -> Unit { newest.push(cap_latest_person_msg(db, "s7").unwrap_or("not read")) }))

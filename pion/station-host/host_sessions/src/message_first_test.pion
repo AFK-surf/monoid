@@ -100,7 +100,7 @@ fn mf_running(owner : TurnOwner, runtime : String, profile~ : String = "cc", unr
 }
 
 fn mf_unread(run : Running) -> Unit {
-  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
+  run.queue.written.push(WrittenInput::{ seq: 1, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, text: "", id: "" })
 }
 
 fn mf_answer(text : String, error : Bool) -> host_http::Reply {
@@ -151,7 +151,7 @@ test "message first: whatever the turn waits on goes to the background, and its 
   // (what did not answer before the station stops is told so to the next)
   debug_assert(calls[0].0.send(mf_answer("done", false)))
   let left = pending_notices(owner.notices).get("chat:a").unwrap_or([])
-  debug_assert(left.length() == 5 && left[2].contains("ended:\ndone") && left[3].contains("#2 (secret_run)") && left[3].contains("restarted before it answered"), left.join("|"))
+  debug_assert(left.length() == 5 && left[2].text.contains("ended:\ndone") && left[3].text.contains("#2 (secret_run)") && left[3].text.contains("restarted before it answered"), handed_notice_texts(left).join("|"))
   db.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
 }
@@ -296,7 +296,7 @@ test "message first: a picture or a long answer is kept in a file of the workspa
   let (done, _) = mf_hold(owner, "station_task", mf_args("log", "k"))
   let _ = move_held_calls(w, owner, HOLDS_MESSAGE_MS)
   debug_assert(done.send(mf_answer(long, false)))
-  let left = pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=5L).get("chat:a").unwrap_or([]).join("")
+  let left = handed_notice_texts(pending_notices(owner.notices, workspace=fn(k : String) -> String { session_workspace_dir(db, k) }, at=5L).get("chat:a").unwrap_or([])).join("")
   debug_assert(left.contains("/.stillfail-answers/5-1-1.txt") && (station_jobs::sys_fs().read_file)(dir + "/.stillfail-answers/5-1-1.txt") == Some(long))
   db.close()
   // (its agent writes there too: a link it put in the way is not followed)
@@ -332,7 +332,7 @@ test "message first: a call that ends at once gives its own answer, begun before
 // Messages of `run`'s turn as its runner tells of them: put in its hands, taken by the agent, refused by it, read.
 fn mf_give(run : Running) -> Unit {
   debug_assert(run.send_batch(user_line("one " + run.queue.seq.to_string()), 1000L), "given")
-  run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" })
+  run.pending = Some(PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] })
   if !run.queue.numbered { run.unread = true }
 }
 

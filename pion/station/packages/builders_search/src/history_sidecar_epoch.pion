@@ -1,0 +1,339 @@
+// Generation pointer, strict filename validation, bounded urgent indexing queue, and
+// zero-PII status/reason classifiers for the persistent transcript `history_sidecar` index
+// (`<data>/search-index/history-v1-<gen>.db` with atomic `<data>/search-index/history-current`).
+
+import "sql_db"
+
+pub let HISTORY_SIDECAR_CURRENT_FILE : String = "history-current"
+pub let HISTORY_SIDECAR_FILE_PREFIX : String = "history-v1-"
+let HISTORY_SIDECAR_URGENT_CAP : Int = 256
+
+/// Sidecar directory for `data`: `<data>/search-index`.
+pub fn history_sidecar_dir(data : String) -> String {
+  data + "/search-index"
+}
+
+/// Generation database filename for `gen` (`>= 1`): `history-v1-<gen>.db`.
+pub fn history_sidecar_gen_filename(gen : Int64) -> String {
+  HISTORY_SIDECAR_FILE_PREFIX + gen.to_string() + ".db"
+}
+
+/// Full path to a history sidecar generation database: `<data>/search-index/history-v1-<gen>.db`.
+pub fn history_sidecar_db_path(data : String, gen : Int64) -> String {
+  history_sidecar_dir(data) + "/" + history_sidecar_gen_filename(gen)
+}
+
+/// Active history generation pointer file path: `<data>/search-index/history-current`.
+pub fn history_sidecar_current_path(data : String) -> String {
+  history_sidecar_dir(data) + "/" + HISTORY_SIDECAR_CURRENT_FILE
+}
+
+/// Clean-shutdown seal filename for `gen` (`>= 1`): `history-v1-<gen>.seal`.
+pub fn history_sidecar_seal_filename(gen : Int64) -> String {
+  HISTORY_SIDECAR_FILE_PREFIX + gen.to_string() + ".seal"
+}
+
+/// Full path to a history sidecar clean-shutdown seal: `<data>/search-index/history-v1-<gen>.seal`.
+pub fn history_sidecar_seal_path(data : String, gen : Int64) -> String {
+  history_sidecar_dir(data) + "/" + history_sidecar_seal_filename(gen)
+}
+
+fn has_unsafe_artifact_chars(s : String) -> Bool {
+  if s == "" || s.contains("..") {
+    return true
+  }
+  for i in 0..<s.length() {
+    let cu = s.code_unit_at(i)
+    if cu == 0 || cu == 47 || cu == 92 {
+      return true
+    }
+  }
+  false
+}
+
+/// Strictly parses `^history-v1-[0-9]+\.db$` with positive `Int64` generation (rejects `/`, `\`, `..`, NUL, leading zeros).
+pub fn parse_history_sidecar_gen_filename(name : String) -> Option[Int64] {
+  if !name.starts_with(HISTORY_SIDECAR_FILE_PREFIX) || !name.ends_with(".db") || name.length() <= 14 {
+    return None
+  }
+  let digits = name.slice(11, name.length() - 3)
+  if digits.length() == 0 || digits.length() > 19 || digits.code_unit_at(0) == 48 {
+    return None
+  }
+  let mut acc = 0L
+  let max_i64 = 9223372036854775807L
+  for i in 0..<digits.length() {
+    let cu = digits.code_unit_at(i)
+    if cu < 48 || cu > 57 {
+      return None
+    }
+    let d = (cu - 48).to_int64()
+    if acc > (max_i64 - d) / 10L {
+      return None
+    }
+    acc = acc * 10L + d
+  }
+  if acc <= 0L { None } else { Some(acc) }
+}
+
+/// Parses `history-v1-<gen>.db`, `history-v1-<gen>.db-wal`, `history-v1-<gen>.db-shm`,
+/// `history-v1-<gen>.seal`, or `history-v1-<gen>.seal.tmp.<suffix>` strictly and returns `<gen>`.
+/// Rejects `/`, `\`, `..`, NUL, and never matches entries/jobs sidecar artifacts.
+pub fn parse_history_sidecar_gen_artifact(name : String) -> Option[Int64] {
+  if has_unsafe_artifact_chars(name) {
+    return None
+  }
+  if name.ends_with(".db-wal") || name.ends_with(".db-shm") {
+    return parse_history_sidecar_gen_filename(name.slice(0, name.length() - 4))
+  }
+  if name.ends_with(".seal") && name.length() > 16 {
+    return parse_history_sidecar_gen_filename(name.slice(0, name.length() - 5) + ".db")
+  }
+  if name.starts_with(HISTORY_SIDECAR_FILE_PREFIX) && name.contains(".seal.tmp.") {
+    let mut dot = -1
+    for i in 11..<name.length() {
+      if i + 10 <= name.length() && name.slice(i, i + 10) == ".seal.tmp." {
+        dot = i
+        break
+      }
+    }
+    if dot > 11 && dot + 10 < name.length() {
+      let suffix = name.slice(dot + 10, name.length())
+      if has_unsafe_artifact_chars(suffix) {
+        return None
+      }
+      return parse_history_sidecar_gen_filename(name.slice(0, dot) + ".db")
+    }
+    return None
+  }
+  parse_history_sidecar_gen_filename(name)
+}
+
+/// Reads `<data>/search-index/history-current` strictly and parses its generation number.
+pub fn read_history_sidecar_current(data : String) -> Option[Int64] {
+  if data == "" {
+    return None
+  }
+  match sql_db::read_small_file(history_sidecar_current_path(data), 128) {
+    Some(raw) => parse_history_sidecar_gen_filename(raw.trim())
+    None => None
+  }
+}
+
+/// Atomically writes `history-v1-<gen>.db` to `<data>/search-index/history-current`.
+pub fn write_history_sidecar_current(data : String, gen : Int64) -> Result[Unit, String] {
+  if data == "" || gen <= 0L {
+    return Err("invalid_history_sidecar_current")
+  }
+  let name = history_sidecar_gen_filename(gen)
+  if sql_db::write_file_atomic(history_sidecar_current_path(data), name) {
+    Ok(())
+  } else {
+    Err("failed to write history sidecar current pointer")
+  }
+}
+
+// ── Bounded in-process urgent indexing queue (zero I/O on search path, cap 256, dedup by path) ──
+
+struct HistorySidecarUrgentQueue {
+  buf : Array[String]
+  runtimes : Array[String]
+  mut head : Int
+  mut len : Int
+  seen : Map[String, Int]
+}
+
+fn HistorySidecarUrgentQueue::new() -> HistorySidecarUrgentQueue {
+  HistorySidecarUrgentQueue::{ buf: [], runtimes: [], head: 0, len: 0, seen: Map::new() }
+}
+
+fn HistorySidecarUrgentQueue::ensure_buf(self : HistorySidecarUrgentQueue) -> Unit {
+  if self.buf.length() == 0 {
+    for _ in 0..<HISTORY_SIDECAR_URGENT_CAP {
+      self.buf.push("")
+      self.runtimes.push("")
+    }
+  }
+}
+
+fn HistorySidecarUrgentQueue::push(self : HistorySidecarUrgentQueue, path : String, runtime : String) -> Unit {
+  if path == "" {
+    return
+  }
+  match self.seen.get(path) {
+    Some(idx) => {
+      if self.runtimes[idx] == "" && runtime != "" {
+        self.runtimes[idx] = own_str(runtime)
+      }
+      return
+    }
+    None => ()
+  }
+  if self.len >= HISTORY_SIDECAR_URGENT_CAP {
+    return
+  }
+  self.ensure_buf()
+  let owned = own_str(path)
+  let owned_rt = if runtime == "" { "" } else { own_str(runtime) }
+  let tail = (self.head + self.len) % HISTORY_SIDECAR_URGENT_CAP
+  self.buf[tail] = owned
+  self.runtimes[tail] = owned_rt
+  self.len = self.len + 1
+  self.seen.set(owned, tail)
+  HISTORY_SIDECAR_URGENT_PENDING.store(self.len)
+}
+
+fn HistorySidecarUrgentQueue::pop(self : HistorySidecarUrgentQueue) -> Option[(String, String)] {
+  if self.len == 0 {
+    return None
+  }
+  let idx = self.head
+  let path = self.buf[idx]
+  let rt = self.runtimes[idx]
+  self.buf[idx] = ""
+  self.runtimes[idx] = ""
+  self.head = (idx + 1) % HISTORY_SIDECAR_URGENT_CAP
+  self.len = self.len - 1
+  let _ = self.seen.remove(path)
+  if self.len == 0 {
+    self.head = 0
+  }
+  HISTORY_SIDECAR_URGENT_PENDING.store(self.len)
+  Some((path, rt))
+}
+
+fn HistorySidecarUrgentQueue::clear(self : HistorySidecarUrgentQueue) -> Unit {
+  if self.buf.length() > 0 {
+    for i in 0..<self.buf.length() {
+      self.buf[i] = ""
+      self.runtimes[i] = ""
+    }
+  }
+  self.head = 0
+  self.len = 0
+  self.seen.clear()
+  HISTORY_SIDECAR_URGENT_PENDING.store(0)
+}
+
+let HISTORY_SIDECAR_URGENT_PENDING : AtomicInt = AtomicInt::new(0)
+let HISTORY_SIDECAR_URGENT_QUEUE : Mutex[HistorySidecarUrgentQueue] = Mutex::new(HistorySidecarUrgentQueue::new())
+
+/// Pure-memory O(1) bounded enqueue of a transcript path for urgent `history_sidecar` indexing.
+/// Deduplicates active pending paths, upgrades empty runtime if a concrete one arrives later,
+/// and silently drops new items when full (zero I/O, never blocks or grows).
+pub fn enqueue_history_sidecar_path(path : String, runtime~ : String = "") -> Unit {
+  if path == "" {
+    return
+  }
+  HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(q : HistorySidecarUrgentQueue) -> Unit {
+    q.push(path, runtime)
+  })
+}
+
+pub fn pop_history_sidecar_urgent_path() -> Option[(String, String)] {
+  if HISTORY_SIDECAR_URGENT_PENDING.load() <= 0 {
+    return None
+  }
+  HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(q : HistorySidecarUrgentQueue) -> Option[(String, String)] {
+    q.pop()
+  })
+}
+
+pub fn history_sidecar_urgent_pending() -> Int {
+  HISTORY_SIDECAR_URGENT_PENDING.load()
+}
+
+pub fn clear_history_sidecar_urgent_queue() -> Unit {
+  HISTORY_SIDECAR_URGENT_QUEUE.with_lock(fn(q : HistorySidecarUrgentQueue) -> Unit {
+    q.clear()
+  })
+}
+
+/// Bounded zero-PII status/reason code classifier for `histIdxStatus` and `history sidecar build` logs.
+pub fn history_sidecar_reason_code(reason : String) -> String {
+  if reason.starts_with("rebuild:") {
+    let sub = reason.slice(8, reason.length())
+    if sub == "bid_ceiling_reached" {
+      return "bid_ceiling_reached"
+    }
+    return "sidecar_corrupt"
+  }
+  if reason.starts_with("corrupt") || reason.starts_with("SQLITE_CORRUPT") || reason.starts_with("SQLITE_NOTADB") {
+    return "sidecar_corrupt"
+  }
+  if reason.starts_with("sidecar_error:") {
+    return "sidecar_error"
+  }
+  if reason.starts_with("zst_") {
+    return "zst_error"
+  }
+  match reason {
+    "ok"
+    | "disabled"
+    | "no_sidecar"
+    | "not_verified"
+    | "not_ready"
+    | "no_grams"
+    | "open_failed"
+    | "foreign_database"
+    | "sidecar_corrupt"
+    | "sidecar_file_drifted"
+    | "sidecar_advanced"
+    | "sidecar_error"
+    | "zst_error"
+    | "lookup_db_mismatch"
+    | "lookup_words_mismatch"
+    | "file_missing_indexed"
+    | "block_entry_count_mismatch"
+    | "format_version_changed"
+    | "parser_tag_changed"
+    | "bid_ceiling_reached"
+    | "candidate_budget_exceeded"
+    | "deadline_exceeded"
+    | "cancelled"
+    | "file_not_indexed"
+    | "file_stale"
+    | "file_changed"
+    | "entry_index_overflow"
+    | "low_disk"
+    | "mkdir_failed"
+    | "backoff"
+    | "empty"
+    | "cold"
+    | "incremental"
+    | "rotated"
+    | "compacted"
+    | "urgent"
+    | "scan" => reason
+    _ => "other"
+  }
+}
+
+/// Whether a `history_sidecar` error should close and drop the resident reader handle and mark suspect.
+pub fn history_sidecar_reason_invalidates_reader(reason : String) -> Bool {
+  match history_sidecar_reason_code(reason) {
+    "sidecar_corrupt"
+    | "format_version_changed"
+    | "parser_tag_changed"
+    | "foreign_database"
+    | "sidecar_file_drifted" => true
+    _ => false
+  }
+}
+
+/// Whether a `history_sidecar` error should trigger a non-blocking background rebuild/rotation.
+pub fn history_sidecar_reason_needs_build(reason : String) -> Bool {
+  match history_sidecar_reason_code(reason) {
+    "no_sidecar"
+    | "not_verified"
+    | "not_ready"
+    | "open_failed"
+    | "foreign_database"
+    | "sidecar_corrupt"
+    | "format_version_changed"
+    | "parser_tag_changed"
+    | "bid_ceiling_reached"
+    | "sidecar_file_drifted" => true
+    _ => false
+  }
+}

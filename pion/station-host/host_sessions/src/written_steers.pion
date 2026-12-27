@@ -152,7 +152,7 @@ fn written_steers_taken_up(db : sql_db::Db, notices : InboxNotices, key : String
     if writes.length() == 0 || names == "" || taken[taken.length() - 1].id != names {
       seq += 1
       taken.push(MarkTaken::{ seq, first: false, id: names, text: "" })
-      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: "" })
+      writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, text: "", id: "" })
     }
     writes[writes.length() - 1].pending.hold((kind, sql_db::row_val(r, "thread"), sql_db::row_val(r, "n")))
     if kind != 2 { said = true }
@@ -165,7 +165,7 @@ fn written_steers_taken_up(db : sql_db::Db, notices : InboxNotices, key : String
     if waited { continue }
     seq += 1
     taken.push(MarkTaken::{ seq, first: false, id: name, text: "" })
-    writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" }, text: "", id: name })
+    writes.push(WrittenInput::{ seq, notices_after: 0L, pending: PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "", deferred_marks: [] }, text: "", id: name })
   }
   let (seq_was, written_was, said_was) = (run.queue.seq, run.queue.written, run.queue.said)
   run.queue.seq = seq

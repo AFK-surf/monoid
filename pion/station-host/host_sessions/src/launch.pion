@@ -641,29 +641,13 @@ fn plan(w : World, db : sql_db::Db, data : String, assets : String, port : Int, 
     session_git_identity(data, db, row, home),
     isolated=isolated,
   )?
-  // Pure-Pion station host handles `claude-tui` natively (`hooks_tui.pion` -> `claude_tui_run.pion`) with zero Node
-  // dependency when `assets/claude-tui.mjs` is absent (or `STILLFAIL_NODE` is not set).
-  let spec1 = if spec0.pty_mode && spec0.args.length() >= 4 {
-    match host_self_executable() {
-      Some(exe) if exe != "" && station_sys::is_executable(exe) && (session_env_get(w, "STILLFAIL_NODE").unwrap_or("").trim() == "" || !fs_exists(w, spec0.args[0])) => {
-        let native_args : Array[String] = ["claude-tui", exe]
-        for i in 2..<spec0.args.length() {
-          native_args.push(spec0.args[i])
-        }
-        station_drivers::DriverLaunchSpec::{ ..spec0, program: exe, args: native_args.to_imm(), bridge_script: None }
-      }
-      _ => spec0
-    }
-  } else {
-    spec0
-  }
   let base_path = session_env_get(w, "PATH").unwrap_or("")
   let os = station_sys::os_name()
   let arch = station_sys::arch_name()
   let spec2 = if !in_process_runner && runtime != "acp" && runtime != "mar" {
     let inherited = inherits_windows_path(os, agent_env, profile.env)
-    apply_own_node_path_to_launch(spec1, runtime, base_path, data, os, arch, words, failure~, inherited~, desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }))?
-  } else { spec1 }
+    apply_own_node_path_to_launch(spec0, runtime, base_path, data, os, arch, words, failure~, inherited~, desktop=Some(fn(cli : String) -> Option[String] { host_upkeep::resolve_desktop_cli(w, cli) }))?
+  } else { spec0 }
   let spec3 = if !in_process_runner {
     apply_vibe_bridge_to_launch(spec2, assets, base_path, os)
   } else { spec2 }
@@ -711,8 +695,12 @@ fn build_planned_launch_spec(
   station_env : Array[(String, String)] = station_environment(),
   isolated~ : Bool = false,
 ) -> Result[station_drivers::DriverLaunchSpec, String] {
+  let self_exe = match host_self_executable() {
+    Some(p) if p != "" && station_sys::is_executable(p) => Some(p)
+    _ => None
+  }
   if kind is station_drivers::RuntimeKind::Agy {
-    install_agy_hook_with(assets, profile.home, node_exec, station_sys::os_name())?
+    install_agy_hook_with(assets, profile.home, station_sys::os_name(), self_exe=self_exe)?
   }
   // (its model as its profile spells it, and its context, as `plan` worked them out: launch_open.pion; else the row's)
   let row_model = match opts.model { Some(m) => Some(m); None => optional(text_column(row, "model")) }
@@ -759,6 +747,7 @@ fn build_planned_launch_spec(
     model_context: launch_context,
     model_output: launch_output,
     git_identity: git_identity,
+    self_exe: self_exe,
   }
   let spec = station_drivers::build_driver_launch(kind, launch)?
   if kind is Mar {

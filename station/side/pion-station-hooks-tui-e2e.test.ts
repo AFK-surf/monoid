@@ -1,29 +1,31 @@
-// Wave 16A-Hooks-TUI Real-Machine Node Parity E2E Test for `stillfail-station-pion`:
-// Compares the SAME compiled `stillfail-station-pion` binary against real Node running
-// `station/assets/agents/{repo-rules-hook,subagent-hook,claude-tui}.mjs` with identical inputs:
+// Real-machine E2E test for `stillfail-station-pion` native hooks/TUI subcommands:
 // 1. `repo-rules-hook`: nested AGENTS.md/CLAUDE.md/.claude/CLAUDE.md, dedup state persistence,
 //    compaction reset, >128KB stdin payload, invalid/empty JSON, outside-repo path, missing file,
-//    STILLFAIL_REPO_RULES=0, and Antigravity PostToolUse -> PostInvocation flow.
+//    STILLFAIL_REPO_RULES=0, Antigravity PostToolUse -> PostInvocation flow, umask, pagination,
+//    negative mtime, and legacy `.mjs` argv dispatch.
 // 2. `subagent-hook`: speaking tool refusal, main-agent passthrough, slack_api write prefix match
-//    vs read-only passthrough, empty writes_csv, and invalid/empty JSON.
+//    vs read-only passthrough, empty writes_csv, invalid/empty JSON, and legacy `.mjs` argv dispatch.
 // 3. `claude-tui hook`: SessionStart, UserPromptSubmit (<pasted_content> unwrap + SHA-256 digest),
 //    StopFailure 1500-char truncation, subagent/session filtering, and bridge refusal error.
-// 4. `claude-tui mcp`: HTTP POST headers/body parity, tools/list -> ToolsListed hook notify,
-//    HTTP 500 -> JSON-RPC -32603 error frame, and notifications/cancelled in-flight abort.
+// 4. `claude-tui mcp`: HTTP POST headers/body, tools/list -> ToolsListed hook notify,
+//    HTTP 500 -> JSON-RPC -32603 error frame, notifications/cancelled abort, invalid JSON exit 1,
+//    no-id notification across stdin EOF, and 17 MiB single-line frame.
 // 5. `claude-tui` bridge (`run` mode): --settings & --mcp-config rewriting, full turn over real
-//    local HTTP MCP server + real fake runner/claude executable + real `hook`/`mcp` sub-invocations,
-//    byte-for-byte stdout lifecycle frame parity, clean exit, and zero orphan processes.
+//    local HTTP MCP server + fake runner + real `hook`/`mcp` sub-invocations (native & legacy `.mjs`
+//    argv), clean exit, and zero orphan processes.
+// 6. `agy-stop-hook`: native and legacy `.mjs` argv dispatch, per-conversationId isolation,
+//    unset STILLFAIL_AGY_STATE_DIR, and malformed/unsafe payload handling.
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync, type ChildProcess, type SpawnSyncReturns } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  copyFileSync,
   existsSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   statSync,
@@ -39,9 +41,10 @@ import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const root = fileURLToPath(new URL("../..", import.meta.url));
-const repoRulesMjs = join(root, "station/assets/agents/repo-rules-hook.mjs");
-const subagentMjs = join(root, "station/assets/agents/subagent-hook.mjs");
-const claudeTuiMjs = join(root, "station/assets/agents/claude-tui.mjs");
+const legacyRepoRulesArg = join(root, "station/assets/agents/repo-rules-hook.mjs");
+const legacySubagentArg = join(root, "station/assets/agents/subagent-hook.mjs");
+const legacyClaudeTuiArg = join(root, "station/assets/agents/claude-tui.mjs");
+const legacyAgyStopArg = join(root, "station/assets/agents/agy-stop-hook.mjs");
 
 const dirs: string[] = [];
 const stateFiles: string[] = [];
@@ -182,7 +185,7 @@ async function startHookTcpServer(replyText: string = "ok\n"): Promise<{
   };
 }
 
-test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, compact, large stdin, errors, and agy", () => {
+test("1. repo-rules-hook: nested rules, dedup, compact, large stdin, errors, agy, umask, pagination, negative mtime, and legacy .mjs dispatch", () => {
   const bin = resolvePionBinary();
   const base = freshDir("repo-rules");
   const repo = join(base, "repo");
@@ -203,10 +206,8 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
   writeFileSync(outsideFile, "outside repo\n");
 
   const stamp = `${process.pid}-${Date.now()}`;
-  const sidNode = `e2e-rr-node-${stamp}`;
   const sidPion = `e2e-rr-pion-${stamp}`;
   const sidPionMjs = `e2e-rr-pion-mjs-${stamp}`;
-  const stateNode = trackRuleState(`${sidNode}-main`);
   const statePion = trackRuleState(`${sidPion}-main`);
   trackRuleState(`${sidPionMjs}-main`);
 
@@ -220,117 +221,85 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
       ...extra,
     });
 
-  const n1 = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidNode, targetFile), {}, repo);
   const p1 = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidPion, targetFile), {}, repo);
-  const p1Mjs = runSyncWithInput(bin, [repoRulesMjs], payload(sidPionMjs, targetFile), {}, repo);
-  assert.equal(n1.status, 0, n1.stderr);
+  const p1Mjs = runSyncWithInput(bin, [legacyRepoRulesArg], payload(sidPionMjs, targetFile), {}, repo);
   assert.equal(p1.status, 0, p1.stderr);
   assert.equal(p1Mjs.status, 0, p1Mjs.stderr);
-  assert.equal(p1.stdout, n1.stdout, "first nested repo-rules-hook stdout must match Node byte-for-byte");
-  assert.equal(p1Mjs.stdout, n1.stdout, ".mjs path invocation must match Node byte-for-byte");
+  assert.equal(p1Mjs.stdout, p1.stdout, ".mjs path invocation must match native subcommand byte-for-byte");
   assert.ok(p1.stdout.includes("Root Rules") && p1.stdout.includes("Apps Rules") && p1.stdout.includes("Web Rules"));
-  assert.ok(existsSync(stateNode), "Node state file should exist");
   assert.ok(existsSync(statePion), "Pion state file should exist");
 
   // (b) Second trigger on same session: deduplicated (empty stdout)
-  const n2 = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidNode, targetFile), {}, repo);
   const p2 = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidPion, targetFile), {}, repo);
-  assert.equal(n2.status, 0);
   assert.equal(p2.status, 0);
-  assert.equal(p2.stdout, n2.stdout);
   assert.equal(p2.stdout, "", "second trigger must be deduplicated");
 
   // (c) SessionStart compact resets state; subsequent trigger re-injects rules
   const compactPayload = (sid: string) =>
     JSON.stringify({ hook_event_name: "SessionStart", source: "compact", session_id: sid, cwd: repo });
-  const nc = runSyncWithInput(process.execPath, [repoRulesMjs], compactPayload(sidNode), {}, repo);
   const pc = runSyncWithInput(bin, ["repo-rules-hook"], compactPayload(sidPion), {}, repo);
-  assert.equal(nc.status, 0);
   assert.equal(pc.status, 0);
-  assert.equal(pc.stdout, nc.stdout);
+  assert.equal(pc.stdout, "");
   assert.ok(!existsSync(statePion), "compact must remove Pion state file");
 
-  const n3 = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidNode, targetFile), {}, repo);
   const p3 = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidPion, targetFile), {}, repo);
   assert.equal(p3.status, 0);
-  assert.equal(p3.stdout, n3.stdout, "post-compact re-injection must match Node byte-for-byte");
+  assert.equal(p3.stdout, p1.stdout, "post-compact re-injection must match first injection");
 
   // (d) Large JSON payload (>128 KB) must not be truncated
-  const sidLargeNode = `e2e-rr-large-n-${stamp}`;
   const sidLargePion = `e2e-rr-large-p-${stamp}`;
-  trackRuleState(`${sidLargeNode}-main`);
   trackRuleState(`${sidLargePion}-main`);
   const bigBlob = "x".repeat(140_000);
-  const nl = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidLargeNode, targetFile, { big: bigBlob }), {}, repo);
   const pl = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidLargePion, targetFile, { big: bigBlob }), {}, repo);
   assert.equal(pl.status, 0, pl.stderr);
-  assert.equal(pl.stdout, nl.stdout, ">128KB stdin payload must match Node byte-for-byte");
+  assert.equal(pl.stdout, p1.stdout, ">128KB stdin payload must inject identical rules");
 
   // (e) Missing file inside repo climbs to nearest existing dir
-  const sidMissNode = `e2e-rr-miss-n-${stamp}`;
   const sidMissPion = `e2e-rr-miss-p-${stamp}`;
-  trackRuleState(`${sidMissNode}-main`);
   trackRuleState(`${sidMissPion}-main`);
   const missingPath = join(leaf, "does-not-exist", "deep", "file.ts");
-  const nm = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidMissNode, missingPath), {}, repo);
   const pm = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidMissPion, missingPath), {}, repo);
   assert.equal(pm.status, 0);
-  assert.equal(pm.stdout, nm.stdout, "missing nested file must climb and match Node byte-for-byte");
+  assert.equal(pm.stdout, p1.stdout, "missing nested file must climb to nearest existing dir");
 
   // (f) Path outside git repository -> empty stdout
-  const sidOutNode = `e2e-rr-out-n-${stamp}`;
   const sidOutPion = `e2e-rr-out-p-${stamp}`;
-  trackRuleState(`${sidOutNode}-main`);
   trackRuleState(`${sidOutPion}-main`);
-  const no = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidOutNode, outsideFile), {}, outside);
   const po = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidOutPion, outsideFile), {}, outside);
   assert.equal(po.status, 0);
-  assert.equal(po.stdout, no.stdout);
   assert.equal(po.stdout, "");
 
   // (g) Invalid JSON & empty stdin -> empty stdout, exit 0
   for (const bad of ["", "{not valid json", "   "]) {
-    const nb = runSyncWithInput(process.execPath, [repoRulesMjs], bad);
     const pb = runSyncWithInput(bin, ["repo-rules-hook"], bad);
-    assert.equal(pb.status, nb.status);
     assert.equal(pb.status, 0);
-    assert.equal(pb.stdout, nb.stdout);
     assert.equal(pb.stdout, "");
   }
 
   // (h) STILLFAIL_REPO_RULES=0 disables injection
-  const nd = runSyncWithInput(process.execPath, [repoRulesMjs], payload(sidNode, targetFile), { STILLFAIL_REPO_RULES: "0" }, repo);
   const pd = runSyncWithInput(bin, ["repo-rules-hook"], payload(sidPion, targetFile), { STILLFAIL_REPO_RULES: "0" }, repo);
   assert.equal(pd.status, 0);
-  assert.equal(pd.stdout, nd.stdout);
   assert.equal(pd.stdout, "");
 
   // (i) Antigravity CLI two-phase PostToolUse -> PostInvocation
-  const agyNode = `e2e-rr-agy-n-${stamp}`;
   const agyPion = `e2e-rr-agy-p-${stamp}`;
-  trackRuleState(`agy-${agyNode}-main`);
   trackRuleState(`agy-${agyPion}-main`);
   const agyPostTool = (cid: string) =>
     JSON.stringify({ hookEventName: "PostToolUse", conversationId: cid, cwd: repo, toolCall: { args: { Path: targetFile } } });
   const agyPostInv = (cid: string) =>
     JSON.stringify({ hookEventName: "PostInvocation", conversationId: cid, cwd: repo });
 
-  const na1 = runSyncWithInput(process.execPath, [repoRulesMjs], agyPostTool(agyNode), {}, repo);
   const pa1 = runSyncWithInput(bin, ["repo-rules-hook"], agyPostTool(agyPion), {}, repo);
   assert.equal(pa1.status, 0);
-  assert.equal(pa1.stdout, na1.stdout);
   assert.equal(pa1.stdout, "{}");
-  // Each marks its conversation for PostInvocation's shell (station/src/agents/repo-rules.ts `agyPostInvocationCommand`).
   const agyMark = (cid: string) => join(tmpdir(), "stillfail-repo-rules", "agy-waiting", `agy-${cid}-main`);
-  stateFiles.push(agyMark(agyNode), agyMark(agyPion));
-  assert.equal(existsSync(agyMark(agyNode)), true);
+  stateFiles.push(agyMark(agyPion));
   assert.equal(existsSync(agyMark(agyPion)), true);
 
-  const na2 = runSyncWithInput(process.execPath, [repoRulesMjs], agyPostInv(agyNode), {}, repo);
   const pa2 = runSyncWithInput(bin, ["repo-rules-hook"], agyPostInv(agyPion), {}, repo);
   assert.equal(pa2.status, 0);
-  assert.equal(pa2.stdout, na2.stdout, "Antigravity PostInvocation injectSteps must match Node byte-for-byte");
-  assert.equal(existsSync(agyMark(agyNode)), false);
+  const inv = JSON.parse(pa2.stdout) as { injectSteps: Array<{ systemMessage: { systemMessage: string } }> };
+  assert.ok(inv.injectSteps[0]!.systemMessage.systemMessage.includes("Root Rules"));
   assert.equal(existsSync(agyMark(agyPion)), false);
 
   // (j) State file respects process umask on create (077 -> 0600) and preserves mode on update under umask 022
@@ -341,24 +310,15 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
     const sub2File = join(sub2, "a.ts");
     writeFileSync(sub2File, "export const y = 2;\n");
 
-    const sidUmaskNode = `e2e-rr-umask-n-${stamp}`;
     const sidUmaskPion = `e2e-rr-umask-p-${stamp}`;
-    const stUmaskNode = trackRuleState(`${sidUmaskNode}-main`);
     const stUmaskPion = trackRuleState(`${sidUmaskPion}-main`);
-    const nu = runSyncWithInput("sh", ["-c", 'umask 077 && exec "$@"', "_", process.execPath, repoRulesMjs], payload(sidUmaskNode, targetFile), {}, repo);
     const pu = runSyncWithInput("sh", ["-c", 'umask 077 && exec "$@"', "_", bin, "repo-rules-hook"], payload(sidUmaskPion, targetFile), {}, repo);
-    assert.equal(nu.status, 0, nu.stderr);
     assert.equal(pu.status, 0, pu.stderr);
-    assert.equal(statSync(stUmaskNode).mode & 0o777, 0o600, "Node state file under umask 077 must be 0600");
     assert.equal(statSync(stUmaskPion).mode & 0o777, 0o600, "Pion state file under umask 077 must be 0600");
 
-    // Update existing state file under looser umask 022: must preserve existing 0600 mode (matching Node)
-    const nu2 = runSyncWithInput("sh", ["-c", 'umask 022 && exec "$@"', "_", process.execPath, repoRulesMjs], payload(sidUmaskNode, sub2File), {}, repo);
     const pu2 = runSyncWithInput("sh", ["-c", 'umask 022 && exec "$@"', "_", bin, "repo-rules-hook"], payload(sidUmaskPion, sub2File), {}, repo);
-    assert.equal(nu2.status, 0, nu2.stderr);
     assert.equal(pu2.status, 0, pu2.stderr);
-    assert.equal(pu2.stdout, nu2.stdout);
-    assert.equal(statSync(stUmaskNode).mode & 0o777, 0o600, "Node update under umask 022 preserves 0600");
+    assert.ok(pu2.stdout.includes("Sub2 Rules"));
     assert.equal(statSync(stUmaskPion).mode & 0o777, 0o600, "Pion update under umask 022 must preserve 0600");
 
     // Pre-existing symlink at state file path must NOT inherit symlink's 0777 mode
@@ -373,8 +333,7 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
     assert.equal(statSync(stSymPion).mode & 0o777, 0o600, "pre-existing symlink state file must honor umask 077 (0600), never 0777");
   }
 
-  // (k) Node <-> Pion alternating pagination on a long (>20 KB) AGENTS.md using the SAME session_id:
-  // fractional mtimeMs parity ensures Node -> Pion -> Node reads all 3 pages to completion without resetting to page 1.
+  // (k) Pagination on a long (>20 KB) AGENTS.md reads all 3 pages to completion
   const longRepo = join(base, "long-repo");
   mkdirSync(join(longRepo, ".git"), { recursive: true });
   const longLines: string[] = [];
@@ -394,9 +353,9 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
     tool_input: { file_path: longTarget },
   });
 
-  const alt1 = runSyncWithInput(process.execPath, [repoRulesMjs], altPayload, {}, longRepo);
+  const alt1 = runSyncWithInput(bin, ["repo-rules-hook"], altPayload, {}, longRepo);
   const alt2 = runSyncWithInput(bin, ["repo-rules-hook"], altPayload, {}, longRepo);
-  const alt3 = runSyncWithInput(process.execPath, [repoRulesMjs], altPayload, {}, longRepo);
+  const alt3 = runSyncWithInput(bin, ["repo-rules-hook"], altPayload, {}, longRepo);
   const alt4 = runSyncWithInput(bin, ["repo-rules-hook"], altPayload, {}, longRepo);
   assert.equal(alt1.status, 0, alt1.stderr);
   assert.equal(alt2.status, 0, alt2.stderr);
@@ -405,13 +364,13 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
   const ctx1 = (JSON.parse(alt1.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
   const ctx2 = (JSON.parse(alt2.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
   const ctx3 = (JSON.parse(alt3.stdout) as { hookSpecificOutput: { additionalContext: string } }).hookSpecificOutput.additionalContext;
-  assert.ok(ctx1.includes("lines 1 to "), "page 1 (Node) starts at line 1");
-  assert.ok(!ctx2.includes("lines 1 to "), "page 2 (Pion) must continue pagination rather than resetting to line 1");
-  assert.ok(ctx2.includes("[more of this file follows after your next tool call]"), "page 2 (Pion) has more");
-  assert.ok(ctx3.includes("the last of it"), "page 3 (Node) finishes the last page");
-  assert.equal(alt4.stdout, "", "page 4 (Pion) sees complete file with identical fractional mtimeMs");
+  assert.ok(ctx1.includes("lines 1 to "), "page 1 starts at line 1");
+  assert.ok(!ctx2.includes("lines 1 to "), "page 2 continues pagination");
+  assert.ok(ctx2.includes("[more of this file follows after your next tool call]"), "page 2 has more");
+  assert.ok(ctx3.includes("the last of it"), "page 3 finishes the last page");
+  assert.equal(alt4.stdout, "", "page 4 sees complete file");
 
-  // (l) Pre-1970 negative mtime (-0.5s = -500ms): Node vs Pion must emit identical rules and persist state
+  // (l) Pre-1970 negative mtime (-0.5s = -500ms)
   const negRepo = join(base, "neg-mtime-repo");
   mkdirSync(join(negRepo, ".git"), { recursive: true });
   const negRule = join(negRepo, "AGENTS.md");
@@ -421,9 +380,7 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
   const negTarget = join(negRepo, "index.ts");
   writeFileSync(negTarget, "export const neg = true;\n");
 
-  const sidNegNode = `e2e-rr-neg-n-${stamp}`;
   const sidNegPion = `e2e-rr-neg-p-${stamp}`;
-  const stNegNode = trackRuleState(`${sidNegNode}-main`);
   const stNegPion = trackRuleState(`${sidNegPion}-main`);
   const negPayload = (sid: string) =>
     JSON.stringify({
@@ -433,41 +390,38 @@ test("1. repo-rules-hook: byte-for-byte Node parity across nested rules, dedup, 
       tool_input: { file_path: negTarget },
     });
 
-  const nn1 = runSyncWithInput(process.execPath, [repoRulesMjs], negPayload(sidNegNode), {}, negRepo);
   const pn1 = runSyncWithInput(bin, ["repo-rules-hook"], negPayload(sidNegPion), {}, negRepo);
-  assert.equal(nn1.status, 0, nn1.stderr);
   assert.equal(pn1.status, 0, pn1.stderr);
-  assert.equal(pn1.stdout, nn1.stdout, "negative pre-1970 mtime stdout must match Node byte-for-byte");
   assert.ok(pn1.stdout.includes("Pre-1970 Rules"), "negative pre-1970 mtime rule file must be injected");
-  assert.ok(existsSync(stNegNode), "Node negative-mtime state file should exist");
   assert.ok(existsSync(stNegPion), "Pion negative-mtime state file should exist");
 
-  const nn2 = runSyncWithInput(process.execPath, [repoRulesMjs], negPayload(sidNegNode), {}, negRepo);
   const pn2 = runSyncWithInput(bin, ["repo-rules-hook"], negPayload(sidNegPion), {}, negRepo);
   assert.equal(pn2.status, 0, pn2.stderr);
-  assert.equal(pn2.stdout, nn2.stdout);
   assert.equal(pn2.stdout, "", "second trigger with negative mtime must be deduplicated");
 });
 
-test("2. subagent-hook: byte-for-byte Node parity across speaking tools, slack_api writes/reads, main agent, and invalid JSON", () => {
+test("2. subagent-hook: speaking tools, slack_api writes/reads, main agent, invalid JSON, and legacy .mjs dispatch", () => {
   const bin = resolvePionBinary();
   const writesCsv = "chat.,reactions.,files.upload,pins.";
 
-  const cases: Array<{ name: string; extraArgs: string[]; input: string }> = [
+  const cases: Array<{ name: string; extraArgs: string[]; input: string; expectDeny: boolean }> = [
     {
       name: "subagent speaking tool refused",
       extraArgs: [writesCsv],
       input: JSON.stringify({ agent_id: "sub-1", tool_name: "mcp__stillfail__chat_post", tool_input: { text: "hi" } }),
+      expectDeny: true,
     },
     {
       name: "main agent without agent_id allowed",
       extraArgs: [writesCsv],
       input: JSON.stringify({ tool_name: "mcp__stillfail__chat_post", tool_input: { text: "hi" } }),
+      expectDeny: false,
     },
     {
       name: "main agent with empty agent_id allowed",
       extraArgs: [writesCsv],
       input: JSON.stringify({ agent_id: "", tool_name: "mcp__stillfail__chat_post" }),
+      expectDeny: false,
     },
     {
       name: "subagent slack_api write refused",
@@ -477,6 +431,7 @@ test("2. subagent-hook: byte-for-byte Node parity across speaking tools, slack_a
         tool_name: "mcp__stillfail__slack_api",
         tool_input: { method: "  chat.postMessage  " },
       }),
+      expectDeny: true,
     },
     {
       name: "subagent slack_api read-only allowed",
@@ -486,6 +441,7 @@ test("2. subagent-hook: byte-for-byte Node parity across speaking tools, slack_a
         tool_name: "mcp__stillfail__slack_api",
         tool_input: { method: "conversations.history" },
       }),
+      expectDeny: false,
     },
     {
       name: "subagent slack_api with no writes_csv allowed",
@@ -495,31 +451,37 @@ test("2. subagent-hook: byte-for-byte Node parity across speaking tools, slack_a
         tool_name: "mcp__stillfail__slack_api",
         tool_input: { method: "chat.postMessage" },
       }),
+      expectDeny: false,
     },
     {
       name: "invalid JSON allowed",
       extraArgs: [writesCsv],
       input: "{broken",
+      expectDeny: false,
     },
     {
       name: "empty stdin allowed",
       extraArgs: [writesCsv],
       input: "",
+      expectDeny: false,
     },
   ];
 
   for (const tc of cases) {
-    const nr = runSyncWithInput(process.execPath, [subagentMjs, ...tc.extraArgs], tc.input);
     const pr = runSyncWithInput(bin, ["subagent-hook", ...tc.extraArgs], tc.input);
-    const prMjs = runSyncWithInput(bin, [subagentMjs, ...tc.extraArgs], tc.input);
-    assert.equal(pr.status, nr.status, `${tc.name}: exit code mismatch`);
-    assert.equal(pr.stdout, nr.stdout, `${tc.name}: stdout must match Node byte-for-byte`);
-    assert.equal(prMjs.status, nr.status, `${tc.name} (.mjs): exit code mismatch`);
-    assert.equal(prMjs.stdout, nr.stdout, `${tc.name} (.mjs): stdout must match Node byte-for-byte`);
+    const prMjs = runSyncWithInput(bin, [legacySubagentArg, ...tc.extraArgs], tc.input);
+    assert.equal(pr.status, 0, `${tc.name}: exit code mismatch`);
+    assert.equal(prMjs.status, 0, `${tc.name} (.mjs): exit code mismatch`);
+    assert.equal(prMjs.stdout, pr.stdout, `${tc.name} (.mjs): stdout must match native subcommand`);
+    if (tc.expectDeny) {
+      assert.equal(JSON.parse(pr.stdout).hookSpecificOutput.permissionDecision, "deny", tc.name);
+    } else {
+      assert.equal(pr.stdout, "", tc.name);
+    }
   }
 });
 
-test("3. claude-tui hook: byte-for-byte Node parity on SessionStart, UserPromptSubmit digest, StopFailure truncation, filtering, and refusal", async () => {
+test("3. claude-tui hook: SessionStart, UserPromptSubmit digest, StopFailure truncation, filtering, and refusal", async () => {
   const bin = resolvePionBinary();
   const okSrv = await startHookTcpServer("ok\n");
   const env = {
@@ -565,14 +527,6 @@ test("3. claude-tui hook: byte-for-byte Node parity on SessionStart, UserPromptS
     JSON.stringify({ session_id: "other-sess", hook_event_name: "Stop" }),
   ];
 
-  const nodeEvents: string[] = [];
-  for (const p of hookPayloads) {
-    const before = okSrv.received.length;
-    const r = await runAsyncWithInput(process.execPath, [claudeTuiMjs, "hook"], p, env);
-    assert.equal(r.status, 0, r.stderr);
-    if (okSrv.received.length > before) nodeEvents.push(okSrv.received[okSrv.received.length - 1]!);
-  }
-
   const pionEvents: string[] = [];
   for (const p of hookPayloads) {
     const before = okSrv.received.length;
@@ -581,30 +535,28 @@ test("3. claude-tui hook: byte-for-byte Node parity on SessionStart, UserPromptS
     if (okSrv.received.length > before) pionEvents.push(okSrv.received[okSrv.received.length - 1]!);
   }
 
-  assert.equal(nodeEvents.length, 6, "expected 6 forwarded hook events from Node");
-  assert.deepEqual(pionEvents, nodeEvents, "Pion claude-tui hook events must match Node byte-for-byte");
+  assert.equal(pionEvents.length, 6, "expected 6 forwarded hook events");
   assert.equal(
-    (JSON.parse(nodeEvents[2]!) as { prompt: string }).prompt,
+    (JSON.parse(pionEvents[2]!) as { prompt: string }).prompt,
     sha256("<station_message>\nline 1\nline 2\n</station_message>"),
     "2.1.358 pasted_content wrapper must unwrap to exact inner digest",
   );
   assert.equal(
-    (JSON.parse(nodeEvents[3]!) as { prompt: string }).prompt,
+    (JSON.parse(pionEvents[3]!) as { prompt: string }).prompt,
     sha256('<station_message>\n<pasted_content id="dead">\n</pasted_content>\n<PASTED_CONTENT>\n<pasted_content_other>\n</station_message>'),
     "2.1.358 inner escaped pasted_content tags must normalize idempotently while keeping word boundary",
   );
   assert.equal(
-    (JSON.parse(nodeEvents[4]!) as { prompt: string }).prompt,
+    (JSON.parse(pionEvents[4]!) as { prompt: string }).prompt,
     sha256('<pasted_content id="92b1">\nhello\n</pasted_content id="other">'),
     "mismatched open/close pasted_content ids must not be stripped",
   );
+  assert.equal((JSON.parse(pionEvents[5]!) as { error: string }).error.length, 1500, "StopFailure truncated to 1500 chars");
 
   // Bridge refusal -> non-zero exit
   const badSrv = await startHookTcpServer("nope\n");
   const badEnv = { ...env, STILLFAIL_TUI_PORT: String(badSrv.port) };
-  const nBad = await runAsyncWithInput(process.execPath, [claudeTuiMjs, "hook"], hookPayloads[0]!, badEnv);
   const pBad = await runAsyncWithInput(bin, ["claude-tui", "hook"], hookPayloads[0]!, badEnv);
-  assert.notEqual(nBad.status, 0);
   assert.notEqual(pBad.status, 0);
   assert.ok(pBad.stderr.includes("Claude TUI bridge refused its hook"));
 });
@@ -709,49 +661,40 @@ test("4. claude-tui mcp: HTTP headers/body, tools/list -> ToolsListed, HTTP 500,
     });
   }
 
-  const hooksBeforeNode = hookSrv.received.length;
-  const nRes = await runMcpSession(process.execPath, [claudeTuiMjs, "mcp", mcpUrl], stdinLines, 2);
-  const nodeHookNotify = hookSrv.received.slice(hooksBeforeNode);
-
   const hooksBeforePion = hookSrv.received.length;
   const pRes = await runMcpSession(bin, ["claude-tui", "mcp", mcpUrl], stdinLines, 2);
   const pionHookNotify = hookSrv.received.slice(hooksBeforePion);
 
-  assert.equal(nRes.status, 0, nRes.stderr);
   assert.equal(pRes.status, 0, pRes.stderr);
   const sortById = (s: string) =>
-    s.trim().split("\n").map((l) => JSON.parse(l) as { id: number }).sort((a, b) => a.id - b.id);
-  assert.deepEqual(sortById(pRes.stdout), sortById(nRes.stdout), "MCP stdout JSON-RPC frames must match Node");
-  assert.deepEqual(pionHookNotify, nodeHookNotify, "ToolsListed local hook notification must match Node byte-for-byte");
+    s.trim().split("\n").map((l) => JSON.parse(l) as { id: number; result?: unknown; error?: { code: number } }).sort((a, b) => a.id - b.id);
+  const frames = sortById(pRes.stdout);
+  assert.equal(frames.length, 2);
+  assert.deepEqual(frames[0], { jsonrpc: "2.0", id: 1, result: { tools: [{ name: "chat_post" }] } });
+  assert.equal(frames[1]!.id, 2);
+  assert.equal(frames[1]!.error?.code, -32603);
   assert.equal(pionHookNotify.length, 1);
   assert.deepEqual(JSON.parse(pionHookNotify[0]!), { key: "tui-mcp-key", event: "ToolsListed" });
   assert.ok(seenAuth.every((a) => a === "Bearer tok-mcp-secret"), "every MCP request must send Bearer token");
   assert.ok(seenContentType.every((c) => c === "application/json"), "every MCP request must send application/json");
 
-  // Invalid JSON line -> both Node and Pion exit 1 with stderr output
-  const nBad = await runAsyncWithInput(process.execPath, [claudeTuiMjs, "mcp", mcpUrl], "{broken\n", env);
+  // Invalid JSON line -> exits 1 with stderr output
   const pBad = await runAsyncWithInput(bin, ["claude-tui", "mcp", mcpUrl], "{broken\n", env);
-  assert.equal(nBad.status, 1, "Node mcp invalid JSON must exit 1");
   assert.equal(pBad.status, 1, "Pion mcp invalid JSON must exit 1");
   assert.ok(pBad.stderr.length > 0, "Pion mcp invalid JSON must write stderr");
 
   // No-id notification survives immediate stdin EOF until server responds (202)
   const notifLine = JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n";
   const beforeNotifs = completedNotifs;
-  const nNotif = await runMcpSession(process.execPath, [claudeTuiMjs, "mcp", mcpUrl], notifLine, 0);
   const pNotif = await runMcpSession(bin, ["claude-tui", "mcp", mcpUrl], notifLine, 0);
-  assert.equal(nNotif.status, 0, nNotif.stderr);
   assert.equal(pNotif.status, 0, pNotif.stderr);
-  assert.equal(completedNotifs, beforeNotifs + 2, "both Node and Pion must complete no-id notifications across stdin EOF");
+  assert.equal(completedNotifs, beforeNotifs + 1, "Pion must complete no-id notifications across stdin EOF");
 
-  // 17 MiB single-line MCP frame (>16 MiB) passes cleanly in both Node and Pion
+  // 17 MiB single-line MCP frame (>16 MiB) passes cleanly
   const bigLen = 17 * 1024 * 1024;
   const bigLine = JSON.stringify({ jsonrpc: "2.0", id: 99, method: "tools/big", params: { blob: "A".repeat(bigLen) } }) + "\n";
-  const nBig = await runMcpSession(process.execPath, [claudeTuiMjs, "mcp", mcpUrl], bigLine, 1);
   const pBig = await runMcpSession(bin, ["claude-tui", "mcp", mcpUrl], bigLine, 1);
-  assert.equal(nBig.status, 0, nBig.stderr);
   assert.equal(pBig.status, 0, pBig.stderr);
-  assert.equal(pBig.stdout, nBig.stdout, "17 MiB single-line MCP response must match Node byte-for-byte");
   assert.deepEqual(JSON.parse(pBig.stdout.trim()), { jsonrpc: "2.0", id: 99, result: { len: bigLen } });
 });
 
@@ -950,71 +893,56 @@ process.stdin.on("end", () => process.exit(0));
     mcpConfig: { mcpServers: { stillfail: { type: string; command: string; args: string[] } } };
   }
 
-  // (a) Normal Stop turn: Node vs Pion native (`claude-tui` with REAL process.execPath Node) vs Pion `.mjs` path
-  const nodeReport = join(dir, "node-report.json");
+  // (a) Normal Stop turn: Pion native (`claude-tui`) vs Pion legacy `.mjs` path
   const pionNativeReport = join(dir, "pion-native-report.json");
   const pionMjsReport = join(dir, "pion-mjs-report.json");
 
-  const nRes = await runBridgeTurn(
-    process.execPath,
-    [claudeTuiMjs, process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
-    { FAKE_REPORT_FILE: nodeReport },
-  );
   const pNativeRes = await runBridgeTurn(
     bin,
-    ["claude-tui", process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    ["claude-tui", bin, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
     { FAKE_REPORT_FILE: pionNativeReport },
   );
   const pMjsRes = await runBridgeTurn(
     bin,
-    [claudeTuiMjs, process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    [legacyClaudeTuiArg, bin, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
     { FAKE_REPORT_FILE: pionMjsReport },
   );
 
-  assert.equal(nRes.status, 0, `Node bridge stderr: ${nRes.stderr}`);
   assert.equal(pNativeRes.status, 0, `Pion native bridge stderr: ${pNativeRes.stderr}`);
   assert.equal(pMjsRes.status, 0, `Pion .mjs bridge stderr: ${pMjsRes.stderr}`);
-  assert.equal(pNativeRes.stdout, nRes.stdout, "Pion native TUI bridge stdout must match Node byte-for-byte");
-  assert.equal(pMjsRes.stdout, nRes.stdout, "Pion .mjs TUI bridge stdout must match Node byte-for-byte");
+  assert.equal(pMjsRes.stdout, pNativeRes.stdout, "Pion .mjs TUI bridge stdout must match native");
   assert.equal(
     pNativeRes.stdout,
     '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"result":""}\n',
   );
   assert.ok(pNativeRes.stderr.includes("relay-stderr-probe"), "Pion bridge must forward relay stderr");
 
-  const nr = JSON.parse(readFileSync(nodeReport, "utf8")) as RunnerReport;
   const pr = JSON.parse(readFileSync(pionNativeReport, "utf8")) as RunnerReport;
   const pm = JSON.parse(readFileSync(pionMjsReport, "utf8")) as RunnerReport;
 
   assert.equal(pr.argv0, "--relay-pty");
   assert.equal(pr.argv1, "/usr/bin/fake-claude");
   assert.equal(pr.settings.skipDangerousModePermissionPrompt, true);
-  assert.deepEqual(Object.keys(pr.settings.hooks).sort(), Object.keys(nr.settings.hooks).sort());
-  assert.equal(pr.pasted, nr.pasted, "exact pasted <station_message> must match Node byte-for-byte");
+  assert.deepEqual(
+    Object.keys(pr.settings.hooks).sort(),
+    ["PostCompact", "PreCompact", "SessionStart", "Stop", "StopFailure", "UserPromptSubmit"],
+  );
   assert.equal(pr.pasted, "<station_message>\nhello pion tui\n</station_message>");
   assert.deepEqual(pr.steps, ["tools_listed", "session_start", "user_prompt_submit", "stop"]);
   assert.deepEqual(pm.steps, ["tools_listed", "session_start", "user_prompt_submit", "stop"]);
   assert.equal(pr.mcpConfig.mcpServers.stillfail.type, "stdio");
   assert.deepEqual(pr.mcpConfig.mcpServers.stillfail.args, ["claude-tui", "mcp", mcpUrl]);
-  assert.equal(pm.mcpConfig.mcpServers.stillfail.command, process.execPath);
-  assert.deepEqual(pm.mcpConfig.mcpServers.stillfail.args, [claudeTuiMjs, "mcp", mcpUrl]);
+  assert.equal(pm.mcpConfig.mcpServers.stillfail.command, bin);
+  assert.deepEqual(pm.mcpConfig.mcpServers.stillfail.args, [legacyClaudeTuiArg, "mcp", mcpUrl]);
 
-  // (b) StopFailure turn: Node vs Pion native must emit identical `is_error: true` result frame
-  const nodeFailReport = join(dir, "node-fail-report.json");
+  // (b) StopFailure turn emits `is_error: true` result frame
   const pionFailReport = join(dir, "pion-fail-report.json");
-  const nFailRes = await runBridgeTurn(
-    process.execPath,
-    [claudeTuiMjs, process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
-    { FAKE_REPORT_FILE: nodeFailReport, FAKE_STOP_FAILURE: "1" },
-  );
   const pFailRes = await runBridgeTurn(
     bin,
-    ["claude-tui", process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    ["claude-tui", bin, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
     { FAKE_REPORT_FILE: pionFailReport, FAKE_STOP_FAILURE: "1" },
   );
-  assert.equal(nFailRes.status, 0, nFailRes.stderr);
   assert.equal(pFailRes.status, 0, pFailRes.stderr);
-  assert.equal(pFailRes.stdout, nFailRes.stdout, "StopFailure result frame must match Node byte-for-byte");
   assert.equal(
     pFailRes.stdout,
     '{"type":"system","subtype":"init"}\n{"type":"result","is_error":true,"result":"simulated API rate limit"}\n',
@@ -1027,32 +955,34 @@ process.stdin.on("end", () => process.exit(0));
   const agentsDir = join(root, "station/assets/agents");
   const pRelRes = await runBridgeTurn(
     bin,
-    ["./claude-tui.mjs", process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    ["./claude-tui.mjs", bin, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
     { FAKE_REPORT_FILE: pionRelReport, FAKE_CALLBACK_CWD: emptyCwd },
     agentsDir,
   );
   assert.equal(pRelRes.status, 0, `Pion relative ./claude-tui.mjs stderr: ${pRelRes.stderr}`);
-  assert.equal(pRelRes.stdout, nRes.stdout, "relative ./claude-tui.mjs stdout must match Node byte-for-byte");
+  assert.equal(pRelRes.stdout, pNativeRes.stdout, "relative ./claude-tui.mjs stdout must match native");
   const prel = JSON.parse(readFileSync(pionRelReport, "utf8")) as RunnerReport;
-  assert.equal(prel.mcpConfig.mcpServers.stillfail.args[0], claudeTuiMjs, "relative ./claude-tui.mjs must resolve to absolute script path");
+  assert.equal(prel.mcpConfig.mcpServers.stillfail.args[0], legacyClaudeTuiArg, "relative ./claude-tui.mjs must resolve to absolute script path");
   assert.deepEqual(prel.steps, ["tools_listed", "session_start", "user_prompt_submit", "stop"]);
 
-  // (d) Symlinked `./claude-tui.mjs -> claude-tui-v3.mjs` entry: mode dispatch keeps original argv[1]
-  // while callbacks resolve to realpath (`.../claude-tui-v3.mjs`) and execute cleanly from `emptyCwd`
+  // (d) Symlinked `./claude-tui.mjs -> real/claude-tui.mjs` entry: mode dispatch keeps original argv[1]
+  // while callbacks resolve to realpath (`.../real/claude-tui.mjs`) and execute cleanly from `emptyCwd`
   const symDir = freshDir("tui-symlink-entry");
-  const targetV3 = join(symDir, "claude-tui-v3.mjs");
+  const realDir = join(symDir, "real");
+  mkdirSync(realDir, { recursive: true });
+  const targetV3 = join(realDir, "claude-tui.mjs");
   const linkEntry = join(symDir, "claude-tui.mjs");
-  copyFileSync(claudeTuiMjs, targetV3);
+  writeFileSync(targetV3, "// legacy placeholder\n");
   symlinkSync(targetV3, linkEntry);
   const pionSymReport = join(dir, "pion-sym-report.json");
   const pSymRes = await runBridgeTurn(
     bin,
-    ["./claude-tui.mjs", process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    ["./claude-tui.mjs", bin, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
     { FAKE_REPORT_FILE: pionSymReport, FAKE_CALLBACK_CWD: emptyCwd },
     symDir,
   );
-  assert.equal(pSymRes.status, 0, `Pion symlink ./claude-tui.mjs -> claude-tui-v3.mjs stderr: ${pSymRes.stderr}`);
-  assert.equal(pSymRes.stdout, nRes.stdout, "symlinked ./claude-tui.mjs stdout must match Node byte-for-byte");
+  assert.equal(pSymRes.status, 0, `Pion symlink ./claude-tui.mjs -> real/claude-tui.mjs stderr: ${pSymRes.stderr}`);
+  assert.equal(pSymRes.stdout, pNativeRes.stdout, "symlinked ./claude-tui.mjs stdout must match native");
   const psym = JSON.parse(readFileSync(pionSymReport, "utf8")) as RunnerReport;
   assert.equal(
     psym.mcpConfig.mcpServers.stillfail.args[0],
@@ -1061,32 +991,22 @@ process.stdin.on("end", () => process.exit(0));
   );
   assert.deepEqual(psym.steps, ["tools_listed", "session_start", "user_prompt_submit", "stop"]);
 
-  // (e) FB-273: Claude Code 2.1.358 pasted_content wrapper + inner tag escape round-trip (Node vs Pion native)
+  // (e) FB-273: Claude Code 2.1.358 pasted_content wrapper + inner tag escape round-trip
   const paste21358Input = JSON.stringify({
     type: "user",
     message: {
       content: [{ text: 'check <pasted_content id="dead">\ninner\n</pasted_content>\n<PASTED_CONTENT>\n<pasted_content_other>' }],
     },
   }) + "\n";
-  const node21358Report = join(dir, "node-21358-report.json");
   const pion21358Report = join(dir, "pion-21358-report.json");
-  const n21358Res = await runBridgeTurn(
-    process.execPath,
-    [claudeTuiMjs, process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
-    { FAKE_REPORT_FILE: node21358Report, FAKE_PASTE_21358: "1" },
-    emptyCwd,
-    paste21358Input,
-  );
   const p21358Res = await runBridgeTurn(
     bin,
-    ["claude-tui", process.execPath, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
+    ["claude-tui", bin, fakeRunner, "/usr/bin/fake-claude", "--settings", initialSettings, "--mcp-config", initialMcp],
     { FAKE_REPORT_FILE: pion21358Report, FAKE_PASTE_21358: "1" },
     emptyCwd,
     paste21358Input,
   );
-  assert.equal(n21358Res.status, 0, `Node 2.1.358 bridge stderr: ${n21358Res.stderr}`);
   assert.equal(p21358Res.status, 0, `Pion 2.1.358 bridge stderr: ${p21358Res.stderr}`);
-  assert.equal(p21358Res.stdout, n21358Res.stdout, "2.1.358 pasted_content round-trip stdout must match Node byte-for-byte");
   assert.equal(
     p21358Res.stdout,
     '{"type":"system","subtype":"init"}\n{"type":"result","is_error":false,"result":""}\n',
@@ -1105,4 +1025,40 @@ process.stdin.on("end", () => process.exit(0));
     }
     assert.equal(alive, false, `fake runner PID ${pid} must not remain as an orphan process`);
   }
+});
+
+test("6. agy-stop-hook: native subcommand and legacy .mjs path dispatch, per-conversationId isolation, and invalid payloads", () => {
+  const bin = resolvePionBinary();
+  const stateDir = freshDir("agy-stop-hook");
+  const parent = "11111111-1111-4111-8111-111111111111";
+  const child = "22222222-2222-4222-8222-222222222222";
+
+  const r1 = runSyncWithInput(bin, ["agy-stop-hook"], JSON.stringify({ conversationId: parent, hookEventName: "Stop", fullyIdle: false }), { STILLFAIL_AGY_STATE_DIR: stateDir });
+  assert.deepEqual([r1.status, r1.stdout, r1.stderr], [0, "{}", ""]);
+  const p1 = JSON.parse(readFileSync(join(stateDir, `${parent}.json`), "utf8")) as { fullyIdle: boolean; at: number };
+  assert.equal(p1.fullyIdle, false);
+  assert.equal(typeof p1.at, "number");
+
+  const r2 = runSyncWithInput(bin, [legacyAgyStopArg], JSON.stringify({ conversationId: child, hookEventName: "Stop", fullyIdle: true }), { STILLFAIL_AGY_STATE_DIR: stateDir });
+  assert.deepEqual([r2.status, r2.stdout, r2.stderr], [0, "{}", ""]);
+  assert.equal(JSON.parse(readFileSync(join(stateDir, `${parent}.json`), "utf8")).fullyIdle, false);
+  assert.equal(JSON.parse(readFileSync(join(stateDir, `${child}.json`), "utf8")).fullyIdle, true);
+
+  const ignoredDir = freshDir("agy-stop-ignored");
+  const rUnset = runSyncWithInput(bin, ["agy-stop-hook"], JSON.stringify({ conversationId: "abc", hookEventName: "Stop", fullyIdle: false }), { STILLFAIL_AGY_STATE_DIR: undefined });
+  assert.deepEqual([rUnset.status, rUnset.stdout, rUnset.stderr], [0, "{}", ""]);
+  for (const bad of [
+    "",
+    "not-json",
+    "null",
+    JSON.stringify({ conversationId: "abc", hookEventName: "PostToolUse", fullyIdle: false }),
+    JSON.stringify({ conversationId: "abc", hookEventName: "Stop" }),
+    JSON.stringify({ conversationId: "abc", hookEventName: "Stop", fullyIdle: "false" }),
+    JSON.stringify({ conversationId: "../escape", hookEventName: "Stop", fullyIdle: false }),
+    JSON.stringify({ conversationId: "", hookEventName: "Stop", fullyIdle: false }),
+  ]) {
+    const rb = runSyncWithInput(bin, ["agy-stop-hook"], bad, { STILLFAIL_AGY_STATE_DIR: ignoredDir });
+    assert.deepEqual([rb.status, rb.stdout, rb.stderr], [0, "{}", ""], bad);
+  }
+  assert.equal(readdirSync(ignoredDir).length, 0);
 });
