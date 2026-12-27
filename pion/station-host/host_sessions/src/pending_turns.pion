@@ -939,7 +939,7 @@ fn deliver_pending_prepare(
   apart~ : Map[String, Bool] = Map::new(),
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  // (no turn begins on a store that takes this no more than it would the turn)
+  // (one it is still owed of is passed over: `deliver_pending_with`)
   let _ = settle_owed_given(None, db, owner, owner.failover.owed, owner.mono_ms())
   let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs()) {
     Ok(v) => v
@@ -1046,6 +1046,9 @@ fn deliver_pending_with(
       continue
     }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
+    // (nothing is given it while the store has yet to note what its agent has, or that is given again: messages, choices,
+    // widgets, where it moved; looked at again as that is noted, `settle_owed_ends`)
+    if owner.failover.owed.owes_given(key) { continue }
     // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }
     let newest = batch.newest()

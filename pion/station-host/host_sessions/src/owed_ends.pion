@@ -207,7 +207,10 @@ fn settle_owed_ends(
   lengths~ : Option[TranscriptLengthsGatherer] = None,
 ) -> Unit {
   // (before the ends: what a turn was given is noted by when it is over)
-  if all || e.owed.given_due <= now_mono_ms { let _ = settle_owed_given(w_opt, db, owner, e.owed, now_mono_ms) }
+  if all || e.owed.given_due <= now_mono_ms {
+    // (its chat was passed over meanwhile)
+    if e.owed.given.length() > 0 && settle_owed_given(w_opt, db, owner, e.owed, now_mono_ms) { owner.inbox_changed = true }
+  }
   let landed = e.owed.landed
   e.owed.landed = []
   for o in landed {

@@ -1250,13 +1250,13 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
               // (never the queued, unwritten input)
               if run.queue.written.length() > 0 {
                 match unread_left(db, owner, key, run, wall_now()) {
-                  Err(err) => log_err(err.message)
+                  Err(err) => { log_err(err.message); e.owed.owe_given(given_unnoted(owner, key, run, wall_now(), left=true)) }
                   _ => ()
                 }
               } else {
                 match acknowledge(db, owner, key, run, wall_now()) {
                   Ok(_) => run.clear_steer_written()
-                  Err(err) => { log_err(err.message); e.owed.owe_given(given_unnoted(owner, key, run, wall_now(), whole=true)) }
+                  Err(err) => { log_err(err.message); e.owed.owe_given(given_unnoted(owner, key, run, wall_now(), left=true)) }
                 }
               }
             }
