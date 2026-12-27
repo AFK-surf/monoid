@@ -133,27 +133,35 @@ try:
         if not killed and (proc.returncode or error):
             raise RuntimeError(f"Screen helper failed: {proc.returncode}, {error}")
 
+    # ASCII characters use the static X11 keymap and must not consume any spare keycode.
+    proc = start()
+    assert send(proc, "a") == ord("a")
+    assert mapping() == initial
+    stop(proc)
+    assert mapping() == initial
+    print("ASCII text uses static keymap without touching spare keycodes")
+
     # A killed view must not consume another spare keycode on every reconnect.
     for i in range(len(spare) + 1):
         proc = start()
-        assert send(proc, "a") == ord("a")
+        assert send(proc, "中") == 0x01004e2d
         stop(proc, killed=True)
     current = mapping()
     assert sum(not any(row) for row in current.values()) == len(spare) - 1
     proc = start()
-    assert send(proc, "中") == 0x01004e2d
+    assert send(proc, "文") == 0x01006587
     stop(proc)
     assert mapping() == initial
     print("abandoned keycodes recovered after repeated view deaths")
 
     # Two live views must not claim the same spare or restore each other's mapping.
     first, second = start(), start()
-    assert send(first, "a") == ord("a")
-    assert send(second, "b") == ord("b")
+    assert send(first, "中") == 0x01004e2d
+    assert send(second, "文") == 0x01006587
     stop(first, killed=True)
     third = start()
-    assert send(third, "c") == ord("c")
-    assert send(second, "b") == ord("b")
+    assert send(third, "测") == 0x01006d4b
+    assert send(second, "文") == 0x01006587
     stop(third)
     stop(second)
     assert mapping() == initial
@@ -161,7 +169,7 @@ try:
 
     # A change made by another X11 client must survive recovery of an abandoned lease.
     proc = start()
-    assert send(proc, "a") == ord("a")
+    assert send(proc, "中") == 0x01004e2d
     current = mapping()
     changed = [key for key in spare if current[key] != initial[key]]
     assert len(changed) == 1
@@ -171,7 +179,7 @@ try:
     expected = mapping()[changed[0]]
     stop(proc, killed=True)
     proc = start()
-    assert send(proc, "b") == ord("b")
+    assert send(proc, "文") == 0x01006587
     stop(proc)
     assert mapping()[changed[0]] == expected
     print("recovery preserves another client's keymap changes")
