@@ -720,7 +720,7 @@ fn deck_reset(s : ScreenSess, u : ScreenUi, at : Double) -> Unit {
 fn deck_pad_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let d = u.deck
   d.hold_off = fn() { }
-  guard d.mode == deck_pad_mode && !d.moved && d.fingers.length() == 1 && !u.left_locked.untracked() else { return }
+  guard d.mode == deck_pad_mode && !d.moved && d.fingers.length() == 1 && !lock_is_same(n.tree_id(), u) else { return }
   if !s.driving() {
     d.mode = deck_done_mode
     return
@@ -740,6 +740,7 @@ fn deck_pad_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     return
   }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
+  screen_primary_preempt(s, u, at, keep_deck=true)
   deck_hold_mods(u, send, true)
   send(pointer_input("down", u.pad.at(), btn_primary))
   ui::haptic(.LongPress)
@@ -752,7 +753,7 @@ fn deck_pad_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn deck_menu_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   let d = u.deck
   d.menu_off = fn() { }
-  guard d.mode == deck_menu_wait_mode && d.fingers.length() == 1 && !u.left_locked.untracked() else { return }
+  guard d.mode == deck_menu_wait_mode && d.fingers.length() == 1 && !lock_is_same(n.tree_id(), u) else { return }
   let at = n.logic_at()
   if !s.driving() {
     grab_to(u, false, at)
@@ -760,6 +761,7 @@ fn deck_menu_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     return
   }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
+  screen_primary_preempt(s, u, at, keep_deck=true)
   click(send, u.pad.at(), btn_secondary, u.held.consume_once())
   ui::haptic(.ContextClick)
   let f = d.fingers[0]
@@ -775,17 +777,18 @@ fn deck_menu_held(n : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 
 ///|
 /// Single-finger trackpad step shared by Moved and Up-with-displacement.
-fn deck_pad_step(u : ScreenUi, x : Double, y : Double, at : Double, send : (codec::Json) -> Unit) -> Unit {
+fn deck_pad_step(n : view::View, s : ScreenSess, u : ScreenUi, x : Double, y : Double, at : Double, send : (codec::Json) -> Unit) -> Unit {
   let d = u.deck
-  let locked = u.left_locked.untracked()
+  let same_locked = lock_is_same(n.tree_id(), u)
   let hfar = ((x - d.hold_sx) * (x - d.hold_sx) + (y - d.hold_sy) * (y - d.hold_sy)).sqrt()
   if d.mode == deck_pad_mode && !d.moved && hfar > screen_slop {
     d.moved = true
     (d.hold_off)()
     d.hold_off = fn() { }
-  } else if d.mode == deck_menu_wait_mode && hfar > screen_slop && !locked {
+  } else if d.mode == deck_menu_wait_mode && hfar > screen_slop && !same_locked {
     (d.menu_off)()
     d.menu_off = fn() { }
+    screen_primary_preempt(s, u, at, keep_deck=true)
     deck_hold_mods(u, send, true)
     send(pointer_input("down", u.pad.at(), btn_primary))
     d.mode = deck_drag_mode
@@ -794,7 +797,10 @@ fn deck_pad_step(u : ScreenUi, x : Double, y : Double, at : Double, send : (code
     d.menu_moved = true
   }
   if d.mode == deck_drag_mode || d.mode == deck_menu_open_mode || (d.mode == deck_pad_mode && d.moved) {
-    let buttons = if d.mode == deck_drag_mode || (d.mode == deck_pad_mode && locked) { btn_primary } else { 0 }
+    let buttons = if d.mode == deck_drag_mode || (d.mode == deck_pad_mode && same_locked) { btn_primary } else { 0 }
+    if d.mode != deck_drag_mode && !same_locked && u.shown_at(at).w > 0.0 && (x != d.lx || y != d.ly) {
+      screen_primary_preempt(s, u, at, keep_deck=true)
+    }
     d.speed = pad_finger_moved(u, d.speed, x - d.lx, y - d.ly, at - d.last_at, at, buttons, send)
     d.lx = x
     d.ly = y
@@ -963,7 +969,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         if d.mode == deck_drag_mode && e.finger != d.driver {
           return
         }
-        deck_pad_step(u, e.x, e.y, at, send)
+        deck_pad_step(n, s, u, e.x, e.y, at, send)
       } else if d.mode == deck_two_mode {
         // (the way since the last move scrolled, each move's own; their pace measured over a moment at least, from
         // `two_c`, as the stage's two fingers' is)
@@ -999,7 +1005,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       let is_pad = d.mode == deck_pad_mode || d.mode == deck_drag_mode || d.mode == deck_menu_wait_mode || d.mode == deck_menu_open_mode
       if d.mode == deck_drag_mode && d.fingers.length() > 1 {
         if e.finger == d.driver && !called_off && (e.x != d.lx || e.y != d.ly) {
-          deck_pad_step(u, e.x, e.y, at, send)
+          deck_pad_step(n, s, u, e.x, e.y, at, send)
         }
         deck_finger_drop(d, e.finger)
         if e.finger == d.driver {
@@ -1014,7 +1020,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
       }
       if is_pad {
         if !called_off && (e.x != d.lx || e.y != d.ly) {
-          deck_pad_step(u, e.x, e.y, at, send)
+          deck_pad_step(n, s, u, e.x, e.y, at, send)
         }
         deck_timers_stop(u)
       }
@@ -1036,6 +1042,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         // (not after a finger moved the pointer first: the other only rested on it)
         if !d.two_moved && !d.moved && at - d.down_at <= screen_hold_ms {
           deck_pad_start(s, u)
+          screen_primary_preempt(s, u, at, keep_deck=true)
           click(send, u.pad.at(), btn_secondary, u.held.consume_once())
           ui::haptic(.ContextClick)
         } else if d.two_moved && at - d.two_at <= fling_still_ms {
@@ -1046,11 +1053,13 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         }
         d.mode = deck_done_mode
       } else if d.mode == deck_pad_mode {
-        if !called_off && !d.moved && d.fingers.length() == 1 && (u.left_locked.untracked() || at - d.down_at <= screen_hold_ms) {
+        let same_locked = lock_is_same(n.tree_id(), u)
+        if !called_off && !d.moved && d.fingers.length() == 1 && (same_locked || at - d.down_at <= screen_hold_ms) {
           // (the trackpad tapped: a click where it points; 左键 held from its button, let go there instead, as the stage's)
-          if u.left_locked.untracked() {
+          if same_locked {
             left_let_go(s, u, Some(u.pad.at()))
           } else {
+            screen_primary_preempt(s, u, at, keep_deck=true)
             click(send, u.pad.at(), btn_primary, u.held.consume_once())
           }
           ui::haptic(.KeyboardTap)
@@ -1059,12 +1068,14 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         deck_drag_release(s, u, at)
       } else if d.mode == deck_menu_wait_mode {
         grab_to(u, false, at)
-        if !called_off && !u.left_locked.untracked() {
+        if !called_off && !lock_is_same(n.tree_id(), u) {
+          screen_primary_preempt(s, u, at, keep_deck=true)
           click(send, u.pad.at(), btn_secondary, u.held.consume_once())
           ui::haptic(.ContextClick)
         }
       } else if d.mode == deck_menu_open_mode {
         if !called_off && d.menu_moved {
+          screen_primary_preempt(s, u, at, keep_deck=true)
           click(send, u.pad.at(), btn_primary, u.held.consume_once())
           ui::haptic(.KeyboardTap)
         }

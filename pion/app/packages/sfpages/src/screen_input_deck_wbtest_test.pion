@@ -1923,3 +1923,412 @@ test "closing lingering window ends temporary deck trackpad mode on surviving wi
   }
   screen_done(r.t)
 }
+
+///|
+test "cross-window primary-button handoff between input deck drag and stage holds" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  // (c) W0 Input Deck Shift+drag -> W1 stage direct touch drag -> W0 closes / W0 deck lifts
+  let r1 = deck_rig(touch="direct")
+  r1.sess().hold_menu_set.set(Some(false))
+  deck_up(r1)
+  deck_tab(r1, "web-pages.screen.deck.pad")
+  r1.t.run_for(deck_morph_in_ms)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let (gx1, gy1) = deck_key_at(r1, "G")
+  u1.held.press(mod_shift)
+  let f1 = r1.inputs().length()
+  finger_down(r1, 300, gx1, gy1)
+  r1.t.run_for(screen_hold_ms)
+  if u1.deck.mode != deck_drag_mode || !u1.deck.hold_mods_down {
+    panic("P1-4c: expected active W0 deck drag")
+  }
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  let w1_pt = signals::ref_new((0.0, 0.0))
+  let mut err1 = ""
+  ui::set_pointing(Some(.Finger))
+  r1.t.in_window(wid1, fn() {
+    let (wx, wy) = u1.stage_xy()
+    let shown = u1.shown_at(r1.t.time())
+    w1_pt.v = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.5)
+    r1.t.touch_raw(0, 0, w1_pt.v.0, w1_pt.v.1, r1.t.time())
+    r1.t.touch_raw(1, 0, w1_pt.v.0 + 40.0, w1_pt.v.1, r1.t.time())
+  })
+  ui::set_pointing(Option::None)
+  if u1.deck.mode == deck_drag_mode || u1.deck.hold_mods_down {
+    err1 = "P1-4c: W1 stage direct drag did not release W0 deck drag"
+  }
+  let f1_w0 = r1.inputs().length()
+  finger_up(r1, 300, gx1, gy1)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  if err1 == "" && !deck_trace_no_move(r1, f1_w0).is_empty() {
+    err1 = "P1-4c: W0 deck lift/close emitted packets after W1 stage takeover: " + deck_trace_no_move(r1, f1_w0).join(",")
+  }
+  ui::set_pointing(Some(.Finger))
+  r1.t.in_window(wid1, fn() { r1.t.touch_raw(2, 0, w1_pt.v.0 + 40.0, w1_pt.v.1, r1.t.time()) })
+  ui::set_pointing(Option::None)
+  let t1 = deck_trace_no_move(r1, f1)
+  if err1 == "" && t1 != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0", "ptr down \{btn_primary}", "ptr up \{btn_primary}"] {
+    err1 = "P1-4c trace mismatch: " + t1.join(",")
+  }
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+  if err1 != "" { panic(err1) }
+
+  // (c2) W0 Input Deck Shift+drag -> W1 mouse drag -> W0 closes / lifts
+  let r2 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let (gx2, gy2) = deck_key_at(r2, "G")
+  u2.held.press(mod_shift)
+  let f2 = r2.inputs().length()
+  finger_down(r2, 301, gx2, gy2)
+  r2.t.run_for(screen_hold_ms)
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=1280.0, h=800.0)
+  let w2_pt = signals::ref_new((0.0, 0.0))
+  let mut err2 = ""
+  ui::set_pointing(Some(.Mouse))
+  r2.t.in_window(wid2, fn() {
+    let (wx, wy) = u2.stage_xy()
+    let shown = u2.shown_at(r2.t.time())
+    w2_pt.v = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.5)
+    r2.t.press_at(w2_pt.v.0, w2_pt.v.1)
+  })
+  ui::set_pointing(Option::None)
+  if u2.deck.mode == deck_drag_mode || u2.deck.hold_mods_down {
+    err2 = "P1-4c2: W1 mouse drag did not release W0 deck drag"
+  }
+  let f2_w0 = r2.inputs().length()
+  finger_up(r2, 301, gx2, gy2)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  if err2 == "" && !deck_trace_no_move(r2, f2_w0).is_empty() {
+    err2 = "P1-4c2: W0 deck lift/close emitted packets after W1 mouse takeover"
+  }
+  ui::set_pointing(Some(.Mouse))
+  r2.t.in_window(wid2, fn() { r2.t.release(w2_pt.v.0, w2_pt.v.1) })
+  ui::set_pointing(Option::None)
+  let t2 = deck_trace_no_move(r2, f2)
+  if err2 == "" && t2 != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0", "ptr down \{btn_primary}", "ptr up 0"] {
+    err2 = "P1-4c2 trace mismatch: " + t2.join(",")
+  }
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  screen_done(r2.t)
+  if err2 != "" { panic(err2) }
+
+  // (d) W0 stage direct touch drag (with Shift) -> W1 Input Deck long-press drag -> W0 closes / lifts
+  let r3 = deck_rig(touch="direct")
+  r3.sess().hold_menu_set.set(Some(false))
+  deck_up(r3)
+  deck_tab(r3, "web-pages.screen.deck.pad")
+  r3.t.run_for(deck_morph_in_ms)
+  windows_of_run(r3)
+  let u3 = r3.ui()
+  let (ax3, ay3) = r3.at(0.4, 0.25)
+  u3.held.press(mod_shift)
+  let f3 = r3.inputs().length()
+  let mut err3 = ""
+  ui::set_pointing(Some(.Finger))
+  r3.t.touch_raw(0, 0, ax3, ay3, r3.t.time())
+  r3.t.touch_raw(1, 0, ax3 + 40.0, ay3, r3.t.time())
+  ui::set_pointing(Option::None)
+  if u3.gesture.mode != 1 || !u3.gesture.direct_down {
+    err3 = "P1-4d: expected active W0 stage direct drag"
+  }
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  let w3_g = signals::ref_new((0.0, 0.0))
+  r3.t.in_window(wid3, fn() {
+    w3_g.v = deck_key_at(r3, "G")
+    finger_down(r3, 302, w3_g.v.0, w3_g.v.1)
+    r3.t.run_for(screen_hold_ms)
+  })
+  if err3 == "" && (u3.gesture.mode != 0 || !u3.gesture.fingers.is_empty()) {
+    err3 = "P1-4d: W1 deck long-press drag did not release W0 stage drag"
+  }
+  let f3_w0 = r3.inputs().length()
+  ui::set_pointing(Some(.Finger))
+  r3.t.touch_raw(2, 0, ax3 + 40.0, ay3, r3.t.time())
+  ui::set_pointing(Option::None)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r3.t)
+  if err3 == "" && !deck_trace_no_move(r3, f3_w0).is_empty() {
+    err3 = "P1-4d: W0 stage lift/close emitted packets after W1 deck takeover: " + deck_trace_no_move(r3, f3_w0).join(",")
+  }
+  r3.t.in_window(wid3, fn() { finger_up(r3, 302, w3_g.v.0, w3_g.v.1) })
+  let t3 = deck_trace_no_move(r3, f3)
+  if err3 == "" && t3 != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0", "ptr down \{btn_primary}", "ptr up \{btn_primary}"] {
+    err3 = "P1-4d trace mismatch: " + t3.join(",")
+  }
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  screen_done(r3.t)
+  if err3 != "" { panic(err3) }
+}
+
+///|
+test "non-final close of W0 preserves W1 deck linger until timer expires" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let r = deck_rig()
+  deck_up(r)
+  windows_of_run(r)
+  let u = r.ui()
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=390.0, h=844.0)
+  r.t.in_window(wid, fn() {
+    let (gx, gy) = deck_key_at(r, "G")
+    finger_down(r, 310, gx, gy)
+    finger_move(r, 310, gx + 40.0, gy)
+    finger_up(r, 310, gx + 40.0, gy)
+  })
+  if !u.deck.live || u.deck.linger_owner is Option::None {
+    panic("P2-1: expected active W1 deck linger before W0 close")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  r.t.draw()
+  r.t.draw()
+  if !u.input_deck.untracked() || !u.deck.live || u.deck.linger_owner is Option::None {
+    panic("P2-1: non-final close of W0 closed W1 deck or cancelled linger: open=\{u.input_deck.untracked()} live=\{u.deck.live}")
+  }
+  r.t.run_for(deck_linger_ms + deck_morph_out_ms + 500.0)
+  if u.deck.live || u.deck.linger_owner is Some(_) {
+    panic("P2-1: W1 deck linger did not expire cleanly after timer")
+  }
+  nav_rested(r.t)
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  nav_rested(r.t)
+  screen_done(r.t)
+}
+
+///|
+test "input deck trackpad swipe preempts foreign holds and downgrades borrowed drag on unlock" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let full_trace = fn(r : ScreenRig, from : Int) -> Array[(String, String, Double, String)] {
+    collections::arr_map(r.inputs_since(from), fn(j) {
+      (settings::text(Some(j), "t"), kind_of_input(j), settings::number(Some(j), "buttons"), settings::text(Some(j), "code"))
+    })
+  }
+  // (a) W0 Shift+left_locked -> W1 input deck trackpad swipe releases lock + Shift BEFORE move0, lock_at untouched
+  let r1 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r1)
+  let u1 = r1.ui()
+  let w0_tree1 = collections::opt_unwrap(u1.stage_node).tree_id()
+  u1.held.press(mod_shift)
+  let f1 = r1.inputs().length()
+  left_hold(r1.sess(), u1, owner=Some(w0_tree1))
+  let lock_at1 = u1.lock_at
+  let wid1 = open_window_beside_rig(r1, "browser:tab-1", w=390.0, h=844.0)
+  r1.t.in_window(wid1, fn() {
+    let (gx, gy) = deck_key_at(r1, "G")
+    finger_down(r1, 410, gx, gy)
+    finger_move(r1, 410, gx + 30.0, gy)
+    finger_move(r1, 410, gx + 60.0, gy)
+    finger_up(r1, 410, gx + 60.0, gy)
+  })
+  let ev1 = full_trace(r1, f1)
+  if u1.left_locked.untracked() {
+    panic("deck trackpad swipe did not release foreign left_locked")
+  }
+  if u1.lock_at != lock_at1 {
+    panic("deck trackpad swipe move0 mutated u.lock_at")
+  }
+  if ev1.length() < 5 || ev1[0] != ("key", "down", 0.0, "ShiftLeft") || ev1[1] != ("pointer", "down", 1.0, "") || ev1[2] != ("pointer", "up", 0.0, "") || ev1[3] != ("key", "up", 0.0, "ShiftLeft") || ev1[4] != ("pointer", "move", 0.0, "") {
+    panic("deck trackpad swipe trace mismatch: len=\{ev1.length()}")
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r1.t)
+  r1.t.close_window_beside(wid1)
+  r1.t.draw()
+  screen_done(r1.t)
+
+  // (b) W0 deck drag -> W1 stage trackpad swipe releases deck drag + Shift BEFORE move0
+  let r2 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r2)
+  let u2 = r2.ui()
+  let (gx2, gy2) = deck_key_at(r2, "G")
+  u2.held.press(mod_shift)
+  let f2 = r2.inputs().length()
+  finger_down(r2, 411, gx2, gy2)
+  r2.t.run_for(screen_hold_ms)
+  let wid2 = open_window_beside_rig(r2, "browser:tab-1", w=390.0, h=844.0)
+  let mut err2 = ""
+  ui::set_pointing(Some(.Finger))
+  r2.t.in_window(wid2, fn() {
+    let (wx, wy) = u2.stage_xy()
+    let shown = u2.shown_at(r2.t.time())
+    let (px, py) = (wx + shown.x + shown.w * 0.5, wy + shown.y + shown.h * 0.25)
+    r2.t.touch_raw(0, 0, px, py, r2.t.time())
+    r2.t.touch_raw(1, 0, px + 30.0, py, r2.t.time())
+    r2.t.touch_raw(1, 0, px + 60.0, py, r2.t.time())
+    r2.t.touch_raw(2, 0, px + 60.0, py, r2.t.time())
+  })
+  ui::set_pointing(Option::None)
+  let ev2 = full_trace(r2, f2)
+  if u2.deck.mode == deck_drag_mode || u2.deck.hold_mods_down {
+    err2 = "W1 stage trackpad swipe did not release W0 deck drag"
+  } else if ev2.length() < 5 || ev2[0] != ("key", "down", 0.0, "ShiftLeft") || ev2[1] != ("pointer", "down", 1.0, "") || ev2[2] != ("pointer", "up", 1.0, "") || ev2[3] != ("key", "up", 0.0, "ShiftLeft") || ev2[4] != ("pointer", "move", 0.0, "") {
+    err2 = "W1 stage trackpad swipe over W0 deck drag trace mismatch: len=\{ev2.length()}"
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r2.t)
+  r2.t.close_window_beside(wid2)
+  r2.t.draw()
+  screen_done(r2.t)
+  if err2 != "" { panic(err2) }
+
+  // (c) W0 left_locked + borrowed deck trackpad drag -> W1 left_hold preempt (keeping deck mounted) -> W0 deck finger continues: 0 stray move0
+  let r3 = deck_pad_rig(hold_menu=false)
+  windows_of_run(r3)
+  let u3 = r3.ui()
+  let w0_tree3 = collections::opt_unwrap(u3.stage_node).tree_id()
+  left_hold(r3.sess(), u3, owner=Some(w0_tree3))
+  let (gx3, gy3) = deck_key_at(r3, "G")
+  finger_down(r3, 412, gx3, gy3)
+  finger_move(r3, 412, gx3 + 30.0, gy3)
+  finger_move(r3, 412, gx3 + 60.0, gy3)
+  let wid3 = open_window_beside_rig(r3, "browser:tab-1", w=390.0, h=844.0)
+  let mut err3 = ""
+  r3.t.in_window(wid3, fn() {
+    let w1_tree3 = collections::opt_unwrap(u3.stage_node).tree_id()
+    left_hold(r3.sess(), u3, owner=Some(w1_tree3), at=r3.t.time())
+  })
+  if !u3.input_deck.untracked() || u3.deck.fingers.length() != 1 || u3.deck.mode != deck_done_mode {
+    err3 = "expected open deck with downgraded finger after W1 left_hold: open=\{u3.input_deck.untracked()} fingers=\{u3.deck.fingers.length()} mode=\{u3.deck.mode}"
+  }
+  let f_cont = r3.inputs().length()
+  finger_move(r3, 412, gx3 + 90.0, gy3)
+  finger_move(r3, 412, gx3 + 120.0, gy3)
+  finger_up(r3, 412, gx3 + 120.0, gy3)
+  let stray = collections::arr_filter(r3.inputs_since(f_cont), fn(j) {
+    settings::text(Some(j), "t") == "pointer" && kind_of_input(j) == "move" && settings::number(Some(j), "buttons") == 0.0
+  })
+  if err3 == "" && !stray.is_empty() {
+    err3 = "borrowed W0 deck trackpad drag emitted \{stray.length()} stray move0 packets into W1 hold"
+  }
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r3.t)
+  r3.t.close_window_beside(wid3)
+  r3.t.draw()
+  screen_done(r3.t)
+  if err3 != "" { panic(err3) }
+}
+
+///|
+test "input deck two-finger tap right-click preempts active stage hold while deck stays mounted" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let r = deck_pad_rig(hold_menu=false)
+  windows_of_run(r)
+  let u = r.ui()
+  let (ax, ay) = r.at(0.5, 0.25)
+  u.held.press(mod_shift)
+  let f0 = r.inputs().length()
+  ui::set_pointing(Some(.Finger))
+  finger_down(r, 418, ax, ay)
+  r.t.run_for(screen_hold_ms)
+  ui::set_pointing(Option::None)
+  let mut err = ""
+  if !u.input_deck.untracked() || !u.gesture.holds_remote() {
+    err = "expected open deck and active W0 stage trackpad hold: open=\{u.input_deck.untracked()} holds=\{u.gesture.holds_remote()}"
+  }
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=390.0, h=844.0)
+  if err == "" {
+    r.t.in_window(wid, fn() {
+      let (gx, gy) = deck_key_at(r, "G")
+      let (jx, jy) = deck_key_at(r, "J")
+      if !u.input_deck.untracked() {
+        err = "deck closed before W1 two-finger tap"
+      } else {
+        finger_down(r, 420, gx, gy)
+        finger_down(r, 421, jx, jy)
+        r.t.run_for(40.0)
+        finger_up(r, 420, gx, gy)
+        finger_up(r, 421, jx, jy)
+      }
+    })
+  }
+  let tr = deck_trace_no_move(r, f0)
+  if err == "" && (u.gesture.holds_remote() || tr != ["key down ShiftLeft \{mod_shift}", "ptr down \{btn_primary}", "ptr up \{btn_primary}", "key up ShiftLeft 0", "ptr down \{btn_secondary}", "ptr up \{btn_secondary}"]) {
+    err = "deck two-finger tap did not preempt stage hold: holds=\{u.gesture.holds_remote()} tr=" + tr.join(",")
+  }
+  finger_up(r, 418, ax, ay)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r.t)
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  screen_done(r.t)
+  if err != "" { panic(err) }
+}
+
+///|
+test "stationary input deck trackpad touch sample does not release a newer W1 hold while deck stays mounted" {
+  let r = deck_pad_rig(hold_menu=false)
+  windows_of_run(r)
+  let u = r.ui()
+  let (gx, gy) = deck_key_at(r, "G")
+  finger_down(r, 440, gx, gy)
+  finger_move(r, 440, gx + 40.0, gy)
+  finger_move(r, 440, gx + 60.0, gy)
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=390.0, h=844.0)
+  let f0 = r.inputs().length()
+  r.t.in_window(wid, fn() {
+    let w1 = collections::opt_unwrap(u.stage_node).tree_id()
+    left_hold(r.sess(), u, owner=Some(w1), at=r.t.time())
+  })
+  let ready = u.input_deck.untracked() && u.deck.mode == deck_pad_mode && u.deck.fingers.length() == 1 && u.left_locked.untracked()
+  let before = u.deck.last_at
+  r.t.run_for(4.0)
+  finger_move(r, 440, gx + 60.0, gy)
+  let entered = u.deck.last_at > before
+  let held = u.left_locked.untracked()
+  let ev = collections::arr_map(collections::arr_filter(r.inputs_since(f0), fn(j) {
+    settings::text(Some(j), "t") == "pointer"
+  }), fn(j) {
+    kind_of_input(j) + settings::number(Some(j), "buttons").to_int().to_string()
+  }).join(" ")
+  finger_up(r, 440, gx + 60.0, gy)
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  screen_done(r.t)
+  if !ready || !entered || !held || ev != "down1" {
+    panic("stationary mounted deck touch released W1 lock: ready=\{ready} entered=\{entered} held=\{held} ev=" + ev)
+  }
+}
+
+///|
+test "mouse hover during active deck drag emits zero move0 packets" {
+  let at_scr = sfbase::Page::Screen(sfbase::ScreenAt::{ station: "ws-1/st-1", screen: "browser:tab-1", title: "Chrome", until_gone: false })
+  let r = deck_pad_rig(hold_menu=false)
+  windows_of_run(r)
+  let u = r.ui()
+  let (gx, gy) = deck_key_at(r, "G")
+  finger_down(r, 430, gx, gy)
+  r.t.run_for(screen_hold_ms)
+  if u.deck.mode != deck_drag_mode {
+    panic("expected active deck_drag_mode before hover")
+  }
+  let wid = open_window_beside_rig(r, "browser:tab-1", w=1280.0, h=800.0)
+  let f_hover = r.inputs().length()
+  let mut err = ""
+  ui::set_pointing(Some(.Mouse))
+  r.t.in_window(wid, fn() {
+    let (wx, wy) = u.stage_xy()
+    let shown = u.shown_at(r.t.time())
+    r.t.move_to(wx + shown.x + shown.w * 0.6, wy + shown.y + shown.h * 0.25)
+  })
+  ui::set_pointing(Option::None)
+  let ptrs = collections::arr_filter(r.inputs_since(f_hover), fn(j) {
+    settings::text(Some(j), "t") == "pointer"
+  })
+  if !ptrs.is_empty() {
+    err = "cross-window mouse hover during deck_drag_mode emitted \{ptrs.length()} pointer packets"
+  }
+  finger_up(r, 430, gx, gy)
+  sfbase::close_page(at_scr) |> ignore
+  nav_rested(r.t)
+  r.t.close_window_beside(wid)
+  r.t.draw()
+  screen_done(r.t)
+  if err != "" { panic(err) }
+}

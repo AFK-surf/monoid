@@ -1351,6 +1351,7 @@ fn button_clicked(s : ScreenSess, u : ScreenUi, button : Int) -> Unit {
     left_pressed(s, u)
     return
   }
+  screen_primary_preempt(s, u, u.deck.seen_at)
   let mods = u.held.consume_once()
   click(fn(j) { s.input(s.src, j) }, button_at(s, u), button, mods)
 }
@@ -1368,11 +1369,12 @@ fn button_at(s : ScreenSess, u : ScreenUi) -> (Double, Double) {
 ///|
 /// 左键 pressed (the keys row's, the foot's or the floating one): held down from it, let go of; else a click where the
 /// pointer is, the modifiers the keys row holds round it (two quick presses a double click there, as a mouse's).
-fn left_pressed(s : ScreenSess, u : ScreenUi) -> Unit {
+fn left_pressed(s : ScreenSess, u : ScreenUi, at? : Double) -> Unit {
   if u.left_locked.untracked() {
     left_let_go(s, u, Option::None)
     return
   }
+  screen_primary_preempt(s, u, at.unwrap_or(u.deck.seen_at), keep_lock=true)
   let mods = u.held.consume_once()
   click(fn(j) { s.input(s.src, j) }, button_at(s, u), btn_primary, mods)
 }
@@ -1463,7 +1465,8 @@ fn left_pressed_on(s : ScreenSess, u : ScreenUi, st : LeftHold) -> Unit {
       return
     }
   }
-  left_pressed(s, u)
+  let at = match st.node { Some(v) => v.logic_at(), Option::None => u.deck.seen_at }
+  left_pressed(s, u, at=at)
 }
 
 ///|
@@ -1534,7 +1537,7 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -
         let ft = v.finger_target(st.last_pt.0, st.last_pt.1)
         if st.active && !st.moved_slop && !st.left_btn && ft && !u.left_locked.untracked() && s.driving() && !s.simulator() {
           st.locked_here = true
-          left_hold(s, u, owner=Some(v.tree_id()))
+          left_hold(s, u, owner=Some(v.tree_id()), at=v.logic_at())
         }
       }, loc="src/sfpages/screen_bars_node.pion@stillfail")
     }
@@ -1550,11 +1553,9 @@ fn left_hold_node(v : view::View, s : ScreenSess, u : ScreenUi, st : LeftHold) -
 
 ///|
 /// 左键 held down where the pointer is, the modifiers the keys row holds round it till it is let go of.
-fn left_hold(s : ScreenSess, u : ScreenUi, owner? : Option[Int]) -> Unit {
+fn left_hold(s : ScreenSess, u : ScreenUi, owner? : Option[Int], at? : Double) -> Unit {
   let owner = match owner { Some(x) => x, None => Option::None }
-  if u.gesture.drives && !u.gesture.fingers.is_empty() {
-    screen_gesture_active_let_go(s, u)
-  }
+  screen_primary_preempt(s, u, at.unwrap_or(u.deck.seen_at))
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let at = button_at(s, u)
   let mods = u.held.consume_once()
@@ -1574,12 +1575,30 @@ fn left_hold(s : ScreenSess, u : ScreenUi, owner? : Option[Int]) -> Unit {
 fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)]) -> Unit {
   guard u.left_locked.untracked() else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
+  let lock_owner = u.lock_owner
   u.left_locked.set(false)
   u.lock_owner = Option::None
   let g = u.gesture
-  if !g.fingers.is_empty() && !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && !g.direct_down {
+  let g_same = match (lock_owner, g.owner) {
+    (Some(lw), Some((gt, _))) => lw == gt
+    (Option::None, _) => true
+    _ => false
+  }
+  if g_same && !g.fingers.is_empty() && g.drives && (
+    (!g.pad && (g.mode == 1 || g.mode == 7) && !g.direct_down) ||
+    (g.pad && g.mode == 1)
+  ) {
     u.edge_pan.stop()
     g.mode = 4
+  }
+  let d = u.deck
+  let d_same = match (lock_owner, d.owner) {
+    (Some(lw), Some((dt, _))) => lw == dt
+    (Option::None, _) => true
+    _ => false
+  }
+  if d_same && !d.fingers.is_empty() && d.mode == deck_pad_mode && d.moved {
+    d.mode = deck_done_mode
   }
   send(pointer_input("up", at.unwrap_or(u.lock_at), 0))
   mods_round(send, u.lock_mods, "up")

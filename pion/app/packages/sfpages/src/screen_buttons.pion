@@ -137,9 +137,7 @@ fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons) 
       }
       guard bit != 0 && (m.owner != Some(me) || (m.extra & bit) == 0) else { return }
       guard screen_frame_at(b.x, b.y, shown, false) is Some(at) else { return }
-      if u.gesture.drives && !u.gesture.fingers.is_empty() {
-        screen_gesture_active_let_go(s, u)
-      }
+      screen_primary_preempt(s, u, b.at, keep_mouse=true)
       if m.owner != Some(me) {
         if m.down || m.held() != 0 { screen_buttons_let_go(s, m) }
         m.owner = Some(me)
@@ -161,6 +159,7 @@ fn screen_mouse_buttons(stage : view::View, pg : ScreenPage, b : view::Buttons) 
       }
       m.extra = m.extra | bit
       send(pointer_held("down", m, at, m.held()))
+      m.over_owner = Some(me)
       m.over.set(true)
     }
     .ButtonMoved =>
@@ -199,6 +198,7 @@ fn screen_buttons_let_go(s : ScreenSess, m : MouseDrive) -> Unit {
   let had_held = m.sent_down || m.extra != 0
   m.down = false
   m.owner = Option::None
+  m.over_owner = Option::None
   m.over.set(false)
   guard had_held else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }

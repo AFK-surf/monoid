@@ -1692,7 +1692,7 @@ pub fn screen_left_key(src : sfbase::Source, key : String, station : String, scr
   if other_visible || sfbase::window_has_screen_for_owner(owner, station, screen) {
     match collections::ordered_map_get_mapkey(screen_uis, key) {
       Some(u) => {
-        screen_panels_close(u, keep_deck=u.deck.owner is Some(_))
+        screen_panels_close(u, keep_deck=u.deck.owner is Some(_) || u.deck.linger_owner is Some(_))
         if u.fulled && ui::full_screen() {
           hostapi::set_full_screen(false)
         }

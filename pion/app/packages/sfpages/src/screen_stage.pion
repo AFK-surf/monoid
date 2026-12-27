@@ -1303,6 +1303,52 @@ fn Gesture::mods_take(self : Gesture, held : sf::KeyPadMods, send : (codec::Json
 }
 
 ///|
+/// Whether the active touch gesture currently holds a remote button down on the wire
+/// (never true for local 2-finger pinch/pan, watch-only pan, or undecided/downgraded taps).
+fn Gesture::holds_remote(self : Gesture) -> Bool {
+  !self.fingers.is_empty() && (
+    (self.pad && self.mode == 2) ||
+    (!self.pad && self.drives && (self.mode == 1 || self.mode == 7) && self.direct_down)
+  )
+}
+
+///|
+/// Whether `u.left_locked` is owned by `tree_id` (or unowned).
+fn lock_is_same(tree_id : Int, u : ScreenUi) -> Bool {
+  u.left_locked.untracked() && (match u.lock_owner { Some(w) => w == tree_id, Option::None => true })
+}
+
+///|
+/// Releases any other active primary-button holder (stage touch drag/hold, input deck drag,
+/// floating left-lock, or physical mouse) and its paired modifiers before a new holder emits remote input.
+fn screen_primary_preempt(
+  s : ScreenSess,
+  u : ScreenUi,
+  at : Double,
+  keep_lock? : Bool,
+  keep_mouse? : Bool,
+  keep_gesture? : Bool,
+  keep_deck? : Bool,
+) -> Unit {
+  let keep_lock = keep_lock.unwrap_or(false)
+  let keep_mouse = keep_mouse.unwrap_or(false)
+  let keep_gesture = keep_gesture.unwrap_or(false)
+  let keep_deck = keep_deck.unwrap_or(false)
+  if !keep_gesture && u.gesture.holds_remote() {
+    screen_gesture_active_let_go(s, u)
+  }
+  if !keep_deck && u.deck.mode == deck_drag_mode {
+    deck_drag_release(s, u, at)
+  }
+  if !keep_lock && u.left_locked.untracked() {
+    left_let_go(s, u, Option::None)
+  }
+  if !keep_mouse && (u.mouse.down || u.mouse.held() != 0) {
+    screen_buttons_let_go(s, u.mouse)
+  }
+}
+
+///|
 /// Releases active touch gesture holds, cancels gesture timers, stops edge pan, and clears `g.owner` without
 /// touching unrelated `tap_open`, `direct_tap`, or `fling` state.
 fn screen_gesture_active_let_go(s : ScreenSess, u : ScreenUi) -> Unit {
@@ -1317,7 +1363,10 @@ fn screen_gesture_active_let_go(s : ScreenSess, u : ScreenUi) -> Unit {
     if g.pad && g.mode == 2 {
       send(pointer_input("up", u.pad.at(), btn_primary))
     } else if !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && g.direct_down {
-      let up_at = if g.mode == 7 { g.moved_to } else { screen_frame_at(g.lx, g.ly, u.shown_at(g.last_at), true) }
+      let up_at = match g.moved_to {
+        Some(p) => Some(p)
+        Option::None => screen_frame_at(g.lx, g.ly, u.shown_at(g.last_at), true)
+      }
       if up_at is Some(p) { send(pointer_input("up", p, btn_primary)) }
     }
     g.mods_give(send); g.fingers.clear()
@@ -1375,14 +1424,17 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
       if g.owner == Some(me) && !g.fingers.is_empty() && d.finger != 0 {
         screen_finger(stage, s, u, d)
       } else if sf::pointer_rests() {
-        if d.finger == 0 && !g.fingers.is_empty() && (g.drives || g.owner == Some(me)) {
-          screen_gesture_active_let_go(s, u)
-        }
         screen_mouse_drag(stage, pg, d)
       } else {
         screen_finger(stage, s, u, d)
       }
-      view::DragIs::Moved | view::DragIs::Up | view::DragIs::Off =>
+      view::DragIs::Moved =>
+      if g.owner == Some(me) && collections::ordered_map_contains_mapkey(g.fingers, d.finger) && (!sf::pointer_rests() || d.finger != 0) {
+        screen_finger(stage, s, u, d)
+      } else if sf::pointer_rests() && u.mouse.owner == Some(me) && d.finger == 0 && u.mouse.down {
+        screen_mouse_drag(stage, pg, d)
+      }
+      view::DragIs::Up | view::DragIs::Off =>
       if g.owner == Some(me) && collections::ordered_map_contains_mapkey(g.fingers, d.finger) {
         screen_finger(stage, s, u, d)
       } else if u.mouse.owner == Some(me) && d.finger == 0 && u.mouse.down {
@@ -1397,7 +1449,7 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   // a mouse's secondary button: a right click where it is, held as long as it is (a game's aim, a view turned by it),
   // and the middle one the same (screen_mouse_buttons); none taken whole (a finger's long press): a right click
   .on_buttons(fn(b) {
-    if sf::pointer_rests() || (!(b.went is .ButtonDown) && u.mouse.owner == Some(me) && u.mouse.extra != 0) {
+    if sf::pointer_rests() || (b.went is .ButtonUp && u.mouse.owner == Some(me) && u.mouse.extra != 0) {
       screen_mouse_buttons(stage, pg, b)
     }
   })
@@ -1434,7 +1486,15 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
   // (what is drawn of the pointer follows the station's word of it, or not: this device's mouse over the picture, the
   // trackpad's own; a word of it alone that changes nothing drawn is taken quietly, ScreenSess::cursor_quiet)
   stage.reacts(fn() { !u.mouse.over.get() && !(s.driving_now() && s.pad(s.src) && u.pad.placed_said().1) }, fn(drawn) { s.cursor_drawn = drawn })
-  stage.owns(fn() { if !pg.handed_to_window() { s.cursor_drawn = true } }) |> ignore
+  stage.owns(fn() {
+    if u.mouse.over_owner == Some(me) {
+      u.mouse.over_owner = Option::None
+      u.mouse.over.set(false)
+      if !pg.handed_to_window() { s.cursor_drawn = true }
+    } else if u.mouse.over_owner is Option::None && !pg.handed_to_window() && !(s.driving() && s.pad(s.src) && u.pad.placed) {
+      s.cursor_drawn = true
+    }
+  }) |> ignore
   // two fingers' scroll going on by itself: what of its way is not sent yet sent as the wheel as each frame is drawn
   // while it goes (worked out from when it began: as far at any rate), the rest at its end; nothing once it is stopped
   stage.reacts(fn() {
@@ -1544,13 +1604,20 @@ fn screen_stage_gestures(stage : view::View, pg : ScreenPage) -> Unit {
         Some((x, y)) => screen_frame_at(x, y, u.shown_at(stage.logic_at()), false) is Some(_)
         Option::None => false
       }
-      u.mouse.over.set(over)
+      if over {
+        u.mouse.over_owner = Some(me)
+        u.mouse.over.set(true)
+      } else if u.mouse.over_owner == Some(me) || u.mouse.over_owner is Option::None {
+        u.mouse.over_owner = Option::None
+        u.mouse.over.set(false)
+      }
     }
   }, at_start=false)
   screen_pads_follow(stage, s)
   // (the pointer gone off the stage: this device's mouse over the picture no more)
   stage.reacts(fn() { stage.pointer_within() }, fn(within) {
-    if !within && !u.mouse.down && u.mouse.extra == 0 {
+    if !within && !u.mouse.down && u.mouse.extra == 0 && (u.mouse.over_owner == Some(me) || u.mouse.over_owner is Option::None) {
+      u.mouse.over_owner = Option::None
       u.mouse.over.set(false)
     }
   })
@@ -1567,6 +1634,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
   let y = d.y
   let shown = fn() { u.shown_at(at) }
   let fitted = fn() { u.fit().w > 0.0 }
+  u.mouse.over_owner = Option::None
   u.mouse.over.set(false)
   // (panned on at the stage's edge till this moment, as the finger was: the picture where it is now for what follows)
   edge_panned(u, at) |> ignore
@@ -1577,9 +1645,6 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       }
       g.owner = Some(me)
       if g.fingers.is_empty() {
-        if u.mouse.down || u.mouse.held() != 0 {
-          screen_buttons_let_go(s, u.mouse)
-        }
         // the press begins: a scroll going on by itself stops where it is
         u.fling.stop()
         g.fingers.set(d.finger, (x, y))
@@ -1633,7 +1698,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         // the trackpad's pointer moved by a finger down a while: a second finger's quick tap clicks where it points, the
         // first moving on (a first finger still, or two down together, are the two fingers' own: their tap the right
         // button, however far apart they came)
-        if g.pad && g.fingers.length() == 2 && !u.left_locked.untracked() && g.mode == 1 && at - g.down_at >= screen_second_after_ms {
+        if g.pad && g.fingers.length() == 2 && !lock_is_same(stage.tree_id(), u) && g.mode == 1 && at - g.down_at >= screen_second_after_ms {
           g.second = Some((d.finger, x, y, at))
           (g.second_off)()
           g.second_off = stage.at_moment(at + screen_second_tap_ms, fn() { screen_second_held(stage, u) }, later=true, loc="src/sfpages/screen_stage.pion:second-tap")
@@ -1653,7 +1718,10 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
             send(pointer_input("up", u.pad.at(), btn_primary))
           }
           if !g.pad && g.drives && (g.mode == 1 || g.mode == 7) && g.direct_down {
-            let up_at = if g.mode == 7 { g.moved_to } else { screen_frame_at(g.lx, g.ly, shown(), true) }
+            let up_at = match g.moved_to {
+              Some(p) => Some(p)
+              Option::None => screen_frame_at(g.lx, g.ly, shown(), true)
+            }
             match up_at {
               Some(p) => {
                 send(pointer_input("up", p, btn_primary))
@@ -1771,6 +1839,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
             (g.second_off)()
             g.second_off = fn() { }
             if d.kind is view::DragIs::Up && at - t0 <= screen_second_tap_ms && ((x - x0) * (x - x0) + (y - y0) * (y - y0)).sqrt() <= screen_slop {
+              screen_primary_preempt(s, u, at, keep_gesture=true)
               g.mods_take(u.held, send)
               send(pointer_input("down", u.pad.at(), btn_primary))
               send(pointer_input("up", u.pad.at(), btn_primary))
@@ -1820,7 +1889,6 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       }
       u.edge_pan.stop()
       let called_off = d.kind is view::DragIs::Off
-      let locked = u.left_locked.untracked()
       // (a tap's alone to follow: whatever else this comes to, the one before it is no first tap of a double one)
       let tapped = if g.tap_owner == Some(me) { g.direct_tap } else { Option::None }
       if g.tap_owner == Some(me) {
@@ -1830,7 +1898,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
       match g.mode {
         // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
         // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
-        0 if !called_off && locked && g.drives =>
+        0 if !called_off && lock_is_same(stage.tree_id(), u) && g.drives =>
         if g.pad {
           left_let_go(s, u, Some(u.pad.at()))
           ui::haptic(.KeyboardTap)
@@ -1841,6 +1909,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         }
         0 if !called_off =>
         if g.pad {
+          screen_primary_preempt(s, u, at, keep_gesture=true)
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_primary))
           send(pointer_input("up", u.pad.at(), btn_primary))
@@ -1867,6 +1936,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
           match tap {
             Some(t) => {
               let p = t.p
+              screen_primary_preempt(s, u, at, keep_gesture=true)
               g.mods_take(u.held, send)
               send(pointer_input("down", p, btn_primary))
               send(pointer_input("up", p, btn_primary))
@@ -1896,7 +1966,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         // (左键 held from its button stays held: the drag goes on with the next finger)
         // (左键 held from its button stays held: the drag goes on with the next finger)
         1 if !g.pad && g.drives =>
-        match screen_frame_at(g.lx, g.ly, shown(), true) {
+        match (match g.moved_to { Some(p) => Some(p), Option::None => screen_frame_at(g.lx, g.ly, shown(), true) }) {
           Some(p) => {
             if g.direct_down {
               send(pointer_input("up", p, btn_primary))
@@ -1918,6 +1988,7 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         2 if g.pad => send(pointer_input("up", u.pad.at(), btn_primary))
         // 长按右键: held still and let go there, a right click where it points (nothing of the left sent)
         5 if g.pad && !called_off => {
+          screen_primary_preempt(s, u, at, keep_gesture=true)
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_secondary))
           send(pointer_input("up", u.pad.at(), btn_secondary))
@@ -1925,12 +1996,14 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         }
         // its menu opened by holding on, the finger moved to what it chooses there and let go: clicked
         6 if g.pad && !called_off && g.menu_moved => {
+          screen_primary_preempt(s, u, at, keep_gesture=true)
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_primary))
           send(pointer_input("up", u.pad.at(), btn_primary))
           ui::haptic(.KeyboardTap)
         }
         3 if g.pad && !g.two_moved && !g.two_held && !called_off => {
+          screen_primary_preempt(s, u, at, keep_gesture=true)
           g.mods_take(u.held, send)
           send(pointer_input("down", u.pad.at(), btn_secondary))
           send(pointer_input("up", u.pad.at(), btn_secondary))
@@ -1981,7 +2054,7 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   g.hold_off = fn() { }
   guard g.mode == 0 && g.fingers.length() == 1 else { return }
   // (左键 held from its button: a press held is no more than a press, its move drags with it)
-  guard !u.left_locked.untracked() else { return }
+  guard !lock_is_same(stage.tree_id(), u) else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   if g.pad {
     if !s.driving() {
@@ -1998,6 +2071,7 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
       g.menu_off = stage.at_moment(g.down_at + screen_menu_hold_ms, fn() { screen_menu_held(stage, s, u) }, loc="src/sfpages/screen_stage.pion:menu-hold")
       return
     }
+    screen_primary_preempt(s, u, at, keep_gesture=true)
     g.mods_take(u.held, send)
     send(pointer_input("down", u.pad.at(), btn_primary))
     ui::haptic(.LongPress)
@@ -2005,8 +2079,10 @@ fn screen_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
     grab_to(u, true, at)
   } else {
     if g.drives && s.driving() {
-      match screen_frame_at(g.sx, g.sy, u.shown_at(stage.logic_at()), false) {
+      let at = stage.logic_at()
+      match screen_frame_at(g.sx, g.sy, u.shown_at(at), false) {
         Some(p) => {
+          screen_primary_preempt(s, u, at, keep_gesture=true)
           g.mods_take(u.held, send)
           u.tapped_at = Some(p)
           if s.simulator() {
@@ -2043,6 +2119,7 @@ fn screen_menu_held(stage : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
   g.menu_off = fn() { }
   guard g.mode == 5 && g.pad && g.drives && s.driving() && g.fingers.length() == 1 else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
+  screen_primary_preempt(s, u, stage.logic_at(), keep_gesture=true)
   g.mods_take(u.held, send)
   send(pointer_input("down", u.pad.at(), btn_secondary))
   send(pointer_input("up", u.pad.at(), btn_secondary))
@@ -2180,7 +2257,7 @@ fn screen_grab_ring(q : view::View, s : ScreenSess, u : ScreenUi) -> Unit {
 fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Double, y : Double, at : Double, send : (codec::Json) -> Unit) -> Unit {
   let g = u.gesture
   let shown = u.shown_at(at)
-  let mut locked = u.left_locked.untracked()
+  let same_locked = lock_is_same(stage.tree_id(), u)
   match g.mode {
     0 => {
       let moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt()
@@ -2188,7 +2265,8 @@ fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Doubl
         (g.hold_off)()
         g.hold_off = fn() { }
         if g.pad {
-          if g.again && !locked {
+          if g.again && !same_locked {
+            screen_primary_preempt(s, u, at, keep_gesture=true)
             g.mods_take(u.held, send)
             send(pointer_input("down", u.pad.at(), btn_primary))
             g.mode = 2
@@ -2197,18 +2275,15 @@ fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Doubl
             g.mode = 1
           }
         } else if g.drives {
-          let foreign_lock = locked && (match u.lock_owner { Some(w) => w != stage.tree_id(), Option::None => false })
-          match screen_frame_at(g.sx, g.sy, shown, if locked && !foreign_lock { true } else { false }) {
+          match screen_frame_at(g.sx, g.sy, shown, same_locked) {
             Some(p) => {
-              if foreign_lock {
-                left_let_go(s, u, Option::None)
-                locked = false
-              }
               // (左键 held from its button: already down, the finger drags with it from where it went down)
-              if !locked {
+              if !same_locked {
+                screen_primary_preempt(s, u, at, keep_gesture=true)
                 g.mods_take(u.held, send)
                 send(pointer_input("down", p, btn_primary))
                 g.direct_down = true
+                g.moved_to = Some(p)
               }
               g.mode = 1
               match screen_frame_at(x, y, shown, true) {
@@ -2216,7 +2291,7 @@ fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Doubl
                   g.moved_to = Some(p2)
                   send(pointer_input("move", p2, btn_primary))
                   // (左键 held from its button: let go of where the drag has got to)
-                  if locked {
+                  if same_locked {
                     u.lock_at = p2
                   }
                 }
@@ -2238,6 +2313,7 @@ fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Doubl
       if moved > screen_slop {
         (g.menu_off)()
         g.menu_off = fn() { }
+        screen_primary_preempt(s, u, at, keep_gesture=true)
         g.mods_take(u.held, send)
         send(pointer_input("down", u.pad.at(), btn_primary))
         g.mode = 2
@@ -2248,7 +2324,10 @@ fn screen_one_finger(stage : view::View, s : ScreenSess, u : ScreenUi, x : Doubl
       if g.mode == 6 && !g.menu_moved {
         g.menu_moved = ((x - g.sx) * (x - g.sx) + (y - g.sy) * (y - g.sy)).sqrt() > screen_slop
       }
-      g.speed = pad_finger_moved(u, g.speed, x - g.lx, y - g.ly, at - g.last_at, at, if g.mode == 2 || locked { btn_primary } else { 0 }, send)
+      if g.mode != 2 && !same_locked && shown.w > 0.0 && (x != g.lx || y != g.ly) {
+        screen_primary_preempt(s, u, at, keep_gesture=true)
+      }
+      g.speed = pad_finger_moved(u, g.speed, x - g.lx, y - g.ly, at - g.last_at, at, if g.mode == 2 || same_locked { btn_primary } else { 0 }, send)
     }
     // (where it is on the picture, once each: held still, no move again)
     // (where it is on the picture, once each: held still, no move again)
@@ -2277,7 +2356,7 @@ fn pad_finger_moved(u : ScreenUi, speed : Option[Double], dx : Double, dy : Doub
   let gain = pad_gain(pace)
   u.pad.by(dx * gain / shown.w, dy * gain / shown.h)
   send(pointer_input("move", u.pad.at(), buttons))
-  if u.left_locked.untracked() {
+  if buttons == btn_primary && u.left_locked.untracked() {
     u.lock_at = u.pad.at()
   }
   if u.zoom.zoomed_at(at) {
@@ -2335,6 +2414,7 @@ struct MouseDrive {
   mut lock_key : String
   mut owner : Option[(Int, view::NodeId)]
   mut lock_owner : Option[(Int, view::NodeId)]
+  mut over_owner : Option[(Int, view::NodeId)]
 }
 
 ///|
@@ -2357,6 +2437,7 @@ fn mouse_drive_new() -> MouseDrive {
     lock_key: "",
     owner: Option::None,
     lock_owner: Option::None,
+    over_owner: Option::None,
   }
 }
 
@@ -2402,14 +2483,19 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
   let me = stage_owner(stage)
   match d.kind {
     view::DragIs::Down => {
-      if m.owner != Some(me) {
-        if m.down || m.held() != 0 { screen_buttons_let_go(s, m) }
-        m.owner = Some(me)
+      let hit = screen_frame_at(d.x, d.y, shown, false)
+      let driving = s.driving()
+      let will_send = driving && hit is Some(_)
+      if will_send || m.held() == 0 {
+        if m.owner != Some(me) {
+          if m.down || m.held() != 0 { screen_buttons_let_go(s, m) }
+          m.owner = Some(me)
+        }
+        m.down = true
+        m.sent_down = false
       }
       u.fling.stop()
-      m.down = true
-      m.sent_down = false
-      if s.driving() {
+      if driving {
         match u.catcher {
           Some(k) => {
             ui::key_catcher_focus_set(k, true)
@@ -2419,8 +2505,9 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
           }
           Option::None => ()
         }
-        match screen_frame_at(d.x, d.y, shown, false) {
+        match hit {
           Some(at) => {
+            screen_primary_preempt(s, u, d.at, keep_mouse=true)
             // (the keys round the first button down, the others' going down with them already)
             if m.extra == 0 {
               m.mods = screen_remap_mods(s, mods_of_held(ui::mods_held()))
@@ -2430,11 +2517,12 @@ fn screen_mouse_drag(stage : view::View, pg : ScreenPage, d : view::Drag) -> Uni
             m.at = Some(at)
             m.sent_down = true
             send(pointer_held("down", m, at, m.held()))
+            m.over_owner = Some(me)
             m.over.set(true)
           }
           Option::None => ()
         }
-      } else if screen_frame_at(d.x, d.y, shown, false) is Some(_) {
+      } else if hit is Some(_) {
         screen_held_by_hint(s, u)
       }
     }
@@ -2480,17 +2568,25 @@ fn screen_mouse_moved(stage : view::View, pg : ScreenPage) -> Unit {
   let s = pg.s
   let u = pg.u
   let m = u.mouse
+  let me = stage_owner(stage)
   let over = match stage.pointer_here() {
     Some((x, y)) => screen_frame_at(x, y, u.shown_at(stage.logic_at()), false)
     Option::None => Option::None
   }
   let driving = s.driving()
-  m.over.set(driving && (over is Some(_) || m.sent_down))
+  if driving && (over is Some(_) || (m.sent_down && m.owner == Some(me))) {
+    m.over_owner = Some(me)
+    m.over.set(true)
+  } else if m.over_owner == Some(me) || m.over_owner is Option::None {
+    m.over_owner = Option::None
+    m.over.set(false)
+  }
+  let remote_busy = m.down || m.extra != 0 || u.gesture.holds_remote() || u.deck.mode == deck_drag_mode || u.left_locked.untracked()
   match over {
-    Some(at) if driving && !m.down && m.extra == 0 => m.move_to(s, at, 0)
+    Some(at) if driving && !remote_busy => m.move_to(s, at, 0)
     // (the pointer held: wherever it stays, a move how far it went)
     // (the pointer held: wherever it stays, a move how far it went)
-    Option::None if driving && !m.down && m.extra == 0 && m.locked_now() => screen_lock_moved(s, m, 0)
+    Option::None if driving && !remote_busy && m.locked_now() => screen_lock_moved(s, m, 0)
     _ => ()
   }
 }
@@ -2514,6 +2610,7 @@ fn screen_mouse_menu(pg : ScreenPage, menu : view::Menu) -> Unit {
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   match screen_frame_at(menu.x, menu.y, u.shown_at(menu.at), false) {
     Some(at) => {
+      screen_primary_preempt(s, u, menu.at)
       let mods = screen_remap_mods(s, mods_of_held(ui::mods_held()) & mod_ctrl.lnot())
       mods_round(send, mods, "down")
       u.mouse.at = Some(at)
