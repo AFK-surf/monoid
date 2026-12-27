@@ -10,7 +10,7 @@
 //   takes over from such a station again lets go of what waited here (`handed_unkept`): that one told it.
 // - The store is never waited for here: what it takes no note of now is in memory as it stands, and written once it does
 //   (`save_kept`). Only what is written with something else waits as long as that.
-// - A chat that goes to another station leaves its rows behind: they go with it (`forget_kept`).
+// - A chat that goes to another station takes none along: its rows here are let go of (`forget_kept`).
 import "base_codec"
 import "host_shim"
 import "job_runs"
