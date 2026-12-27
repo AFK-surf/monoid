@@ -1071,6 +1071,17 @@ fn turn_can_be_left_open(db : sql_db::Db, key : String, turn : String) -> Bool {
 
 fn finish_remaining_active_stopping_at(w_opt : Option[World], e : SessionEngine, db : sql_db::Db, owner : TurnOwner, left_turns : Map[String, String], now_ms : Int64) -> Unit {
   settle_login_holds_for_handover(db, owner, now_ms, fn(m : host_runtime::Mailbox[String]) -> Unit { match w_opt { Some(w) => m.release(w); None => () } })
+  let pending_keys = owner.failover.turn_ends.pending_connect_settle.keys()
+  for key in pending_keys {
+    match owner.failover.turn_ends.pending_connect_settle.get(key) {
+      Some(p) => {
+        let _ = owner.failover.turn_ends.pending_connect_settle.remove(key)
+        host_runtime::cancel(p.cancel)
+        let _ = finish_with(w_opt, e, db, key, p.run.turn, Some("station stopped"), now_ms, owner=Some(owner))
+      }
+      None => ()
+    }
+  }
   for key in owner.active.keys() {
     match owner.active.get(key) {
       Some(run) if left_turns.get(key) != Some(run.turn) => {

@@ -1,0 +1,139 @@
+// Idempotent migration adding `unattributed_tokens` and `breakdown_known` to `usage` and
+// `unattributed_tokens`/`unattributed_calls` to all existing usage summary tables (`usage_totals`,
+// `usage_totals_source*`, `usage_15m*`), without rewriting existing `usage` rows.
+
+import "sql_db"
+
+fn table_has_unattributed(db : sql_db::Db, table : String, need_calls : Bool) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_schema("table", table)? {
+    return Ok(true)
+  }
+  if !has_column(db, table, "unattributed_tokens")? {
+    return Ok(false)
+  }
+  if need_calls && !has_column(db, table, "unattributed_calls")? {
+    return Ok(false)
+  }
+  Ok(true)
+}
+
+/// Whether `usage` and every existing summary table (`usage_totals`, `usage_totals_source*`,
+/// `usage_15m*`) and their triggers carry `unattributed_tokens` / `unattributed_calls`.
+pub fn has_usage_unattributed(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+  if !db.has_schema("table", "usage_unattributed_meta")? {
+    return Ok(false)
+  }
+  if !has_column(db, "usage", "unattributed_tokens")? || !has_column(db, "usage", "breakdown_known")? {
+    return Ok(false)
+  }
+  for t in ["usage_totals", "usage_totals_source", "usage_totals_source_replace", "usage_15m", "usage_15m_replace"] {
+    if !table_has_unattributed(db, t, true)? {
+      return Ok(false)
+    }
+  }
+  if db.has_schema("table", "usage_totals_source")? {
+    match db.sqlite_master_sql("trigger", "usage_totals_source_add")? {
+      Some(s) => if !s.contains("unattributed_calls") { return Ok(false) }
+      None => return Ok(false)
+    }
+    match db.sqlite_master_sql("trigger", "usage_totals_source_before_add")? {
+      Some(s) => if !s.contains("(id, at, session") { return Ok(false) }
+      None => return Ok(false)
+    }
+  } else if db.has_schema("table", "usage_totals")? {
+    match db.sqlite_master_sql("trigger", "usage_totals_add")? {
+      Some(s) => if !s.contains("unattributed_calls") { return Ok(false) }
+      None => ()
+    }
+  }
+  if db.has_schema("table", "usage_15m")? {
+    match db.sqlite_master_sql("trigger", "usage_15m_add")? {
+      Some(s) => if !s.contains("unattributed_calls") { return Ok(false) }
+      None => ()
+    }
+    match db.sqlite_master_sql("trigger", "usage_15m_totals_add")? {
+      Some(s) => if !s.contains("unattributed_tokens") { return Ok(false) }
+      None => ()
+    }
+  }
+  Ok(true)
+}
+
+pub fn install_usage_unattributed(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if has_usage_unattributed(db)? {
+    return Ok(())
+  }
+  with_write_tx(db, "st_install_usage_unattributed", fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    if has_usage_unattributed(t)? {
+      return Ok(())
+    }
+    let _ = add_column_if_missing(t, "usage", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+    let _ = add_column_if_missing(t, "usage", "breakdown_known", "INTEGER NOT NULL DEFAULT 1")?
+    if t.has_schema("table", "usage_totals")? {
+      let _ = add_column_if_missing(t, "usage_totals", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_totals", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
+      let keep_context = if has_column(t, "usage_totals", "compact_context")? {
+        " AND compact_context IS NULL"
+      } else {
+        ""
+      }
+      if t.has_schema("table", "usage_totals_source")? {
+        let _ = add_column_if_missing(t, "usage_totals_source", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+        let _ = add_column_if_missing(t, "usage_totals_source", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
+        if t.has_schema("table", "usage_totals_source_replace")? {
+          let _ = add_column_if_missing(t, "usage_totals_source_replace", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+          let _ = add_column_if_missing(t, "usage_totals_source_replace", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
+        }
+        t.exec(
+          "DROP TRIGGER IF EXISTS usage_totals_source_before_add;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_add;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_drop;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_change;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_changed;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_unchanged;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_aggregate_add;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_aggregate_change;" +
+          " DROP TRIGGER IF EXISTS usage_totals_source_aggregate_drop;" +
+          " " +
+          uts_usage_triggers_ddl(keep_context),
+        )?
+      } else {
+        let needs_plain = match t.sqlite_master_sql("trigger", "usage_totals_add")? {
+          Some(s) => !s.contains("unattributed_tokens") || !s.contains("unattributed_calls")
+          None => false
+        }
+        if needs_plain {
+          t.exec(
+            "DROP TRIGGER IF EXISTS usage_totals_add;" +
+            " DROP TRIGGER IF EXISTS usage_totals_drop;" +
+            " CREATE TRIGGER usage_totals_add AFTER INSERT ON usage BEGIN INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, unattributed_tokens, unattributed_calls) VALUES (NEW.session, NEW.runtime, COALESCE(NEW.model, ''), NEW.fast, NEW.calls, NEW.input, NEW.cache_read, NEW.cache_write, NEW.cache_write_long, NEW.output, NEW.unattributed_tokens, (CASE WHEN NEW.breakdown_known = 0 THEN NEW.calls ELSE 0 END)) ON CONFLICT (session, runtime, model, fast) DO UPDATE SET calls = calls + excluded.calls, input = input + excluded.input, cache_read = cache_read + excluded.cache_read, cache_write = cache_write + excluded.cache_write, cache_write_long = cache_write_long + excluded.cache_write_long, output = output + excluded.output, unattributed_tokens = unattributed_tokens + excluded.unattributed_tokens, unattributed_calls = unattributed_calls + excluded.unattributed_calls; END;" +
+            " CREATE TRIGGER usage_totals_drop AFTER DELETE ON usage BEGIN UPDATE usage_totals SET calls = calls - OLD.calls, input = input - OLD.input, cache_read = cache_read - OLD.cache_read, cache_write = cache_write - OLD.cache_write, cache_write_long = cache_write_long - OLD.cache_write_long, output = output - OLD.output, unattributed_tokens = unattributed_tokens - OLD.unattributed_tokens, unattributed_calls = unattributed_calls - (CASE WHEN OLD.breakdown_known = 0 THEN OLD.calls ELSE 0 END) WHERE session = OLD.session AND runtime = OLD.runtime AND model = COALESCE(OLD.model, '') AND fast = OLD.fast; END;",
+          )?
+        }
+      }
+    }
+    if t.has_schema("table", "usage_15m")? {
+      let _ = add_column_if_missing(t, "usage", "rollup_counted", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage", "gen_ms", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage", "gen_output", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "gen_ms", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "gen_output", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+      let _ = add_column_if_missing(t, "usage_15m", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
+      let needs_15m_triggers = match t.sqlite_master_sql("trigger", "usage_15m_add")? {
+        Some(s) => !s.contains("unattributed_calls")
+        None => true
+      } || match t.sqlite_master_sql("trigger", "usage_15m_totals_add")? {
+        Some(s) => !s.contains("unattributed_tokens")
+        None => true
+      }
+      if needs_15m_triggers {
+        t.exec(usage_15m_upgrade_ddl())?
+      } else if t.has_schema("table", "usage_15m_replace")? {
+        let _ = add_column_if_missing(t, "usage_15m_replace", "unattributed_tokens", "INTEGER NOT NULL DEFAULT 0")?
+        let _ = add_column_if_missing(t, "usage_15m_replace", "unattributed_calls", "INTEGER NOT NULL DEFAULT 0")?
+      }
+    }
+    t.exec("CREATE TABLE IF NOT EXISTS usage_unattributed_meta (id INTEGER PRIMARY KEY CHECK (id = 1)); INSERT OR IGNORE INTO usage_unattributed_meta VALUES (1);")
+  })
+}

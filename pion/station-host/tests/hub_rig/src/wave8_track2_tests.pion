@@ -82,6 +82,8 @@ fn w8_seed_usage_at(rig : HubTestRig, key : String, tid : String, at_ms : Double
     context: context_tokens,
     window: None,
     gen_ms: 0.0,
+    unattributed_tokens: 0.0,
+    breakdown_known: true,
   }
   let ufor = builders_usage::For::{
     turn: base_codec::json_null(),

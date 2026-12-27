@@ -63,8 +63,17 @@ test "runtime_acp_demo: real ACP handshake, updates, permissions, prompt end, an
     }
     _ => ck(false, "expected pending")
   }
-  // 3. session/new response -> session.ready with runtimeSessionId.
+  // 3. session/new response -> explicit model "demo" sends session/set_model even without catalog, then session.ready.
   match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-42\"}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeIoWrite(_, data) =>
+      ck(data.contains("\"id\":\"set_model\"") && data.contains("\"method\":\"session/set_model\"") && data.contains("\"modelId\":\"demo\""), "set_model before ready")
+      _ => ck(false, "expected runtime_io_write")
+    }
+    _ => ck(false, "expected pending")
+  }
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}") {
     proto::InvokeResult::Pending(es, "") =>
     match es[0] {
       proto::Effect::RuntimeEmit(_, ev) =>
@@ -194,7 +203,142 @@ test "runtime_acp_demo: real ACP handshake, updates, permissions, prompt end, an
     }
     _ => ck(false, "expected pending")
   }
-  ck(call(proto::OP_RUNTIME_STEER, "{\"sessionId\":\"s2\",\"turnId\":\"t2\",\"input\":\"x\",\"nowMs\":5,\"config\":{}}") is proto::InvokeResult::Err("unsupported_op", _), "steer unsupported")
+  match call(proto::OP_RUNTIME_STEER, "{\"sessionId\":\"s2\",\"turnId\":\"t2\",\"inputId\":\"t2:9\",\"input\":\"x\",\"nowMs\":5,\"config\":{}}") {
+    proto::InvokeResult::Done(d) => {
+      ck(proto::jbool(d, "accepted") == Some(false), "steer rejected")
+      ck(proto::jstr(d, "inputId") == Some("t2:9"), "steer echoes inputId")
+      ck(proto::jstr(d, "status") == Some("rejected_unsupported"), "steer status")
+      ck(!proto::steer_result_accepted(d), "host recognizes steer rejection")
+    }
+    _ => ck(false, "expected done rejection payload for steer")
+  }
   ck(call(proto::OP_RUNTIME_COMPACT, "{\"sessionId\":\"s2\",\"nowMs\":6,\"config\":{}}") is proto::InvokeResult::Err("unsupported_op", _), "compact unsupported")
   ck(call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s2\",\"nowMs\":7,\"config\":{}}") is proto::InvokeResult::Done(_), "close")
+}
+
+test "runtime_acp_demo: stdio MCP fallback, model catalog, set_model success/error, and result.usage" {
+  let call = fn(op : Int, req : String) -> proto::InvokeResult {
+    match proto::parse_result(plugin().handle(op, req)) {
+      Ok(r) => r
+      Err(e) => panic("bad answer: " + e)
+    }
+  }
+  // 1. mcpCapabilities.http=false falls back to mcpStdioServers; model mismatch triggers session/set_model before session.ready.
+  let open_req = "{\"sessionId\":\"s3\",\"cwd\":\"/w\",\"model\":\"m-target\",\"mcpServers\":[{\"type\":\"http\",\"url\":\"http://127.0.0.1:9999/mcp\"}],\"mcpStdioServers\":[{\"name\":\"stillfail\",\"command\":\"/bin/stillfail\",\"args\":[\"mcp-stdio\"]}],\"nowMs\":1,\"config\":{}}"
+  let _ = call(proto::OP_RUNTIME_OPEN, open_req)
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"mcpCapabilities\":{\"http\":false}}}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeIoWrite(_, data) => ck(data.contains("mcp-stdio") && !data.contains("\"type\":\"http\""), "uses mcpStdioServers when http=false: " + data)
+      _ => ck(false, "expected io_write")
+    }
+    _ => ck(false, "expected pending")
+  }
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-3\",\"models\":{\"currentModelId\":\"m-default\",\"availableModels\":[{\"modelId\":\"m-default\",\"name\":\"Default\"},{\"modelId\":\"m-target\",\"name\":\"Target\"}]}}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 1, "waits for set_model before session.ready")
+      match es[0] {
+        proto::Effect::RuntimeIoWrite(_, data) => ck(data.contains("\"method\":\"session/set_model\"") && data.contains("\"modelId\":\"m-target\""), "sends set_model: " + data)
+        _ => ck(false, "expected set_model io_write")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeEmit(_, ev) => {
+        ck(proto::jstr(ev, "type") == Some("session.ready"), "ready after set_model")
+        ck(proto::jstr(ev, "currentModel") == Some("m-target"), "currentModel updated")
+        ck(proto::jarr(ev, "models").length() == 2, "models catalog forwarded")
+      }
+      _ => ck(false, "expected emit")
+    }
+    _ => ck(false, "expected pending")
+  }
+  // 2. Prompt final result.usage emits usage BEFORE turn.ended.
+  let _ = call(proto::OP_RUNTIME_TURN_START, "{\"sessionId\":\"s3\",\"turnId\":\"t3\",\"input\":\"hi\",\"nowMs\":2,\"config\":{}}")
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"prompt:t3\",\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":12,\"outputTokens\":8,\"cacheReadTokens\":4,\"cacheWriteTokens\":1,\"totalTokens\":25}}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 2, "usage + turn.ended emitted")
+      match (es[0], es[1]) {
+        (proto::Effect::RuntimeEmit(_, u), proto::Effect::RuntimeEmit(_, te)) => {
+          ck(proto::jstr(u, "type") == Some("usage") && proto::jint(u, "cachedReadTokens") == Some(4L) && proto::jint(u, "cachedWriteTokens") == Some(1L) && proto::jint(u, "totalTokens") == Some(25L), "usage normalized")
+          ck(proto::jstr(te, "type") == Some("turn.ended") && proto::jstr(te, "stopReason") == Some("end_turn"), "turn.ended follows usage")
+        }
+        _ => ck(false, "expected two emits")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  // 3. set_model error surfaces model_switch_failed instead of emitting session.ready.
+  let _ = call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s3\",\"nowMs\":3,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s4\",\"cwd\":\"/w\",\"model\":\"bad-model\",\"nowMs\":4,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-4\",\"models\":{\"currentModelId\":\"m-default\",\"availableModels\":[{\"modelId\":\"m-default\",\"name\":\"Default\"}]}}}")
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"error\":{\"code\":-32602,\"message\":\"model not supported\"}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 1, "only error emitted on set_model failure")
+      match es[0] {
+        proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "type") == Some("error") && proto::jstr(ev, "code") == Some("model_switch_failed") && proto::jbool(ev, "fatal") == Some(true), "emits fatal model_switch_failed")
+        _ => ck(false, "expected emit")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  let _ = call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s4\",\"nowMs\":5,\"config\":{}}")
+  // 4. configOptions with category=model and custom id sends session/set_config_option with real configId.
+  let _ = call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s5\",\"cwd\":\"/w\",\"model\":\"m-b\",\"nowMs\":6,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1}}")
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-5\",\"configOptions\":[{\"id\":\"modelChoice\",\"category\":\"model\",\"currentValue\":\"m-a\",\"options\":[{\"value\":\"m-a\",\"name\":\"A\"},{\"value\":\"m-b\",\"name\":\"B\"}]}]}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeIoWrite(_, data) => ck(data.contains("\"method\":\"session/set_config_option\"") && data.contains("\"configId\":\"modelChoice\"") && data.contains("\"value\":\"m-b\""), "sends set_config_option with modelChoice: " + data)
+      _ => ck(false, "expected set_config_option io_write")
+    }
+    _ => ck(false, "expected pending")
+  }
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}")
+  let _ = call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s5\",\"nowMs\":7,\"config\":{}}")
+  // 5. No catalog at all still sends session/set_model when model is explicitly configured.
+  let _ = call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s6\",\"cwd\":\"/w\",\"model\":\"m-explicit\",\"nowMs\":8,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1}}")
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-6\"}}") {
+    proto::InvokeResult::Pending(es, "") =>
+    match es[0] {
+      proto::Effect::RuntimeIoWrite(_, data) => ck(data.contains("\"method\":\"session/set_model\"") && data.contains("\"modelId\":\"m-explicit\""), "sends set_model even with no catalog: " + data)
+      _ => ck(false, "expected set_model io_write")
+    }
+    _ => ck(false, "expected pending")
+  }
+  let _ = call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s6\",\"nowMs\":9,\"config\":{}}")
+  // 6. Contradictory set_model result keeping old model emits fatal model_switch_failed.
+  let _ = call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s7\",\"cwd\":\"/w\",\"model\":\"m-b\",\"nowMs\":10,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-7\",\"models\":{\"currentModelId\":\"m-a\",\"availableModels\":[{\"modelId\":\"m-a\"},{\"modelId\":\"m-b\"}]}}}")
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{\"models\":{\"currentModelId\":\"m-a\"}}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 1, "only fatal error emitted on contradictory models result")
+      match es[0] {
+        proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "code") == Some("model_switch_failed") && proto::jbool(ev, "fatal") == Some(true), "models contradiction fails fatally")
+        _ => ck(false, "expected emit")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  let _ = call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s7\",\"nowMs\":11,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_OPEN, "{\"sessionId\":\"s8\",\"cwd\":\"/w\",\"model\":\"m-b\",\"nowMs\":12,\"config\":{}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1}}")
+  let _ = call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-8\",\"configOptions\":[{\"id\":\"modelChoice\",\"category\":\"model\",\"currentValue\":\"m-a\",\"options\":[{\"value\":\"m-a\"},{\"value\":\"m-b\"}]}]}}")
+  match call(proto::OP_RUNTIME_CHUNK_RAW, "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{\"configOptions\":[{\"id\":\"modelChoice\",\"category\":\"model\",\"currentValue\":\"m-a\",\"options\":[{\"value\":\"m-a\"},{\"value\":\"m-b\"}]}]}}") {
+    proto::InvokeResult::Pending(es, "") => {
+      ck(es.length() == 1, "only fatal error emitted on contradictory configOptions result")
+      match es[0] {
+        proto::Effect::RuntimeEmit(_, ev) => ck(proto::jstr(ev, "code") == Some("model_switch_failed") && proto::jbool(ev, "fatal") == Some(true), "configOptions contradiction fails fatally")
+        _ => ck(false, "expected emit")
+      }
+    }
+    _ => ck(false, "expected pending")
+  }
+  let _ = call(proto::OP_RUNTIME_CLOSE, "{\"sessionId\":\"s8\",\"nowMs\":13,\"config\":{}}")
 }

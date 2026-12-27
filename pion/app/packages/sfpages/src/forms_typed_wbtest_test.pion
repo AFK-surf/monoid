@@ -323,6 +323,22 @@ test "acp_editor_node: lossless CJK/multiline/special-key save, stdio-only forbi
   if !saved_late.contains("\"command\":\"/usr/local/bin/stdio-rt\"") || !saved_late.contains("\"plugin\":\"dev.example.stdio-rt\"") {
     panic("late stdio save failed: " + saved_late)
   }
+
+  // 5. Direct monoid-runtime-v1 with empty command and non-empty args reveals command/args, shows error, and disables Save.
+  let core_dv1 = form_core(fn(base) { base })
+  let spec_dv1 = Some(settings::obj([
+    ("protocol", settings::str("monoid-runtime-v1")),
+    ("command", settings::str("")),
+    ("args", codec::Json::Array([settings::str("--flag")])),
+  ]))
+  let t_dv1 = station_part_tester(fn(p) { acp_editor_node(p, core_dv1, "ws1/st1", "rt-dv1", fn() { Option::None }, fn() { spec_dv1 }, fn() { }) }, w=480.0, h=700.0, platform=0)
+  t_dv1.draw()
+  if !t_dv1.get(.Button, label=sf::t("common.save")).disabled {
+    panic("Save must disable when direct v1 has empty command and non-empty args")
+  }
+  if t_dv1.find(sf::t("core-views.flow.runtime_plugin_args_without_command")) is Option::None {
+    panic("missing args-without-command error for direct v1: " + cw_words(t_dv1))
+  }
 }
 
 ///|

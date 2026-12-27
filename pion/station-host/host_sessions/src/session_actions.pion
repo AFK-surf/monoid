@@ -202,7 +202,7 @@ fn stop_session_at(
     Err(e) => return Err((500, e.message))
   }
   owner.notices.forget_calls(key)
-  if stop_suspended_auth_turn(db, owner, key, now_ms) {
+  if stop_suspended_auth_turn(db, owner, key, now_ms) || stop_pending_connect_settle(db, owner, key, now_ms) {
     cancel_model_switch(owner,key)
     let _ = stop_waiting_session(db, owner, key)
     let _ = match drop_pending(db, key, now_ms, upto=upto, owner=Some(owner)) { Ok(b) => b; Err(e) => return Err((500, e.message)) }

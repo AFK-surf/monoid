@@ -16,7 +16,7 @@ fn ppsp_rows(db : sql_db::Db) -> Unit {
     ppcc_run(db, "DELETE FROM " + table, [])
   }
   let data = "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%29-14 q, CASE i%3 WHEN 0 THEN 'W1' WHEN 1 THEN '' ELSE 'W2' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) "
-  ppcc_run(db, data + "INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, CASE i%2 WHEN 0 THEN 'claude' ELSE 'codex' END, m, (i/3)%2, 1, CASE WHEN i%11 = 0 THEN 0 ELSE i%4 END, 3, 4, 5, 6, 7, CASE WHEN i%6 = 0 THEN 0 ELSE i*13 END, i*7 FROM data", [])
+  ppcc_run(db, data + "INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output) SELECT scope, q, 's'||i, 1, '', p, CASE i%2 WHEN 0 THEN 'claude' ELSE 'codex' END, m, (i/3)%2, 1, CASE WHEN i%11 = 0 THEN 0 ELSE i%4 END, 3, 4, 5, 6, 7, CASE WHEN i%6 = 0 THEN 0 ELSE i*13 END, i*7 FROM data", [])
   ppcc_run(db, data + "INSERT INTO usage_cache_15m SELECT scope, q, 's'||(i%37), p, 'claude', m, (i/3)%2, i%3, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, i FROM data", [])
   ppcc_run(db, "INSERT OR IGNORE INTO usage_scope_totals (scope, calls, tokens) VALUES ('W1', 1, 1), ('', 1, 1), ('W2', 1, 1)", [])
 }

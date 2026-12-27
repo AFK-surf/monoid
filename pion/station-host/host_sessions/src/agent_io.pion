@@ -11,6 +11,7 @@ struct AgentIo {
   read : () -> Result[AgentOutput,String]
   consumed : (Int64) -> Unit
   pid : Int
+  has_pending : () -> Bool
 }
 
 // What a wait on an agent's own child's output that brought nothing says: nothing yet, or, `stop` cancelled, that the
@@ -65,6 +66,7 @@ fn child_io_from(
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: pid,
+    has_pending: fn() -> Bool { false },
   }
 }
 
@@ -100,5 +102,6 @@ fn link_io(w : World, link : RunnerSocket) -> AgentIo {
     read: fn() -> Result[AgentOutput,String] { heard(link.unheard, link.read(w)?) },
     consumed: fn(n : Int64) -> Unit { link.consumed(n) },
     pid: link.pid,
+    has_pending: fn() -> Bool { link.has_pending_output(w=Some(w)) },
   }
 }

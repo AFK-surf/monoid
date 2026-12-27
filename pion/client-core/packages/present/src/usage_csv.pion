@@ -293,6 +293,7 @@ struct CsvBucket {
   mut cache_read : Double
   mut cache_write : Double
   mut output : Double
+  mut unattributed : Double
   mut total_cost : Double
   mut api_cost : Double
   mut sub_cost : Double
@@ -310,6 +311,7 @@ fn ucsv_new_bucket() -> CsvBucket {
     cache_read: 0.0,
     cache_write: 0.0,
     output: 0.0,
+    unattributed: 0.0,
     total_cost: 0.0,
     api_cost: 0.0,
     sub_cost: 0.0,
@@ -329,6 +331,8 @@ fn ucsv_add(
   cache_write : Double,
   output : Double,
   billing : String,
+  unattributed~ : Double = 0.0,
+  unattributed_calls~ : Double = 0.0,
 ) -> Unit {
   match cost {
     Some(c) => {
@@ -339,6 +343,9 @@ fn ucsv_add(
         b.sub_cost += c
       } else {
         b.other_cost += c
+      }
+      if unattributed_calls > 0.0 {
+        b.unpriced += unattributed_calls
       }
     }
     None => b.unpriced += calls
@@ -355,6 +362,7 @@ fn ucsv_add(
   b.cache_read += cache_read
   b.cache_write += cache_write
   b.output += output
+  b.unattributed += unattributed
 }
 
 struct CsvRowItem {
@@ -392,7 +400,7 @@ fn ucsv_bucket_billing(b : CsvBucket) -> String {
 }
 
 fn ucsv_format_row(section : String, key : String, name : String, billing : String, b : CsvBucket) -> String {
-  let tokens = b.input + b.cache_read + b.cache_write + b.output
+  let tokens = b.input + b.cache_read + b.cache_write + b.output + b.unattributed
   [
     usage_csv_text(section),
     usage_csv_text(key),
@@ -847,10 +855,10 @@ pub fn usage_csv_result(
       if skip_only {
         continue
       }
-      let (cost, _, calls, input, cache_read, cache_write, output) = uv_row_values(row)
+      let (cost, _, calls, input, cache_read, cache_write, output, unattributed, unattributed_calls) = uv_row_values(row)
       let billing = usage_row_billing(row, billing)
-      ucsv_add(summary, cost, calls, input, cache_read, cache_write, output, billing)
-      ucsv_add(day_bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(summary, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
+      ucsv_add(day_bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let p_item = match people_map.get(person_key) {
         Some(pi) => pi
@@ -861,7 +869,7 @@ pub fn usage_csv_result(
           fresh
         }
       }
-      ucsv_add(p_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(p_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let c_item = match chats_map.get(chat_key) {
         Some(ci) => ci
@@ -879,7 +887,7 @@ pub fn usage_csv_result(
           fresh_c
         }
       }
-      ucsv_add(c_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(c_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let pr_item = match profiles_map.get(profile_key) {
         Some(pri) => pri
@@ -899,7 +907,7 @@ pub fn usage_csv_result(
           fresh_pr
         }
       }
-      ucsv_add(pr_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(pr_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
 
       let md_item = match models_map.get(m_key) {
         Some(mdi) => mdi
@@ -916,7 +924,7 @@ pub fn usage_csv_result(
           fresh_m
         }
       }
-      ucsv_add(md_item.bucket, cost, calls, input, cache_read, cache_write, output, billing)
+      ucsv_add(md_item.bucket, cost, calls, input, cache_read, cache_write, output, billing, unattributed~, unattributed_calls~)
     }
   }
 

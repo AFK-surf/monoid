@@ -353,6 +353,7 @@ test "link: a prompt whose write failed is given again only where it certainly n
       read: fn() -> Result[AgentOutput, String] { Ok(Idle) },
       consumed: fn(_ : Int64) -> Unit { () },
       pid: 0,
+      has_pending: fn() -> Bool { false },
     }, link)
     if what == "own" {
       debug_assert(codex_send(io.write, state, "turn/start", base_codec::json_obj([]), Answer::Started(turn)).is_err(), "its prompt fails")

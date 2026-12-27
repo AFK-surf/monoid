@@ -1,0 +1,381 @@
+// PR 5 regression tests in `host_plugins`:
+// - P2 #6: Rust template 6-tier large-prompt fast path (32 / 128 / 256 / 512 / 768 / 960 KiB,
+//   ASCII and escaped chars) with `asks == 1`, byte-identical decoded `input`, and printed fuel.
+// - P1 #2 + P2 reopen: Pion `H` and Rust `R` SSE error/EOF/stale-`turn.ended`/reopen-turn-2 matrix.
+// - P1 #4A: Honest probe (`bad_config`, unverified zero-HTTP, verified 2xx models, 401 auth error).
+// - P1 #4B + P1 #5: `runtime_acp_demo.wasm` stdio MCP fallback, model catalog, `session/set_model`
+//   ok & error, `result.usage` emission before `turn.ended`, and steer `rejected_unsupported`.
+
+import "base_codec"
+import "host_runtime"
+import "plugin_proto" as proto
+import "station_sys"
+
+fn pr5p_make_escaped_payload(target_bytes : Int) -> String {
+  // 1 block per 500 bytes (`"`, `\`, `\n`) keeps 960 KiB within the 1 MiB double-escaped
+  // `runtime_http_stream_open.body` host result ceiling while exercising every escape branch.
+  let unit = "a\"b\\c\nd"
+  let pad = repeat_str("x", 493)
+  let block = unit + pad
+  let sb = StringBuilder::new()
+  let mut written = 0
+  while written + block.length() <= target_bytes {
+    sb.write_string(block)
+    written = written + block.length()
+  }
+  if written < target_bytes {
+    sb.write_string(repeat_str("x", target_bytes - written))
+  }
+  sb.to_string()
+}
+
+fn pr5p_make_dense_escaped(target_bytes : Int) -> String {
+  let unit = "a\"b\\c\nd"
+  let sb = StringBuilder::new()
+  let mut written = 0
+  while written + unit.length() <= target_bytes {
+    sb.write_string(unit)
+    written = written + unit.length()
+  }
+  if written < target_bytes {
+    sb.write_string(repeat_str("x", target_bytes - written))
+  }
+  sb.to_string()
+}
+
+test "runtime_rust_fuel: 6-tier ASCII and escaped prompts stay single-ask well under 500M fuel" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: SSE_EPOCH }
+  let cfg = proto::obj([("endpoint", proto::js(SSE_URL)), ("secretRef", proto::js("api_key"))])
+  let sizes : Array[Int] = [32768, 131072, 262144, 524288, 786432, 983040]
+  for mode in ["ascii", "escaped", "dense_esc"] {
+    let tier_sizes : Array[Int] = if mode == "dense_esc" { [32768, 131072, 262144] } else { sizes }
+    for sz in tier_sizes {
+      let prompt = if mode == "ascii" {
+        repeat_str("P", sz)
+      } else if mode == "escaped" {
+        pr5p_make_escaped_payload(sz)
+      } else {
+        pr5p_make_dense_escaped(sz)
+      }
+      let asks : Array[HttpAsk] = []
+      let ses_holder : Array[Option[RuntimeSession]] = [None]
+      let turn_fuel : Array[Int64] = [-1L]
+      let net = Net::{
+        via: fn(_u) { "" },
+        resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+        send: fn(ask, _ms) {
+          asks.push(ask)
+          match ses_holder[0] { Some(ss) => turn_fuel[0] = ss.last_fuel_used; None => () }
+          Ok(scripted_stream_answer(200, [proto::Header::{ name: "content-type", value: "text/event-stream" }], [StreamStep::Eof], []))
+        },
+      }
+      let (data, _, s) = open_sse_session("pr5-fuel-" + mode + "-" + sz.to_string(), RUST_ID, rust_manifest_text(), rust_wasm(), net, c, [], [], plugin_config=Some(cfg))
+      ses_holder[0] = Some(s)
+      match s.turn_start("t-" + sz.to_string(), prompt) {
+        Ok(_) => ()
+        Err(e) => panic("rust fuel " + mode + " " + sz.to_string() + "B failed: " + e)
+      }
+      let fuel = if turn_fuel[0] > 0L { turn_fuel[0] } else { s.last_fuel_used }
+      io_eprintln(w, "pr5_rust_fuel mode=" + mode + " bytes=" + sz.to_string() + " turn_fuel=" + fuel.to_string() + " resume_fuel=" + s.last_fuel_used.to_string())
+      ck(asks.length() == 1, mode + " " + sz.to_string() + "B asks=" + asks.length().to_string())
+      ck(fuel > 0L && fuel < 500000000L, mode + " " + sz.to_string() + "B fuel out of budget: " + fuel.to_string())
+      let body = match asks[0].body { Some(b) => b.to_string(); None => panic("missing request body") }
+      let parsed = match base_codec::json_parse(body) { Ok(j) => j; Err(e) => panic("bad request JSON (" + mode + " " + sz.to_string() + "): " + e) }
+      let got_input = match base_codec::json_get(parsed, "input") { Some(Str(x)) => x; _ => panic("missing input field") }
+      ck(got_input == prompt, mode + " " + sz.to_string() + "B decoded input mismatch")
+      let _ = s.close()
+      remove_tree(data)
+    }
+  }
+  set_station_alpha_for_test(None)
+}
+
+fn pr5p_run_sse_turn(s : RuntimeSession, tid : String) -> Unit {
+  ck(s.turn_start(tid, "go") is Ok(_), "turn_start " + tid)
+  let mut polls = 0
+  while s.has_active_stream() && polls < 12 {
+    polls = polls + 1
+    let _ = s.poll_stream(50)
+  }
+}
+
+test "runtime_http_sse: Pion and Rust SSE state matrix (fatal error EOF, stale turn.ended, cancel, end_turn, turn-2 reopen)" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: SSE_EPOCH }
+  let cfg = proto::obj([("endpoint", proto::js(SSE_URL)), ("secretRef", proto::js("api_key"))])
+  for tc in [("pion", SSE_ID, sse_manifest_text(), sse_wasm()), ("rust", RUST_ID, rust_manifest_text(), rust_wasm())] {
+    // 1. event:error(rate_limit) -> clean EOF must end with error (never end_turn, never reopen).
+    let reqs1 : Array[String] = []
+    let ev1 : Array[proto::Json] = []
+    let net1 = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(ask, _ms) {
+        reqs1.push(ask.url)
+        Ok(scripted_stream_answer(
+          200,
+          [proto::Header::{ name: "content-type", value: "text/event-stream" }],
+          [StreamStep::Chunk("event: error\ndata: {\"code\":\"rate_limit\",\"message\":\"slow down\",\"reopenOnEof\":\"" + SSE_REOPEN_URL + "\"}\n\n"), StreamStep::Eof],
+          [],
+        ))
+      },
+    }
+    let (d1, _, s1) = open_sse_session("pr5-sse-rl-" + tc.0, tc.1, tc.2, tc.3, net1, c, [], ev1, plugin_config=Some(cfg))
+    pr5p_run_sse_turn(s1, "t-rl")
+    ck(reqs1.length() == 1, tc.0 + " fatal rate_limit did not reopen, reqs=" + reqs1.length().to_string())
+    let end1 = find_event(ev1, "turn.ended")
+    ck(match end1 { Some(e) => proto::jstr_or(e, "stopReason", "") == "error"; None => false }, tc.0 + " rate_limit->EOF ended as error")
+    let err1 = find_event(ev1, "error")
+    ck(match err1 { Some(e) => proto::jbool(e, "fatal") == Some(true) && proto::jstr_or(e, "code", "") == "rate_limit"; None => false }, tc.0 + " rate_limit fatal:true")
+    let _ = s1.close()
+    remove_tree(d1)
+
+    // 2. text_delta + event:error(auth) -> clean EOF must end with error (not end_turn).
+    let ev2 : Array[proto::Json] = []
+    let net2 = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(_ask, _ms) {
+        Ok(scripted_stream_answer(
+          200,
+          [proto::Header::{ name: "content-type", value: "text/event-stream" }],
+          [StreamStep::Chunk("event: text.delta\ndata: {\"text\":\"partial\"}\n\nevent: error\ndata: {\"code\":\"auth\",\"message\":\"denied\"}\n\n"), StreamStep::Eof],
+          [],
+        ))
+      },
+    }
+    let (d2, _, s2) = open_sse_session("pr5-sse-auth-" + tc.0, tc.1, tc.2, tc.3, net2, c, [], ev2, plugin_config=Some(cfg))
+    pr5p_run_sse_turn(s2, "t-auth")
+    ck(match find_event(ev2, "turn.ended") { Some(e) => proto::jstr_or(e, "stopReason", "") == "error"; None => false }, tc.0 + " text+auth->EOF ended as error")
+    let _ = s2.close()
+    remove_tree(d2)
+
+    // 3. Stale turnId ignored on turn.ended/text_delta/usage/error; stream kept open and current text received.
+    let ev3 : Array[proto::Json] = []
+    let net3 = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(_ask, _ms) {
+        Ok(scripted_stream_answer(
+          200,
+          [proto::Header::{ name: "content-type", value: "text/event-stream" }],
+          [
+            StreamStep::Chunk("event: turn.ended\ndata: {\"turnId\":\"t-old\",\"stopReason\":\"end_turn\"}\n\n"),
+            StreamStep::Chunk("event: text.delta\ndata: {\"turnId\":\"t-old\",\"text\":\"ghost\"}\n\n"),
+            StreamStep::Chunk("event: usage\ndata: {\"turnId\":\"t-old\",\"totalTokens\":999}\n\n"),
+            StreamStep::Chunk("event: error\ndata: {\"turnId\":\"t-old\",\"code\":\"old_err\",\"message\":\"stale\"}\n\n"),
+            StreamStep::Chunk("event: text.delta\ndata: {\"text\":\"after-stale\"}\n\n"),
+            StreamStep::Chunk("event: turn.ended\ndata: {\"turnId\":\"t-cur\",\"stopReason\":\"end_turn\"}\n\n"),
+          ],
+          [],
+        ))
+      },
+    }
+    let (d3, _, s3) = open_sse_session("pr5-sse-stale-" + tc.0, tc.1, tc.2, tc.3, net3, c, [], ev3, plugin_config=Some(cfg))
+    pr5p_run_sse_turn(s3, "t-cur")
+    ck(match find_event(ev3, "text_delta") { Some(e) => proto::jstr_or(e, "text", "") == "after-stale"; None => false }, tc.0 + " text after stale turn.ended received")
+    ck(find_event(ev3, "usage").is_none() && find_event(ev3, "error").is_none(), tc.0 + " stale usage and error dropped")
+    let mut ends3 = 0
+    for e in ev3 {
+      if proto::jstr_or(e, "type", "") == "turn.ended" {
+        ends3 = ends3 + 1
+        ck(proto::jstr_or(e, "turnId", "") == "t-cur" && proto::jstr_or(e, "stopReason", "") == "end_turn", tc.0 + " only current turn.ended emitted")
+      }
+    }
+    ck(ends3 == 1, tc.0 + " exact 1 turn.ended, got " + ends3.to_string())
+    let _ = s3.close()
+    remove_tree(d3)
+
+    // 4. Turn 1 and Turn 2 both honor reopenOnEof independently (reopen_endpoint cleared on turn_start).
+    let urls4 : Array[String] = []
+    let ev4 : Array[proto::Json] = []
+    let mut n4 = 0
+    let net4 = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(ask, _ms) {
+        urls4.push(ask.url)
+        n4 = n4 + 1
+        if n4 == 1 || n4 == 3 {
+          let tid = if n4 == 1 { "t1" } else { "t2" }
+          Ok(scripted_stream_answer(
+            200,
+            [proto::Header::{ name: "content-type", value: "text/event-stream" }],
+            [StreamStep::Chunk("event: text.delta\ndata: {\"text\":\"part-" + tid + "\",\"reopenOnEof\":\"" + SSE_REOPEN_URL + "\"}\n\n"), StreamStep::Eof],
+            [],
+          ))
+        } else {
+          let tid = if n4 == 2 { "t1" } else { "t2" }
+          Ok(scripted_stream_answer(
+            200,
+            [proto::Header::{ name: "content-type", value: "text/event-stream" }],
+            [StreamStep::Chunk("event: text.delta\ndata: {\"text\":\"done-" + tid + "\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"" + tid + "\",\"stopReason\":\"end_turn\"}\n\n")],
+            [],
+          ))
+        }
+      },
+    }
+    let cfg_ro = proto::obj([("endpoint", proto::js(SSE_URL)), ("reopenOnEof", proto::js(SSE_REOPEN_URL)), ("secretRef", proto::js("api_key"))])
+    let (d4, _, s4) = open_sse_session("pr5-sse-reopen2-" + tc.0, tc.1, tc.2, tc.3, net4, c, [], ev4, plugin_config=Some(cfg_ro))
+    pr5p_run_sse_turn(s4, "t1")
+    pr5p_run_sse_turn(s4, "t2")
+    ck(urls4 == [SSE_URL, SSE_REOPEN_URL, SSE_URL, SSE_REOPEN_URL], tc.0 + " both turns reopened independently")
+    let _ = s4.close()
+    remove_tree(d4)
+
+    // 5. User cancel emits cancelled and closes stream.
+    let closed5 : Array[Int] = []
+    let ev5 : Array[proto::Json] = []
+    let net5 = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(_ask, _ms) {
+        Ok(scripted_stream_answer(200, [proto::Header::{ name: "content-type", value: "text/event-stream" }], [StreamStep::Err("nothing more came within 20 ms")], closed5))
+      },
+    }
+    let (d5, _, s5) = open_sse_session("pr5-sse-cancel-" + tc.0, tc.1, tc.2, tc.3, net5, c, [], ev5, plugin_config=Some(cfg))
+    ck(s5.turn_start("t-can", "go") is Ok(_), tc.0 + " cancel turn_start")
+    ck(s5.cancel("t-can", reason="user_stop") is Ok(_), tc.0 + " cancel ok")
+    ck(closed5.length() == 1 && !s5.has_active_stream(), tc.0 + " cancel closed stream")
+    ck(match find_event(ev5, "turn.ended") { Some(e) => proto::jstr_or(e, "stopReason", "") == "cancelled"; None => false }, tc.0 + " cancel stopReason")
+    let _ = s5.close()
+    remove_tree(d5)
+  }
+  set_station_alpha_for_test(None)
+}
+
+test "runtime_http_sse: honest probe on Pion and Rust adapters" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: SSE_EPOCH }
+  set_station_alpha_for_test(Some(true))
+  for tc in [("pion", SSE_ID, sse_manifest_text(), sse_wasm()), ("rust", RUST_ID, rust_manifest_text(), rust_wasm())] {
+    let data = temp_data("pr5-probe-" + tc.0)
+    install_tools(data, tc.2, tc.3, fn(_k) { true })
+    let drv = RuntimeDriver::new(PluginTools::new(data, SyncBox::new()))
+
+    // 1. Invalid endpoint rejected with bad_config.
+    let net_none = Net::{ via: fn(_u) { "" }, resolve: fn(_h, _ms) { panic("unexpected resolve") }, send: fn(_a, _ms) { panic("unexpected send") } }
+    let env_none = CallEnv::{ secret: fn(_p, k, h) { secret_ok(k, h) }, net: net_none, stop: host_runtime::CancelToken::new(), now_ms: c.now, clock: fn() { c.now } }
+    let r_bad = drv.open_session(WS, policy_is(locked()), tc.1, "p-bad", "/work", "m", FakeWire::new().wire(), env_none, RuntimeHooks::{ io_write: fn(_s) { Err("no") }, emit: fn(_e) { () } }, plugin_config=Some(proto::obj([("endpoint", proto::js("ftp://bad.example.com"))])), probe=true)
+    ck(match r_bad { Err((code, _)) => code == "bad_config"; Ok(_) => false }, tc.0 + " bad endpoint failed")
+    let r_http = drv.open_session(WS, policy_is(locked()), tc.1, "p-http", "/work", "m", FakeWire::new().wire(), env_none, RuntimeHooks::{ io_write: fn(_s) { Err("no") }, emit: fn(_e) { () } }, plugin_config=Some(proto::obj([("endpoint", proto::js("http://insecure.example.com/v1"))])), probe=true)
+    ck(match r_http { Err((code, _)) => code == "bad_config"; Ok(_) => false }, tc.0 + " http:// endpoint failed")
+
+    // 2. Valid endpoint without probeEndpoint -> verified:false, zero network calls, open_network_verified()==false.
+    let ev_uv : Array[proto::Json] = []
+    let s_uv = must_open(drv.open_session(WS, policy_is(locked()), tc.1, "p-uv", "/work", "m", FakeWire::new().wire(), env_none, RuntimeHooks::{ io_write: fn(_s) { Err("no") }, emit: fn(e) { ev_uv.push(e) } }, plugin_config=Some(proto::obj([("endpoint", proto::js(SSE_URL)), ("models", proto::js("m1,m2"))])), probe=true))
+    ck(!s_uv.open_network_verified(), tc.0 + " no probeEndpoint -> open_network_verified false")
+    match find_event(ev_uv, "session.ready") {
+      Some(e) => ck(proto::jbool(e, "verified") == Some(false) && proto::jarr(e, "models").length() == 2, tc.0 + " unverified ready with CSV models")
+      None => panic(tc.0 + " missing unverified session.ready")
+    }
+    let _ = s_uv.close()
+
+    // 3. Valid probeEndpoint 200 -> verified:true, open_network_verified()==true, models parsed.
+    let ev_ok : Array[proto::Json] = []
+    let net_ok = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(_a, _ms) {
+        Ok(scripted_stream_answer(200, [proto::Header::{ name: "content-type", value: "application/json" }], [StreamStep::Chunk("{\"models\":[{\"id\":\"gpt-a\",\"name\":\"A\"},{\"id\":\"gpt-b\",\"name\":\"B\"}]}"), StreamStep::Eof], []))
+      },
+    }
+    let env_ok = CallEnv::{ secret: fn(_p, k, h) { secret_ok(k, h) }, net: net_ok, stop: host_runtime::CancelToken::new(), now_ms: c.now, clock: fn() { c.now } }
+    let s_ok = must_open(drv.open_session(WS, policy_is(locked()), tc.1, "p-ok", "/work", "m", FakeWire::new().wire(), env_ok, RuntimeHooks::{ io_write: fn(_s) { Err("no") }, emit: fn(e) { ev_ok.push(e) } }, plugin_config=Some(proto::obj([("endpoint", proto::js(SSE_URL)), ("probeEndpoint", proto::js("https://runtime.example.com/v1/models")), ("secretRef", proto::js("api_key"))])), probe=true))
+    ck(s_ok.open_network_verified(), tc.0 + " 200 probeEndpoint -> open_network_verified true")
+    match find_event(ev_ok, "session.ready") {
+      Some(e) => ck(proto::jbool(e, "verified") == Some(true) && proto::jarr(e, "models").length() == 2, tc.0 + " verified ready with fetched models")
+      None => panic(tc.0 + " missing verified session.ready")
+    }
+    let _ = s_ok.close()
+
+    // 4. 401 probeEndpoint -> error with auth code, open_network_verified()==false.
+    let ev_401 : Array[proto::Json] = []
+    let net_401 = Net::{
+      via: fn(_u) { "" },
+      resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+      send: fn(_a, _ms) {
+        Ok(scripted_stream_answer(401, [proto::Header::{ name: "content-type", value: "application/json" }], [StreamStep::Chunk("{\"error\":\"unauthorized\"}"), StreamStep::Eof], []))
+      },
+    }
+    let env_401 = CallEnv::{ secret: fn(_p, k, h) { secret_ok(k, h) }, net: net_401, stop: host_runtime::CancelToken::new(), now_ms: c.now, clock: fn() { c.now } }
+    let r_401 = drv.open_session(WS, policy_is(locked()), tc.1, "p-401", "/work", "m", FakeWire::new().wire(), env_401, RuntimeHooks::{ io_write: fn(_s) { Err("no") }, emit: fn(e) { ev_401.push(e) } }, plugin_config=Some(proto::obj([("endpoint", proto::js(SSE_URL)), ("probeEndpoint", proto::js("https://runtime.example.com/v1/models")), ("secretRef", proto::js("api_key"))])), probe=true)
+    match r_401 {
+      Err((code, _)) => ck(code == "auth", tc.0 + " 401 probe returned auth code, got " + code)
+      Ok(s_401) => {
+        ck(!s_401.open_network_verified() && find_event(ev_401, "session.ready").is_none(), tc.0 + " 401 probe not verified")
+        ck(match find_event(ev_401, "error") { Some(e) => proto::jstr_or(e, "code", "").contains("auth") || proto::jstr_or(e, "code", "").contains("401"); None => false }, tc.0 + " 401 probe emitted auth/401 error")
+        let _ = s_401.close()
+      }
+    }
+    remove_tree(data)
+  }
+  set_station_alpha_for_test(None)
+}
+
+test "runtime_driver: runtime_acp_demo stdio MCP fallback, model catalog, set_model ok/err, result.usage, steer reject" (w : World) {
+  station_sys::set_world(w)
+  let c = TestClock::{ now: EPOCH_MS }
+  let io_ok : Array[String] = []
+  let ev_ok : Array[proto::Json] = []
+  set_station_alpha_for_test(Some(true))
+  let data = temp_data("pr5-acp-pilot")
+  install_tools(data, rt_manifest_text(), rt_wasm(), fn(_k) { true })
+  let drv = RuntimeDriver::new(PluginTools::new(data, SyncBox::new()))
+  let env = CallEnv::{ secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) }, net: FakeNet::new().net(), stop: host_runtime::CancelToken::new(), now_ms: c.now, clock: fn() { c.now } }
+  let http_mcp = proto::Json::Arr([proto::obj([("name", proto::js("stillfail")), ("type", proto::js("http")), ("url", proto::js("http://127.0.0.1:9999/mcp"))])])
+  let stdio_mcp = proto::Json::Arr([proto::obj([("name", proto::js("stillfail")), ("command", proto::js("stillfail")), ("args", proto::Json::Arr([proto::js("mcp-stdio")])), ("env", proto::Json::Arr([]))])])
+
+  let s1 = must_open(drv.open_session(WS, policy_is(locked()), RT_ID, "acp-p1", "/work", "m-target", FakeWire::new().wire(), env, RuntimeHooks::{ io_write: fn(x) { io_ok.push(x); Ok(()) }, emit: fn(e) { ev_ok.push(e) } }, mcp_servers=Some(http_mcp), mcp_stdio_servers=Some(stdio_mcp)))
+  ck(s1.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{\"mcpCapabilities\":{\"http\":false}}}}"]) is Ok(_), "init http=false")
+  ck(io_ok[io_ok.length() - 1].contains("mcp-stdio"), "fell back to mcpStdioServers when http=false")
+  ck(s1.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-m1\",\"models\":{\"currentModelId\":\"m-default\",\"availableModels\":[{\"modelId\":\"m-default\",\"name\":\"Default\"},{\"modelId\":\"m-target\",\"name\":\"Target\"}]}}}"]) is Ok(_), "open catalog")
+  ck(io_ok[io_ok.length() - 1].contains("\"method\":\"session/set_model\"") && io_ok[io_ok.length() - 1].contains("m-target"), "sent session/set_model before session.ready")
+  ck(find_event(ev_ok, "session.ready").is_none(), "session.ready held until set_model completes")
+  ck(s1.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}"]) is Ok(_), "set_model ok")
+  match find_event(ev_ok, "session.ready") {
+    Some(e) => ck(proto::jstr_or(e, "currentModel", "") == "m-target" && proto::jarr(e, "models").length() == 2, "session.ready carries currentModel and catalog")
+    None => panic("missing session.ready after set_model")
+  }
+  ck(s1.turn_start("t1", "hi") is Ok(_), "turn_start")
+  ck(s1.steer("t1", "wait", input_id="t1:7").is_err(), "default manifest without steer capability refuses steer")
+  ck(s1.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"prompt:t1\",\"result\":{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":7,\"outputTokens\":9,\"cacheReadTokens\":4,\"cacheWriteTokens\":2,\"totalTokens\":22}}}"]) is Ok(_), "prompt final usage")
+  match find_event(ev_ok, "usage") {
+    Some(u) => ck(proto::jint_or(u, "inputTokens", -1L) == 7L && proto::jint_or(u, "cachedReadTokens", -1L) == 4L && proto::jint_or(u, "cachedWriteTokens", -1L) == 2L && proto::jint_or(u, "totalTokens", -1L) == 22L, "result.usage emitted with normalized cache aliases")
+    None => panic("missing usage from prompt result")
+  }
+  let _ = s1.close()
+
+  // With steer capability declared, runtime_acp_demo returns accepted:false + inputId.
+  let steer_man = rt_manifest_text().replace("\"tools\", \"mcp\"", "\"tools\", \"mcp\", \"steer\"")
+  let data_st = temp_data("pr5-acp-steer")
+  install_tools(data_st, steer_man, rt_wasm(), fn(_k) { true })
+  let drv_st = RuntimeDriver::new(PluginTools::new(data_st, SyncBox::new()))
+  let s_st = must_open(drv_st.open_session(WS, policy_is(locked()), RT_ID, "acp-st", "/work", "m-default", FakeWire::new().wire(), env, RuntimeHooks::{ io_write: fn(_x) { Ok(()) }, emit: fn(_e) { () } }))
+  ck(s_st.feed_lines([
+    "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-st-1\"}}",
+  ]) is Ok(_), "steer session ready")
+  ck(s_st.turn_start("ts", "hi") is Ok(_), "steer turn_start")
+  match s_st.steer("ts", "wait", input_id="ts:7") {
+    Ok(v) => ck(!proto::steer_result_accepted(v) && proto::jstr_or(v, "inputId", "") == "ts:7", "steer rejected with inputId")
+    Err(e) => panic("steer-enabled manifest err: " + e)
+  }
+  let _ = s_st.close()
+  remove_tree(data_st)
+
+  // Unsupported session/set_model emits model_switch_failed and never emits session.ready.
+  let ev_err : Array[proto::Json] = []
+  let s2 = must_open(drv.open_session(WS, policy_is(locked()), RT_ID, "acp-p2", "/work", "m-missing", FakeWire::new().wire(), env, RuntimeHooks::{ io_write: fn(_x) { Ok(()) }, emit: fn(e) { ev_err.push(e) } }, mcp_servers=Some(http_mcp), mcp_stdio_servers=Some(stdio_mcp)))
+  ck(s2.feed_lines([
+    "{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"acp-m2\",\"models\":{\"currentModelId\":\"m-default\",\"availableModels\":[{\"modelId\":\"m-default\",\"name\":\"Default\"}]}}}",
+    "{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"error\":{\"code\":-32601,\"message\":\"not supported\"}}",
+  ]) is Ok(_), "set_model error flow")
+  ck(find_event(ev_err, "session.ready").is_none(), "no session.ready after set_model error")
+  ck(match find_event(ev_err, "error") { Some(e) => proto::jstr_or(e, "code", "") == "model_switch_failed"; None => false }, "model_switch_failed emitted")
+  let _ = s2.close()
+  set_station_alpha_for_test(None)
+  remove_tree(data)
+}

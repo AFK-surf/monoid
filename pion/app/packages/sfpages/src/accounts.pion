@@ -2727,7 +2727,7 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
     }
   }
   let is_acp = fn() { !profile_copy(p()) && settings::text(p(), "runtime") == "acp" }
-  let pure_http_sse = fn() { is_acp() && settings::text(acp_spec(), "plugin") != "" && settings::text(acp_spec(), "command") == "" }
+  let pure_http_sse = fn() { is_acp() && (settings::text(acp_spec(), "plugin") != "" || settings::text(acp_spec(), "protocol") == "monoid-runtime-v1") && settings::text(acp_spec(), "command") == "" }
   let can_manage_acp = fn() { settings::flag(o(), "canManageAcp") && acp_spec() is Some(_) && settings::text(acp_spec(), "builtin") == "" }
   let on = [("station", address), ("id", id)]
   let access = fn() { settings::field(p(), "access") }
@@ -3004,7 +3004,8 @@ fn profile_settings_node(b : view::View, core : settings::Core, here : () -> set
           }, loc="src/sfpages/accounts.pion@stillfail")
           g.show(at_once=true, contents=true, is_acp, fn(acp_box) {
             let acp_plugin = fn() { settings::text(acp_spec(), "plugin") }
-            let acp_has_cmd = fn() { acp_plugin() == "" || settings::text(acp_spec(), "command") != "" }
+            let acp_proto = fn() { settings::text(acp_spec(), "protocol") }
+            let acp_has_cmd = fn() { (acp_plugin() == "" && acp_proto() != "monoid-runtime-v1") || settings::text(acp_spec(), "command") != "" }
             let acp_plugin_label = fn() -> String { acp_plugin_display(o(), acp_plugin()) }
             let acp_cfg_text = fn() -> String {
               core_bus::acp_config_summary(acp_config_entries_of(settings::field(acp_spec(), "config")), sf::t("core-views.list_separator"))
@@ -3217,6 +3218,8 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
   let asker = pf_asker(core, address, id, "acp")
   let spec = signals::untracked(acp_spec)
   let init_plugin = settings::text(spec, "plugin")
+  let init_protocol = settings::text(spec, "protocol")
+  let is_direct_v1 = init_plugin == "" && init_protocol == "monoid-runtime-v1"
   let init_cmd = settings::text(spec, "command")
   let init_args = collections::arr_filter_map(settings::items(spec, "args"), fn(a) {
     match a {
@@ -3225,6 +3228,9 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
     }
   }).join("\n")
   let show_cmd = fn() -> Bool {
+    if is_direct_v1 {
+      return init_cmd != "" || init_args != ""
+    }
     if init_plugin == "" {
       return true
     }
@@ -3234,6 +3240,9 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
     }
   }
   let need_cmd = fn() -> Bool {
+    if is_direct_v1 {
+      return false
+    }
     if init_plugin == "" {
       return true
     }
@@ -3245,7 +3254,7 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
       Option::None => init_cmd != ""
     }
   }
-  let show_cfg = init_plugin != ""
+  let show_cfg = init_plugin != "" || is_direct_v1
   let cmd_field = ui::Field::new(text=init_cmd)
   let args_field = ui::Field::new(text=init_args)
   let cfg_field = ui::Field::new(text=core_bus::acp_config_edit_text(acp_config_entries_of(settings::field(spec, "config"))))
@@ -3269,7 +3278,7 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
     let c = utf16::trim(cmd_field.text(), chars=" \t\r\n")
     if need_cmd() && c == "" {
       sf::t("core-views.flow.acp_command_required")
-    } else if init_plugin != "" && c == "" && arg_lines(args_field.text()).length() > 0 {
+    } else if (init_plugin != "" || is_direct_v1) && c == "" && arg_lines(args_field.text()).length() > 0 {
       sf::t("core-views.flow.runtime_plugin_args_without_command")
     } else { "" }
   }
@@ -3309,6 +3318,9 @@ fn acp_editor_node(k : view::View, core : settings::Core, address : String, id :
       let fs : Array[(String, codec::Json)] = [("command", settings::str(cmd)), ("args", codec::Json::Array(lines))]
       if init_plugin != "" {
         fs.push(("plugin", settings::str(init_plugin)))
+      }
+      if init_protocol != "" {
+        fs.push(("protocol", settings::str(init_protocol)))
       }
       if show_cfg {
         match core_bus::acp_config_parse(cfg_field.text()) {

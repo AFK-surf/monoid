@@ -177,6 +177,7 @@ fn ugc_write(id : String, at : Double, output : Double, gen_ms : Double) -> buil
   let call = builders_usage::Call::{
     id: id, at: at, model: Some("claude-opus-5-5"), subagent: false, fast: false, input: 11.0, cache_read: 2.0,
     cache_write: 3.0, cache_write_long: 0.0, output: output, calls: 1.0, context: None, window: None, gen_ms: gen_ms,
+    unattributed_tokens: 0.0, breakdown_known: true,
   }
   let attr = builders_usage::For::{
     turn: base_codec::json_null(), person: base_codec::json_str("p1"), thread: base_codec::json_int(1), profile: base_codec::json_str("cc"),

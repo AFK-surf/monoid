@@ -69,10 +69,70 @@ pub fn num_of(v : base_codec::Json) -> Option[Double] {
 pub struct Schema {
   pub mut compact : Bool
   pub mut incremental : Option[Bool]
+  pub mut unattributed : Option[Bool]
 }
 
 pub fn Schema::new() -> Schema {
-  Schema::{ compact: false, incremental: None }
+  Schema::{ compact: false, incremental: None, unattributed: None }
+}
+
+fn table_has_unattributed_cols(db : sql_db::Db, table : String, need_calls : Bool) -> Result[Bool, String] {
+  let exists = match db.has_schema("table", table) {
+    Ok(b) => b
+    Err(e) => return Err(e.message)
+  }
+  if !exists {
+    return Ok(true)
+  }
+  let rows = match db.all("PRAGMA table_info(" + table + ")", []) {
+    Ok(r) => r
+    Err(e) => return Err(e.message)
+  }
+  let mut has_tok = false
+  let mut has_other = !need_calls
+  let other_name = if need_calls { "unattributed_calls" } else { "breakdown_known" }
+  for r in rows {
+    let nm = text_of(row_field(r, "name"))
+    if host_shim::opt_str_eq(nm, Some("unattributed_tokens")) {
+      has_tok = true
+    } else if host_shim::opt_str_eq(nm, Some(other_name)) {
+      has_other = true
+    }
+  }
+  Ok(has_tok && has_other)
+}
+
+pub fn Schema::has_unattributed(self : Schema, db : sql_db::Db) -> Result[Bool, String] {
+  match self.unattributed {
+    Some(true) => Ok(true)
+    _ => {
+      if !table_has_unattributed_cols(db, "usage", false)? {
+        return Ok(false)
+      }
+      let mut has_summary = false
+      for tbl in ["usage_totals", "usage_totals_source", "usage_totals_source_replace", "usage_15m", "usage_15m_replace"] {
+        if !table_has_unattributed_cols(db, tbl, true)? {
+          return Ok(false)
+        }
+        if !has_summary && (tbl == "usage_totals" || tbl == "usage_15m") {
+          match db.has_schema("table", tbl) {
+            Ok(true) => has_summary = true
+            Ok(false) => ()
+            Err(e) => return Err(e.message)
+          }
+        }
+      }
+      if has_summary {
+        match db.has_schema("table", "usage_unattributed_meta") {
+          Ok(true) => ()
+          Ok(false) => return Ok(false)
+          Err(e) => return Err(e.message)
+        }
+      }
+      self.unattributed = Some(true)
+      Ok(true)
+    }
+  }
 }
 
 pub fn Schema::has_compact(self : Schema, db : sql_db::Db) -> Result[Bool, String] {
@@ -689,7 +749,11 @@ pub let BEGIN_USAGE_FILE_SQL : String = "INSERT INTO usage_files (path, session,
 
 let INSERT_COMPACT_SQL : String = "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output, rollup_counted, compact_counted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, CASE WHEN ?20 > 0 THEN ?16 ELSE 0 END, 1, 1)"
 
+let INSERT_COMPACT_UNATTR_SQL : String = "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output, rollup_counted, compact_counted, unattributed_tokens, breakdown_known) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, CASE WHEN ?20 > 0 THEN ?16 ELSE 0 END, 1, 1, ?21, ?22)"
+
 let INSERT_PLAIN_SQL : String = "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output, rollup_counted) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, CASE WHEN ?20 > 0 THEN ?16 ELSE 0 END, 1) ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), gen_ms = MAX(gen_ms, excluded.gen_ms), gen_output = CASE WHEN MAX(gen_ms, excluded.gen_ms) > 0 THEN MAX(output, excluded.output) ELSE 0 END"
+
+let INSERT_PLAIN_UNATTR_SQL : String = "INSERT INTO usage (id, at, session, turn, thread, person, profile, runtime, model, subagent, fast, input, cache_read, cache_write, cache_write_long, output, calls, context, context_window, gen_ms, gen_output, rollup_counted, unattributed_tokens, breakdown_known) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, CASE WHEN ?20 > 0 THEN ?16 ELSE 0 END, 1, ?21, ?22) ON CONFLICT (id) DO UPDATE SET output = MAX(output, excluded.output), gen_ms = MAX(gen_ms, excluded.gen_ms), gen_output = CASE WHEN MAX(gen_ms, excluded.gen_ms) > 0 THEN MAX(output, excluded.output) ELSE 0 END"
 
 /// A call recorded before grown in place (its output, its time and what it wrote then), on every store alike: an upsert's
 /// INSERT would run `usage_cache_dirty_replace` (BEFORE INSERT, before its conflict is found) and note the session to be
@@ -830,6 +894,7 @@ pub fn record_calls(
   from : Int,
   seen : Option[Map[String, (Double, Double)]],
   spent : () -> Bool,
+  unattributed~ : Bool = false,
 ) -> Result[(Int, Option[Int]), String] {
   let mut added = 0
   let mut stopped : Option[Int] = None
@@ -838,7 +903,11 @@ pub fn record_calls(
     Some(session) => {
       let mut seeded = false
       let mut snapshot : Option[Snapshot] = None
-      let insert_sql = if compact { INSERT_COMPACT_SQL } else { INSERT_PLAIN_SQL }
+      let insert_sql = if compact {
+        if unattributed { INSERT_COMPACT_UNATTR_SQL } else { INSERT_COMPACT_SQL }
+      } else {
+        if unattributed { INSERT_PLAIN_UNATTR_SQL } else { INSERT_PLAIN_SQL }
+      }
       for i in from..<calls.length() {
         let (c, of) = calls[i]
         let was : Option[(Double, Double)] = match seen {
@@ -899,31 +968,39 @@ pub fn record_calls(
             Err(e) => return Err(e.message)
           }
         } else {
+          if !unattributed && (c.unattributed_tokens > 0.0 || !c.breakdown_known) {
+            return Err("usage unattributed columns not installed yet")
+          }
           // (adds a call of calls > 0: past days' totals tell it)
+          let insert_params : Array[base_codec::Json] = [
+            base_codec::json_str(c.id),
+            base_codec::json_num(c.at),
+            base_codec::json_str(session),
+            of.turn,
+            of.thread,
+            of.person,
+            of.profile,
+            base_codec::json_str(runtime),
+            opt_str(c.model),
+            base_codec::json_num(if c.subagent { 1.0 } else { 0.0 }),
+            base_codec::json_num(if c.fast { 1.0 } else { 0.0 }),
+            base_codec::json_num(c.input),
+            base_codec::json_num(c.cache_read),
+            base_codec::json_num(c.cache_write),
+            base_codec::json_num(c.cache_write_long),
+            base_codec::json_num(c.output),
+            base_codec::json_num(c.calls),
+            opt_num(c.context),
+            opt_num(c.window),
+            base_codec::json_num(c.gen_ms),
+          ]
+          if unattributed {
+            insert_params.push(base_codec::json_num(c.unattributed_tokens))
+            insert_params.push(base_codec::json_num(if c.breakdown_known { 1.0 } else { 0.0 }))
+          }
           match db.run_usage_monotonic_at(
             insert_sql,
-            [
-              base_codec::json_str(c.id),
-              base_codec::json_num(c.at),
-              base_codec::json_str(session),
-              of.turn,
-              of.thread,
-              of.person,
-              of.profile,
-              base_codec::json_str(runtime),
-              opt_str(c.model),
-              base_codec::json_num(if c.subagent { 1.0 } else { 0.0 }),
-              base_codec::json_num(if c.fast { 1.0 } else { 0.0 }),
-              base_codec::json_num(c.input),
-              base_codec::json_num(c.cache_read),
-              base_codec::json_num(c.cache_write),
-              base_codec::json_num(c.cache_write_long),
-              base_codec::json_num(c.output),
-              base_codec::json_num(c.calls),
-              opt_num(c.context),
-              opt_num(c.window),
-              base_codec::json_num(c.gen_ms),
-            ],
+            insert_params,
             quarter_of_at(c.at),
           ) {
             Ok(_) => ()
@@ -986,6 +1063,10 @@ fn record_one(
     Ok(v) => v
     Err(e) => return Err(e)
   }
+  let unattributed = match schema.has_unattributed(db) {
+    Ok(v) => v
+    Err(e) => return Err(e)
+  }
   record_calls(
     db,
     compact,
@@ -1009,6 +1090,7 @@ fn record_one(
     from,
     seen,
     spent,
+    unattributed=unattributed,
   )
 }
 

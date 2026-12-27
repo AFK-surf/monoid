@@ -78,14 +78,19 @@ fn bind_arg(args : Array[base_codec::Json], value : base_codec::Json) -> String 
   "?" + args.length().to_string()
 }
 
-fn raw_usage_sql(stream : Bool, off : String, pairs : String, low : String, high : String) -> String {
+fn raw_usage_sql(stream : Bool, off : String, pairs : String, low : String, high : String, has_unattr~ : Bool = false) -> String {
   let stamp = if stream { "SELECT u.at,\n" } else { "SELECT strftime('%Y-%m-%d', (u.at + " +
     off +
     " * 60000) / 1000.0, 'unixepoch') AS day,\n" }
+  let unattr_cols = if has_unattr {
+    ", u.unattributed_tokens, (CASE WHEN u.breakdown_known = 0 THEN u.calls ELSE 0 END)"
+  } else {
+    ", 0, 0"
+  }
   stamp +
   "      u.session, COALESCE(u.thread, 0) AS thread, COALESCE(u.person, '') AS person, COALESCE(u.profile, '') AS profile, u.runtime,\n" +
   "      COALESCE(u.model, '') AS model, CASE WHEN u.fast != 0 THEN 1 ELSE 0 END AS fast, u.calls, u.input, u.cache_read, u.cache_write,\n" +
-  "      u.cache_write_long, u.output\n" +
+  "      u.cache_write_long, u.output" + unattr_cols + "\n" +
   "    FROM (" +
   pairs +
   ") e CROSS JOIN usage u INDEXED BY usage_session ON u.session = e.session AND u.at >= " +
@@ -93,6 +98,16 @@ fn raw_usage_sql(stream : Bool, off : String, pairs : String, low : String, high
   " AND u.at < " +
   high +
   "\n    WHERE u.rollup_counted = 1"
+}
+
+fn usage_unattr_flags(db : sql_db::Db) -> Result[(Bool, Bool), sql_db::SqlError] {
+  let xs = db.has_columns([
+    ("usage_15m", "unattributed_tokens"),
+    ("usage_15m", "unattributed_calls"),
+    ("usage", "unattributed_tokens"),
+    ("usage", "breakdown_known"),
+  ])?
+  Ok((xs[0] && xs[1], xs[2] && xs[3]))
 }
 
 /// usage-15m.ts `usage15mQuery`: calls from `from` until `to` (ms; `to == i64_top()`: open end)
@@ -133,7 +148,7 @@ struct UsagePart {
   count : Int
 }
 
-fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer], args : Array[base_codec::Json], stream : Bool) -> Array[UsagePart] {
+fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer], args : Array[base_codec::Json], stream : Bool, has_15m_unattr~ : Bool = false, has_usage_unattr~ : Bool = false) -> Array[UsagePart] {
   if from >= to {
     return []
   }
@@ -182,8 +197,9 @@ fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]
     let stamp = if stream { "SELECT c.quarter" } else { "SELECT strftime('%Y-%m-%d', c.quarter * 900 + " +
       off +
       " * 60, 'unixepoch') AS day" }
+    let c_unattr = if has_15m_unattr { ", c.unattributed_tokens, c.unattributed_calls" } else { ", 0, 0" }
     add(stamp + ", c.session, c.thread, c.person,\n" +
-      "      c.profile, c.runtime, c.model, c.fast, c.calls, c.input, c.cache_read, c.cache_write, c.cache_write_long, c.output\n" +
+      "      c.profile, c.runtime, c.model, c.fast, c.calls, c.input, c.cache_read, c.cache_write, c.cache_write_long, c.output" + c_unattr + "\n" +
       "      FROM usage_15m c" +
       index +
       " WHERE " +
@@ -212,6 +228,7 @@ fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]
             st,
             "e.quarter * 900000",
             "(e.quarter + 1) * 900000",
+            has_unattr=has_usage_unattr,
           ), true,
         )
       }
@@ -230,6 +247,7 @@ fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]
           edge + " FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
           lp,
           hp,
+          has_unattr=has_usage_unattr,
         ), true,
       )
     }
@@ -246,6 +264,7 @@ fn usage_parts(from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]
           edge + " FROM usage_15m c" + index + " WHERE " + scope_sql + " AND c.quarter = " + qp,
           lp,
           hp,
+          has_unattr=has_usage_unattr,
         ), true,
       )
     }
@@ -293,8 +312,12 @@ pub fn usage_groups_uncached(
   offset : Int64,
   viewer : Option[Viewer],
 ) -> Result[Array[Group], readops_core::ReadError] {
+  let (has_15m, has_u) = match usage_unattr_flags(db) {
+    Ok(f) => f
+    Err(e) => return Err(readops_core::ReadError::Sql(e))
+  }
   let args : Array[base_codec::Json] = []
-  let parts = usage_parts(from, to, offset, viewer, args, true)
+  let parts = usage_parts(from, to, offset, viewer, args, true, has_15m_unattr=has_15m, has_usage_unattr=has_u)
   if parts.length() == 0 { return Ok([]) }
   // Keep the single statement's snapshot when a read spans several scans.
   let result = if parts.length() == 1 { usage_totals_of(db, parts, args, offset) } else {
@@ -343,8 +366,9 @@ fn usage_totals_span_into(
   sigs : Map[Int64, (Int64, Int64)],
 ) -> Result[Unit, sql_db::SqlError] {
   if q_lo >= q_hi { return Ok(()) }
+  let (has_15m, has_u) = usage_unattr_flags(conn)?
   let args : Array[base_codec::Json] = []
-  let parts = usage_parts(q_lo * quarter_ms(), q_hi * quarter_ms(), offset, viewer, args, true)
+  let parts = usage_parts(q_lo * quarter_ms(), q_hi * quarter_ms(), offset, viewer, args, true, has_15m_unattr=has_15m, has_usage_unattr=has_u)
   if parts.length() == 0 { return Ok(()) }
   let date = usage_date(floor_div(q_lo + offset / 15L, 96L))
   let read_rows : Map[Int64, QuarterRows] = Map::new()
@@ -381,7 +405,7 @@ fn usage_totals_span_into(
         let i = slots.with_lock(fn(ss) {
           ss.push(KeptGroupSlot::{
             day: date, session: session, thread: thread, person: person, profile: profile, runtime: runtime, model: model, fast: fast,
-            count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L,
+            count: 0, calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L, unattributed: 0L, unattributed_calls: 0L,
           })
           ss.length() - 1
         })
@@ -395,9 +419,11 @@ fn usage_totals_span_into(
     let write = cur.raw_i64(11)
     let long_write = cur.raw_i64(12)
     let output = cur.raw_i64(13)
+    let unattr = cur.raw_i64(14)
+    let unattr_calls = cur.raw_i64(15)
     calls += n
-    tokens += input + read + write + long_write + output
-    add_quarter_row(rows, slots, gid, n, input, read, write, long_write, output)
+    tokens += input + read + write + long_write + output + unattr
+    add_quarter_row(rows, slots, gid, n, input, read, write, long_write, output, unattr, unattr_calls)
   })?
   add_quarter_sig(sigs, current, calls, tokens)
   for b in read_rows.keys() { quarters.set(b, read_rows[b].kept()) }
@@ -417,7 +443,7 @@ fn add_usage_row(cur : sql_db::RowCursor, day : Int64, date : String, totals : M
     Some(t) => t
     None => {
       let t = UsageTotal::{ day: date, day_num: day, session: session, thread: thread, person: person, profile: profile, runtime: runtime, model: model, fast: fast,
-        calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L }
+        calls: 0L, input: 0L, cache_read: 0L, cache_write: 0L, cache_write_long: 0L, output: 0L, unattributed: 0L, unattributed_calls: 0L }
       totals.set(id, t)
       rows.push(t)
       t
@@ -429,6 +455,8 @@ fn add_usage_row(cur : sql_db::RowCursor, day : Int64, date : String, totals : M
   total.cache_write = total.cache_write + cur.raw_i64(11)
   total.cache_write_long = total.cache_write_long + cur.raw_i64(12)
   total.output = total.output + cur.raw_i64(13)
+  total.unattributed = total.unattributed + cur.raw_i64(14)
+  total.unattributed_calls = total.unattributed_calls + cur.raw_i64(15)
 }
 
 /// The groups `parts` read on `conn` (with `args`), summed and in `usage_order`.
@@ -460,8 +488,9 @@ fn usage_totals_of(conn : sql_db::Db, parts : Array[UsagePart], args : Array[bas
 
 /// The groups from `from` until `to` as `usage_groups_uncached` reads them on `conn`, within the snapshot it is in.
 fn usage_totals_span(conn : sql_db::Db, from : Int64, to : Int64, offset : Int64, viewer : Option[Viewer]) -> Result[Array[UsageTotal], sql_db::SqlError] {
+  let (has_15m, has_u) = usage_unattr_flags(conn)?
   let args : Array[base_codec::Json] = []
-  let parts = usage_parts(from, to, offset, viewer, args, true)
+  let parts = usage_parts(from, to, offset, viewer, args, true, has_15m_unattr=has_15m, has_usage_unattr=has_u)
   if parts.length() == 0 { return Ok([]) }
   usage_totals_of(conn, parts, args, offset)
 }
@@ -472,7 +501,7 @@ fn group_of(t : UsageTotal) -> Group {
     person: usage_text(t.person), profile: usage_text(t.profile), runtime: base_codec::json_str(t.runtime),
     model: usage_text(t.model), fast: t.fast, calls: t.calls.to_double(), input: t.input.to_double(),
     cache_read: t.cache_read.to_double(), cache_write: t.cache_write.to_double(),
-    cache_write_long: t.cache_write_long.to_double(), output: t.output.to_double() }
+    cache_write_long: t.cache_write_long.to_double(), output: t.output.to_double(), unattributed: t.unattributed.to_double(), unattributed_calls: t.unattributed_calls.to_double() }
 }
 
 struct UsageTotal {
@@ -492,6 +521,8 @@ struct UsageTotal {
   mut cache_write : Int64
   mut cache_write_long : Int64
   mut output : Int64
+  mut unattributed : Int64
+  mut unattributed_calls : Int64
 }
 
 fn usage_text(s : String) -> base_codec::Json {

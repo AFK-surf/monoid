@@ -524,7 +524,12 @@ fn RuntimeSession::perform(
       }
       self.remember_given(seen)
       match res {
-        Ok((status, rh, rb)) => proto::AsyncResult::HttpResponse(id, status, rh, rb)
+        Ok((status, rh, rb)) => {
+          if self.in_open && status >= 200 && status < 300 {
+            self.open_network_ok = true
+          }
+          proto::AsyncResult::HttpResponse(id, status, rh, rb)
+        }
         Err(pe) => failed(id, pe.code, pe.message)
       }
     }
@@ -578,6 +583,9 @@ fn RuntimeSession::perform(
           if headers_echo_secret(self.given, h.headers) {
             (answer.close)()
             return failed(id, "secret_echo_blocked", "the stream response carried a secret and was withheld")
+          }
+          if self.in_open && h.status >= 200 && h.status < 300 {
+            self.open_network_ok = true
           }
           let sid = self.next_stream_id
           self.next_stream_id = sid + 1L

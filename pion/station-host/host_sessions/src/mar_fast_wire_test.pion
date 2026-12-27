@@ -65,6 +65,7 @@ fn mfw_mar(version : String, taken : Bool) -> MfwMar {
   let io = AgentIo::{
     pid: 1,
     consumed: fn(_ : Int64) -> Unit { () },
+    has_pending: fn() -> Bool { false },
     read: fn() -> Result[AgentOutput, String] {
       if replied == "" { return Ok(Closed) }
       let bytes = replied.to_bytes()

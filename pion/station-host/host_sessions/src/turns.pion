@@ -655,9 +655,20 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   } else {
     false
   }
-  let steerable = base_steerable || plugin_steerable
+  let direct_steerable = if spec.runtime is Acp && !compact && is_direct_runtime_v1(spec) {
+    if spec.program == "" {
+      direct_cfg_str(generic_runtime_plugin_config(spec), "steerEndpoint") != ""
+    } else {
+      true
+    }
+  } else {
+    false
+  }
+  let steerable = base_steerable || plugin_steerable || direct_steerable
   let _ = owner.failover.turn_ends.changed_runs.remove(key)
-  let made = Running::{queue: SteerQueue::{ ..steer_queue(text_column(row, "runtime")), id: mark_name(st.mark) },progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
+  let base_q = steer_queue(text_column(row, "runtime"))
+  let q = SteerQueue::{ ..base_q, numbered: base_q.numbered || plugin_steerable || direct_steerable, id: mark_name(st.mark) }
+  let made = Running::{queue: q,progress_post:false, progress_seq: 0L,pending:None,tried:prior,profile:profile_id,prompt:given,steerable:steerable,stop:stop,turn:turn,input:steer,unread:false,unread_threads:Map::new(),held:Map::new(),next_held:0,thread_id:0L,trigger_ts:"",opening:true,direct_ack:0,compact:compact}
   let run = match kept { Some(k) => { k.input.release(w); Running::{..made,pending:k.pending,thread_id:k.thread_id,trigger_ts:k.trigger_ts} }; None => made }
   let skills_dir = if is_external_plugin_session(db, key) { None } else { launch_workspace_skills(owner.data, row, home_workspace(w, owner.data)).unwrap_or(None) }
   let input = RunnerInput::{mark:st.mark,compact:compact,data:owner.data,mid_turn_waits:Some(owner.retries.mid_waits),profile_home:home,mcp_url:"http://127.0.0.1:"+owner.port.to_string()+"/mcp",credential:text_column(row,"token"),model:asked_model(w,db,owner.data,row),effort:text_column(row,"effort"),instructions:instructions,skills_dir:skills_dir,ws:text_column(row,"ws"),share:owner.borrow.share,resume:resume_id,sessions:owner.box,inbox:steer,events:owner.events,key:key,turn:turn,stop:stop}
@@ -859,7 +870,7 @@ fn try_compact_to_cap(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, 
   }
   if sql_db::row_val(row, "context_before") is Null { return false }
   // (nor while an afresh is owed: never compacted in the old context, `ensure_pending_afresh`)
-  if owner.active.contains(key) || owner.waiting.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) {
+  if owner.active.contains(key) || owner.waiting.contains(key) || begins_held(owner, key) || has_suspended_turn(owner, key) || owner.cmft.has_settling(key) || owner.afresh_pending.contains(key) || owner.failover.turn_ends.pending_connect_settle.contains(key) {
     return false
   }
   match compact_chat(w, s, e, db, owner, key, auto=true) {

@@ -120,6 +120,7 @@ test "parity(agy-stale-steering): AcpProcess::take clears stale steering on idle
     read: fn() -> Result[AgentOutput, String] { Ok(Idle) },
     consumed: fn(_n : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
 
   // Idle agy snapshot from an older station carrying stale steering IDs must self-heal on take().

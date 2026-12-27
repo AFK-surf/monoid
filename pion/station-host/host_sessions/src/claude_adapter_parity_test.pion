@@ -182,6 +182,7 @@ test "parity(claude): Portato servedAt profile routes default model and server U
     },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: cp.pid,
+    has_pending: fn() -> Bool { false },
   }
   let (input, _, _) = rdl_make_input(home, "chat:portato", "t-p1", "", "", "", "", false, stop)
   let res = stream_turn_with(None, rdl_prompt_json("hi"), input, ActiveCredential::{ token: None, known: false }, "44444444-4444-4444-8444-444444444444", io.write, io.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io.consumed)

@@ -79,6 +79,7 @@ test "MAR wire opens, ignores recoverable faults, handles late steer, retunes on
       }
       Ok(())
     },
+    has_pending: fn() -> Bool { false },
   }
   let link = MarLink::{p:BridgeProcess::new(io,false),parser:parse_mar::Session::new(None,None),profile:"p",cwd:"/test",
     revision:0L,last:0L,read:0L,lease:d::external_credential_lease("p"),settings:"",

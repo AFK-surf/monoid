@@ -54,7 +54,7 @@ pub struct HttpAnswer {
 
 /// Outcome of `Fetch::open_stream`: 2xx responses stay open for incremental reads; non-2xx responses are read to
 /// completion (bounded by `MAX_HTTP_BODY`) and closed before returning.
-enum StreamOpenOutcome {
+pub enum StreamOpenOutcome {
   StreamOpened(HttpHead, HttpAnswer)
   NonStream(Int, Array[proto::Header], String)
 }
@@ -265,6 +265,7 @@ struct Fetch {
   // (the request on its way, sent again where `again` still allows it: one time in all, for one that only reads)
   mut sent : Option[Sent]
   mut again : Bool
+  mut on_sent : Option[() -> Unit]
 }
 
 // A request as it was sent, `ready`: whether the secret it carries is still in force.
@@ -296,6 +297,7 @@ fn begin_fetch(
   clock : () -> Int64,
   body_encoding~ : String = proto::BODY_UTF8,
   head_timeout_ms~ : Int64 = HTTP_DEADLINE_MS,
+  on_sent~ : Option[() -> Unit] = None,
 ) -> Result[Fetch, proto::PolicyError] {
   let body = if body_encoding == proto::BODY_BASE64 {
     match proto::b64_decode(body_said) {
@@ -316,7 +318,7 @@ fn begin_fetch(
     }
   }
   let u = proto::check_outbound(m, proto::NetKind::Http, url)?
-  let f = Fetch::{ m, headers, secret_ref, secret, net, given, call_deadline, stop, clock, deadline, method, body, u, held: None, sent: None, again: only_reads(method) }
+  let f = Fetch::{ m, headers, secret_ref, secret, net, given, call_deadline, stop, clock, deadline, method, body, u, held: None, sent: None, again: only_reads(method), on_sent }
   f.hop()?
   Ok(f)
 }
@@ -384,6 +386,13 @@ fn Fetch::send(self : Fetch, ask : HttpAsk, ready : () -> Bool) -> Result[Unit, 
   match (self.net.send)(ask, ms) {
     Ok(answer) => {
       self.sent = Some(Sent::{ ask, ready, answer })
+      match self.on_sent {
+        Some(f) => {
+          self.on_sent = None
+          f()
+        }
+        None => ()
+      }
       Ok(())
     }
     Err(e) => self.failed(e, ask, ready)
@@ -526,6 +535,50 @@ fn Fetch::open_stream(self : Fetch, framing~ : String = "sse") -> Result[StreamO
     return Ok(StreamOpenOutcome::NonStream(h.status, h.headers, body?))
   }
   Err(proto::policy_err("unreachable", ""))
+}
+
+/// Runs a single bounded HTTP request through the plugin egress pipeline (DNS pinning, SSRF blocking,
+/// manual redirects, proxy `via`, custom CA, secret injection and redaction).
+pub fn direct_http_fetch(
+  m : proto::Manifest,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  body_said : String,
+  secret_ref : String,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  call_deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  head_timeout_ms~ : Int64 = HTTP_DEADLINE_MS,
+) -> Result[(Int, Array[proto::Header], String), proto::PolicyError] {
+  let f = begin_fetch(m, method, url, headers, body_said, secret_ref, secret, net, given, call_deadline, stop, clock, head_timeout_ms=head_timeout_ms)?
+  f.finish()
+}
+
+/// Opens a streaming HTTP response through the plugin egress pipeline (`StreamOpened` on compatible 2xx,
+/// `NonStream` on non-2xx or incompatible content types).
+pub fn direct_http_stream_open(
+  m : proto::Manifest,
+  method : String,
+  url : String,
+  headers : Array[proto::Header],
+  body_said : String,
+  secret_ref : String,
+  secret : (String, String) -> Result[Secret, proto::PolicyError],
+  net : Net,
+  given : Array[String],
+  call_deadline : Int64,
+  stop : host_runtime::CancelToken,
+  clock : () -> Int64,
+  framing~ : String = "sse",
+  head_timeout_ms~ : Int64 = RUNTIME_STREAM_OPEN_MS,
+  on_sent~ : Option[() -> Unit] = None,
+) -> Result[StreamOpenOutcome, proto::PolicyError] {
+  let f = begin_fetch(m, method, url, headers, body_said, secret_ref, secret, net, given, call_deadline, stop, clock, head_timeout_ms=head_timeout_ms, on_sent=on_sent)?
+  f.open_stream(framing=framing)
 }
 
 // The URL a request asks (a WebSocket's, as `via` is asked of it), from its checked parts alone.

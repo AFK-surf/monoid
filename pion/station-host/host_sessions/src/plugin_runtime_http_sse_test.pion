@@ -108,54 +108,17 @@ fn pr3_steer_wasm() -> Bytes {
   let done = "{\"status\":\"done\"}"
   let open_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"st-1\"}}],\"state\":\"\"}"
   let turn_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"thinking_delta\",\"text\":\"PLAN\"}},{\"id\":2,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"text_delta\",\"text\":\"PART1\"}}],\"state\":\"\"}"
-  let steer_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"turn.ended\",\"turnId\":\"t-steer\",\"stopReason\":\"end_turn\"}}],\"state\":\"\"}"
-  let segs = [(1024, done), (2048, open_j), (3072, turn_j), (4096, steer_j)]
-  let out = [0, 0x61, 0x73, 0x6D, 1, 0, 0, 0]
-  pr2_section(out, 1, [5, 0x60, 1, 0x7F, 1, 0x7F, 0x60, 1, 0x7F, 0, 0x60, 0, 1, 0x7F, 0x60, 2, 0x7F, 0x7F, 1, 0x7E, 0x60, 3, 0x7F, 0x7F, 0x7F, 1, 0x7E])
-  pr2_section(out, 3, [5, 0, 1, 2, 3, 4])
-  pr2_section(out, 5, [1, 0, 1])
-  let ex : Array[Int] = []
-  pr2_leb(ex, 6)
-  for i, n in ["memory", "pion_plugin_alloc", "pion_plugin_free", "monoid_plugin_abi", "monoid_plugin_init", "monoid_plugin_invoke"] {
-    pr2_put_name(ex, n)
-    ex.push(if i == 0 { 2 } else { 0 })
-    pr2_leb(ex, if i == 0 { 0 } else { i - 1 })
-  }
-  pr2_section(out, 7, ex)
-  let ins : Array[Int] = []
-  let push_all = fn(xs : Array[Int]) -> Unit { for x in xs { ins.push(x) } }
-  push_all([0x20, 0x00, 0x41, 0x81, 0x12, 0x46, 0x04, 0x7E])
-  push_all(pr2_ans(2048, open_j))
-  push_all([0x05, 0x20, 0x00, 0x41, 0x82, 0x12, 0x46, 0x04, 0x7E])
-  push_all(pr2_ans(3072, turn_j))
-  push_all([0x05, 0x20, 0x00, 0x41, 0x83, 0x12, 0x46, 0x04, 0x7E])
-  push_all(pr2_ans(4096, steer_j))
-  push_all([0x05])
-  push_all(pr2_ans(1024, done))
-  push_all([0x0B, 0x0B, 0x0B])
-  let code : Array[Int] = []
-  pr2_leb(code, 5)
-  pr2_body(code, [0x41, 0x80, 0xC0, 0x00])
-  pr2_body(code, [])
-  pr2_body(code, [0x41, 1])
-  pr2_body(code, pr2_ans(1024, done))
-  pr2_body(code, ins)
-  pr2_section(out, 10, code)
-  let data : Array[Int] = []
-  pr2_leb(data, segs.length())
-  for seg in segs {
-    data.push(0)
-    data.push(0x41)
-    pr2_sleb(data, seg.0.to_int64())
-    data.push(0x0B)
-    let b = seg.1.to_bytes()
-    pr2_leb(data, b.length())
-    for i in 0..<b.length() { data.push(b[i].to_int()) }
-  }
-  pr2_section(out, 11, data)
-  let b = Bytes::new(out.length())
-  for i, x in out { b[i] = x as Byte }
-  b
+  let steer_j = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"turn.ended\",\"turnId\":\"t-steer\",\"stopReason\":\"end_turn\"}}],\"state\":\"st\"}"
+  let steer_done = "{\"status\":\"done\",\"data\":{\"accepted\":true,\"inputId\":\"t-steer:1\",\"status\":\"accepted\"}}"
+  pr3_dispatch_wasm(
+    [
+      (proto::OP_RUNTIME_OPEN, open_j),
+      (proto::OP_RUNTIME_TURN_START, turn_j),
+      (proto::OP_RUNTIME_STEER, steer_j),
+      (proto::OP_ASYNC_COMPLETE, steer_done),
+    ],
+    done,
+  )
 }
 
 test "plugin_runtime_http_sse: empty command validation, zero-subprocess probe, and workspace helper" (w : World) {
@@ -189,11 +152,11 @@ test "plugin_runtime_http_sse: empty command validation, zero-subprocess probe, 
   debug_assert(station_drivers::acp_profile_problem(p_ok) is None, "empty command with acp.plugin allowed")
   debug_assert(station_drivers::acp_profile_problem(p_bad).is_some(), "empty command without plugin rejected")
 
-  // Zero-subprocess generic_probe succeeds immediately with session.ready models.
+  // Zero-subprocess generic_probe without probeEndpoint honestly reports state=="unknown" (never "ok").
   match generic_probe(w, host_runtime::CancelToken::new(), data, p_ok, plugins=Some(tools), ws=PR3_WS) {
     Ok((label, check)) => {
       debug_assert(label == "HTTP SSE Demo", "probe label: " + label)
-      debug_assert(field(check, "state") == "ok", "probe ok: " + base_codec::json_stringify(check))
+      debug_assert(field(check, "state") == "unknown", "probe without probeEndpoint must report unknown: " + base_codec::json_stringify(check))
     }
     Err(e) => panic("zero-subprocess generic_probe failed: " + e)
   }
@@ -780,7 +743,7 @@ test "plugin_runtime_http_sse: Round 2 idle non-spin, open_timeout, head-stop ca
   ])
   debug_assert(station_drivers::acp_profile_problem(p_flat) is None, "flat acp.config accepted")
   match generic_probe(w, host_runtime::CancelToken::new(), d_cfg, p_flat, plugins=Some(t_sse), ws=PR3_WS) {
-    Ok((_, check)) => debug_assert(field(check, "state") == "ok", "generic_probe with acp.config ok")
+    Ok((_, check)) => debug_assert(field(check, "state") == "unknown", "generic_probe with acp.config without probeEndpoint must be unknown: " + base_codec::json_stringify(check))
     Err(e) => panic("generic_probe with acp.config failed: " + e)
   }
   let prof_flat = driver_profile_of_json(p_flat)
@@ -831,7 +794,7 @@ test "plugin_runtime_http_sse: Round 2 idle non-spin, open_timeout, head-stop ca
   pj_ok.run_check_any(w, "p-22", p22_json, false, 1L, "", "", false, rediscover_decision=false, plugins=Some(t22))
   match reqs22.receive() {
     Some(Request::Profiled(Checked(_, id, check_raw, _, _, _, _))) => {
-      debug_assert(id == "p-22" && check_raw.contains("\"state\":\"ok\""), "P2-22 ProfileJob.ws reached run_check_any: " + check_raw)
+      debug_assert(id == "p-22" && check_raw.contains("\"state\":\"unknown\""), "P2-22 ProfileJob.ws reached run_check_any (unverified without probeEndpoint): " + check_raw)
     }
     _ => panic("P2-22 missing Checked reply")
   }
@@ -839,7 +802,7 @@ test "plugin_runtime_http_sse: Round 2 idle non-spin, open_timeout, head-stop ca
   pj_wrong.run_check_any(w, "p-22", p22_json, false, 2L, "", "", false, rediscover_decision=false, plugins=Some(t22))
   match reqs22.receive() {
     Some(Request::Profiled(Checked(_, id, check_raw, _, _, _, _))) => {
-      debug_assert(id == "p-22" && !check_raw.contains("\"state\":\"ok\""), "P2-22 wrong ws must fail: " + check_raw)
+      debug_assert(id == "p-22" && !check_raw.contains("\"state\":\"ok\"") && !check_raw.contains("\"state\":\"unknown\""), "P2-22 wrong ws must fail: " + check_raw)
     }
     _ => panic("P2-22 missing wrong-ws Checked reply")
   }

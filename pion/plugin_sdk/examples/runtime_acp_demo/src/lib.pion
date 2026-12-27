@@ -11,8 +11,13 @@ struct AcpState {
   mut session_id : String
   mut acp_session_id : String
   mut cwd : String
+  mut model : String
+  mut current_model_id : String
+  mut model_config_id : String
+  mut models_catalog : proto::Json
   mut resume_id : String
   mut mcp_servers : proto::Json
+  mut mcp_stdio_servers : proto::Json
   mut active_turn_id : String
   mut loading : Bool
   mut retried_open : Bool
@@ -23,8 +28,13 @@ let STATE : AcpState = AcpState::{
   session_id: "",
   acp_session_id: "",
   cwd: "",
+  model: "",
+  current_model_id: "",
+  model_config_id: "",
+  models_catalog: proto::Json::Arr([]),
   resume_id: "",
   mcp_servers: proto::Json::Arr([]),
+  mcp_stdio_servers: proto::Json::Arr([]),
   active_turn_id: "",
   loading: false,
   retried_open: false,
@@ -52,8 +62,16 @@ fn open(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   STATE.session_id = proto::jstr_or(req, "sessionId", "")
   STATE.acp_session_id = ""
   STATE.cwd = proto::jstr_or(req, "cwd", "")
+  STATE.model = proto::jstr_or(req, "model", "")
+  STATE.current_model_id = ""
+  STATE.model_config_id = ""
+  STATE.models_catalog = proto::Json::Arr([])
   STATE.resume_id = proto::jstr_or(req, "resumeId", "")
   STATE.mcp_servers = match proto::jget(req, "mcpServers") {
+    Some(proto::Json::Arr(xs)) => proto::Json::Arr(xs)
+    _ => proto::Json::Arr([])
+  }
+  STATE.mcp_stdio_servers = match proto::jget(req, "mcpStdioServers") {
     Some(proto::Json::Arr(xs)) => proto::Json::Arr(xs)
     _ => proto::Json::Arr([])
   }
@@ -90,8 +108,15 @@ fn turn_start(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
 
 fn steer(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   ignore(ctx)
-  ignore(req)
-  sdk::fail("unsupported_op", "ACP demo does not declare steer")
+  let input_id = proto::jstr_or(req, "inputId", "")
+  let fs : Array[(String, proto::Json)] = [
+    ("accepted", proto::Json::Bool(false)),
+    ("status", proto::js("rejected_unsupported")),
+  ]
+  if input_id.length() > 0 {
+    fs.push(("inputId", proto::js(input_id)))
+  }
+  sdk::done(proto::Json::Obj(fs))
 }
 
 fn cancel(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
@@ -117,8 +142,13 @@ fn close(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   STATE.session_id = ""
   STATE.acp_session_id = ""
   STATE.cwd = ""
+  STATE.model = ""
+  STATE.current_model_id = ""
+  STATE.model_config_id = ""
+  STATE.models_catalog = proto::Json::Arr([])
   STATE.resume_id = ""
   STATE.mcp_servers = proto::Json::Arr([])
+  STATE.mcp_stdio_servers = proto::Json::Arr([])
   STATE.active_turn_id = ""
   STATE.loading = false
   STATE.retried_open = false
@@ -444,6 +474,146 @@ fn handle_permission(fx : sdk::Effects, id : proto::Json, params : proto::Json) 
   }
 }
 
+fn push_usage_field_alt(fs : Array[(String, proto::Json)], u : proto::Json, key : String, alt : String) -> Unit {
+  match proto::jint(u, key) {
+    Some(n) if n >= 0L => fs.push((key, proto::ji(n)))
+    _ =>
+    if alt.length() > 0 {
+      match proto::jint(u, alt) {
+        Some(n) if n >= 0L => fs.push((key, proto::ji(n)))
+        _ => ()
+      }
+    }
+  }
+}
+
+fn emit_result_usage(fx : sdk::Effects, res : proto::Json) -> Unit {
+  let u = match proto::jget(res, "usage") {
+    Some(v) => v
+    None => return
+  }
+  let fs : Array[(String, proto::Json)] = [("type", proto::js("usage"))]
+  push_usage_field_alt(fs, u, "inputTokens", "")
+  push_usage_field_alt(fs, u, "outputTokens", "")
+  push_usage_field_alt(fs, u, "cachedReadTokens", "cacheReadTokens")
+  push_usage_field_alt(fs, u, "cachedWriteTokens", "cacheWriteTokens")
+  push_usage_field_alt(fs, u, "totalTokens", "")
+  push_usage_field_alt(fs, u, "used", "")
+  push_usage_field_alt(fs, u, "size", "")
+  if fs.length() > 1 {
+    let _ = fx.runtime_emit(proto::Json::Obj(fs))
+  }
+}
+
+fn find_model_config_option(res : proto::Json) -> Option[proto::Json] {
+  let mut by_id : Option[proto::Json] = None
+  for opt in proto::jarr(res, "configOptions") {
+    let oid = proto::jstr_or(opt, "id", "")
+    if oid.length() == 0 {
+      continue
+    }
+    match proto::jstr(opt, "category") {
+      Some("model") => return Some(opt)
+      None if oid == "model" && by_id.is_none() => by_id = Some(opt)
+      _ => ()
+    }
+  }
+  by_id
+}
+
+fn push_config_choice_items(out : Array[proto::Json], opt : proto::Json) -> Unit {
+  for item in proto::jarr(opt, "options") {
+    match proto::jget(item, "options") {
+      Some(proto::Json::Arr(group)) => {
+        for g in group {
+          let id = proto::jstr_or(g, "value", proto::jstr_or(g, "id", ""))
+          if id.length() > 0 {
+            out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(proto::jstr_or(g, "name", id)))]))
+          }
+        }
+      }
+      _ => {
+        let id = proto::jstr_or(item, "value", proto::jstr_or(item, "id", ""))
+        if id.length() > 0 {
+          out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(proto::jstr_or(item, "name", id)))]))
+        }
+      }
+    }
+  }
+}
+
+fn extract_models_catalog(res : proto::Json) -> (proto::Json, String, String) {
+  let out : Array[proto::Json] = []
+  let mut cur = ""
+  let mut model_config_id = ""
+  match find_model_config_option(res) {
+    Some(opt) => {
+      model_config_id = proto::jstr_or(opt, "id", "")
+      cur = proto::jstr_or(opt, "currentValue", "")
+      push_config_choice_items(out, opt)
+    }
+    None => ()
+  }
+  match proto::jget(res, "models") {
+    Some(ms) => {
+      if cur.length() == 0 {
+        cur = proto::jstr_or(ms, "currentModelId", "")
+      }
+      if out.length() == 0 {
+        for item in proto::jarr(ms, "availableModels") {
+          let id = proto::jstr_or(item, "modelId", proto::jstr_or(item, "id", ""))
+          if id.length() > 0 {
+            let name = proto::jstr_or(item, "name", id)
+            out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(name))]))
+          }
+        }
+        if out.length() == 0 {
+          for item in proto::jarr(ms, "availableModelIds") {
+            match item {
+              proto::Json::Str(id) if id.length() > 0 => out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(id))]))
+              _ => ()
+            }
+          }
+        }
+      }
+    }
+    None => ()
+  }
+  if out.length() == 0 {
+    for item in proto::jarr(res, "models") {
+      match item {
+        proto::Json::Str(id) if id.length() > 0 => out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(id))]))
+        proto::Json::Obj(_) => {
+          let id = proto::jstr_or(item, "modelId", proto::jstr_or(item, "id", ""))
+          if id.length() > 0 {
+            out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(proto::jstr_or(item, "name", id)))]))
+          }
+        }
+        _ => ()
+      }
+    }
+  }
+  if cur.length() == 0 {
+    cur = proto::jstr_or(res, "currentModelId", "")
+  }
+  (proto::Json::Arr(out), cur, model_config_id)
+}
+
+fn emit_session_ready(fx : sdk::Effects) -> Unit {
+  let fs : Array[(String, proto::Json)] = [
+    ("type", proto::js("session.ready")),
+    ("runtimeSessionId", proto::js(STATE.acp_session_id)),
+  ]
+  match STATE.models_catalog {
+    proto::Json::Arr(xs) if xs.length() > 0 => fs.push(("models", STATE.models_catalog))
+    _ => ()
+  }
+  if STATE.current_model_id.length() > 0 {
+    fs.push(("currentModel", proto::js(STATE.current_model_id)))
+  }
+  let _ = fx.runtime_emit(proto::Json::Obj(fs))
+}
+
 fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
   if id == "init" {
     match proto::jget(j, "error") {
@@ -458,9 +628,18 @@ fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
       let _ = fx.runtime_emit(proto::obj([("type", proto::js("error")), ("code", proto::js("bad_protocol")), ("message", proto::js("ACP agent did not negotiate protocolVersion 1"))]))
       return
     }
-    let can_load = match proto::jget(res, "agentCapabilities") {
-      Some(caps) => proto::jbool(caps, "loadSession").unwrap_or(false)
+    let caps = proto::jget(res, "agentCapabilities").unwrap_or(proto::Json::Null)
+    let can_load = proto::jbool(caps, "loadSession").unwrap_or(false)
+    let http_mcp = match proto::jget(caps, "mcpCapabilities") {
+      Some(mc) => proto::jbool(mc, "http").unwrap_or(false)
       None => false
+    }
+    let has_stdio_mcp = match STATE.mcp_stdio_servers {
+      proto::Json::Arr(xs) => xs.length() > 0
+      _ => false
+    }
+    if !http_mcp && has_stdio_mcp {
+      STATE.mcp_servers = STATE.mcp_stdio_servers
     }
     if STATE.resume_id.length() > 0 && can_load {
       STATE.loading = true
@@ -495,10 +674,66 @@ fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
     let sid = proto::jstr_or(res, "sessionId", fallback)
     if sid.length() > 0 {
       STATE.acp_session_id = sid
-      let _ = fx.runtime_emit(proto::obj([("type", proto::js("session.ready")), ("runtimeSessionId", proto::js(sid))]))
+      let (catalog, cur_model, model_config_id) = extract_models_catalog(res)
+      STATE.models_catalog = catalog
+      STATE.current_model_id = cur_model
+      STATE.model_config_id = model_config_id
+      if STATE.model.length() > 0 && STATE.model != cur_model {
+        if model_config_id.length() > 0 {
+          let params = proto::obj([("sessionId", proto::js(sid)), ("configId", proto::js(model_config_id)), ("value", proto::js(STATE.model))])
+          let _ = fx.runtime_io_write(rpc_call("set_model", "session/set_config_option", params))
+        } else {
+          let params = proto::obj([("sessionId", proto::js(sid)), ("modelId", proto::js(STATE.model))])
+          let _ = fx.runtime_io_write(rpc_call("set_model", "session/set_model", params))
+        }
+      } else {
+        emit_session_ready(fx)
+      }
     } else {
       let _ = fx.runtime_emit(proto::obj([("type", proto::js("error")), ("code", proto::js("bad_open")), ("message", proto::js("ACP open response missing sessionId"))]))
     }
+    return
+  }
+  if id == "set_model" {
+    match proto::jget(j, "error") {
+      Some(e) => {
+        let _ = fx.runtime_emit(
+          proto::obj([
+            ("type", proto::js("error")),
+            ("code", proto::js("model_switch_failed")),
+            ("message", proto::js(proto::jstr_or(e, "message", "failed to set ACP model"))),
+            ("fatal", proto::Json::Bool(true)),
+          ]),
+        )
+        return
+      }
+      None => ()
+    }
+    match proto::jget(j, "result") {
+      Some(r) => {
+        let reported = match find_model_config_option(r) {
+          Some(opt) => proto::jstr_or(opt, "currentValue", "")
+          None => match proto::jget(r, "models") {
+            Some(ms) => proto::jstr_or(ms, "currentModelId", "")
+            None => ""
+          }
+        }
+        if reported.length() > 0 && reported != STATE.model {
+          let _ = fx.runtime_emit(
+            proto::obj([
+              ("type", proto::js("error")),
+              ("code", proto::js("model_switch_failed")),
+              ("message", proto::js("ACP peer kept model " + reported + " instead of " + STATE.model)),
+              ("fatal", proto::Json::Bool(true)),
+            ]),
+          )
+          return
+        }
+      }
+      None => ()
+    }
+    STATE.current_model_id = STATE.model
+    emit_session_ready(fx)
     return
   }
   if STATE.active_turn_id.length() > 0 && id == "prompt:" + STATE.active_turn_id {
@@ -514,6 +749,7 @@ fn handle_response(fx : sdk::Effects, id : String, j : proto::Json) -> Unit {
       None => ()
     }
     let res = proto::jget(j, "result").unwrap_or(proto::Json::Null)
+    emit_result_usage(fx, res)
     let reason = proto::jstr_or(res, "stopReason", "end_turn")
     let _ = fx.runtime_emit(proto::obj([("type", proto::js("turn.ended")), ("turnId", proto::js(tid)), ("stopReason", proto::js(reason))]))
     return

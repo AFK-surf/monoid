@@ -72,6 +72,7 @@ fn dgc_attach_runner(socket : String, pid : Int) -> (Int, Int, AgentIo) {
       rl_send(fd, runner_ack(out_from[0], taken[0], err_off[0]))
     },
     pid: pid,
+    has_pending: fn() -> Bool { false },
   }
   (fd, eh, io)
 }
@@ -107,6 +108,7 @@ fn dgc_cancel_on_marker(io : AgentIo, marker : String, turn_stop : host_runtime:
     },
     consumed: io.consumed,
     pid: io.pid,
+    has_pending: fn() -> Bool { false },
   }
 }
 
@@ -127,6 +129,7 @@ fn dgc_on_marker(io : AgentIo, marker : String, hook : () -> Unit) -> AgentIo {
     },
     consumed: io.consumed,
     pid: io.pid,
+    has_pending: fn() -> Bool { false },
   }
 }
 

@@ -86,6 +86,7 @@ fn cx_wrap_frames(
     },
     consumed: raw_io.consumed,
     pid: raw_io.pid,
+    has_pending: fn() -> Bool { false },
   }
 }
 

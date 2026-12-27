@@ -156,7 +156,7 @@ test "fx (Pion): another model between turns is set alone, its effort once it sa
   station_sys::set_world(w)
   let dir = rl_temp_dir("fx-retune")
   let stop = host_runtime::CancelToken::new()
-  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
+  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0, has_pending: fn() -> Bool { false } }
   let (in0, _, _) = rdl_make_input(dir, "k-fx", "t-1", "", "", "", "", false, stop)
   let spec = acp_live_spec(station_drivers::RuntimeKind::Fx, dir, None)
   let p = AcpProcess::new(io, spec, in0, AgyState::unwatched())
@@ -218,7 +218,7 @@ test "fx (Pion): its last message and that message's id go with a handover, a re
   station_sys::set_world(w)
   let dir = rl_temp_dir("fx-handover-said")
   let stop = host_runtime::CancelToken::new()
-  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
+  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0, has_pending: fn() -> Bool { false } }
   let (in0, _, _) = rdl_make_input(dir, "k-fx", "t-1", "", "", "", "", false, stop)
   let spec = acp_live_spec(station_drivers::RuntimeKind::Fx, dir, None)
   let chunk = fn(mid : String, text : String) -> base_codec::Json {
@@ -259,7 +259,7 @@ test "fx (Pion): another runtime's handover snapshot says no message id, as befo
   station_sys::set_world(w)
   let dir = rl_temp_dir("kiro-handover-said")
   let stop = host_runtime::CancelToken::new()
-  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0 }
+  let io = AgentIo::{ write: fn(_ : String) -> Result[Unit, String] { Ok(()) }, read: fn() -> Result[AgentOutput, String] { Ok(Closed) }, consumed: fn(_ : Int64) -> Unit { () }, pid: 0, has_pending: fn() -> Bool { false } }
   let (in0, _, _) = rdl_make_input(dir, "k-kiro", "t-1", "", "", "", "", false, stop)
   let spec = acp_live_spec(station_drivers::RuntimeKind::Kiro, dir, None)
   let p = AcpProcess::new(io, spec, in0, AgyState::unwatched())

@@ -51,6 +51,8 @@ struct KeptGroup {
   cache_write : Int64
   cache_write_long : Int64
   output : Int64
+  unattributed : Int64
+  unattributed_calls : Int64
 }
 
 /// Today's usage split into completed quarters `[day_q0 .. done_q)` and the newest quarter `cur_q`. `done_groups` are
@@ -289,7 +291,7 @@ fn day_sig(groups : ImmArray[KeptGroup]) -> (Int64, Int64) {
   let mut tokens = 0L
   for g in groups {
     calls += g.calls
-    tokens += g.input + g.cache_read + g.cache_write + g.cache_write_long + g.output
+    tokens += g.input + g.cache_read + g.cache_write + g.cache_write_long + g.output + g.unattributed
   }
   (calls, tokens)
 }
@@ -490,6 +492,8 @@ fn kept_of(t : UsageTotal) -> KeptGroup {
     cache_write: t.cache_write,
     cache_write_long: t.cache_write_long,
     output: t.output,
+    unattributed: t.unattributed,
+    unattributed_calls: t.unattributed_calls,
   }
 }
 
@@ -499,7 +503,7 @@ fn kept_group(k : KeptGroup) -> Group {
     person: usage_text(k.person), profile: usage_text(k.profile), runtime: base_codec::json_str(k.runtime),
     model: usage_text(k.model), fast: k.fast, calls: k.calls.to_double(), input: k.input.to_double(),
     cache_read: k.cache_read.to_double(), cache_write: k.cache_write.to_double(),
-    cache_write_long: k.cache_write_long.to_double(), output: k.output.to_double() }
+    cache_write_long: k.cache_write_long.to_double(), output: k.output.to_double(), unattributed: k.unattributed.to_double(), unattributed_calls: k.unattributed_calls.to_double() }
 }
 
 fn kept_arr(rows : Array[UsageTotal]) -> ImmArray[KeptGroup] {
@@ -542,6 +546,8 @@ fn kept_add(a : KeptGroup, b : KeptGroup) -> KeptGroup {
     cache_write: a.cache_write + b.cache_write,
     cache_write_long: a.cache_write_long + b.cache_write_long,
     output: a.output + b.output,
+    unattributed: a.unattributed + b.unattributed,
+    unattributed_calls: a.unattributed_calls + b.unattributed_calls,
   }
 }
 
@@ -620,6 +626,8 @@ struct KeptGroupSlot {
   mut cache_write : Int64
   mut cache_write_long : Int64
   mut output : Int64
+  mut unattributed : Int64
+  mut unattributed_calls : Int64
 }
 
 /// No slots yet. They are changed under their lock while they are made, and never once an entry keeps them.
@@ -647,7 +655,7 @@ fn empty_quarter_rows() -> QuarterRows {
   QuarterRows::{ gids: [], vals: [] }
 }
 
-fn add_quarter_row(rows : QuarterRows, slots : Mutex[Array[KeptGroupSlot]], gid : Int, calls : Int64, input : Int64, read : Int64, write : Int64, long_write : Int64, output : Int64) -> Unit {
+fn add_quarter_row(rows : QuarterRows, slots : Mutex[Array[KeptGroupSlot]], gid : Int, calls : Int64, input : Int64, read : Int64, write : Int64, long_write : Int64, output : Int64, unattr : Int64, unattr_calls : Int64) -> Unit {
   slots.with_lock(fn(ss) {
     let s = ss[gid]
     s.count = s.count + 1
@@ -657,6 +665,8 @@ fn add_quarter_row(rows : QuarterRows, slots : Mutex[Array[KeptGroupSlot]], gid 
     s.cache_write = s.cache_write + write
     s.cache_write_long = s.cache_write_long + long_write
     s.output = s.output + output
+    s.unattributed = s.unattributed + unattr
+    s.unattributed_calls = s.unattributed_calls + unattr_calls
   })
   rows.gids.push(gid)
   let v = rows.vals
@@ -666,6 +676,8 @@ fn add_quarter_row(rows : QuarterRows, slots : Mutex[Array[KeptGroupSlot]], gid 
   v.push(write)
   v.push(long_write)
   v.push(output)
+  v.push(unattr)
+  v.push(unattr_calls)
 }
 
 fn subtract_quarter(rows : KeptQuarter, slots : Mutex[Array[KeptGroupSlot]]) -> Unit {
@@ -673,7 +685,7 @@ fn subtract_quarter(rows : KeptQuarter, slots : Mutex[Array[KeptGroupSlot]]) -> 
   slots.with_lock(fn(ss) {
     for i in 0..<rows.gids.length() {
       let s = ss[rows.gids[i]]
-      let j = i * 6
+      let j = i * 8
       s.count = s.count - 1
       s.calls = s.calls - v[j]
       s.input = s.input - v[j + 1]
@@ -681,6 +693,8 @@ fn subtract_quarter(rows : KeptQuarter, slots : Mutex[Array[KeptGroupSlot]]) -> 
       s.cache_write = s.cache_write - v[j + 3]
       s.cache_write_long = s.cache_write_long - v[j + 4]
       s.output = s.output - v[j + 5]
+      s.unattributed = s.unattributed - v[j + 6]
+      s.unattributed_calls = s.unattributed_calls - v[j + 7]
     }
   })
 }
@@ -694,6 +708,7 @@ fn slot_groups(slots : Mutex[Array[KeptGroupSlot]]) -> ImmArray[KeptGroup] {
         groups.push(KeptGroup::{
           day: s.day, session: s.session, thread: s.thread, person: s.person, profile: s.profile, runtime: s.runtime, model: s.model, fast: s.fast,
           calls: s.calls, input: s.input, cache_read: s.cache_read, cache_write: s.cache_write, cache_write_long: s.cache_write_long, output: s.output,
+          unattributed: s.unattributed, unattributed_calls: s.unattributed_calls,
         })
       }
     }
@@ -733,7 +748,7 @@ fn copy_kept_quarters(
       copy.push(KeptGroupSlot::{
         day: s.day, session: s.session, thread: s.thread, person: s.person, profile: s.profile, runtime: s.runtime, model: s.model, fast: s.fast,
         count: s.count, calls: s.calls, input: s.input, cache_read: s.cache_read, cache_write: s.cache_write, cache_write_long: s.cache_write_long,
-        output: s.output,
+        output: s.output, unattributed: s.unattributed, unattributed_calls: s.unattributed_calls,
       })
     }
     Mutex::new(move copy)

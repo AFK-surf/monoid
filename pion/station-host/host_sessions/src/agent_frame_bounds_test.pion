@@ -22,6 +22,7 @@ fn frame_io(chunks : Array[Bytes], offsets : Array[Int64], writes : Array[String
     },
     consumed: fn(n : Int64) -> Unit { at = at + n; offsets.push(at) },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
 }
 

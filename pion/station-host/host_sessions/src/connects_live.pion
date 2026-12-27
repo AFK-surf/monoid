@@ -1467,6 +1467,33 @@ fn ConnectPostSent::posted(self : ConnectPostSent, w : World, posted : ThreadPos
 }
 
 fn connect_post_answer(job : ConnectPostJob, body : base_codec::Json, committed_opt : Option[ConnectPostCommitted]) -> Unit {
+  match job.runtime_settle {
+    Some((rkey, rturn)) => {
+      if prop(body, "isError") is Bool(true) {
+        let msg = tool_error_text(body)
+        if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, Err(msg))) { wake() }
+        return
+      }
+      match committed_opt {
+        Some(c) => {
+          let rows = [comma_session_row(job.session)]
+          if c.tid > 0L { rows.push(comma_thread_row(sql_db::int64_to_json(c.tid))) }
+          rows_to_actor(Some(job.box), rows)
+          let res : Result[(Int64, Int64), String] = if c.state_recorded {
+            Ok((c.tid, c.n))
+          } else {
+            Err(if c.text != "" { c.text } else { "state was not recorded" })
+          }
+          if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, res)) { wake() }
+        }
+        None => {
+          if job.box.send(Request::RuntimeConnectSettled(rkey, rturn, Err("connect post failed"))) { wake() }
+        }
+      }
+      return
+    }
+    None => ()
+  }
   let result = match job.signin {
     Some((id,success)) => {
       if prop(body,"isError") is Bool(true) {
@@ -1726,6 +1753,7 @@ fn try_post_connect_async(
     is_progress: kind == "",
     args_str: base_codec::json_stringify(args),
     signin,
+    runtime_settle: None,
     rid: rid,
     done: done,
   }

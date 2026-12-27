@@ -15,14 +15,14 @@
 import "host_runtime"
 import "plugin_proto" as proto
 
-struct LineSplitter {
+pub struct LineSplitter {
   buf : StringBuilder
   mut buf_len : Int
   mut saw_cr : Bool
   mut overflowed : Bool
 }
 
-fn LineSplitter::new() -> LineSplitter {
+pub fn LineSplitter::new() -> LineSplitter {
   LineSplitter::{ buf: StringBuilder::new(), buf_len: 0, saw_cr: false, overflowed: false }
 }
 
@@ -90,7 +90,7 @@ fn LineSplitter::push_bytes_marked(self : LineSplitter, chunk : Bytes) -> (Array
   (out, overflow)
 }
 
-fn LineSplitter::push_bytes(self : LineSplitter, chunk : Bytes) -> (Array[String], Bool) {
+pub fn LineSplitter::push_bytes(self : LineSplitter, chunk : Bytes) -> (Array[String], Bool) {
   let (marked, overflow) = self.push_bytes_marked(chunk)
   let out : Array[String] = []
   for item in marked {
@@ -102,7 +102,7 @@ fn LineSplitter::push_bytes(self : LineSplitter, chunk : Bytes) -> (Array[String
   (out, overflow)
 }
 
-fn LineSplitter::finish(self : LineSplitter) -> (Option[String], Bool) {
+pub fn LineSplitter::finish(self : LineSplitter) -> (Option[String], Bool) {
   let was_overflow = self.overflowed
   self.saw_cr = false
   self.overflowed = false
@@ -120,7 +120,7 @@ fn LineSplitter::finish(self : LineSplitter) -> (Option[String], Bool) {
   (Some(s), false)
 }
 
-struct SseStreamParser {
+pub struct SseStreamParser {
   splitter : LineSplitter
   mut event_type : String
   data_lines : Array[String]
@@ -129,7 +129,7 @@ struct SseStreamParser {
   mut overflowed : Bool
 }
 
-fn SseStreamParser::new() -> SseStreamParser {
+pub fn SseStreamParser::new() -> SseStreamParser {
   SseStreamParser::{
     splitter: LineSplitter::new(),
     event_type: "",
@@ -169,6 +169,9 @@ fn SseStreamParser::take_event(self : SseStreamParser) -> Option[String] {
   self.overflowed = false
   if ov || !has {
     self.data_lines.clear()
+    if !ov && (ev == "error" || ev == "turn.ended") {
+      return Some(ev + "\t")
+    }
     return None
   }
   let data = self.data_lines.join("\n")
@@ -224,7 +227,7 @@ fn SseStreamParser::push_line(self : SseStreamParser, line : String, out : Array
   false
 }
 
-fn SseStreamParser::push_bytes(self : SseStreamParser, chunk : Bytes) -> (Array[String], Bool) {
+pub fn SseStreamParser::push_bytes(self : SseStreamParser, chunk : Bytes) -> (Array[String], Bool) {
   let (items, ov0) = self.splitter.push_bytes_marked(chunk)
   let mut overflow = ov0
   let out : Array[String] = []
@@ -248,7 +251,7 @@ fn SseStreamParser::push_bytes(self : SseStreamParser, chunk : Bytes) -> (Array[
   (out, overflow)
 }
 
-fn SseStreamParser::finish(self : SseStreamParser) -> (Array[String], Bool) {
+pub fn SseStreamParser::finish(self : SseStreamParser) -> (Array[String], Bool) {
   let (tail, ov0) = self.splitter.finish()
   let mut overflow = ov0
   let out : Array[String] = []

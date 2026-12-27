@@ -39,6 +39,7 @@ fn missed_run(home : String, seconds : Int, status : (Int) -> String, at : (Int)
     },
     consumed: fn(_) { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
   let run = CodexRun::{ ..CodexRun::none(), taken: true, followed: [(turn, "srv")] }
   match codex_actor_loop_on(io, codex.account, codex.state, None, run, now_ms=fn() -> Int64 { 1000000L + second.to_int64() * 1000L + slept(second) }) { Ok(_) => (); Err(e) => panic(e) }

@@ -743,14 +743,35 @@ fn pp_acp_config(v : base_codec::Json) -> Option[core_bus::Fields[core_bus::Type
   Some(core_bus::Fields::of(out))
 }
 
+fn pp_https_endpoint_valid(raw : String) -> Bool {
+  if !raw.starts_with("https://") { return false }
+  let prefix_len = 8
+  let b = raw.to_bytes()
+  let mut host_end = b.length()
+  for i in prefix_len..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 { return false }
+    if c == 47 || c == 63 || c == 35 {
+      host_end = i
+      break
+    }
+  }
+  for i in host_end..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 { return false }
+  }
+  host_end > prefix_len
+}
+
 fn pp_acp(v : base_codec::Json) -> Option[core_bus::TypedAcpSpec] {
   if !cj_is_obj(v) { return None }
   if base_codec::json_stringify(v).to_bytes().length() > 2048 { return None }
   match cj_get(v, "builtin") {
     Some(base_codec::Json::Str(id)) => {
       match cj_get(v, "plugin") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
+      match cj_get(v, "protocol") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
       match cj_get(v, "config") { None | Some(base_codec::Json::Null) => (); Some(_) => return None }
-      return Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: Some(id), plugin: None, config: None })
+      return Some(core_bus::TypedAcpSpec::{ command: cj_string(v, "command").unwrap_or(""), args: pp_rows_str(cj_at(v, "args")), builtin: Some(id), plugin: None, protocol: None, config: None })
     }
     Some(base_codec::Json::Null) | None => ()
     Some(_) => return None
@@ -760,18 +781,39 @@ fn pp_acp(v : base_codec::Json) -> Option[core_bus::TypedAcpSpec] {
     Some(base_codec::Json::Str(raw_pid)) => if pp_acp_plugin_id_valid(raw_pid) { Some(raw_pid) } else { return None }
     Some(_) => return None
   }
+  let protocol : Option[String] = match cj_get(v, "protocol") {
+    None | Some(base_codec::Json::Null) => None
+    Some(base_codec::Json::Str(raw_proto)) if raw_proto == "acp" || raw_proto == "monoid-runtime-v1" => Some(raw_proto)
+    Some(_) => return None
+  }
+  let is_direct_v1 = plugin.is_none() && protocol == Some("monoid-runtime-v1")
   let config : Option[core_bus::Fields[core_bus::TypedAcpConfigEntry]] = match cj_get(v, "config") {
     None | Some(base_codec::Json::Null) => None
     Some(cfg_v) => {
-      if plugin.is_none() { return None }
+      if plugin.is_none() && !is_direct_v1 { return None }
       match pp_acp_config(cfg_v) { Some(c) => Some(c); None => return None }
     }
   }
   let command = cj_string(v, "command").unwrap_or("")
   let args = pp_rows_str(cj_at(v, "args"))
-  if command == "" && plugin.is_none() { return None }
+  let has_direct_ep = match config {
+    Some(cs) => {
+      let mut found = false
+      for entry in cs.items {
+        if entry.key == "endpoint" {
+          match entry.value {
+            Str(ep) if pp_https_endpoint_valid(ep) => found = true
+            _ => ()
+          }
+        }
+      }
+      found
+    }
+    None => false
+  }
+  if command == "" && plugin.is_none() && !(is_direct_v1 && has_direct_ep) { return None }
   if command == "" && args.items.length() > 0 { return None }
-  Some(core_bus::TypedAcpSpec::{ command, args, builtin: None, plugin, config })
+  Some(core_bus::TypedAcpSpec::{ command, args, builtin: None, plugin, protocol, config })
 }
 
 fn pp_login_job(v : base_codec::Json, known : Array[String]) -> Option[core_bus::TypedLoginJob] {

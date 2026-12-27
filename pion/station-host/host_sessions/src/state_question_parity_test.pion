@@ -566,6 +566,7 @@ test "parity(state-question-reader): opening fold edit with explicit about enfor
       is_progress: false,
       args_str: "{}",
       signin: None,
+      runtime_settle: None,
       rid: "1",
       done: dummy_pending,
     }
@@ -647,7 +648,7 @@ test "parity(state-question-reader): deferred opening-fold claim survives invali
     session_workspace: dir, channel: "C123", reply_ts_opt: Some("1700.1"), explicit_reply_to: None, edit_ts_opt: None,
     can_fold_opening: true, existing_tid: 1L, to: to, text: "bad", files: empty_files.to_imm(),
     card_raw: None, slack_card_raw: None, kind: "need_human", state: "block", why: "perm", about: Some("missing"),
-    turn_id: "turn-df1", held_id: "", identity: "{}", is_progress: false, args_str: "{}", signin: None,
+    turn_id: "turn-df1", held_id: "", identity: "{}", is_progress: false, args_str: "{}", signin: None, runtime_settle: None,
     rid: "1", done: host_http::Pending::waiting(dummy_ch),
   }
   debug_assert(connect_post_check_about_off_actor(bad_job).is_err(), "invalid about refused off-actor")
@@ -1008,6 +1009,7 @@ test "parity(v13-turn-seq): legacy v13 turns without state_seq/progress_seq auto
     is_progress: false,
     args_str: "{}",
     signin: None,
+    runtime_settle: None,
     rid: "43",
     done: host_http::Pending::waiting(dummy_ch),
   }

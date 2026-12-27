@@ -15,6 +15,7 @@ fn sr_fake_io() -> AgentIo {
     read: fn() -> Result[AgentOutput, String] { Ok(AgentOutput::Idle) },
     consumed: fn(_ : Int64) -> Unit { () },
     pid: 0,
+    has_pending: fn() -> Bool { false },
   }
 }
 

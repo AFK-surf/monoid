@@ -27,5 +27,6 @@ fn handle_mar(rec : Option[base_codec::Json], subagent : Bool, out : Array[Call]
     output,calls:1.0,gen_ms:max_d(0.0,count("gen_ms")),
     context:if conversation { told(jget(usage,"context_tokens")) } else { None },
     window:if conversation { told(jget(usage,"context_window")) } else { None },
+    unattributed_tokens:0.0,breakdown_known:true,
   })
 }

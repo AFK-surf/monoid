@@ -1,0 +1,597 @@
+// PR 5 Round 4 regression tests:
+// - P1-1: Pending non-MCP external connect replies (Slack & Telegram) obey `stop_session_at`:
+//   per-turn cancel token does not cancel shared `sayer.stop`, pre-send guards refuse, and a late
+//   `connect_post_commit_in_tx` / `settle_pending_connect_turn` keeps entries=0, deliveries=0, outcome='stopped'.
+// - P1-2: Real `socketpair -> RunnerLinked -> link_io -> direct_runtime_stdio_agent` with two queued
+//   `op=out` packets after t1 (turnless ghost text & turnless fatal error) sets `outlived() == true`,
+//   retires the tainted socket in `warm_session_run`, and runs t2 cleanly on a fresh peer yielding "TWO".
+// - P1-3: Symmetric direct HTTP + Pion Wasm + Rust Wasm check for spaced malformed JSON (SSE & NDJSON),
+//   truncated `text_delta`/`tool_call`, dataless `event: error\n\n` & EOF `event: error\n`, and same-chunk
+//   `turn.ended` followed by `fatal error`.
+// - P1-4: Direct HTTP 4 MiB event cap (`1,048,546 B` and `1,048,576 B` succeed intact; `> 4 MiB` fails
+//   explicitly with zero `RuntimeAnswer`).
+// - P1-5: End-to-end 4-turn SQLite DB (452 tokens, 3 unpriced calls, pure 144 row `cost: null`) through
+//   `usage_calls`, `usage_page_json_str` (cold + cached), `outflow_usage_json`, and `usage_recap_json`.
+// - P2-1: `plugin_runtime_drain_steers` rejects without invoking plugin when `has_steer_negotiated == Some(false)`.
+
+import "base_codec"
+import "builders_core"
+import "builders_usage"
+import "host_http"
+import "host_plugins"
+import "host_runtime"
+import "net"
+import "plugin_proto" as proto
+import "readops_core"
+import "readops_local"
+import "readops_usage"
+import "sql_db"
+import "station_drivers"
+import "station_jobs"
+import "station_store"
+import "station_sys"
+
+fn r4_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("pr5 r4: " + msg) }
+}
+
+fn r4_run_direct_draining(
+  w : World,
+  st : PluginRuntimeState,
+  man : proto::Manifest,
+  cfg : Option[proto::Json],
+  net : host_plugins::Net,
+  no_sec : (String, String) -> Result[host_plugins::Secret, proto::PolicyError],
+  dir : String,
+  home : String,
+  tid : String,
+) -> (Bool, Int, Bool) {
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let stop_drain : Channel[Bool] = Channel::new(1)
+  let out_ch : Channel[(Int, Bool)] = Channel::new(1)
+  let mut ok = false
+  scope(w, fn(s) {
+    spawn(s, fn() -> Unit {
+      let mut got_len = -1
+      let mut saw_ans = false
+      let mut done = false
+      while !done {
+        match rq.receive() {
+          Some(Request::RuntimeAnswer(_, t, txt)) if t == tid => { saw_ans = true; got_len = txt.length() }
+          Some(_) => ()
+          None => match stop_drain.recv_timeout(5L) {
+            Ok(Some(_)) => done = true
+            _ => ()
+          }
+        }
+      }
+      while true {
+        match rq.receive() {
+          Some(Request::RuntimeAnswer(_, t, txt)) if t == tid => { saw_ans = true; got_len = txt.length() }
+          Some(_) => ()
+          None => break
+        }
+      }
+      let _ = out_ch.send((got_len, saw_ans))
+    })
+    let res = direct_http_exchange(st, man, cfg, net, no_sec, [], "go", pr3_input(dir, home, tid, host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other])
+    ok = res is Ok(_)
+    let _ = stop_drain.send(true)
+  })
+  let (got_len, saw_ans) = match out_ch.try_recv() { Ok(Some(v)) => v; _ => (-1, false) }
+  ib.release(w); ev.release(w); rq.release(w)
+  (ok, got_len, saw_ans)
+}
+
+fn r4_net_raw(chunks : Array[Bytes], content_type : String) -> host_plugins::Net {
+  let idx = [0]
+  host_plugins::Net::{
+    via: fn(_u) { "" },
+    resolve: fn(_h, _ms) { Ok(["93.184.216.34"]) },
+    send: fn(_ask, _ms) {
+      let rd = fn(_ms : Int) -> Result[Option[Bytes], String] {
+        if idx[0] < chunks.length() {
+          let c = chunks[idx[0]]
+          idx[0] = idx[0] + 1
+          Ok(Some(c))
+        } else {
+          Ok(None)
+        }
+      }
+      Ok(host_plugins::HttpAnswer::{
+        head: fn(_ms) { Ok(host_plugins::HttpHead::{ status: 200, headers: [proto::Header::{ name: "content-type", value: content_type }] }) },
+        read: rd,
+        read_poll: rd,
+        close: fn() { () },
+      })
+    },
+  }
+}
+
+fn r4_send_runner_out(w : World, fd : Int, payload : String, at : Array[Int64]) -> Unit {
+  let raw = payload.to_bytes()
+  let b64 = base_codec::base64_encode(raw)
+  let line = "{\"op\":\"out\",\"stream\":\"out\",\"at\":" + at[0].to_string() + ",\"data\":\"" + b64 + "\"}\n"
+  at[0] = at[0] + raw.length().to_int64()
+  let _ = tcp_write(w, fd, line)
+}
+
+fn r4_is_bool(j : base_codec::Json, k : String, want : Bool) -> Bool {
+  match base_codec::json_get(j, k) {
+    Some(base_codec::Json::Bool(b)) => b == want
+    _ => false
+  }
+}
+
+fn r4_repeat_m(n : Int) -> String {
+  let chunk = "MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM"
+  let sb = StringBuilder::new()
+  let mut rem = n
+  while rem >= 64 {
+    sb.write_string(chunk)
+    rem = rem - 64
+  }
+  while rem > 0 {
+    sb.write_string("M")
+    rem = rem - 1
+  }
+  sb.to_string()
+}
+
+fn pr3_install_manifest_wasm(data : String, ws : String, manifest_path : String, wasm_path : String) -> host_plugins::PluginTools {
+  let manifest = pr_read_bytes(manifest_path).to_string()
+  let wasm = pr_read_bytes(wasm_path)
+  let policy = reg::SafeModePolicy::Locked([pr_owner_key(1)])
+  let card = match reg::build_approval_request(ws, manifest, wasm) { Ok(c) => c; Err(e) => panic(e) }
+  let sig = match reg::sign_install_ed25519(pr_seed(1), "sub_lin", card) { Ok(s) => s; Err(e) => panic(e) }
+  let e = reg::entry_of_request(card, "sub_member", Some(sig))
+  match reg::verify_install(ws, e, wasm, policy) { Ok(_) => (); Err(err) => panic(err) }
+  match host_plugins::write_blob(data, ws, e.wasm_sha256, wasm) { Ok(_) => (); Err(err) => panic(err) }
+  let r0 = match host_plugins::load_registry(data, ws) { Ok(r) => r; Err(err) => panic(err) }
+  let r1 = match reg::install_entry(r0, e) { Ok(r) => r; Err(err) => panic(err) }
+  let signed = match reg::sign_registry_head(pr_seed(1), "sub_lin", r1) { Ok(r) => r; Err(err) => panic(err) }
+  match host_plugins::save_registry(data, signed) { Ok(_) => (); Err(err) => panic(err) }
+  host_plugins::PluginTools::new(data, host_plugins::SyncBox::new())
+}
+
+fn r4_wasm_http_test_net(body : Bytes, content_type : String) -> host_plugins::Net {
+  r4_net_raw([body], content_type)
+}
+
+test "pr5 R4 P1-1: stop_session_at cancels pending non-MCP connect reply without cancelling shared sayer.stop" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r4-p1-1")
+  let cfg_json = "{\"language\":\"en\",\"connects\":[{\"id\":\"sl1\",\"kind\":\"slack\",\"enabled\":true},{\"id\":\"tg1\",\"kind\":\"telegram\",\"enabled\":true}],\"profiles\":[{\"id\":\"ag\",\"name\":\"AG\",\"runtime\":\"acp\",\"enabled\":true,\"access\":{\"kind\":\"env\"}}]}"
+  r4_must(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "cfg")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let admin_r : Result[host_runtime::Mailbox[host_http::Publication], String] = host_runtime::Mailbox::new(16)
+  let admin = match admin_r { Ok(m) => m; Err(e) => panic(e) }
+  let engine = r2_test_engine(dir, admin)
+  let jobs = station_jobs::JobManager::new(dir, station_jobs::sys_fs(), station_jobs::real_proc_backend(), "http://127.0.0.1:0/jobs/notify", fn(_ : String, _ : String) -> Unit {}, fn(_ : station_jobs::JobRecord) -> Unit {})
+
+  for tc in [
+    ("slack", "s-sl-stop", "sib-sl-stop", 11L, "slack:sl1", "sl1", "C111", "1701.1", "t-sl-stop", "1711.9"),
+    ("telegram", "s-tg-stop", "sib-tg-stop", 21L, "telegram:tg1", "tg1", "9011", "77", "t-tg-stop", "78"),
+  ] {
+    let pool = WaitPool::new(1, 1, name="r4-stop-" + tc.0)
+    let shared_stop = host_runtime::CancelToken::new()
+    let owner0 = mbw_make_owner(dir)
+    let sayer = StationSayer::{ stop: shared_stop, pool: Some(pool), plane: None, stands: None, pending_said_ts: PendingStationSaidTs::new() }
+    let owner = TurnOwner::{ ..owner0, sayer: Some(sayer) }
+    r3_seed_ext_session(db, tc.1, tc.2, tc.3, tc.4, tc.5, tc.6, tc.7, tc.8)
+    owner.active.set(tc.1, r2_make_run("ag", tc.8, ["ag"]))
+    note_runtime_mode(owner, tc.1, tc.8, false)
+    note_runtime_answer(owner, tc.1, tc.8, "reply canceled on " + tc.0)
+    r4_must(actor_handle_ended_with(Some(w), None, engine, db, owner, tc.1, tc.8, None, dir, 2000L, 2000L), tc.0 + " held pending")
+    let job = match pool.queue.try_recv() {
+      Ok(Some(Job::ConnectPost(j))) => j
+      _ => panic(tc.0 + " expected queued ConnectPostJob")
+    }
+    let noticed = [false]
+    r4_must(stop_session_at(db, owner, tc.1, jobs, 2100L, fn() { noticed[0] = true; Ok(()) }) is Ok(_), tc.0 + " stop_session_at ok")
+    r4_must(!has_suspended_turn(owner, tc.1) && noticed[0], tc.0 + " cleared suspended turn and posted notice")
+    r4_must(host_runtime::cancelled(job.stop) && !host_runtime::cancelled(shared_stop), tc.0 + " cancelled per-turn job.stop without cancelling shared sayer.stop")
+    r4_must(connect_post_verify_before_send(job) is Err(_), tc.0 + " verify_before_send refused")
+    r4_must(connect_post_check_about_off_actor(job) is Err(_), tc.0 + " check_about_off_actor refused")
+    let parsed_args = match base_codec::json_parse(job.args_str) { Ok(v) => v; Err(_) => base_codec::json_obj([]) }
+    let late_commit = with_turn_seq_tx(db, fn(t : sql_db::Db) {
+      connect_post_commit_in_tx(t, job, parsed_args, tc.9, None, 2200L)
+    })
+    r4_must(late_commit is Err(_), tc.0 + " late connect_post_commit_in_tx refused ended turn")
+    let _ = settle_pending_connect_turn(Some(w), None, engine, db, owner, tc.1, tc.8, Ok((tc.3, 1L)), dir, 2300L, 2300L)
+    let del = match db.first("SELECT COUNT(*) AS c FROM deliveries WHERE thread=?1", [sql_db::int64_to_json(tc.3)]) { Ok(Some(r)) => int_column(r, "c"); _ => -1L }
+    let trow = match db.first("SELECT COALESCE(declared,'') AS d, COALESCE(outcome,'') AS o FROM turns WHERE id=?1", [base_codec::json_str(tc.8)]) { Ok(Some(r)) => r; _ => panic("missing turn") }
+    r4_must(pr5s_count_entries(db, tc.1).0 == 0 && del == 0L && text_column(trow, "d") == "" && text_column(trow, "o") == "stopped", tc.0 + " stayed entries=0, deliveries=0, declared='', outcome=stopped")
+  }
+
+  engine.close()
+  admin.release(w)
+  store.close()
+  rl_rm_tree(dir)
+}
+
+test "pr5 R4 P1-2: socketpair RunnerLinked double out packet taints and retires peer before t2" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r4-p1-2")
+  let home = dir + "/homes/p12"
+  r4_must(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let spec = station_drivers::DriverLaunchSpec::{ ..acp_live_spec(station_drivers::RuntimeKind::Acp, home, None), program: "rt", args: [].to_imm() }
+
+  for extra in [
+    ("ghost", "{\"type\":\"text_delta\",\"text\":\"GHOST\"}\n"),
+    ("fatal", "{\"type\":\"error\",\"code\":\"BOOM\",\"message\":\"stale\",\"fatal\":true}\n"),
+  ] {
+    let (fd, peer) = match host_runtime::socketpair(true) { Ok(p) => p; Err(e) => panic(e) }
+    let stop = host_runtime::CancelToken::new()
+    let leave = host_runtime::CancelToken::new()
+    let link = match (RunnerLinked::{ pid: 0, exit_handle: -1, fd, stop }).open(w) { Ok(l) => l; Err(e) => panic(e) }
+    let io = link_io(w, link)
+    let (ib, ev, rq) = pr5s_mailbox_pair(w)
+    let t1 = WarmTurn::{ mar: None, input: pr3_input(dir, home, "ts1", host_runtime::CancelToken::new(), ib, ev, rq), prompt: "one", warm_only: false }
+    let agent = match direct_runtime_stdio_agent(w, spec, "ws-r4", io, t1, stop, leave, false, profile_id="p12") { Ok(a) => a; Err(e) => panic(e) }
+    // Push session.ready + t1 response in packet 1, and unlabelled ghost/fatal in packet 2.
+    let off1 = [0L]
+    r4_send_runner_out(w, peer, "{\"type\":\"session.ready\",\"runtimeSessionId\":\"rs-1\"}\n{\"type\":\"text_delta\",\"text\":\"ONE\"}\n{\"type\":\"turn.ended\",\"turnId\":\"ts1\",\"stopReason\":\"end_turn\"}\n", off1)
+    r4_send_runner_out(w, peer, extra.1, off1)
+    let waited = [false]
+    let closed = [false]
+    let (_, _, exited) = warm_session_run(
+      stop, leave, t1, agent, Channel::new(1),
+      fn() -> Bool { waited[0] = true; false },
+      fn() -> Option[WarmTurn] { None },
+      fn() -> Unit { () },
+      fn(_ib) -> Unit { () },
+      fn() -> Unit { () },
+      fn() -> Bool { closed[0] = true; true },
+    )
+    let mut t1_ok = false
+    let mut t1_ans = ""
+    while true {
+      match rq.receive() {
+        Some(Request::Ended(_, "ts1", None, _)) => t1_ok = true
+        Some(Request::RuntimeAnswer(_, "ts1", txt)) => t1_ans = txt
+        Some(_) => ()
+        None => break
+      }
+    }
+    let outlived_now = match agent.outlived { Some(f) => f(); None => false }
+    r4_must(t1_ok && t1_ans == "ONE" && outlived_now && !waited[0] && closed[0] && exited, extra.0 + " retired tainted socketpair immediately after t1 ok=" + t1_ok.to_string() + " ans=" + t1_ans + " outlived=" + outlived_now.to_string() + " waited=" + waited[0].to_string() + " closed=" + closed[0].to_string() + " exited=" + exited.to_string())
+    let _ = link.close(w)
+    tcp_close(w, peer)
+    ib.release(w); ev.release(w); rq.release(w)
+
+    // Fresh peer runs t2 cleanly with zero leak.
+    let (fd2, peer2) = match host_runtime::socketpair(true) { Ok(p) => p; Err(e) => panic(e) }
+    let stop2 = host_runtime::CancelToken::new()
+    let leave2 = host_runtime::CancelToken::new()
+    let link2 = match (RunnerLinked::{ pid: 0, exit_handle: -1, fd: fd2, stop: stop2 }).open(w) { Ok(l) => l; Err(e) => panic(e) }
+    let io2 = link_io(w, link2)
+    let (ib2, ev2, rq2) = pr5s_mailbox_pair(w)
+    let t2 = WarmTurn::{ mar: None, input: pr3_input(dir, home, "ts2", host_runtime::CancelToken::new(), ib2, ev2, rq2), prompt: "two", warm_only: false }
+    let agent2 = match direct_runtime_stdio_agent(w, spec, "ws-r4", io2, t2, stop2, leave2, false, profile_id="p12") { Ok(a) => a; Err(e) => panic(e) }
+    let off2 = [0L]
+    r4_send_runner_out(w, peer2, "{\"type\":\"session.ready\",\"runtimeSessionId\":\"rs-2\"}\n{\"type\":\"text_delta\",\"text\":\"TWO\"}\n{\"type\":\"turn.ended\",\"turnId\":\"ts2\",\"stopReason\":\"end_turn\"}\n", off2)
+    let _ = warm_session_run(stop2, leave2, t2, agent2, Channel::new(1), fn() { false }, fn() { None }, fn() { () }, fn(_ib) { () }, fn() { () }, fn() { true })
+    let mut t2_ans = ""
+    while true {
+      match rq2.receive() {
+        Some(Request::RuntimeAnswer(_, "ts2", txt)) => t2_ans = txt
+        Some(_) => ()
+        None => break
+      }
+    }
+    r4_must(t2_ans == "TWO", extra.0 + " fresh peer t2 got exact TWO, got=" + t2_ans)
+    let _ = link2.close(w)
+    tcp_close(w, peer2)
+    ib2.release(w); ev2.release(w); rq2.release(w)
+  }
+  rl_rm_tree(dir)
+}
+
+test "pr5 R4 P1-3 & P1-4: strict malformed frames, dataless error, same-chunk end+error, and 4 MiB direct cap" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r4-p1-34")
+  let home = dir + "/homes/p34"
+  r4_must(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let no_sec = fn(_k : String, _h : String) { Err(proto::policy_err("secret_unset", "none")) }
+  let cfg = pr5s_direct_cfg()
+  let man = match direct_runtime_manifest(cfg) { Ok(m) => m; Err(e) => panic(e) }
+
+  // P1-3: direct HTTP symmetric matrix (SSE + NDJSON).
+  let bad_streams = [
+    ("sse_spaced_err", "text/event-stream", "event: text.delta\ndata: {\"text\":\"pre\"}\n\ndata: {\"type\" : \"error\", \"code\":\"FAIL\",\"message\":\"dead\",\"fatal\":tru\n\n"),
+    ("ndjson_spaced_err", "application/x-ndjson", "{\"type\":\"text_delta\",\"text\":\"pre\"}\n{\"type\" : \"error\", \"code\":\"FAIL\",\"message\":\"dead\",\"fatal\":tru\n"),
+    ("sse_cut_text", "text/event-stream", "event: text.delta\ndata: {\"text\":\"cut\n\n"),
+    ("sse_cut_tool", "text/event-stream", "event: tool.start\ndata: {\"callId\":\"c1\",\"name\":\"sh\n\n"),
+    ("sse_blank_err", "text/event-stream", "event: text.delta\ndata: {\"text\":\"pre\"}\n\nevent: error\n\n"),
+    ("sse_eof_err", "text/event-stream", "event: text.delta\ndata: {\"text\":\"pre\"}\n\nevent: error\n"),
+    ("sse_end_then_err", "text/event-stream", "event: text.delta\ndata: {\"text\":\"pre\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"td1\",\"stopReason\":\"end_turn\"}\n\nevent: error\ndata: {\"code\":\"LATE\",\"message\":\"boom\",\"fatal\":true}\n\n"),
+  ]
+  for bs in bad_streams {
+    let st = PluginRuntimeState::new("p34", home, "/work", "sd-" + bs.0, "", "", "")
+    let res = direct_http_exchange(st, man, cfg, r4_net_raw([bs.2.to_bytes()], bs.1), no_sec, [], "go", pr3_input(dir, home, "td1", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other])
+    r4_must(res is Err(_), "direct " + bs.0 + " failed")
+    let mut saw_ans = false
+    while true {
+      match rq.receive() {
+        Some(Request::RuntimeAnswer(_, "td1", _)) => saw_ans = true
+        Some(_) => ()
+        None => break
+      }
+    }
+    r4_must(!saw_ans, "direct " + bs.0 + " emitted no RuntimeAnswer")
+  }
+
+  // P1-3: Pion & Rust Wasm adapters reject the same malformed/empty/end+error streams via host.
+  let prev = host_plugins::station_alpha_enabled()
+  host_plugins::set_station_alpha_for_test(Some(true))
+  for wspec in [
+    ("pion_sse", "monoid.example.runtime-http-sse", "pion/plugin_sdk/examples/runtime_http_sse_demo/manifest.json", "pion/station-host/host_plugins/testdata/runtime_http_sse_demo.wasm"),
+    ("rust_sse", "monoid.template.runtime-rust", "pion/plugin_sdk/templates/runtime_rust/manifest.json", "pion/station-host/host_plugins/testdata/runtime_rust_demo.wasm"),
+  ] {
+    let tools = pr3_install_manifest_wasm(dir, PR3_WS, wspec.2, wspec.3)
+    for bs in [
+      ("spaced_err", "event: text.delta\ndata: {\"text\":\"pre\"}\n\ndata: {\"type\" : \"error\", \"code\":\"FAIL\",\"message\":\"dead\",\"fatal\":tru\n\n"),
+      ("cut_text", "event: text.delta\ndata: {\"text\":\"cut\n\n"),
+      ("cut_tool", "event: tool.start\ndata: {\"callId\":\"c1\",\"name\":\"sh\n\n"),
+      ("blank_err", "event: text.delta\ndata: {\"text\":\"pre\"}\n\nevent: error\n\n"),
+      ("eof_err", "event: text.delta\ndata: {\"text\":\"pre\"}\n\nevent: error\n"),
+      ("end_then_err", "event: text.delta\ndata: {\"text\":\"pre\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tws\",\"stopReason\":\"end_turn\"}\n\nevent: error\ndata: {\"code\":\"LATE\",\"message\":\"boom\",\"fatal\":true}\n\n"),
+    ] {
+      let st = PluginRuntimeState::new("p34", home, "/work", "sw-" + wspec.0 + "-" + bs.0, "", "", "")
+      let net = r4_wasm_http_test_net(bs.1.to_bytes(), "text/event-stream")
+      let env = host_plugins::CallEnv::{
+        secret: fn(_p, _k, _h) { Err(proto::policy_err("secret_unset", "none")) },
+        net,
+        stop: host_runtime::CancelToken::new(),
+        now_ms: host_plugins::wall_clock(),
+        clock: host_plugins::wall_clock,
+      }
+      let sess = match host_plugins::RuntimeDriver::new(tools).open_session(
+        PR3_WS,
+        pr3_policy_fn(),
+        wspec.1,
+        "sess-" + wspec.0 + "-" + bs.0,
+        "/work",
+        "m",
+        host_plugins::station_wire(-1, fn(_u) { "" }, no_sec, host_plugins::wall_clock, fn(_c, _h, _f) { () }),
+        env,
+        st.hooks(fn(_l) { Err("no stdio") }),
+        plugin_config=Some(proto::obj([("endpoint", proto::js("https://runtime.example.com/v1/stream"))])),
+        transport=Some("http_sse"),
+        net_for_wake=Some(fn(_wk) { Ok(net) }),
+      ) {
+        Ok(s) => s
+        Err((c, m)) => panic(wspec.0 + " open failed: " + c + ": " + m)
+      }
+      let r = plugin_runtime_exchange(st, sess, plugin_runtime_noop_io(), "go", pr3_input(dir, home, "tws", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), http_mode=true, w=Some(w))
+      let _ = sess.close()
+      sess.release()
+      r4_must(r is Err(_), wspec.0 + " " + bs.0 + " failed")
+      let mut saw_ans = false
+      while true {
+        match rq.receive() {
+          Some(Request::RuntimeAnswer(_, "tws", _)) => saw_ans = true
+          Some(_) => ()
+          None => break
+        }
+      }
+      r4_must(!saw_ans, wspec.0 + " " + bs.0 + " emitted no RuntimeAnswer")
+    }
+  }
+  host_plugins::set_station_alpha_for_test(Some(prev))
+
+  // P1-4: 1,048,546 B and 1,048,576 B payloads succeed intact; > 4 MiB fails explicitly.
+  // Drain `rq` on a background thread so `LINE_MOST_BYTES` (1 MiB) backpressure matches live station behavior.
+  for n in [1048546, 1048576] {
+    let mid = r4_repeat_m(n)
+    let body = "event: text.delta\ndata: {\"text\":\"a\"}\n\nevent: text.delta\ndata: {\"text\":\"" + mid + "\"}\n\nevent: text.delta\ndata: {\"text\":\"b\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tbig\",\"stopReason\":\"end_turn\"}\n\n"
+    let st_b = PluginRuntimeState::new("p34", home, "/work", "sb-" + n.to_string(), "", "", "")
+    let (ok_b, got_len, _) = r4_run_direct_draining(w, st_b, man, cfg, r4_net_raw([body.to_bytes()], "text/event-stream"), no_sec, dir, home, "tbig")
+    r4_must(ok_b, "direct 4 MiB cap allowed " + n.to_string() + " B")
+    r4_must(got_len == n + 2, "expected exact length " + (n + 2).to_string() + ", got " + got_len.to_string())
+  }
+  let over = r4_repeat_m(4194350)
+  let over_body = "event: text.delta\ndata: {\"text\":\"a\"}\n\nevent: text.delta\ndata: {\"text\":\"" + over + "\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"tover\",\"stopReason\":\"end_turn\"}\n\n"
+  let st_o = PluginRuntimeState::new("p34", home, "/work", "sover", "", "", "")
+  let (ok_o, _, saw_over_ans) = r4_run_direct_draining(w, st_o, man, cfg, r4_net_raw([over_body.to_bytes()], "text/event-stream"), no_sec, dir, home, "tover")
+  r4_must(!ok_o, "> 4 MiB payload explicitly failed")
+  r4_must(!saw_over_ans, "> 4 MiB emitted no RuntimeAnswer")
+
+  ib.release(w); ev.release(w); rq.release(w)
+  rl_rm_tree(dir)
+}
+
+test "pr5 R4 P1-5 & P2-1: 452-token/3-unpriced readops_usage E2E and plugin steer capability gate" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("pr5-r4-p1-5")
+  let home = dir + "/homes/p15"
+  r4_must(station_sys::mkdir_p(home) && prepare_generic_acp(home).is_ok(), "prepare")
+  let store = match station_store::Store::open(dir + "/stillfail.db") { Ok(s) => s; Err(e) => panic(e.message) }
+  let db = store.db
+  let cfg_json = "{\"profiles\":[{\"id\":\"p15\",\"name\":\"P15\",\"runtime\":\"acp\",\"home\":\"homes/p15\",\"access\":{\"kind\":\"env\"}}],\"connects\":[]}"
+  r4_must(station_sys::write_file_atomic(dir + "/config.json", cfg_json.to_bytes(), mode=384), "cfg")
+  r4_must(db.exec("INSERT INTO threads(id,surface,channel,thread_ts,home,title,created_at) VALUES(1,'chat','c','t','s-pure','Demo',1798286400000)").is_ok(), "thread")
+  let schema = builders_usage::Schema::new()
+  let at0 = 1798286400000.0
+  let mk_for = fn(t : String) { builders_usage::For::{ turn: base_codec::json_str(t), person: base_codec::json_str("lin@example.com"), thread: base_codec::json_num(1.0), profile: base_codec::json_str("p15") } }
+  let mk_c = fn(id : String, inp : Double, out : Double, unattr : Double, known : Bool) {
+    builders_usage::Call::{
+      id, at: at0, model: Some("priced-m"), subagent: false, fast: false,
+      input: inp, cache_read: 0.0, cache_write: 0.0, cache_write_long: 0.0, output: out,
+      calls: 1.0, unattributed_tokens: unattr, breakdown_known: known,
+      context: None, window: None, gen_ms: 0.0,
+    }
+  }
+  let rows_in = [
+    ("s-pure", "c1", 0.0, 0.0, 144.0, false),
+    ("s-in", "c2", 5.0, 0.0, 139.0, false),
+    ("s-inc", "c3", 5.0, 7.0, 132.0, false),
+    ("s-ok", "c4", 8.0, 12.0, 0.0, true),
+  ]
+  for ri in rows_in {
+    r4_must(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,profile_pinned,model,workspace,token,created_at,last_active_at,ws,created_by) VALUES(?1,'ember',?1,'acp','p15',1,'priced-m','/w',?2,1798286400000,1798286400000,'W1','lin@example.com')", [base_codec::json_str(ri.0), base_codec::json_str("tok-" + ri.0)]).is_ok(), "seed " + ri.0)
+    let wr = [builders_usage::Write::{ path: ri.0 + ".jsonl", file: builders_usage::File::{ session: Some(ri.0), offset: 1.0, model: Some("priced-m"), speed: None }, runtime: "acp", calls: [(mk_c(ri.1, ri.2, ri.3, ri.4, ri.5), mk_for("t-" + ri.0))], min_new_at: None, changed: builders_usage::DoubleCell::{ value: 0.0 }, cutoff: 0.0, anchor: "a" }]
+    r4_must(builders_usage::record_all(db, schema, wr) is Ok(_), "record " + ri.0)
+  }
+
+  let reader = readops_core::ReaderState::new(builders_core::ShellClient::new(), "/")
+  readops_local::learn_catalog(reader, base_codec::json_obj([("priced-m", base_codec::json_obj([("cost", base_codec::json_obj([("input", base_codec::json_num(10.0)), ("output", base_codec::json_num(20.0))]))]))]))
+  readops_local::clear_usage_groups_cache()
+
+  // 1) usage_calls preserves unattributedTokens/totalTokens/breakdownKnown:false.
+  let uc = match readops_local::usage_calls(db, base_codec::json_obj([("session", base_codec::json_str("s-pure")), ("from", base_codec::json_num(0.0)), ("to", base_codec::json_num(1800000000000.0)), ("beforeAt", base_codec::json_num(1800000000000.0)), ("beforeSeq", base_codec::json_num(1000.0)), ("limit", base_codec::json_num(10.0))])) {
+    Ok(v) => v
+    Err(e) => panic("usage_calls err: " + readops_core::read_error_message(e))
+  }
+  let uc_r = match base_codec::json_get(uc, "rows") { Some(Arr(xs)) if xs.length() == 1 => xs[0]; _ => panic("expected 1 call row") }
+  r4_must(int_column_j(uc_r, "unattributedTokens") == 144L && int_column_j(uc_r, "totalTokens") == 144L && r4_is_bool(uc_r, "breakdownKnown", false), "usage_calls pure 144 exact")
+
+  // 2) usage_page_json_str (cold + cached double pass) sums to 452 tokens, 3 unpricedCalls, and pure 144 cost=null.
+  let ask = base_codec::json_obj([
+    ("lang", base_codec::json_str("en")),
+    ("args", base_codec::json_obj([
+      ("from", base_codec::json_num(1798243200000.0)),
+      ("to", base_codec::json_num(1798329600000.0)),
+      ("tz", base_codec::json_num(0.0)),
+    ])),
+  ])
+  for pass in [1, 2] {
+    let raw = match readops_usage::usage_page_json_str(db, reader, dir, ask) { Ok(s) => s; Err(e) => panic(readops_core::read_error_message(e)) }
+    let doc = match base_codec::json_parse(raw) { Ok(j) => j; Err(e) => panic(e) }
+    let rows = match base_codec::json_get(doc, "rows") { Some(Arr(xs)) => xs; _ => panic("missing rows") }
+    let mut tot_tok = 0L
+    let mut tot_ucalls = 0L
+    let mut pure_null = false
+    for r in rows {
+      tot_tok = tot_tok + int_column_j(r, "input") + int_column_j(r, "cacheRead") + int_column_j(r, "cacheWrite") + int_column_j(r, "output") + int_column_j(r, "unattributed")
+      tot_ucalls = tot_ucalls + int_column_j(r, "unattributedCalls")
+      if field(r, "session") == "s-pure" {
+        pure_null = match base_codec::json_get(r, "cost") { Some(Null) => true; _ => false }
+      }
+    }
+    r4_must(tot_tok == 452L && tot_ucalls == 3L && pure_null, "usage_page pass " + pass.to_string() + " got tok=" + tot_tok.to_string() + " ucalls=" + tot_ucalls.to_string())
+  }
+
+  // 3) outflow_usage_json sums to 452 tokens, 3 unpricedCalls, pure 144 cost=null.
+  let out_raw = match readops_usage::outflow_usage_json(db, reader, dir, base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("ws", base_codec::json_obj([("workspace", base_codec::json_str("W1")), ("home", base_codec::json_bool(false))])),
+      ("from", base_codec::json_num(1798243200000.0)),
+      ("to", base_codec::json_num(1798329600000.0)),
+      ("tz", base_codec::json_num(0.0)),
+    ])),
+  ])) {
+    Ok(s) => s
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  let out_j = match base_codec::json_parse(out_raw) { Ok(j) => j; Err(e) => panic(e) }
+  let mut o_tok = 0L
+  let mut o_uc = 0L
+  let mut o_pure_null = false
+  for r in arr_of(out_j, "rows") {
+    o_tok = o_tok + int_column_j(r, "input") + int_column_j(r, "cacheRead") + int_column_j(r, "cacheWrite") + int_column_j(r, "output") + int_column_j(r, "unattributed")
+    o_uc = o_uc + int_column_j(r, "unattributedCalls")
+    if field(r, "session") == "s-pure" {
+      o_pure_null = match base_codec::json_get(r, "cost") { Some(Null) => true; _ => false }
+    }
+  }
+  r4_must(o_tok == 452L && o_uc == 3L && o_pure_null, "outflow_usage_json exact 452 / 3 / null")
+
+  // 4) recap marks total/model/chat unpriced and includes unattributed tokens.
+  let rec_j = match readops_usage::usage_recap_json(db, reader, dir, base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("year", base_codec::json_num(2026.0)),
+      ("tz", base_codec::json_num(0.0)),
+      ("viewer", base_codec::json_obj([("workspace", base_codec::json_str("W1")), ("email", base_codec::json_str("lin@example.com"))])),
+    ])),
+  ])) {
+    Ok(v) => v
+    Err(e) => panic(readops_core::read_error_message(e))
+  }
+  let rec_tot = prop(rec_j, "total")
+  let rec_days = arr_of(rec_j, "days")
+  let rec_models = arr_of(rec_j, "models")
+  let rec_chats = arr_of(rec_j, "chats")
+  r4_must(r4_is_bool(rec_tot, "unpriced", true), "recap total unpriced=true")
+  r4_must(int_column_j(rec_tot, "unattributed") == 415L, "recap total unattributed=415, got=" + int_column_j(rec_tot, "unattributed").to_string())
+  let rec_day_tok = if rec_days.length() == 1 {
+    match rec_days[0] {
+      base_codec::Json::Arr(xs) if xs.length() >= 4 => match xs[3] { base_codec::Json::Num(n, _) => n.to_int64(); _ => -1L }
+      _ => -1L
+    }
+  } else { -1L }
+  r4_must(rec_days.length() == 1 && rec_day_tok == 452L, "recap day tokens=452, got=" + rec_day_tok.to_string())
+  r4_must(rec_models.length() == 1 && r4_is_bool(rec_models[0], "unpriced", true) && int_column_j(rec_models[0], "tokens") == 452L, "recap model tokens=452 unpriced=true")
+  r4_must(rec_chats.length() == 1 && r4_is_bool(rec_chats[0], "unpriced", true) && int_column_j(rec_chats[0], "tokens") == 452L, "recap chat tokens=452 unpriced=true")
+
+  // P2-1: plugin_runtime_drain_steers rejects immediately when has_steer_negotiated == Some(false).
+  let prev = host_plugins::station_alpha_enabled()
+  host_plugins::set_station_alpha_for_test(Some(true))
+  let w_st = pr3_dispatch_wasm([(proto::OP_RUNTIME_OPEN, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"st1\",\"capabilities\":[]}}],\"state\":\"\"}"), (proto::OP_RUNTIME_STEER, "{\"status\":\"done\",\"data\":{\"accepted\":true,\"inputId\":\"t-st:1\",\"status\":\"accepted\"}}")], "{\"status\":\"done\"}")
+  let t_st = pr3_install_custom(dir, PR3_WS, "monoid.example.r4-nosteer", w_st)
+  let (ib, ev, rq) = pr5s_mailbox_pair(w)
+  let inp_st = pr3_input(dir, home, "t-st", host_runtime::CancelToken::new(), ib, ev, rq)
+  let st_ns = PluginRuntimeState::new("p15", home, "/work", "sns", "", "", "")
+  let sess_ns = r3_open_custom(t_st, "monoid.example.r4-nosteer", st_ns, r4_net_raw([], "text/event-stream"), host_runtime::CancelToken::new(), host_runtime::CancelToken::new())
+  st_ns.active_turn_id = "t-st"
+  st_ns.has_steer_negotiated = Some(false)
+  let _ = ib.send("seq:1\nhello")
+  let stall_ns = station_drivers::AcpTurnGuard::with_stall_ms(station_drivers::RuntimeKind::Acp, 5000L)
+  r4_must(plugin_runtime_drain_steers(st_ns, sess_ns, inp_st, stall_ns, -1L, 100L, 100L) is Ok(_), "drain ok")
+  let mut got_rej = false
+  let mut got_other = false
+  while true {
+    match rq.receive() {
+      Some(Request::SteerReceipt(_, "t-st", 1, BatchReceipt::Rejected)) => got_rej = true
+      Some(Request::SteerReceipt(_, "t-st", 1, _)) => got_other = true
+      Some(_) => ()
+      None => break
+    }
+  }
+  r4_must(got_rej && !got_other, "steer rejected when has_steer_negotiated==Some(false)")
+  let _ = sess_ns.close()
+  sess_ns.release()
+
+  // P1-2 (plugin_runtime): has_pending=true before initial session.ready must not falsely reject Turn 1,
+  // while after Turn 1 finishes (state.ready==true) has_pending=true taints/retires the peer.
+  let w_hp = pr3_dispatch_wasm([
+    (proto::OP_RUNTIME_OPEN, "{\"status\":\"done\",\"state\":\"\"}"),
+    (proto::OP_RUNTIME_CHUNK_RAW, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"hp1\"}}],\"state\":\"\"}"),
+    (proto::OP_RUNTIME_CHUNK_BATCH, "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"hp1\"}}],\"state\":\"\"}"),
+    (proto::OP_RUNTIME_TURN_START, "{\"status\":\"pending\",\"effects\":[{\"id\":2,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"turn.ended\",\"turnId\":\"t-hp\",\"stopReason\":\"end_turn\"}}],\"state\":\"\"}"),
+  ], "{\"status\":\"done\"}")
+  let t_hp = pr3_install_custom(dir, PR3_WS, "monoid.example.r4-hp-ready", w_hp)
+  let st_hp = PluginRuntimeState::new("p15", home, "/work", "shp", "", "", "")
+  let sess_hp = r3_open_custom(t_hp, "monoid.example.r4-hp-ready", st_hp, r4_net_raw([], "text/event-stream"), host_runtime::CancelToken::new(), host_runtime::CancelToken::new())
+  let hp_reads = [0]
+  let io_hp = AgentIo::{
+    write: fn(_s : String) -> Result[Unit, String] { Ok(()) },
+    read: fn() -> Result[AgentOutput, String] {
+      let n = hp_reads[0]
+      hp_reads[0] = n + 1
+      if n == 0 {
+        Ok(Out("{\"type\":\"session.ready\",\"runtimeSessionId\":\"hp1\"}\n".to_bytes()))
+      } else {
+        Ok(Closed)
+      }
+    },
+    consumed: fn(_n : Int64) -> Unit { () },
+    pid: 0,
+    has_pending: fn() -> Bool { true },
+  }
+  r4_must(!st_hp.ready, "pre-handshake state.ready is false")
+  let r_hp1 = plugin_runtime_exchange(st_hp, sess_hp, io_hp, "hi", pr3_input(dir, home, "t-hp", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), stall_ms=2000L, http_mode=false, w=Some(w))
+  r4_must(r_hp1 is Ok(_) && st_hp.ready, "Turn 1 allowed with pre-ready has_pending=true")
+  let r_hp2 = plugin_runtime_exchange(st_hp, sess_hp, io_hp, "hi2", pr3_input(dir, home, "t-hp2", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), stall_ms=2000L, http_mode=false, w=Some(w))
+  r4_must(match r_hp2 { Err(e) => e.contains("stale partial frame"); Ok(_) => false } && st_hp.peer_tainted, "Turn 2 rejected and tainted when ready and has_pending=true")
+  let _ = sess_hp.close()
+  sess_hp.release()
+  host_plugins::set_station_alpha_for_test(Some(prev))
+
+  ib.release(w); ev.release(w); rq.release(w)
+  store.close()
+  rl_rm_tree(dir)
+}

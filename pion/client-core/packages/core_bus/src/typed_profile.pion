@@ -103,6 +103,7 @@ pub struct TypedAcpSpec {
   pub args : Rows[String]
   pub builtin : Option[String]
   pub plugin : Option[String]
+  pub protocol : Option[String]
   pub config : Option[Fields[TypedAcpConfigEntry]]
 }
 
