@@ -3544,8 +3544,8 @@ jobs:
             /.github/*
             !/.github/*/*
             /.github/actions/linux-linker/**
+            !/pion/app/e2e/**
             !/pion/**/*_test.pion
-            /pion/app/packages/sfreplay_flows/**/*_test.pion
             /pion/app/packages/sfapp/**/*_test.pion
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
@@ -3675,9 +3675,7 @@ jobs:
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          # Keep 30 seconds for replay when the job runs tests after the save.
-          replay=${{ needs.plan.outputs.ui_suites_build_only == 'true' && '0' || '30' }}
-          left=$(( JOB_END - $(date +%s) - replay ))
+          left=$(( JOB_END - $(date +%s) ))
           if [ "$left" -ge 10 ]; then
             bash pion/app/scripts/ci-pack-cas.sh --check-fresh --allow-prewarmed --github-output
           else
@@ -3693,14 +3691,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-ui-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      # Run after the save so the replay objects stay out of this cache.
-      - name: Run sfreplay_flows motion judge at 60 and 120 fps
-        if: github.event_name != 'schedule'
-        env:
-          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
-          MOTION_SHARD: ${{ matrix.shard == '1/2' && '3/4' || '4/4' }}
-        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh "$MOTION_SHARD"'
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -3763,8 +3753,8 @@ jobs:
             /.github/*
             !/.github/*/*
             /.github/actions/linux-linker/**
+            !/pion/app/e2e/**
             !/pion/**/*_test.pion
-            /pion/app/packages/sfreplay_flows/**/*_test.pion
             /pion/app/packages/sfapp_pages_test/**/*_test.pion
             /pion/app/packages/core/src/no_engine_native_test.pion
             /pion/app/packages/core/src/pion_client_core_e2e_test.pion
@@ -3885,9 +3875,7 @@ jobs:
         env:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
-          # Keep 30 seconds for replay when the job runs tests after the save.
-          replay=${{ needs.plan.outputs.ui_suites_build_only == 'true' && '0' || '30' }}
-          left=$(( JOB_END - $(date +%s) - replay ))
+          left=$(( JOB_END - $(date +%s) ))
           min_left=15
           if [ "$left" -ge "$min_left" ]; then
             bash pion/app/scripts/ci-pack-cas.sh --check-fresh --allow-prewarmed --github-output
@@ -3904,13 +3892,6 @@ jobs:
         with:
           path: ~/.cache/pion/cas
           key: pion-ui-cas-pages-motion-linux-x64-v1-${{ steps.pin.outputs.pion_sha }}-${{ hashFiles('pion/ui/pion.lock', 'pion/app/pion.lock') }}-${{ steps.pin.outputs.src_hash }}
-
-      # Run after the save so the replay objects stay out of this cache.
-      - name: Run sfreplay_flows motion judge at 60 and 120 fps (2/4)
-        if: github.event_name != 'schedule'
-        env:
-          BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
-        run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh 2/4'
 
       - name: Warn if job exceeded 60s budget
         if: always()
@@ -4082,8 +4063,8 @@ jobs:
           COLD_CAS_PREWARMED: ${{ needs.pion-ui-cold-cas.result == 'success' }}
         run: |
           rem=$(( ${JOB_END:-0} - $(date +%s) ))
-          # Reserve 30 s for the replay shard and 25 s for the save and cleanup. Scheduled runs skip replay.
-          min_rem=55
+          # Leave 65 s for three replay shards plus 25 s for the save and cleanup.
+          min_rem=90
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             min_rem=25
           fi
@@ -4110,7 +4091,7 @@ jobs:
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
           # Only realsize runs on ordinary UI pull requests. Keep its previous half there.
-          MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '1/4' }}
+          MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '2,3,4/4' }}
         run: '[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/ci_run_replay_motion.sh "$MOTION_SHARD"'
 
       - name: Warn if job exceeded 60s budget
@@ -4465,7 +4446,7 @@ jobs:
       - name: Mark the restored Pion CAS
         run: ': > "$RUNNER_TEMP/pion-ui-cas-start"'
 
-      - name: Run replay tests (1,2,3,4/4)
+      - name: Run replay tests (1,2,3,4/4) with motion at 60 and 120 fps
         env:
           BUILD_ONLY: ${{ needs.plan.outputs.ui_suites_build_only == 'true' && '--build-only' || '' }}
         run: |
@@ -4475,9 +4456,7 @@ jobs:
           if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
             sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/2 $BUILD_ONLY
           else
-            python3 pion/app/scripts/ci_run_sharded_tests.py pion/app/packages/sfreplay_flows $BUILD_ONLY \
-              --shard 1,2,3,4/4 --weights-file pion/app/scripts/replay-flows-weights.json \
-              --chunk-size 2 --jobs 4
+            sh pion/app/scripts/ci_run_replay_motion.sh --fused 1,2,3,4/4 1/4 $BUILD_ONLY
           fi
 
       - name: Check CAS save budget

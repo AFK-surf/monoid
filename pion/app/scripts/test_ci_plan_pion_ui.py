@@ -1977,7 +1977,7 @@ class WorkflowTableTest(unittest.TestCase):
             self.assertTrue(got_specs, job)
             seen_invocations[job] = (got_flags, got_specs)
 
-            # Only tests compiled before the CAS save belong in its source hash.
+            # Verify every job's sparse-checkout test-package re-inclusions match its ci_src_hash flags.
             block = self.blocks[job]
             sparse_m = re.search(r"(?:INPUT_SPARSE_CHECKOUT|sparse-checkout):(?: &[\w-]+)? \|\n((?:            [^\n]*\n)+)", block)
             self.assertIsNotNone(sparse_m, f"{job}: missing sparse-checkout block")
@@ -2006,9 +2006,7 @@ class WorkflowTableTest(unittest.TestCase):
                     for i, tok in enumerate(got_flags)
                     if tok == "--keep-tests"
                 }
-                post_save = {"pion/app/packages/sfreplay_flows/"} if job in ("pion-app-pages-motion", "pion-app-ui-motion") else set()
-                self.assertTrue(post_save.isdisjoint(flag_test_dirs), job)
-                self.assertEqual(flag_test_dirs | post_save, sparse_test_dirs, job)
+                self.assertEqual(flag_test_dirs, sparse_test_dirs, job)
 
         # Ensure cold-cas writes the exact same src_hash key as ui-motion, and both Windows jobs agree.
         self.assertEqual(seen_invocations["pion-ui-cold-cas"], seen_invocations["pion-app-ui-motion"])
@@ -2210,19 +2208,19 @@ class WorkflowTableTest(unittest.TestCase):
 
     def test_replay_motion_shards_and_cache_order(self) -> None:
         pages = self.blocks["pion-app-pages-motion"]
+        self.assertNotIn("ci_run_replay_motion.sh", pages)
+        self.assertNotIn("sfreplay_flows", pages)
         self.assertIn("min_left=15", pages)
         replay = self.blocks["pion-app-replay-flows"]
         self.assertIn('if [ "$rem" -ge 10 ]; then', replay)
         run = "ci_run_replay_motion.sh "
-        fused = run + "--fused 1,2,3,4/4 1/2 $BUILD_ONLY"
-        self.assertEqual(self.text.count(fused), 1)
-        self.assertLess(replay.index('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then'), replay.index(fused))
-        normal = replay.split(fused, 1)[1].split("id: save-budget", 1)[0]
-        self.assertIn("else", normal)
-        self.assertIn("ci_run_sharded_tests.py pion/app/packages/sfreplay_flows $BUILD_ONLY", normal)
-        self.assertIn("--shard 1,2,3,4/4 --weights-file pion/app/scripts/replay-flows-weights.json", normal)
+        self.assertEqual(self.text.count(run), 3)
+        scheduled = run + "--fused 1,2,3,4/4 1/2 $BUILD_ONLY"
+        regular = run + "--fused 1,2,3,4/4 1/4 $BUILD_ONLY"
         self.assertIn('export STILLFAIL_APP_MOD="$PWD/pion/app"', replay)
-        self.assertNotIn("--motion", normal)
+        self.assertLess(replay.index('if [ "$GITHUB_EVENT_NAME" = "schedule" ]; then'), replay.index(scheduled))
+        self.assertIn("else", replay[replay.index(scheduled):replay.index(regular)])
+        self.assertLess(replay.index(regular), replay.index("id: save-budget"))
         pages_test = self.blocks["pion-app-pages-test"]
         self.assertNotIn("sfreplay_flows", pages_test)
         self.assertNotIn('--shard "4/4"', self.text)
@@ -2230,18 +2228,16 @@ class WorkflowTableTest(unittest.TestCase):
         self.assertIn("min_left=15", pages_test)
         self.assertNotIn("min_left=45", pages_test)
         self.assertNotIn("min_left=25", pages_test)
+        realsize = self.blocks["pion-app-realsize"]
+        self.assertLess(realsize.rindex("uses: actions/cache/save@"), realsize.index(run))
+        step, = [step for step in _steps_text(realsize) if run in step]
+        self.assertIn("if: github.event_name != 'schedule'", step)
+        self.assertIn('[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/' + run + '"$MOTION_SHARD"', step)
+        self.assertIn("MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '2,3,4/4' }}", step)
+        for block in (replay, realsize):
+            self.assertIn("/pion/app/packages/sfreplay_flows/**/*_test.pion", block)
         motion = self.blocks["pion-app-ui-motion"]
-        self.assertEqual(self.text.count(run), 4)  # schedule, realsize, pages and both rows of the UI matrix
-        for job, shard in (("pion-app-realsize", '"$MOTION_SHARD"'), ("pion-app-pages-motion", "2/4"), ("pion-app-ui-motion", '"$MOTION_SHARD"')):
-            block = self.blocks[job]
-            self.assertIn("/pion/app/packages/sfreplay_flows/**/*_test.pion", block, job)
-            self.assertLess(block.rindex("uses: actions/cache/save@"), block.index(run), job)
-            step, = [step for step in _steps_text(block) if run in step]
-            self.assertIn("if: github.event_name != 'schedule'", step)
-            self.assertIn('[ -n "$BUILD_ONLY" ] || sh pion/app/scripts/' + run + shard, step)
-        self.assertIn("MOTION_SHARD: ${{ needs.plan.outputs.ui_realsize == 'true' && needs.plan.outputs.ui_suites != 'true' && '2/2' || '1/4' }}",
-                      self.blocks["pion-app-realsize"])
-        self.assertIn("MOTION_SHARD: ${{ matrix.shard == '1/2' && '3/4' || '4/4' }}", motion)
+        self.assertNotIn("sfreplay_flows", motion)
         self.assertIn('if [ "$left" -ge 10 ]; then', motion)
         sfpages = self.blocks["pion-app-sfpages"].split("id: save-budget", 1)[1].split("      - name: ", 1)[0]
         self.assertIn('if [ "$left" -ge 10 ]; then', sfpages)
@@ -2433,16 +2429,8 @@ class WorkflowTableTest(unittest.TestCase):
                 "pion/app/packages/sfstorybook/src/story_test.pion",
                 "pion/app/packages/sfapp/src/home_wbtest_test.pion",
             ], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
-            "pion-app-ui-motion": (False, [
-                "pion/app/packages/sfapp/src/home_wbtest_test.pion",
-                "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
-                "pion/app/e2e/tapes/chat-open.trace",
-            ], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
-            "pion-app-pages-motion": (False, [
-                "pion/app/packages/sfapp_pages_test/src/about_test.pion",
-                "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
-                "pion/app/e2e/tapes/chat-open.trace",
-            ], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
+            "pion-app-ui-motion": (True, ["pion/app/packages/sfapp/src/home_wbtest_test.pion"], ["pion/app/packages/sfpages/src/chat_row_node_wbtest_test.pion"]),
+            "pion-app-pages-motion": (True, ["pion/app/packages/sfapp_pages_test/src/about_test.pion"], ["pion/app/packages/sfapp/src/home_wbtest_test.pion"]),
             "pion-app-realsize": (False, [
                 "pion/app/packages/sfapp_realsize/src/realsize_test.pion",
                 "pion/app/packages/sfreplay_flows/src/tapes_test.pion",
