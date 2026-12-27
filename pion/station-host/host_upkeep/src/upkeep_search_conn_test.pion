@@ -426,7 +426,7 @@ test "search summary logs jobsIdxStatus, jobsIdxCandRows, jobsIdxDeltaRows witho
   }
 
   let rc = SearchReadConn::new()
-  let cdb = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e) }
+  let cdb = match rc.acquire(db_path) { Ok(d) => d; Err(e) => panic(e.message) }
   let raw_both = "{\"query\":\"jobsidx_needle\",\"kinds\":[\"message\",\"job\"],\"limit\":5}"
   let raw_msg = "{\"query\":\"jobsidx_needle\",\"kinds\":[\"message\"],\"limit\":5}"
 

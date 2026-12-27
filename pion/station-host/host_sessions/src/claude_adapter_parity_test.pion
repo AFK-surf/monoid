@@ -187,7 +187,7 @@ test "parity(claude): Portato servedAt profile routes default model and server U
   let res = stream_turn_with(None, rdl_prompt_json("hi"), input, ActiveCredential::{ token: None, known: false }, "44444444-4444-4444-8444-444444444444", io.write, io.read, BoundedLineScanner::new(AGENT_FRAME_MAX_BYTES), io.consumed)
   let _ = cp.close()
   debug_assert(res.is_ok(), "Portato live turn succeeded: " + match res { Ok(_) => "ok"; Err(e) => e })
-  let dumped = match station_sys::read_file_strict(dump_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let dumped = read_text_strict(dump_path)
   debug_assert(dumped.contains("base=http://127.0.0.1:41000|haiku=qwen-local|small=qwen-local|tmp=" + tmp_room + "|"), "subprocess received Portato env: " + dumped)
   debug_assert(dumped.contains("--model qwen-local"), "subprocess received --model qwen-local: " + dumped)
 
@@ -256,7 +256,7 @@ test "parity(claude): setup-token subscription renews in place on the same sessi
   let _ = cp.close()
   debug_assert(pid_before == pid_after, "second turn reused the exact same process PID")
   debug_assert(res2.is_ok(), "pasted setup-token renewed in place on same session: " + match res2 { Ok(_) => "ok"; Err(e) => e })
-  let log_text = match station_sys::read_file_strict(log_path) { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let log_text = read_text_strict(log_path)
   let lines : Array[String] = []
   for l in log_text.split("\n") { if l.trim() != "" { lines.push(l.trim()) } }
   debug_assert(lines.length() == 2, "same process handled both turns: " + log_text)

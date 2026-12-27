@@ -50,7 +50,7 @@ fn e2e_person_entry(sub : String, seq : Int, prev : String, at : Double, kind : 
     ("kind", form::Json::Str(kind)),
     ("body", body),
   ])
-  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(e) }
+  let h = match station_rules_bridge::entry_hash(u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let e = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
     ("ws", form::Json::Str("person:" + sub)),
@@ -455,8 +455,8 @@ test "FB-241 R2 P0-5: shared workspace vault browser renewal seals ONLY to (devi
 
   let bob_priv = test_seed32(91)
   let alice_priv = test_seed32(92)
-  let bob_box_pub = match crypto::x25519_public_key(bob_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
-  let alice_box_pub = match crypto::x25519_public_key(alice_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
+  let bob_box_pub = match crypto::x25519_public_key(bob_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(crypto::crypto_error_message(e)) }
+  let alice_box_pub = match crypto::x25519_public_key(alice_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(crypto::crypto_error_message(e)) }
   let bob_cert = test_sign_vault_record(form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str("w_shared")), ("device", form::Json::Str(bob_dev)),
     ("box", form::Json::Str(bob_box_pub)), ("at", form::Json::Num(100.0)),
@@ -923,7 +923,7 @@ test "FB-241 R4 Station P1-2/P1-4/P1-5/P2-1/P2-2/P2-3: sync retired-to descendan
       ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
       ("at", form::Json::Num(at)), ("kind", form::Json::Str(kind)), ("body", body),
     ]
-    let h = match station_rules_bridge::entry_hash(form::Json::Obj(fields)) { Ok(v) => v; Err(e) => panic(e) }
+    let h = match station_rules_bridge::entry_hash(form::Json::Obj(fields)) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
     fields.push(("sig", form::Json::Obj([
       ("key", form::Json::Str(adm_pk)), ("alg", form::Json::Str("Ed25519")),
       ("sig", form::Json::Str(cg_lock_sig_hex(adm_log, h))),
@@ -1004,7 +1004,7 @@ test "FB-241 R4 Station P1-2/P1-4/P1-5/P2-1/P2-2/P2-3: sync retired-to descendan
     [text(ws), text(sub), text(rb_ho_h), text(r_a), text(r_b), text(b_dev), text(base_codec::json_stringify(rb_ho_j))],
   ), "seed ho reset")
   let b2_priv = test_seed32(194)
-  let b2_box_pub = match crypto::x25519_public_key(b2_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(e) }
+  let b2_box_pub = match crypto::x25519_public_key(b2_priv) { Ok(k) => "x25519:" + crypto::bytes_to_hex(k); Err(e) => panic(crypto::crypto_error_message(e)) }
   let b2_cert = test_sign_vault_record(form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("device", form::Json::Str(b2_dev)),
     ("box", form::Json::Str(b2_box_pub)), ("at", form::Json::Num(200.0)),
@@ -1127,7 +1127,7 @@ test "FB-241 R4 Station P1-2/P1-4/P1-5/P2-1/P2-2/P2-3: sync retired-to descendan
       ("prev", match prev { Some(p) => form::Json::Str(p); None => form::Json::Null }),
       ("at", form::Json::Num(at)), ("kind", form::Json::Str(kind)), ("body", body),
     ]
-    let h = match station_rules_bridge::entry_hash(form::Json::Obj(fields)) { Ok(v) => v; Err(e) => panic(e) }
+    let h = match station_rules_bridge::entry_hash(form::Json::Obj(fields)) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
     fields.push(("sig", form::Json::Obj([
       ("key", form::Json::Str("ed25519:" + pf_adm_hex)), ("alg", form::Json::Str("Ed25519")),
       ("sig", form::Json::Str(cg_lock_sig_hex(pf_adm, h))),
