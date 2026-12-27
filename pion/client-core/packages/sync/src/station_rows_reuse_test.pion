@@ -243,8 +243,11 @@ test "station rows reuse: a row kept found differing lets the rows after it be r
 test "station rows reuse: a station listed twice reads its fit once, kept as it says" {
   let (core, dbs) = srr_open(3)
   let a1 = pcs_address(1)
-  // (the fits written as the rows are first made)
+  // (the fits queued as the rows are first made, then written by background station.fit)
   let _ = srr_rows(core, srr_host(SRR_NOW, true, "en"))
+  srm_must(core.maint_has("station.fit"), "station.fit queued")
+  core.maint_begin()
+  let _ = core.maint_run()
   mt_run(core.db, "UPDATE station_fit SET readable = 0 WHERE address = ?", params=[base_codec::json_str(a1)])
   core.overview_cache.fit_readable.clear()
   let start = dbs.ran.length()

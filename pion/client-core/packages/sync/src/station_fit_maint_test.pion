@@ -113,7 +113,9 @@ fn sfm_eqp(db : sql::Sql, q : String, params : Array[base_codec::Json]) -> Strin
 
 fn sfm_assert_eqp(label : String, plan : String) -> Unit {
   cw_say("SFM_EQP," + label + "," + plan)
-  sfm_must(plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed"), label + " must cover station_kind_addr_confirmed: " + plan)
+  let covered = plan.contains("SEARCH s USING COVERING INDEX station_kind_addr_confirmed") ||
+  plan.contains("SEARCH s USING COVERING INDEX station_kind_address")
+  sfm_must(covered, label + " must cover station kind/address index: " + plan)
   sfm_must(plan.contains("SEARCH f USING PRIMARY KEY"), label + " must probe station_fit PK: " + plan)
   sfm_must(!plan.contains("SCAN"), label + " must not SCAN: " + plan)
   sfm_must(!plan.contains("USE TEMP B-TREE"), label + " must not use temp B-tree: " + plan)

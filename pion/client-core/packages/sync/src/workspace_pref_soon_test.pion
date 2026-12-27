@@ -12,6 +12,8 @@ test "workspace preferences: pick.save and later choices are visible immediately
   let core = ch_core_db(rt, ChStation::new(), db)
   let _ = ch_pick(core, 1, ch_st("st1"), "new")
   let _ = ch_ok(core, 2, "pick.set", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\",\"model\":\"gpt-6-astra\"}")
+  core.maint_begin()
+  let _ = core.maint_run()
   fst_ok(db.flush_soon(), "setup")
   let start = sh.ran.length()
   let saved = ch_ok(core, 3, "pick.save", "{\"station\":\"" + ch_st("st1") + "\",\"of\":\"new\"}")
