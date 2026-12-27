@@ -619,10 +619,15 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
   let mut dm_deleted_pw = 0
   let dm_pw_keys : Map[String, Bool] = Map::new()
   let mut dm_noted = false
+  let mut dm_was_locked = false
+  let mut dm_lock_entries = 0
   let c_dm = esu_cloud_with_hooks(rig_dm, fn(method, url, h, body) {
     let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !dm_was_locked { dm_lock_entries += 1 }
+    dm_was_locked = locked
     if method == "DELETE" && dm_pw_keys.contains(key) { dm_deleted_pw += 1 }
-    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+    if !locked && method == "PUT" && w8b_is_idx_enc(key) {
       dm_unlocked_idx += 1
       dm_pw_keys.set(key, true)
       let resp = base_dm(method, url, h, body)
@@ -632,15 +637,17 @@ test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, an
       }
       return resp
     }
-    if dm_noted && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+    if dm_noted && locked && method == "PUT" && w8b_is_idx_enc(key) {
       dm_locked_idx += 1
     }
     base_dm(method, url, h, body)
   }, fn() {})
   live_ok(c_dm.delete_batch(rig_dm.db, q_dm, Map::new(), try_only=false))
-  // With only mod_seq changed (no S3 root change), skipping prewrite_root leaves 1 locked root PUT and 0 deleted prewritten /idx/ keys regardless of dirty leaf count.
-  debug_assert(dm_noted && dm_unlocked_idx >= 1 && dm_locked_idx == 1 && dm_deleted_pw == 0,
-    "del mod_seq skip: unlocked=" + dm_unlocked_idx.to_string() + " locked=" + dm_locked_idx.to_string() + " deleted_pw=" + dm_deleted_pw.to_string())
+  // With catalog_mod_seq changed after leaf prewrite, delete_batch sets prewrite_aborted, retries
+  // unlocked, and commits with 0 locked /idx/ PUTs and 0 deleted prewritten keys.
+  debug_assert(dm_noted && dm_lock_entries == 2 && dm_unlocked_idx >= 2 && dm_locked_idx == 0 && dm_deleted_pw == 0,
+    "del mod_seq skip: entries=" + dm_lock_entries.to_string() + " unlocked=" + dm_unlocked_idx.to_string() +
+    " locked=" + dm_locked_idx.to_string() + " deleted_pw=" + dm_deleted_pw.to_string())
   rig_dm.db.close()
   ca_cleanup(rig_dm.root)
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")

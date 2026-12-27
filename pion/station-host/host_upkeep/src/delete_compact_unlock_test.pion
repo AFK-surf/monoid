@@ -307,7 +307,7 @@ test "wave6b: compact with sweep and dirty bundle holds 0 LIST, 0 bundle GET/PUT
   ca_cleanup(rig.root)
 }
 
-test "wave6b: contended sweep falls back to locked LIST after concurrent live_publish" (w : World) {
+test "wave6b: contended sweep retries unlocked instead of locked LIST after concurrent live_publish" (w : World) {
   station_sys::set_world(w)
   let rig = CaRig::new()
   let (t, _, _, _, _, _, _) = dcu_seed_split_fixture(rig, false, false)
@@ -317,13 +317,18 @@ test "wave6b: contended sweep falls back to locked LIST after concurrent live_pu
   let mut in_side = false
   let mut side_head_path = ""
   let mut side_log_path = ""
+  let mut was_locked = false
+  let mut lock_entries = 0
   let mut locked_idx_lists = 0
   let mut locked_obj_lists = 0
   let base_send = rig.bucket.send("kept")
   let cloud = esu_cloud_with_hooks(rig, fn(method, url, headers, body) {
     let is_list = method == "GET" && url.contains("list-type=2")
     let pfx = if is_list { ca_query_param(url, "prefix").unwrap_or("") } else { "" }
-    if !in_side && catalog_write_locks_held() > 0 && is_list {
+    let locked = catalog_write_locks_held() > 0
+    if !in_side && locked && !was_locked { lock_entries += 1 }
+    if !in_side { was_locked = locked }
+    if !in_side && locked && is_list {
       if pfx.ends_with("/idx/") { locked_idx_lists += 1 }
       if pfx.ends_with("/objects/") { locked_obj_lists += 1 }
     }
@@ -371,9 +376,9 @@ test "wave6b: contended sweep falls back to locked LIST after concurrent live_pu
 
   live_ok(cloud.compact(rig.db, rig.now_ref[0], false))
   ca_round_must(injected, "concurrent live_publish fired after pre-LIST")
-  ca_round_must(locked_idx_lists > 0 && locked_obj_lists > 0,
-    "pre-LIST must be rejected and fall back to locked LIST (idx=" + locked_idx_lists.to_string() +
-    ", obj=" + locked_obj_lists.to_string() + ")")
+  ca_round_must(lock_entries == 2 && locked_idx_lists == 0 && locked_obj_lists == 0,
+    "stale pre-LIST must retry unlocked with 0 locked LISTs (entries=" + lock_entries.to_string() +
+    ", idx=" + locked_idx_lists.to_string() + ", obj=" + locked_obj_lists.to_string() + ")")
   ca_round_must(rig.bucket.objects.contains(side_head_path), "side native head preserved")
   ca_round_must(rig.bucket.objects.contains(side_log_path), "side native log preserved")
   ca_round_must(catalog_write_locks_held() == 0, "no lock leaked")
@@ -638,20 +643,21 @@ test "wave6b-r2: uncertain fence.commit keeps adopted prepack bundle and deletes
       failed_fence_put = true
       return Err("offline")
     }
+    // Inject after warm-up returns (before locked fence.enc GET) so prewrite_aborted stays false and
+    // compact opens the updated fence, adopts Pack A, drops Pack B, then hits uncertain fence.commit.
+    if !injected && !in_side && staged_puts.length() == 2 && catalog_write_locks_held() > 0 && method == "GET" && key.ends_with("/fence.enc") {
+      injected = true
+      in_side = true
+      let acc = CatalogAccess::{ owner: CA_ORIGIN, formerly: false, pin: None, check: fn() { Ok(()) }, save: fn(_, _) { Ok(()) }, replay: empty_catalog_replay }
+      let c = live_ok(Catalog::open(side_cloud.client_of(t), "ws", CA_ORIGIN, Some(acc)))
+      live_ok(c.set("f:" + b_victim_sha, None))
+      live_ok(c.release_cas(b_victim_sha))
+      live_ok(c.commit([], rig.now_ref[0] + 1000L))
+      in_side = false
+    }
     let resp = base_send(method, url, headers, body)
-    if !injected && !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+    if !in_side && catalog_write_locks_held() == 0 && method == "PUT" && key.contains("/objects/bundle/") {
       staged_puts.push(key)
-      if staged_puts.length() == 2 {
-        injected = true
-        in_side = true
-        let _ = live_ok(with_catalog_write_lock(t, "ws", CA_ORIGIN, fn() { false }, fn() -> Result[Unit, String] {
-          let c = side_cloud.catalog(rig.db, t, "ws", CA_ORIGIN)?
-          c.set("f:" + b_victim_sha, None)?
-          c.release_cas(b_victim_sha)?
-          c.commit([], rig.now_ref[0] + 1000L)
-        }, try_only=true, op="delete_b_victim"))
-        in_side = false
-      }
     }
     resp
   }, fn() {})

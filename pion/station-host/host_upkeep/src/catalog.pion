@@ -596,15 +596,7 @@ fn Catalog::sweep(self : Catalog, now : Int64,
     if !held.contains(k) { unheld.push(k) }
     Ok(())
   }
-  let matched_prelist = if legacy.length() > 0 { None } else {
-    match (prelisted, self.state) {
-      (Some(pl), Some(cs)) => match cs.root {
-        Some(r) if pl.base == self.base && cs.pin.revision == pl.rev && cs.pin.hash == pl.hash && r == pl.root => Some(pl)
-        _ => None
-      }
-      _ => None
-    }
-  }
+  let matched_prelist = self.match_prelist(prelisted, has_legacy=legacy.length() > 0)
   self.last_stats.prelist = if prelisted.is_none() { "none" } else if matched_prelist.is_some() { "hit" } else { "miss" }
   match matched_prelist {
     Some(pl) => {

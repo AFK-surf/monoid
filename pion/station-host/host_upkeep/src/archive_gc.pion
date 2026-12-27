@@ -370,12 +370,13 @@ fn CloudArchive::compact(self : CloudArchive,db : sql_db::Db,now : Int64,force :
                 break
               }
             }
+            let prelist_miss = sweep && cat.match_prelist(warm.prelisted).is_none()
             let unwarmed_work = (!pending && (
               warm.snap.is_none() ||
-              (sweep && warm.prelisted.is_none())
+              prelist_miss
             )) || has_unwarmed_dirty
             if cmp_contended && unwarmed_work {
-              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else { "unwarmed_work" }
+              cmp_skip_reason = if has_unwarmed_dirty { "unwarmed_dirty" } else if prelist_miss { "prelist_miss" } else { "unwarmed_work" }
               cat.release_caches()
               if attempt < 3 { return Err(DCU_RETRY_PREWRITE) }
               cmp_skip_reason = cmp_skip_reason + "_exhausted"
