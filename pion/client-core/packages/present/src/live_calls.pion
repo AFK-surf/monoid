@@ -4,8 +4,9 @@
 // A step is told as it happens. The transcript is read after it, at most every 30 s of a station from before, so a line
 // made of the transcript alone stood on a command that had ended while the model thought. A call told is under way
 // until its end is told, its result is in the transcript, or the model begins its next step: one the model did not wait
-// for runs in the background, and is not named again. A call no step told (a terminal's, a few of Codex's) is the
-// transcript's to say, as before.
+// for runs in the background, and is not named again. A stream that opens tells first of each call in flight, so one
+// that only a stream before told of can be over: it is kept for its words and its start, and not named till it is told
+// again. A call no step told (a terminal's, a few of Codex's) is the transcript's to say, as before.
 import "base_codec"
 
 /// The most characters of a call's arguments kept for its words: what an item of a transcript keeps of them.
@@ -24,6 +25,8 @@ struct LiveCall {
   from : Int
   // Not while the model still writes it: what the model writes after it in the same message is no next step.
   ran : Bool
+  // The stream that stands told of it.
+  said : Bool
 }
 
 /// Never changed in place: the same object says the same calls (`TimelineLog::activity`).
@@ -94,23 +97,27 @@ fn LiveCalls::clear(self : LiveCalls, held : Int) -> LiveCalls {
   self.keep(fn(_call : LiveCall) -> Bool { false }, held)
 }
 
-/// `ids` forgotten, not over: whether they run is no longer known.
-fn LiveCalls::without(self : LiveCalls, ids : Array[String]) -> LiveCalls {
+/// Another stream opened, which told of none of them yet.
+fn LiveCalls::unsaid(self : LiveCalls) -> LiveCalls {
+  let mut said = false
   let open : Array[LiveCall] = []
   for call in self.open {
-    if !ids.contains(call.id) { open.push(call) }
+    said = said || call.said
+    open.push(LiveCall::{ ..call, said: false })
   }
-  if open.length() == self.open.length() { self } else { LiveCalls::{ ..self, open } }
+  if said { LiveCalls::{ ..self, open } } else { self }
 }
 
 /// A call's end was told, of one its start was not told of too.
 fn LiveCalls::end(self : LiveCalls, id : String) -> LiveCalls {
   if id.length() == 0 || self.over.contains(id) { return self }
-  LiveCalls::{ ..self.without([id]), over: self.over_with([id]) }
+  let left = self.keep(fn(call : LiveCall) -> Bool { call.id != id }, 0)
+  LiveCalls::{ ..left, over: left.over_with([id]) }
 }
 
 /// A call's start was told. Told again, it says its arguments (Claude Code tells its tool first) and keeps its place.
-fn LiveCalls::start(self : LiveCalls, step : base_codec::Json, since : Option[Double], held : Int, ran : Bool) -> LiveCalls {
+/// `brief`: told as a stream opens, its arguments cut short, so those known stay.
+fn LiveCalls::start(self : LiveCalls, step : base_codec::Json, since : Option[Double], held : Int, ran : Bool, brief : Bool = false) -> LiveCalls {
   let id = live_call_id(step)
   if id.length() == 0 { return self }
   let (tool, input) = live_said(hw_s(step, "tool"), hw_s(step, "input"))
@@ -119,17 +126,19 @@ fn LiveCalls::start(self : LiveCalls, step : base_codec::Json, since : Option[Do
   for call in self.open {
     if call.id == id {
       again = true
+      let known = brief && call.input.length() > 0
       open.push(LiveCall::{
         ..call,
-        tool: if tool.length() > 0 { tool } else { call.tool },
-        input: if input.length() > 0 { input } else { call.input },
+        tool: if tool.length() > 0 && !known { tool } else { call.tool },
+        input: if input.length() > 0 && !known { input } else { call.input },
         ran: ran || call.ran,
+        said: true,
       })
     } else {
       open.push(call)
     }
   }
-  if !again { open.push(LiveCall::{ id, tool, input, since, from: held, ran }) }
+  if !again { open.push(LiveCall::{ id, tool, input, since, from: held, ran, said: true }) }
   let over : Array[String] = []
   for gone in self.over {
     if gone != id { over.push(gone) }
@@ -149,7 +158,7 @@ fn LiveCalls::written(self : LiveCalls) -> LiveCalls {
 }
 
 /// Every step in flight was told at once, as a stream opens (`writing`: the model writes its message): a call not among
-/// them is over, and one before the model's own step too. One known keeps its arguments, which come cut short here.
+/// them is over, and one before the model's own step too.
 fn LiveCalls::told(self : LiveCalls, steps : Array[base_codec::Json], writing : Bool, held : Int) -> LiveCalls {
   let mut model = -1
   for i in 0..<steps.length() {
@@ -165,8 +174,8 @@ fn LiveCalls::told(self : LiveCalls, steps : Array[base_codec::Json], writing : 
       passed.push(id)
     } else if !self.over.contains(id) {
       said.push(id)
-      let known = match calls.find(id) { Some(call) => call.input.length() > 0; None => false }
-      if !known { calls = calls.start(steps[i], hw_num(steps[i], "startedAt"), held, !writing) }
+      let known = match calls.find(id) { Some(call) => call.said && call.input.length() > 0; None => false }
+      if !known { calls = calls.start(steps[i], hw_num(steps[i], "startedAt"), held, !writing, brief=true) }
     }
   }
   calls = calls.keep(fn(call : LiveCall) -> Bool { said.contains(call.id) }, if model >= 0 { held } else { 0 })
@@ -252,6 +261,7 @@ fn CallsGoing::put(self : CallsGoing, class : CallClass, call : ChosenCall) -> U
 /// A call its steps tell, `entry` its item in the transcript once that is read: what kind of call it is is read of that,
 /// which has its arguments where a step says only what the model calls it for (mar). Its words stay the step's.
 fn CallsGoing::put_live(self : CallsGoing, call : LiveCall, entry : Option[base_codec::Json]) -> Unit {
+  if !call.said { return }
   let class = match entry {
     Some(e) => call_class(hw_s(e, "tool"), hw_s(e, "text"))
     None => call_class(call.tool, call.input)

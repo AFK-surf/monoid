@@ -175,51 +175,109 @@ test "live calls: one whose end was lost goes with the model's next step or its 
   t.says("Working", "its result in the transcript")
 }
 
-test "live calls: a turn stopped, or said to be over, leaves nothing for the next" {
+test "live calls: a turn stopped leaves nothing for the next, whether its end was told or no stream stood to tell it" {
   for told in [true, false] {
-    let t = lc_turn()
-    t.wrote(tl_user())
-    t.phase("working")
-    t.call("a", "Bash", lc_bash("a"))
-    if told {
-      t.wrote(hi_index_entry("tool_call", "a", "Bash", lc_bash("a")))
-      steps_cleared(t.view, t.reach())
-    } else {
-      // Its stream was cut as the turn ended: the session's summary alone says so.
-      t.view.stream_opened()
-      t.view.turn_over()
+    for written in [true, false] {
+      let t = lc_turn()
+      t.wrote(tl_user())
+      t.phase("working")
+      t.call("a", "Bash", lc_bash("a"))
+      if written { t.wrote(hi_index_entry("tool_call", "a", "Bash", lc_bash("a"))) }
+      if told { steps_cleared(t.view, t.reach()) } else { let _ = t.view.stream_opened() }
+      t.says("Working", "it is over")
+      t.phase("requesting")
+      t.says("Requesting", "a new turn before its first words are read")
+      t.wrote(tl_user())
+      t.says("Requesting", "a new turn")
+      t.phase("responding")
+      t.model("thinking")
+      if t.view.calls.open.length() > 0 { panic("kept past the next step") }
     }
-    t.phase("requesting")
-    t.says("Requesting", "a new turn before its first words are read")
-    t.wrote(tl_user())
-    t.says("Requesting", "a new turn")
   }
 }
 
-test "live calls: a session that says a turn is over lets go of what a stream before told of, never of what this one did" {
+/// `a` and `b` under way, `a` in the transcript too, and another stream opens.
+fn lc_opened() -> LcTurn {
   let t = lc_turn()
   t.wrote(tl_user())
   t.phase("working")
-  t.call("a", "Bash", lc_bash("a"))
+  t.call("a", "Bash", lc_bash("a in full"))
+  t.wrote(hi_index_entry("tool_call", "a", "Bash", lc_bash("a in full")))
+  t.call("b", "Bash", lc_bash("b in full"))
+  t.says("Running b in full", "the last begun")
+  if !t.view.stream_opened() { panic("calls were named") }
+  t.says("Working", "the new one told of none yet, whatever the transcript says")
   let calls = t.view.calls
-  t.view.turn_over()
-  t.says("Running a", "the turn before's: this one's stream says its end itself")
-  t.view.stream_opened()
-  if !physical_equal(calls, t.view.calls) { panic("a stream that opened says nothing of them yet") }
+  if t.view.stream_opened() || !physical_equal(calls, t.view.calls) { panic("there is no more to let go of") }
+  t
+}
+
+fn LcTurn::since(self : LcTurn, want : Double) -> Unit {
+  if hw_num(self.line(), "since") != Some(want) { panic("since when it began, not " + base_codec::json_stringify(self.line())) }
+}
+
+test "live calls: a stream that opens names again what still runs, in full and since it began" {
+  // All at once, as it opens, each command cut short: `b` ended meanwhile.
+  let t = lc_opened()
   t.steps(["a"], "working")
-  t.view.turn_over()
-  t.says("Running a", "told by the new stream as it opened")
-  t.view.stream_opened()
-  t.call("b", "Bash", lc_bash("b"))
-  t.view.turn_over()
+  t.says("Running a in full", "a still runs")
+  t.since(2000.0)
+  t.ended("a")
+  t.wrote(hi_index_entry("tool_call", "b", "Bash", lc_bash("b in full")))
+  t.says("Working", "b is over, read of the transcript or not")
+  // Both still run.
+  let t = lc_opened()
+  t.steps(["a", "b"], "working")
+  t.says("Running b in full", "the last begun")
+  t.since(3000.0)
   t.ended("b")
-  t.says("Working", "of the two only b was told by the new stream")
-  t.call("a", "Bash", lc_bash("a"))
-  t.says("Running a", "one let go of is not over: a step says it again")
-  t.view.stream_opened()
-  t.call("a", "", lc_bash("a"))
-  t.view.turn_over()
-  t.says("Running a", "the new stream told its arguments")
+  t.says("Running a in full", "the other")
+  // One by one, of a station that just started and knows of none: with its words, or by its tool alone.
+  for said in [lc_bash("a in full"), ""] {
+    let t = lc_opened()
+    t.phase("working")
+    t.says("Working", "no call told")
+    t.call("a", "Bash", said)
+    t.says("Running a in full", "told again")
+    t.since(2000.0)
+    t.ended("a")
+    t.says("Working", "nothing told of b")
+  }
+  // One whose words came cut short alone is told in full.
+  let t = lc_turn()
+  t.steps(["a"], "working")
+  t.says("Running a", "a chat opened in the middle")
+  let _ = t.view.stream_opened()
+  t.steps(["a"], "working")
+  t.call("a", "Bash", lc_bash("a in full"))
+  t.says("Running a in full", "its words")
+}
+
+test "live calls: what a stream before told of goes with its end, the model's next step or the turn's, told or not" {
+  let gone = fn(t : LcTurn, why : String) -> Unit {
+    if t.view.calls.open.length() > 0 { panic(why + ": still kept") }
+    t.steps(["a", "b"], "working")
+    t.says("Working", why + ": over for good")
+  }
+  let t = lc_opened()
+  t.ended("a")
+  t.ended("b")
+  gone(t, "ended")
+  let t = lc_opened()
+  t.phase("responding")
+  t.model("text")
+  gone(t, "the model went on")
+  let t = lc_opened()
+  steps_cleared(t.view, t.reach())
+  gone(t, "the turn ended")
+}
+
+test "live calls: a call no step told is the transcript's to say, on whatever stream" {
+  let t = lc_turn()
+  t.wrote(tl_user())
+  t.wrote(hi_index_entry("tool_call", "c", "Bash", lc_bash("c")))
+  if t.view.stream_opened() { panic("no step told of it") }
+  t.says("Running c", "as before")
 }
 
 test "live calls: what the model writes after a call in one message does not end it" {
@@ -400,12 +458,19 @@ test "live calls: a shell's line is read as a shell reads it" {
 
 struct LcCall {
   id : String
+  tool : String
   mut runs : Bool
-  // The stream that told of its steps last, 0 where none did or it was let go of since, and whether the app knows that it
-  // is over: its end was told, the model went on, its result was read.
+  // The stream that told of its steps last, 0 where none did, and whether the app knows that it is over: its end was
+  // told, a stream opened without it, the model went on, its result was read.
   mut told : Int
   mut over : Bool
+  // What the line says of it: its words, and since when. A stream that opens has the words cut short and the start by
+  // its station's clock, so both are of it only where no step told more.
+  mut words : String
+  mut since : Double
 }
+
+fn LcCall::input(self : LcCall) -> String { "{\"file_path\":\"/x/" + self.id + ".md\"}" }
 
 struct LcWorld {
   turn : LcTurn
@@ -416,8 +481,6 @@ struct LcWorld {
   // The streams there were, the last of them cut or not.
   mut stream : Int
   mut cut : Bool
-  // The summary held says that the last turn is over: this one, or still the one before.
-  mut ended : Bool
 }
 
 fn LcWorld::running(self : LcWorld, pick : Int) -> Option[LcCall] {
@@ -430,10 +493,12 @@ fn LcWorld::goes_on(self : LcWorld) -> Unit {
   for call in self.calls { if call.told > 0 { call.over = true } }
 }
 
-/// The summary held says that a turn is over: what the last stream did not tell of is let go of.
-fn LcWorld::turn_over(self : LcWorld) -> Unit {
-  self.turn.view.turn_over()
-  for call in self.calls { if call.told != self.stream && !call.over { call.told = 0 } }
+/// A step tells `call` with its words.
+fn LcWorld::tells(self : LcWorld, call : LcCall) -> Unit {
+  self.turn.call(call.id, call.tool, call.input())
+  if call.told == 0 { call.since = self.turn.now }
+  call.told = self.stream
+  call.words = (if call.tool == "Edit" { "Editing " } else { "Reading " }) + call.id + ".md"
 }
 
 /// One thing that happens. A step told while the stream is cut is lost.
@@ -442,17 +507,14 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
   match what {
     // A command begins, its step told or (a few of Codex's) not.
     0 | 1 | 2 => {
-      let call = LcCall::{ id: "c" + self.calls.length().to_string(), runs: true, told: 0, over: false }
-      let tool = if pick % 3 == 0 { "Edit" } else { "Read" }
+      let id = "c" + self.calls.length().to_string()
+      let call = LcCall::{ id, tool: if pick % 3 == 0 { "Edit" } else { "Read" }, runs: true, told: 0, over: false, words: "", since: 0.0 }
       self.calls.push(call)
       self.model = false
-      self.written.push(hi_index_entry("tool_call", call.id, tool, "{}"))
+      self.written.push(hi_index_entry("tool_call", id, call.tool, call.input()))
       if !self.cut {
         t.phase("working")
-        if what < 2 {
-          t.call(call.id, tool, "{}")
-          call.told = self.stream
-        }
+        if what < 2 { self.tells(call) }
       }
     }
     // One ends, its end told or lost.
@@ -462,7 +524,6 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
         self.written.push(hi_index_entry("tool_result", call.id, "", "ok"))
         if what == 3 && !self.cut {
           t.ended(call.id)
-          call.told = self.stream
           call.over = true
           if pick % 2 == 0 { t.phase("requesting") }
         }
@@ -489,25 +550,35 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
         }
       }
     }
-    // The stream is cut, or another opens and says all there is: nothing where there is nothing, or its station just
-    // started and knows of none.
-    7 => {
-      self.cut = !self.cut
-      if self.cut { return }
+    // The stream is cut, or another opens in its place or once it was cut. That one says all there is: nothing where
+    // there is nothing, or its station just started and knows of none.
+    7 | 8 => {
+      if what == 7 && !self.cut {
+        self.cut = true
+        return
+      }
+      self.cut = false
       self.stream += 1
-      t.view.stream_opened()
-      if self.ended { self.turn_over() }
+      let _ = t.view.stream_opened()
       let ids : Array[String] = []
       for call in self.calls { if call.runs { ids.push(call.id) } }
       if pick == 0 || (ids.length() == 0 && !self.model) { return }
       t.steps(ids, if self.model { "responding" } else { "working" }, model=if self.model { "thinking" } else { "" })
       for call in self.calls {
-        if call.runs { call.told = self.stream } else if call.told > 0 { call.over = true }
+        if call.runs {
+          if call.told == 0 {
+            call.words = "Running " + call.id
+            call.since = 500.0
+          }
+          call.told = self.stream
+        } else if call.told > 0 {
+          call.over = true
+        }
       }
       if self.model { self.goes_on() }
     }
     // The turn is stopped, and another begins.
-    8 => {
+    9 => {
       if !self.cut { steps_cleared(t.view, t.reach()) }
       for call in self.calls {
         call.runs = false
@@ -516,38 +587,36 @@ fn LcWorld::happens(self : LcWorld, what : Int, pick : Int) -> Unit {
       self.model = false
       self.written.push(tl_user())
     }
-    // The session's summary comes, or is said again: of a turn that is over, this one or the one before, or that runs.
-    9 => {
-      self.ended = pick % 2 == 0
-      if self.ended { self.turn_over() }
-    }
-    // One told of says its arguments (Claude Code tells its tool first), maybe on another stream.
+    // One is told again with its words (Claude Code tells its tool first), maybe on another stream.
     _ => match self.running(pick) {
-      Some(call) if call.told > 0 && !call.over && !self.cut => {
-        t.call(call.id, "", "{}")
-        call.told = self.stream
-      }
+      Some(call) if call.told > 0 && !call.over && !self.cut => self.tells(call)
       _ => ()
     }
   }
 }
 
-/// What the line may name: a call told of and not known to be over, which it must, or one of the transcript alone.
+/// What the line may name: a call that the stream which stands (or stood last) told of and is not known to be over, which
+/// it must, in its own words and since it began, or one of the transcript alone.
 fn LcWorld::fault(self : LcWorld) -> Option[String] {
-  let key = hw_s(self.turn.line(), "key")
+  let line = self.turn.line()
+  let key = hw_s(line, "key")
   let mut must = false
-  let may : Array[String] = []
   for call in self.calls {
-    if call.told > 0 && !call.over { must = true }
-    if !call.over { may.push(call.id) }
+    let said = call.told == self.stream
+    if said && !call.over { must = true }
+    if call.id != key { continue }
+    if call.over { return Some(key + " is over") }
+    if !said && call.told > 0 { return Some(key + " was told of by a stream before alone") }
+    if said && (hw_s(line, "text") != call.words || hw_num(line, "since") != Some(call.since)) {
+      return Some(base_codec::json_stringify(line) + ", not " + call.words + " since " + call.since.to_string())
+    }
   }
-  if key.starts_with("c") && !may.contains(key) { return Some(key + " is over") }
   if must && !key.starts_with("c") { return Some("says " + key + " while a command runs") }
   None
 }
 
 fn lc_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
-  let world = LcWorld::{ turn: lc_turn(), calls: [], written: [tl_user()], model: false, stream: 1, cut: false, ended: false }
+  let world = LcWorld::{ turn: lc_turn(), calls: [], written: [tl_user()], model: false, stream: 1, cut: false }
   for i in 0..<steps.length() {
     world.happens(steps[i].0, steps[i].1)
     match world.fault() {
@@ -555,10 +624,10 @@ fn lc_replay(steps : Array[(Int, Int)]) -> Option[prop::PropFailure] {
       None => ()
     }
   }
-  // Whatever was missed, a turn that is over leaves none under way once a stream stands and its summary came.
-  world.happens(8, 0)
-  if world.cut { world.happens(7, 0) }
+  // Whatever was missed, a turn that is over leaves nothing behind once the next goes on.
   world.happens(9, 0)
+  if world.cut { world.happens(8, 0) }
+  world.happens(5, 0)
   let left = world.turn.view.calls.open.length()
   if left > 0 { Some(prop::failure("turn", left.to_string() + " calls left of a turn that is over")) } else { None }
 }

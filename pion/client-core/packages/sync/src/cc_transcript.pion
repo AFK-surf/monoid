@@ -1068,15 +1068,10 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
   }
   let summary = store::session_summary(self.db, st, key)
   match summary {
-    Some(s) => {
-      match tr_u64(base_codec::json_get(s, "transcriptLength")) {
-        Some(len) => if len > 0 { self.transcript_goes_to(st, key, len - 1) }
-        None => ()
-      }
-      match self.transcript_view(st, key) {
-        Some(view) if summary_turn_over(s) => view.turn_over()
-        _ => ()
-      }
+    Some(s) =>
+    match tr_u64(base_codec::json_get(s, "transcriptLength")) {
+      Some(len) => if len > 0 { self.transcript_goes_to(st, key, len - 1) }
+      None => ()
     }
     None => ()
   }
@@ -1096,27 +1091,13 @@ pub fn ClientCore::transcript_session_changed(self : ClientCore, st : String, ke
   self.session_touch(st, key)
 }
 
-/// Whether a session's summary says that its last turn is over.
-fn summary_turn_over(summary : base_codec::Json) -> Bool {
-  present::hw_num(present::hw_at(summary, "lastTurn"), "endedAt").is_some()
-}
-
-/// A stream of `st` opened (`live-rates-opened`, before anything it tells). A turn that ended while none stood is told of
-/// by its session's summary alone, which can have come already.
+/// A stream of `st` opened (`live-rates-opened`, before anything it tells). It tells first of each call in flight, so none
+/// is named till then. A session's summary never says which are over: it can come late, and be of the turn before.
 fn ClientCore::live_calls_stream_opened(self : ClientCore, st : String) -> Unit {
   for k in self.transcripts.views.keys() {
     if tk_station_of(k) != st { continue }
     match self.transcripts.views.get(k) {
-      Some(view) if view.stream_opened() => {
-        let key = k.slice(tk(st, "").length(), k.length())
-        match store::session_summary(self.db, st, key) {
-          Some(s) if summary_turn_over(s) => {
-            view.turn_over()
-            self.transcript_touch(st, key)
-          }
-          _ => ()
-        }
-      }
+      Some(view) if view.stream_opened() => self.transcript_touch(st, k.slice(tk(st, "").length(), k.length()))
       _ => ()
     }
   }

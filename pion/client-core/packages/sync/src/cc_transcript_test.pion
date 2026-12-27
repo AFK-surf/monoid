@@ -347,10 +347,15 @@ struct TrStation {
   streams : Array[String]
   mut chunk : Option[(Bytes) -> Unit]
   mut over : Option[(effect::Exit[Unit]) -> Unit]
+  // What a stream asked for by its path says as it opens, each call a chunk.
+  mut greets : (String, (Bytes) -> Unit) -> Unit
 }
 
 fn TrStation::new() -> TrStation {
-  TrStation::{ asked: [], answered: [], streams: [], chunk: None, over: None }
+  TrStation::{
+    asked: [], answered: [], streams: [], chunk: None, over: None,
+    greets: fn(_path : String, say : (Bytes) -> Unit) -> Unit { say(": connected\n\n".to_bytes()) },
+  }
 }
 
 fn TrStation::transport(self : TrStation) -> StationTransport {
@@ -363,7 +368,8 @@ fn TrStation::transport(self : TrStation) -> StationTransport {
       self.streams.push(p)
       self.chunk = Some(c)
       self.over = Some(k)
-      c(": connected\n\n".to_bytes())
+      let greets = self.greets
+      greets(p, c)
     },
   }
 }
@@ -1044,10 +1050,14 @@ fn tr_line() -> TrLine {
   TrLine::{ rt, station, core, sim }
 }
 
+fn TrLine::now(self : TrLine) -> base_codec::Json {
+  present::hw_at(present::hw_at(tr_value(self.core, "live", "k1"), "activity"), "now")
+}
+
 /// The call the line names, or what it says where it names none.
 fn TrLine::names(self : TrLine) -> String {
   let _ = self.rt.run_ready()
-  present::hw_s(present::hw_at(present::hw_at(tr_value(self.core, "live", "k1"), "activity"), "now"), "key")
+  present::hw_s(self.now(), "key")
 }
 
 /// Its stream tells one message, its `type` first.
@@ -1168,8 +1178,8 @@ test "live topic lets go of a command whose turn ended while no stream stood, ne
         let (touched, _, _) = l.core.take_transcripts_touched()
         tr_must(touched.length() == 1 && touched[0].1 == "k1", "its page is told: " + touched.length().to_string())
       } else {
-        tr_must(l.opens_again(cut) == "a", "the new one tells nothing of it, as one of a station that just started")
-        tr_must(l.says("\"lastTurn\":{\"startedAt\":1}") == "a", "its turn goes on")
+        tr_must(l.opens_again(cut) == "busy", "the new one tells nothing of it, as one of a station that just started")
+        tr_must(l.says("\"lastTurn\":{\"startedAt\":1}") == "busy", "its turn goes on, whether it runs not known")
         tr_must(l.says(TR_TURN_OVER) == "busy", "its turn is over")
       }
       tr_must(l.begins("b") == "b", "a new turn's")

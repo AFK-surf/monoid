@@ -11,8 +11,6 @@ import "base_codec"
 pub struct LiveView {
   mut steps : Array[base_codec::Json]
   mut calls : LiveCalls
-  // Of its calls, those that only a stream before the one that stands told of.
-  mut before : Array[String]
   mut phase : base_codec::Json
   mut rate : Option[Double]
   mut usage : base_codec::Json
@@ -27,7 +25,6 @@ pub fn LiveView::new() -> LiveView {
   LiveView::{
     steps: [],
     calls: NO_LIVE_CALLS,
-    before: [],
     phase: base_codec::Json::Null,
     rate: None,
     usage: base_codec::Json::Null,
@@ -65,19 +62,12 @@ pub fn LiveView::goes_to(self : LiveView, n : Int) -> Unit {
   self.calls = self.calls.cut(n)
 }
 
-/// Another stream of its station opened: what ended before it did is not told on it. Whether a call is under way.
+/// Another stream of its station opened. Whether calls the one before told of are no longer named (`LiveCalls`).
 pub fn LiveView::stream_opened(self : LiveView) -> Bool {
-  self.before = []
-  for call in self.calls.open { self.before.push(call.id) }
-  self.before.length() > 0
-}
-
-/// The session says that its last turn is over, which need not be the one under way: its summary comes late, or is said
-/// again as a message waits. A stream says the end of a turn itself (`steps_cleared`), so only the calls that the one
-/// that stands told nothing of go: their turn can have ended while none stood.
-pub fn LiveView::turn_over(self : LiveView) -> Unit {
-  self.calls = self.calls.without(self.before)
-  self.before = []
+  let calls = self.calls.unsaid()
+  if physical_equal(calls, self.calls) { return false }
+  self.calls = calls
+  true
 }
 
 /// Its calls for the line, `end` where what is held of the transcript ends: none while that is yet to be read.
@@ -90,7 +80,6 @@ pub fn steps_told(view : LiveView, message : base_codec::Json, now : Double, hel
   let said = hw_arr(message, "steps")
   view.phase = live_phase(message, now)
   view.calls = view.calls.told(said, hw_s(view.phase, "phase") == "responding", held)
-  view.before = []
   let steps : Array[base_codec::Json] = []
   for step in said {
     if !live_own_call(step) { steps.push(step) }
@@ -148,11 +137,6 @@ pub fn apply_step(view : LiveView, event : base_codec::Json, now : Double, held 
     if live_own_call(event) {
       view.steps = kept
       view.calls = view.calls.start(event, Some(lv_round(now)), held, hw_s(view.phase, "phase") != "responding")
-      let before : Array[String] = []
-      for id in view.before {
-        if id != live_call_id(event) { before.push(id) }
-      }
-      view.before = before
       return
     }
     if lv_main_model_step(event) { view.calls = view.calls.pass(held) }
