@@ -66,6 +66,12 @@ test "a simulator's movie stays for its download as the next one starts, the sim
   let closed = recording_made(dbg, home, two)
   dbg.forget_recording(two.udid)
   debug_assert(station_sys::lstat_raw(closed.folder).is_none(), "a recording nobody stopped goes with its simulator")
+  // (one still going: its recorder is told to end, and leaves nothing)
+  let going = recording_begun(dbg, home, two)
+  dbg.forget_recording(two.udid)
+  debug_assert(host_runtime::cancelled(going.discard), "the simulator closing ends the recorder of one nobody stopped")
+  going.over(Ok(()), host_runtime::CancelToken::new())
+  debug_assert(station_sys::lstat_raw(going.folder).is_none(), "it leaves nothing")
   let left = recording_made(dbg, home, two)
   dbg.drop_recordings()
   debug_assert(station_sys::lstat_raw(left.folder).is_none(), "a recording nobody stopped goes with the station")
@@ -121,17 +127,22 @@ test "a simulator's movie goes once a day old, as another recording starts and a
     job
   }
   let minute = 60000L
-  let (young, old) = (made(one, RECORDINGS_KEPT_MS - minute), made(two, RECORDINGS_KEPT_MS + minute))
+  debug_assert(RECORDINGS_KEPT_MS == 24L * 60L * minute, "a day, as the privacy policy says")
+  let (young, old) = (made(one, RECORDINGS_KEPT_MS / 2L), made(two, RECORDINGS_KEPT_MS + minute))
   debug_assert(movie_there(young) && movie_there(old), "both there till something starts")
   let next = made(one, 0L)
   debug_assert(movie_there(young) && movie_there(next), "one younger than a day stays")
   debug_assert(station_sys::lstat_raw(old.folder).is_none(), "one a day old goes as another recording starts")
-  let late = made(two, RECORDINGS_KEPT_MS + minute)
+  let late = made(two, 0L)
+  // (and one nobody stopped, there as the station stops)
+  let left = recording_made(dbg, home, one)
+  movie_aged(late, RECORDINGS_KEPT_MS + minute)
   let stopped = host_runtime::CancelToken::new()
   host_runtime::cancel(stopped)
   dbg.run(w, stopped, home)
   debug_assert(movie_there(young) && movie_there(next), "the station starting leaves the younger ones")
   debug_assert(station_sys::lstat_raw(late.folder).is_none(), "one a day old goes as the station starts")
+  debug_assert(station_sys::lstat_raw(left.folder).is_none(), "one nobody stopped goes as the station stops")
   for job in [young, next] { download_folder_drop(job.folder) }
   dbg.work.release(w)
 }

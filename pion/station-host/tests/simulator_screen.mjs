@@ -276,7 +276,9 @@ try {
     assert.deepEqual(Buffer.from(await range.arrayBuffer()), movie.subarray(0, 64));
 
     await request(address + "/close", "POST", {});
-    await assert.rejects(access(join(recording.root, recording.path)), { code: "ENOENT" });
+    // (its download may still read it: it stays for a day, in this user's home, so it is taken away here)
+    await access(join(recording.root, recording.path));
+    await rm(recording.root, { recursive: true });
     assert.equal((await request("/screens")).screens.some(item => item.id === id), false);
     await request(address + "/settings", "GET", undefined, 404);
   }
