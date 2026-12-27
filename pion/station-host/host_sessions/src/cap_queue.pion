@@ -225,8 +225,13 @@ fn CapQueue::enqueue_and_notice(
   let turn_id = info.turn
   let (text, code) = cap_paused_notice_payload(words, info)
   let res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let insert_sql = if t.has_column("turns", "turn_order") is Ok(true) {
+      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile, turn_order) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5, COALESCE((SELECT MAX(COALESCE(turn_order, rowid)) FROM turns WHERE session_key=?2), 0) + 1)"
+    } else {
+      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)"
+    }
     let _ = t.run_outflow_session(
-      "INSERT INTO turns(id, session_key, thread, kind, outcome, detail, started_at, ended_at, profile) VALUES(?1, ?2, ?3, 'input', 'failed', 'other: session_cap', ?4, ?4, ?5)",
+      insert_sql,
       [base_codec::json_str(turn_id), base_codec::json_str(key), sql_db::int64_to_json(thread), sql_db::int64_to_json(now_ms), base_codec::json_str(info.profile_id)], key)?
     let (next_n, ts) = station_says_in_tx(t, key, thread, text, now_ms, notice=Some(station_store::EntryNotice::coded(code)), mirror=mirror)?
     let _ = t.run_outflow_session(
@@ -244,14 +249,14 @@ fn CapQueue::enqueue_and_notice(
 }
 
 fn is_rate_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY " + turns_order_sql(db) + " LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => text_column(r, "outcome") == "failed" && is_rate_cap_detail(text_column(r, "detail"))
     _ => false
   }
 }
 
 fn is_any_cap_paused_in_db(db : sql_db::Db, key : String) -> Bool {
-  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  match db.first("SELECT outcome, detail FROM turns WHERE session_key=?1 AND kind!='title' ORDER BY " + turns_order_sql(db) + " LIMIT 1", [base_codec::json_str(key)]) {
     Ok(Some(r)) => {
       let outcome = optional(text_column(r, "outcome"))
       let detail = text_column(r, "detail")

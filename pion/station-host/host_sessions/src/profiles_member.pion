@@ -1274,7 +1274,11 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
       false
     }
     SessionCountsReady(_, err) => self.pending_overviews.finish_session_counts(overview_for, err)
-    CloudNoticesReady(raw, now_ms) => { cloud_notify_apply_ready(Some(w), db, self.data, owner, raw, now_ms, deadline_fn); false }
+    CloudNoticesReady(raw, now_ms) => {
+      cloud_notify_apply_ready(Some(w), db, self.data, owner, raw, now_ms, deadline_fn)
+      cloud_notify_pump_gathers(self.pool, owner)
+      false
+    }
     CloudPushed(ws, raw, at) => {
       match base_codec::json_parse(raw) { Ok(Arr(ns)) => owner.failover.cloud_notifier.pushed.sent(ws, ns, at); _ => () }
       false
@@ -1285,10 +1289,12 @@ fn ProfileDoor::done_result(self : ProfileDoor, w : World, db : sql_db::Db, owne
           let one : Array[(Option[String], String)] = [next]
           if !self.pool.submit(Profile(ProfileJob::{ work: ProfileWork::PushCloudBatches(ws_key, one.take_imm()), data: self.data, stop: self.stop, box: self.box, share: self.share, ask: 0L, ws: "" })) {
             owner.failover.cloud_notifier.requeue_front_wire_batch(ws_key, next, owner.wall_ms(w))
+            let _ = self.pool.arm_wake_on_free()
           }
         }
         None => ()
       }
+      cloud_notify_pump_gathers(self.pool, owner)
       false
     }
     Made(token,trial,login) => {

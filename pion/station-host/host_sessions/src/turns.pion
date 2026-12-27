@@ -628,7 +628,7 @@ fn start_runner_from_login(w : World, s : Scope, e : SessionEngine, db : sql_db:
   runtime_session_opening(db, key, row, owner.wall_ms(w))
   let keyarg = base_codec::json_str(key)
   e.store("setRunning",[keyarg,base_codec::json_bool(true)])?
-  owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w))
+  owner.failover.cloud_notifier.resumed(text_column(row, "ws"), key, owner.wall_ms(w), turn_order=turn_order_of(db, key, turn))
   cmft_turn_started(w,db,owner,key,row,cmft_prepared,turn_id=turn)
   if !compact { turn_span_started(db, owner, key, turn, text_column(row, "runtime"), text_column(row, "model")) }
   let stop = host_runtime::CancelToken::new()
@@ -1418,9 +1418,19 @@ fn resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner :
 
 // The station's words in the thread of `turn`: where they were written (its thread, seq and ts), none where it has none.
 fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, at : Int64, bind_retry : Bool = true, notice : Option[station_store::EntryNotice] = None, owner : Option[TurnOwner] = None, w_opt : Option[World] = None, data : String = "") -> Result[Option[(Int64, Int64, String)],sql_db::SqlError] {
-  let wrote : Array[(Int64, Int64, String)] = []
+  let wrote : Array[(Int64, Int64, String, Option[Int64])] = []
+  let has_order = db.has_column("turns", "turn_order") is Ok(true)
   db.tx(fn(t : sql_db::Db) -> Result[Unit,sql_db::SqlError] {
-    let row = match t.first("SELECT thread FROM turns WHERE id=? AND session_key=?",[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
+    let select_sql = if has_order { "SELECT thread, turn_order FROM turns WHERE id=? AND session_key=?" } else { "SELECT thread FROM turns WHERE id=? AND session_key=?" }
+    let row = match t.first(select_sql,[base_codec::json_str(turn),base_codec::json_str(key)])? { Some(r) => r; None => return Ok(()) }
+    let t_order = if has_order {
+      match sql_db::row_val(row, "turn_order") {
+        Num(v, _) if v >= 1.0 => Some(v.to_int64())
+        _ => None
+      }
+    } else {
+      None
+    }
     let tid = match row_id(row,"thread") {
       Ok(id) if id > 0L => id
       _ => match session_notice_thread(t,key)? { Some(id) => id; None => return Ok(()) }
@@ -1429,14 +1439,14 @@ fn turn_notice_at(db : sql_db::Db, key : String, turn : String, text : String, a
     if bind_retry {
       let _ = t.run_outflow_session("UPDATE turns SET about_thread=?1,about_n=?2,about_ts=?3 WHERE id=?4 AND session_key=?5",[sql_db::int64_to_json(tid),sql_db::int64_to_json(n),base_codec::json_str(ts),base_codec::json_str(turn),base_codec::json_str(key)],key)?
     }
-    wrote.push((tid, n, ts))
+    wrote.push((tid, n, ts, t_order))
     Ok(())
   })?
   match (owner, wrote.length() > 0) {
-    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=notice)
+    (Some(o), true) => cloud_notify_station_warning(w_opt, db, data, o, wrote[0].0, wrote[0].1, text, at, notice=notice, turn_order=wrote[0].3)
     _ => ()
   }
-  Ok(if wrote.length() > 0 { Some(wrote[0]) } else { None })
+  Ok(if wrote.length() > 0 { Some((wrote[0].0, wrote[0].1, wrote[0].2)) } else { None })
 }
 
 // The station's words in the thread of `key` people spoke in last (`session_notice_thread`; actor.ts `postNotice`'s

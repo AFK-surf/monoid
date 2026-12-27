@@ -19,6 +19,7 @@ import "sql_db"
 /// other chats' outflowChats answers stands.
 pub struct StoreDb {
   pub has_schemas : Option[(Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError]]
+  pub has_turn_order : Bool
   pub all : (String, Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError]
   pub run : (String, Array[base_codec::Json]) -> Result[Int, sql_db::SqlError]
   pub run_thread_entry : (String, Array[base_codec::Json], base_codec::Json) -> Result[Int, sql_db::SqlError]
@@ -36,6 +37,7 @@ pub fn StoreDb::new(
 ) -> StoreDb {
   StoreDb::{
     has_schemas: None,
+    has_turn_order: false,
     all,
     run,
     run_thread_entry: fn(s : String, p : Array[base_codec::Json], _thread : base_codec::Json) -> Result[Int, sql_db::SqlError] { run(s, p) },
@@ -49,10 +51,12 @@ pub fn StoreDb::new(
 /// The adapter of one connection's statements (`tx_err` as given).
 fn store_db_of(
   db : sql_db::Db,
+  has_turn_order : Bool,
   tx_err : ((StoreDb) -> Result[base_codec::Json, sql_db::SqlError]) -> Result[base_codec::Json, sql_db::SqlError],
 ) -> StoreDb {
   StoreDb::{
     has_schemas: Some(fn(want : Array[(String, String)]) -> Result[Array[Bool], sql_db::SqlError] { db.has_schemas(want) }),
+    has_turn_order,
     all: fn(sql : String, params : Array[base_codec::Json]) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
       db.all(sql, params)
     },
@@ -76,12 +80,13 @@ fn store_db_of(
 }
 
 pub fn StoreDb::from_db(db : sql_db::Db) -> StoreDb {
-  store_db_of(db, fn(
+  let has_turn_order = db.has_column("turns", "turn_order") is Ok(true)
+  store_db_of(db, has_turn_order, fn(
     body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
   ) -> Result[base_codec::Json, sql_db::SqlError] {
     db.tx_err(
       fn(tx_db : sql_db::Db) -> Result[base_codec::Json, sql_db::SqlError] {
-        body(store_db_of(tx_db, fn(
+        body(store_db_of(tx_db, has_turn_order, fn(
           _nested : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
         ) -> Result[base_codec::Json, sql_db::SqlError] {
           Err(sql_db::sql_error(1, "nested tx_err not supported"))
@@ -97,6 +102,18 @@ fn turns_run(sdb : StoreDb, sql : String, params : Array[base_codec::Json], sess
   match session {
     base_codec::Json::Str(k) => (sdb.run_session)(sql, params, k)
     _ => (sdb.run)(sql, params)
+  }
+}
+
+fn turns_has_order(sdb : StoreDb) -> Bool {
+  sdb.has_turn_order
+}
+
+fn turns_order_by(sdb : StoreDb, session_expr~ : String = "?1") -> String {
+  if turns_has_order(sdb) {
+    "CASE WHEN turn_order IS NOT NULL THEN 1 WHEN rowid > COALESCE((SELECT MAX(rowid) FROM turns _to WHERE _to.session_key = " + session_expr + " AND _to.turn_order IS NOT NULL), rowid) THEN 2 ELSE 0 END DESC, COALESCE(turn_order, 0) DESC, started_at DESC, rowid DESC"
+  } else {
+    "started_at DESC, rowid DESC"
   }
 }
 
@@ -408,7 +425,7 @@ pub fn ActorsGen::local_store_with_db(
 
   if f == "lastTurn" {
     let rows = match (sdb.all)(
-      "SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      "SELECT * FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1",
       [arg_at(args, 0)],
     ) {
       Ok(r) => r
@@ -422,7 +439,7 @@ pub fn ActorsGen::local_store_with_db(
 
   if f == "latestTurn" {
     let rows = match (sdb.all)(
-      "SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      "SELECT * FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1",
       [arg_at(args, 0)],
     ) {
       Ok(r) => r
@@ -605,7 +622,13 @@ pub fn ActorsGen::local_store_with_db(
 
   if f == "startTurnFor" {
     let by = arg_at(args, 3)
-    let sql = "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)))"
+    let has_order = turns_has_order(sdb)
+    let sql = if has_order {
+      let ord2 = turns_order_by(sdb, session_expr="?2")
+      "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread, turn_order) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY " + ord2 + " LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY " + ord2 + " LIMIT 1)), COALESCE((SELECT MAX(COALESCE(turn_order, rowid)) FROM turns WHERE session_key = ?2), 0) + 1)"
+    } else {
+      "INSERT INTO turns (id, session_key, kind, started_at, profile, person, thread) VALUES (?1, ?2, ?3, ?4, ?5, COALESCE(?6, (SELECT person FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)), COALESCE(?7, (SELECT thread FROM turns WHERE session_key = ?2 ORDER BY started_at DESC LIMIT 1)))"
+    }
     let person = sessions_core::field_of(by, "person")
     let thread = sessions_core::field_of(by, "thread")
     let person_given = if turn_is_automated(str_val(arg_at(args, 2)), person, thread) {
@@ -830,7 +853,7 @@ pub fn ActorsGen::local_store_with_db(
   if f == "stopWait" {
     let n = match turns_run(
       sdb,
-      "UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting' WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1) AND ended_at IS NOT NULL AND (declared = 'waiting' OR (outcome = 'failed' AND detail = 'other: session_cap') OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))",
+      "UPDATE turns SET outcome = 'aborted', declared = NULL, wait_seconds = NULL, detail = 'other: stopped while waiting' WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1) AND ended_at IS NOT NULL AND (declared = 'waiting' OR (outcome = 'failed' AND detail = 'other: session_cap') OR (?2 AND outcome = 'failed' AND detail LIKE 'rate_limit:%'))",
       [arg_at(args, 0), sql_flag(sessions_core::truthy(arg_at(args, 1)))],
       arg_at(args, 0),
     ) {
@@ -846,7 +869,7 @@ pub fn ActorsGen::local_store_with_db(
   if f == "forgetWait" {
     let n = match turns_run(
       sdb,
-      "UPDATE turns SET declared = NULL, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY started_at DESC LIMIT 1) AND declared = 'waiting' AND ended_at IS NOT NULL AND outcome <> 'completed'",
+      "UPDATE turns SET declared = NULL, wait_seconds = NULL WHERE id = (SELECT id FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 1) AND declared = 'waiting' AND ended_at IS NOT NULL AND outcome <> 'completed'",
       [arg_at(args, 0)],
       arg_at(args, 0),
     ) {
@@ -1090,7 +1113,7 @@ pub fn ActorsGen::unposted_all_done_turn(self : ActorsGen, key : String, turn_id
   let mut since = col(row, "started_at")
   if kind != "input" && kind != "message" {
     match (sdb.all)(
-      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_by(sdb) + " LIMIT 32",
       [sessions_core::jstr(key)],
     ) {
       Ok(prevs) => {

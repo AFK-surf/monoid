@@ -103,7 +103,7 @@ fn stop_waiting_jobs(db : sql_db::Db, jobs : station_jobs::JobManager, key : Str
 }
 
 fn is_waiting_in_db(db : sql_db::Db, key : String) -> Result[Bool, sql_db::SqlError] {
-  match db.first("SELECT 1 FROM turns WHERE " + WAITS_SQL, [base_codec::json_str(key)]) {
+  match db.first("SELECT 1 FROM turns WHERE " + waits_sql(db), [base_codec::json_str(key)]) {
     Ok(Some(_)) => Ok(true)
     Ok(None) => Ok(false)
     Err(e) => Err(e)

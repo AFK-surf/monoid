@@ -57,7 +57,7 @@ enum ProfileWork {
   // Gathered 1s cloud push batches (turn/said/billed notices) posted off-actor to `/v1/stations/notify`, keyed by workspace.
   PushCloudBatches(String,ImmArray[(Option[String],String)])
   // Off-actor `turn_notices` / `said_notices` computation on `WaitPool` (never blocks sessions actor).
-  GatherTurnNotices(String,Int64,Int64,String,ImmArray[(String,String)])
+  GatherTurnNotices(String,String,Int64,Int64,String,ImmArray[(String,String)])
   GatherSaidNotices(Int64,String,Int64,Int64,String,ImmArray[(String,String)])
   // Periodic Kimi Code OAuth scan + renewal (off-actor on `WaitPool`: never reads disk on sessions actor).
   ScanRenewKimis(Int64,String)
@@ -405,11 +405,11 @@ fn ProfileJob::run(
       }
       job.told(CloudBatchesDone(ws_key))
     }
-    GatherTurnNotices(key,since_ms,now_ms,lang_str,names) => {
+    GatherTurnNotices(key,turn_id,since_ms,now_ms,lang_str,names) => {
       if host_runtime::cancelled(self.stop) { return }
       match sql_db::Db::attach(self.data + "/stillfail.db") {
         Ok(ro) => {
-          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str, now_ms=now_ms, names=names.to_array())
+          let raw = cloud_notify_gather_turn_notices_json(ro, self.data, key, since_ms, lang_str, now_ms=now_ms, names=names.to_array(), turn_id=turn_id)
           ro.close()
           if raw != "" { self.told(CloudNoticesReady(raw, now_ms)) }
         }

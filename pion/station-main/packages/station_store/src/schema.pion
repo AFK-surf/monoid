@@ -197,6 +197,7 @@ fn add_archive_columns(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     ("wait_watch", "INTEGER"),
     ("state_seq", "INTEGER"),
     ("progress_seq", "INTEGER"),
+    ("turn_order", "INTEGER"),
   ]
   for i in 0..<turn_cols.length() {
     let (col, kind) = turn_cols[i]

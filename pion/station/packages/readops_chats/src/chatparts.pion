@@ -388,6 +388,57 @@ fn tried_again_by_itself(last_turn : base_codec::Json) -> Bool {
   said("outcome") == "failed" && said("declared") == "waiting" && (why.starts_with("network:") || why.starts_with("overloaded") || why.starts_with("borrow_not_lent:"))
 }
 
+fn turns_order_expr(db : sql_db::Db, col_prefix~ : String = "", session_expr~ : String = "?1") -> String {
+  if db.has_column("turns", "turn_order") is Ok(true) {
+    "CASE WHEN " + col_prefix + "turn_order IS NOT NULL THEN 1 WHEN " + col_prefix + "rowid > COALESCE((SELECT MAX(rowid) FROM turns _to WHERE _to.session_key = " + session_expr + " AND _to.turn_order IS NOT NULL), " + col_prefix + "rowid) THEN 2 ELSE 0 END DESC, COALESCE(" + col_prefix + "turn_order, 0) DESC, " + col_prefix + "started_at DESC, " + col_prefix + "rowid DESC"
+  } else {
+    col_prefix + "started_at DESC, " + col_prefix + "rowid DESC"
+  }
+}
+
+/// Loads a specific turn of `key` by `turn_id` (`Json::Null` if absent).
+pub fn turn_by_id_of(
+  db : sql_db::Db,
+  key : String,
+  turn_id : String,
+) -> Result[base_codec::Json, readops_core::ReadError] {
+  match readops_core::one(
+    db,
+    "SELECT * FROM turns WHERE id = ? AND session_key = ? LIMIT 1",
+    [base_codec::json_str(turn_id), base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => {
+      r.set("turn_id", readops_core::field(r, "id"))
+      Ok(latest_turn(r))
+    }
+    Ok(None) => Ok(base_codec::json_null())
+    Err(e) => Err(e)
+  }
+}
+
+/// Reads the persisted creation-time `turn_order` for `(key, turn_id)` when the column exists and is positive.
+pub fn turn_order_for_id(
+  db : sql_db::Db,
+  key : String,
+  turn_id : String,
+) -> Result[Option[Int64], readops_core::ReadError] {
+  if turn_id == "" || !(db.has_column("turns", "turn_order") is Ok(true)) {
+    return Ok(None)
+  }
+  match readops_core::one(
+    db,
+    "SELECT turn_order FROM turns WHERE id = ? AND session_key = ? LIMIT 1",
+    [base_codec::json_str(turn_id), base_codec::json_str(key)],
+  ) {
+    Ok(Some(r)) => match readops_core::field(r, "turn_order") {
+      base_codec::Json::Num(n, _) if n >= 1.0 => Ok(Some(n.to_int64()))
+      _ => Ok(None)
+    }
+    Ok(None) => Ok(None)
+    Err(e) => Err(e)
+  }
+}
+
 /// `store.ts` `lastTurn` (from `chatmarks.mbt:34-42`): a session's latest turn with its id.
 pub fn last_turn_of(
   db : sql_db::Db,
@@ -395,7 +446,7 @@ pub fn last_turn_of(
 ) -> Result[base_codec::Json, readops_core::ReadError] {
   match readops_core::one(
     db,
-    "SELECT * FROM turns WHERE session_key = ? ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    "SELECT * FROM turns WHERE session_key = ?1 ORDER BY " + turns_order_expr(db) + " LIMIT 1",
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => {
@@ -426,7 +477,7 @@ pub fn last_turns_batch(
     }
   }
   let rows = match db.all(
-    "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+    "SELECT t.* FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT t0.rowid FROM turns t0 WHERE t0.session_key = k.value ORDER BY " + turns_order_expr(db, col_prefix="t0.", session_expr="t0.session_key") + " LIMIT 1)",
     [readops_core::ids_json(jkeys)],
   ) {
     Ok(rs) => rs

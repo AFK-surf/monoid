@@ -1137,6 +1137,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
         watch.at_sub(SUB_AUX_SUMMARY)
         if remoting.account_summary_tick(w,owner,box.waiting() && owner.mono_ms() - summary_at < ACCOUNT_SUMMARY_REST_MS,phase~) { summary_at = owner.mono_ms() }
         identity_looks.pump(waits, data, box)
+        cloud_notify_pump_gathers(waits, owner)
         watch.at_sub(SUB_TIMERS)
         watch.at_phase(PHASE_TIMERS_BACKGROUND)
         settle_background(w,s,db,owner)
@@ -2946,7 +2947,7 @@ fn actor_handle_ended_with(
     Some(e) => match agent_gone_kept(db, owner, key, turn, e, fail_kind, now_mono_ms) { Ok(_) => (); Err(err) => match w_opt { Some(w) => io_eprintln(w, "how the agent of turn " + turn + " went not kept: " + err.message); None => () } }
     None => ()
   }
-  surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms)
+  surface_asked(db, owner, key); cloud_notify_turn_ended(w_opt, db, data, owner, key, now_ms, turn_id=turn)
   arm_waiting_after_turn(db, owner, key, turn, now_mono_ms, w_opt=w_opt, now_wall_ms=now_ms)
   match kept { Some(seconds) => arm_kept_wait(owner, key, seconds, now_mono_ms); None => () }
   let rotated = if afresh_said {
