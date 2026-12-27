@@ -6137,14 +6137,23 @@ test("station-host-macos-sessions mounts its HFS+ RAM disk in background, falls 
   try {
     const bin = join(tmp, "bin");
     const runnerTemp = join(tmp, "rt");
+    const privateTmp = join(tmp, "private-tmp");
     const mountsFile = join(tmp, "mounts.txt");
     const logFile = join(tmp, "calls.log");
     mkdirSync(bin);
     mkdirSync(runnerTemp);
+    mkdirSync(privateTmp);
     writeFileSync(mountsFile, "");
     writeFileSync(logFile, "");
     writeFileSync(join(bin, "uname"), "#!/bin/sh\necho Darwin\n");
     writeFileSync(join(bin, "mdutil"), "#!/bin/sh\nexit 0\n");
+    writeFileSync(join(bin, "mktemp"), `#!/usr/bin/env bash
+args=()
+for a in "$@"; do
+  args+=("\${a/#\\/private\\/tmp\\//$PRIVATE_TMP/}")
+done
+PATH="$ORIG_PATH" exec mktemp "\${args[@]}"
+`);
     writeFileSync(join(bin, "hdiutil"), `#!/usr/bin/env bash
 echo "hdiutil $*" >> "$CALL_LOG"
 if [ "$1" = "attach" ]; then echo "/dev/disk99  GUID_partition_scheme"; exit 0; fi
@@ -6178,13 +6187,15 @@ fi
 exit 1
 `);
     writeFileSync(join(bin, "mount"), '#!/bin/sh\ncat "$MOUNTS_FILE"\n');
-    for (const f of ["uname", "mdutil", "hdiutil", "diskutil", "mount"]) chmodSync(join(bin, f), 0o755);
+    for (const f of ["uname", "mdutil", "mktemp", "hdiutil", "diskutil", "mount"]) chmodSync(join(bin, f), 0o755);
 
     const runStep = (script: string, extraEnv: Record<string, string> = {}) => {
       const r = spawnSync("bash", ["-c", script], {
         encoding: "utf8",
         env: {
           ...process.env,
+          ORIG_PATH: process.env.PATH ?? "",
+          PRIVATE_TMP: privateTmp,
           PATH: `${bin}:${process.env.PATH ?? ""}`,
           RUNNER_TEMP: runnerTemp,
           CALL_LOG: logFile,
