@@ -63,9 +63,13 @@ struct PublishPreviewGoing {
   // Stage 2: ProjectChat
   mut project_stepper : Option[views::PublishProjectStepper]
   mut drawn_view : Option[core_bus::TypedChatView]
-  // Stage 3: MessagesJson
+  // Stage 3: MessagesJson (3a: convert messages + populate drawn_md; 3b: scan answer.entries for missing_md_texts)
+  mut stage3_scan : Bool
   mut msg_json_idx : Int
   mut list : Array[base_codec::Json]
+  md_json_cache : Map[String, base_codec::Json]
+  mut missing_scan_idx : Int
+  missing_seen : Map[String, Bool]
   // Stage 4: ExactMd
   mut provisional_texts : Map[String, Bool]
   drawn_md : Map[String, base_codec::Json]
@@ -94,8 +98,12 @@ fn PublishPreviewGoing::new(req : PublishPreviewReq, clock : present::PresentClo
     lang,
     project_stepper: None,
     drawn_view: None,
+    stage3_scan: false,
     msg_json_idx: 0,
     list: [],
+    md_json_cache: Map::new(),
+    missing_scan_idx: 0,
+    missing_seen: Map::new(),
     provisional_texts: Map::new(),
     drawn_md: Map::new(),
     exact_md: Map::new(),
@@ -114,8 +122,28 @@ pub fn PublishPreviewQueue::new() -> PublishPreviewQueue {
   PublishPreviewQueue::{ reqs: [], going: None }
 }
 
+fn PublishPreviewGoing::clear(self : PublishPreviewGoing) -> Unit {
+  self.pending_rows.clear()
+  self.held.clear()
+  self.held_stepper = None
+  self.answer = None
+  self.members = []
+  self.project_stepper = None
+  self.drawn_view = None
+  self.stage3_scan = false
+  self.list.clear()
+  self.md_json_cache.clear()
+  self.missing_seen.clear()
+  self.provisional_texts.clear()
+  self.drawn_md.clear()
+  self.exact_md.clear()
+  self.missing_md_texts.clear()
+  self.shown_stepper = None
+}
+
 pub fn PublishPreviewQueue::clear(self : PublishPreviewQueue) -> Unit {
   self.reqs.clear()
+  if self.going is Some(g) { g.clear() }
   self.going = None
 }
 
@@ -280,6 +308,7 @@ fn ClientCore::publish_preview_step_once(
         going.provisional_texts = ps.provisional_texts()
         going.project_stepper = None
         going.drawn_view = Some(self.with_vault_cards(present::chat_drawn(j), st))
+        going.stage3_scan = false
         going.msg_json_idx = 0
         going.stage = 3
         return Ok(None)
@@ -287,49 +316,64 @@ fn ClientCore::publish_preview_step_once(
     }
   }
   if going.stage == 3 {
-    let view = match going.drawn_view {
-      Some(v) => v
-      None => return Err(protocol::CoreError::{ code: "internal", message: "missing drawn view" })
-    }
-    let total = view.messages.items.length()
-    if going.msg_json_idx < total {
-      let chunk = present::typed_chat_messages_json_range(view, going.msg_json_idx, PUBLISH_JSON_BATCH)
-      for item in chunk {
-        going.list.push(item)
+    if !going.stage3_scan {
+      let view = match going.drawn_view {
+        Some(v) => v
+        None => return Err(protocol::CoreError::{ code: "internal", message: "missing drawn view" })
       }
-      going.msg_json_idx += chunk.length()
-      if going.msg_json_idx < total {
-        return Ok(None)
+      let total = view.messages.items.length()
+      if going.msg_json_idx == 0 && total > 0 && going.list.length() == 0 {
+        going.list = Array::with_capacity(total)
       }
-    }
-    going.drawn_view = None
-    for m in going.list {
-      if present::cj_string(m, "authorKind") != Some("agent") { continue }
-      if present::cj_string(m, "text") is Some(t) && t.length() > 0 && !going.provisional_texts.contains(t) {
-        if base_codec::json_get(m, "md") is Some(md) && md is base_codec::Json::Arr(_) {
-          going.drawn_md.set(t, md)
+      let mut did = 0
+      while going.msg_json_idx < total {
+        let msg = view.messages.items[going.msg_json_idx]
+        going.msg_json_idx += 1
+        did += 1
+        let j = present::typed_chat_message_to_json(msg, md_cache=Some(going.md_json_cache))
+        going.list.push(j)
+        if msg.author_kind == "agent" && msg.text.length() > 0 && !going.provisional_texts.contains(msg.text) {
+          if base_codec::json_get(j, "md") is Some(md) && md is base_codec::Json::Arr(_) {
+            going.drawn_md.set(msg.text, md)
+          }
+        }
+        if going.msg_json_idx < total && (did >= PUBLISH_JSON_BATCH || yield_now()) {
+          return Ok(None)
         }
       }
+      going.drawn_view = None
+      going.md_json_cache.clear()
+      going.missing_scan_idx = 0
+      going.stage3_scan = true
+      return Ok(None)
     }
     let answer = match going.answer {
       Some(a) => a
       None => return Err(protocol::CoreError::{ code: "internal", message: "missing preview answer" })
     }
-    let seen : Map[String, Bool] = Map::new()
     match base_codec::json_get(answer, "entries") {
       Some(base_codec::Json::Arr(es)) => {
-        for e in es {
-          if present::cj_string(e, "authorKind") != Some("agent") { continue }
-          if present::cj_string(e, "text") is Some(t) && t.length() > 0 {
-            if (going.provisional_texts.contains(t) || !going.drawn_md.contains(t)) && !seen.contains(t) {
-              seen.set(t, true)
-              going.missing_md_texts.push(t)
+        let mut did = 0
+        while going.missing_scan_idx < es.length() {
+          let e = es[going.missing_scan_idx]
+          going.missing_scan_idx += 1
+          did += 1
+          if present::cj_string(e, "authorKind") == Some("agent") {
+            if present::cj_string(e, "text") is Some(t) && t.length() > 0 {
+              if (going.provisional_texts.contains(t) || !going.drawn_md.contains(t)) && !going.missing_seen.contains(t) {
+                going.missing_seen.set(t, true)
+                going.missing_md_texts.push(t)
+              }
             }
+          }
+          if going.missing_scan_idx < es.length() && (did >= PUBLISH_PARSE_BATCH || yield_now()) {
+            return Ok(None)
           }
         }
       }
       _ => ()
     }
+    going.missing_seen.clear()
     going.exact_md_idx = 0
     going.stage = 4
     return Ok(None)
@@ -481,6 +525,7 @@ fn ClientCore::call_publish_preview(self : ClientCore, id : Int64, params : base
 /// or `cache.clearAll` (`None, None`) so a mid-read clear cannot return a truncated `Ok` preview.
 fn ClientCore::abort_publish_preview_for(self : ClientCore, station : Option[String], thread : Option[Int]) -> Unit {
   if self.publish_preview.reqs.length() == 0 {
+    if self.publish_preview.going is Some(g) { g.clear() }
     self.publish_preview.going = None
     return
   }
@@ -511,6 +556,7 @@ fn ClientCore::abort_publish_preview_for(self : ClientCore, station : Option[Str
     self.publish_preview.reqs.push(req)
   }
   if active_dropped || kept.length() == 0 {
+    if self.publish_preview.going is Some(g) { g.clear() }
     self.publish_preview.going = None
   }
 }
@@ -519,6 +565,7 @@ fn ClientCore::abort_publish_preview_for(self : ClientCore, station : Option[Str
 /// one atomic step even when `yield_now()` stays `true`). Returns `true` when work was done or replies were emitted.
 pub fn ClientCore::publish_preview_turn(self : ClientCore, yield_now~ : () -> Bool = fn() -> Bool { false }) -> Bool {
   if self.publish_preview.reqs.length() == 0 {
+    if self.publish_preview.going is Some(g) { g.clear() }
     self.publish_preview.going = None
     return false
   }
@@ -544,9 +591,11 @@ pub fn ClientCore::publish_preview_turn(self : ClientCore, yield_now~ : () -> Bo
   }
   self.publish_preview.reqs.clear()
   if active_dropped {
+    if self.publish_preview.going is Some(g) { g.clear() }
     self.publish_preview.going = None
   }
   if kept.length() == 0 {
+    if self.publish_preview.going is Some(g) { g.clear() }
     self.publish_preview.going = None
     return told
   }
@@ -570,12 +619,14 @@ pub fn ClientCore::publish_preview_turn(self : ClientCore, yield_now~ : () -> Bo
     match self.publish_preview_step_once(going, spent) {
       Err(e) => {
         let _ = self.publish_preview.reqs.remove(0)
+        going.clear()
         self.publish_preview.going = None
         self.reply_later(protocol::CoreEvent::Err(head.id, e))
         return true
       }
       Ok(Some(res)) => {
         let _ = self.publish_preview.reqs.remove(0)
+        going.clear()
         self.publish_preview.going = None
         self.reply_later(protocol::CoreEvent::Ok(head.id, res, None))
         return true
