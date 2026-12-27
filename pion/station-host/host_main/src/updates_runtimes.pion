@@ -144,8 +144,21 @@ fn vp_of(path : String, found : Found) -> Option[String] {
   match find_command(path, "vp") { Some(o) if o.real == found.real => Some(o.on_path); _ => None }
 }
 
+// The Linux sandbox image links its CLIs to a private npm project. The station service puts the persistent
+// home's bin directory first. Install there only if the new command will take precedence over the image.
+fn image_update_prefix(path : String, home : String, kind : String, found : Found) -> Option[String] {
+  if !home.starts_with("/") || (kind != "codex" && kind != "claude") { return None }
+  if !found.real.starts_with("/opt/sbx-agents/node_modules/" + kind_package(kind) + "/") { return None }
+  let prefix = home + "/.local"
+  for dir in path.split(":") {
+    if dir + "/" + kind == found.on_path { return None }
+    if dir == prefix + "/bin" { return Some(prefix) }
+  }
+  None
+}
+
 /// `howToUpdateSoon` (POSIX and Windows shim dispatch).
-fn how_to_update_for_os(path : String, local_app_data : String, kind : String, found : Found, os : String, data : String = "") -> Plan {
+fn how_to_update_for_os(path : String, local_app_data : String, kind : String, found : Found, os : String, data : String = "", serverless_home : String = "") -> Plan {
   let real = if os == "win32" { found.real.replace("\\", "/") } else { found.real }
   let name = kind_name(kind)
   if kind == "agy" || kind == "kiro" { return how(found.on_path, ["update"]) }
@@ -173,7 +186,9 @@ fn how_to_update_for_os(path : String, local_app_data : String, kind : String, f
   if !npm_only && real.contains("/Caskroom/") { return using(brew(), ["upgrade", "--cask", formula]) }
   if !npm_only && real.contains("/Cellar/") { return using(brew(), ["upgrade", formula]) }
   if real.contains("/node_modules/") {
-    let prefix = match npm_prefix_of(found) { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
+    let mut npm_prefix = npm_prefix_of(found)
+    if npm_prefix is None && os == "linux" { npm_prefix = image_update_prefix(path, serverless_home, kind, found) }
+    let prefix = match npm_prefix { Some(p) => p; None => return Plan::Unable("station.updates.npmRootUnknown", [("path", real)]) }
     let target = if data != "" && is_own_node_dir(prefix, data, os) { own_node_global_for(data, os) } else { prefix }
     return using(npm_of_path(path, found, name), ["install", "-g", kind_package(kind) + "@latest", "--prefix", target])
   }
@@ -188,7 +203,8 @@ fn how_to_update_for_path(path : String, kind : String, found : Found, data : St
 }
 
 fn how_to_update(w : World, path : String, kind : String, found : Found, data : String = "") -> Plan {
-  how_to_update_for_os(path, main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data)
+  let home = if main_env_get(w, "STILLFAIL_HUB_MODE") == Some("serverless") { station_sys::env_homedir() } else { "" }
+  how_to_update_for_os(path, main_env_get(w, "LOCALAPPDATA").unwrap_or(""), kind, found, station_sys::os_name(), data=data, serverless_home=home)
 }
 
 /// The prefix's brew package as its path says it (`brewPackageIn`).
