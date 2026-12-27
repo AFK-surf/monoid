@@ -3,7 +3,7 @@
 // returns. No network, no long waits (retry delays of 0 s).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -132,6 +132,43 @@ exit 42
   assert.equal(r.status, 42);
   assert.equal(readLines(f.log).length, 3);
   assert.match(r.stderr, /failed \(exit 42\) after 3 attempts/);
+});
+
+test("partial JSON from a timed-out attempt does not corrupt retry stdout or leak temp files", (t) => {
+  const f = makeFakePionc(t, `
+if [ "$n" -eq 1 ]; then
+  printf '{"ok":true,"packages":[{'
+  exit 124
+fi
+printf '{"ok":true,"packages":[{"name":"host","dir":"/clean"}]}\\n'
+`);
+  const tmp = join(f.dir, "tmp");
+  mkdirSync(tmp);
+  const r = run(f.pionc, ["--json", "pion/app"], { TMPDIR: tmp });
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { ok: true, packages: [{ name: "host", dir: "/clean" }] });
+  assert.deepEqual(readdirSync(tmp), []);
+});
+
+test("all-failed attempts emit only the final attempt stdout and clean up temp files", (t) => {
+  const f = makeFakePionc(t, `
+if [ "$n" -eq 1 ]; then
+  printf '{"ok":true,"packages":[{'
+  exit 124
+fi
+if [ "$n" -eq 2 ]; then
+  printf 'truncated-second'
+  exit 128
+fi
+printf '{"ok":false,"error":"final"}\\n'
+exit 42
+`);
+  const tmp = join(f.dir, "tmp");
+  mkdirSync(tmp);
+  const r = run(f.pionc, ["--json", "pion/app"], { TMPDIR: tmp });
+  assert.equal(r.status, 42);
+  assert.deepEqual(JSON.parse(r.stdout), { ok: false, error: "final" });
+  assert.deepEqual(readdirSync(tmp), []);
 });
 
 test("missing arguments, nonexistent binary, or --offline exit 2 without calling pionc", (t) => {
