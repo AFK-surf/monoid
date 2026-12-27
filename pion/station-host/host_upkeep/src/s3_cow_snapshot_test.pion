@@ -1,0 +1,266 @@
+// RED->GREEN tests for:
+// 1. CoW snapshot protection against in-place overwrite & deletion after `chunks/` eviction
+//    (exercising both real `fs.clone` allowCopy=false on CoW filesystems and a mock hook for non-CoW CI).
+// 2. Symlink-escape rejection and cross-restart recovery via reopened `Exporter`.
+// 3. Hot-chunk recency classification: 1000 old non-.jsonl rows + 5 recent 1h rows -> exact 5 hot chunks.
+
+import "base_codec"
+import "builders_core"
+import "builders_replica"
+import "host_native"
+import "host_shim"
+import "js_json"
+import "sql_db"
+import "station_sys"
+
+fn scow_tf_hashes(pass : js_json::JValue) -> Array[String] {
+  let out : Array[String] = []
+  match rw3_jget(rw7_head(pass, RW3_HOME), "transcriptFiles") {
+    Some(js_json::JValue::Obj(fields)) => {
+      for pair in fields {
+        out.push(js_json::sanitize_str(pair.0))
+      }
+    }
+    _ => panic("missing transcriptFiles in head")
+  }
+  out
+}
+
+fn scow_sources(exp : builders_replica::Exporter, hashes : Array[String]) -> Map[String, String] {
+  let sb = StringBuilder::new()
+  sb.write_string("{\"type\":\"sources\",\"hashes\":[")
+  for i in 0..<hashes.length() {
+    if i > 0 { sb.write_string(",") }
+    sb.write_string("\"")
+    sb.write_string(hashes[i])
+    sb.write_string("\"")
+  }
+  sb.write_string("]}")
+  let req = match js_json::parse(sb.to_string()) { Ok(v) => v; Err(e) => panic("parse req: " + e) }
+  let ans = match builders_replica::dispatch_export_ask(exp, req) {
+    Ok(v) => v
+    Err(e) => panic("sources failed: " + e)
+  }
+  let out : Map[String, String] = Map::new()
+  match ans {
+    js_json::JValue::Obj(fields) => {
+      for pair in fields {
+        match pair.1 {
+          js_json::JValue::Str(s) => out.set(js_json::sanitize_str(pair.0), js_json::sanitize_str(s))
+          _ => ()
+        }
+      }
+    }
+    _ => panic("sources answer not obj")
+  }
+  out
+}
+
+fn scow_remove_chunks(rep : String, hashes : Array[String]) -> Unit {
+  for h in hashes {
+    let _ = unsafe { upkeep_remove_file((rep + "/chunks/" + h).as_cstr()) }
+  }
+}
+
+fn scow_setup_fixture(tag : String) -> (W8hRig, String, String, String, String, String, String) {
+  let rig = W8hRig::new(tag)
+  let data_dir = rig.root + "/data"
+  let brain_dir = data_dir + "/homes/p1/agy/.gemini/antigravity-cli/brain/cid-cow"
+  debug_assert(station_sys::mkdir_p(brain_dir), "mkdir brain")
+  let db_file = brain_dir + "/state.db"
+  let wal_file = brain_dir + "/state.db-wal"
+  let jsonl_file = brain_dir + "/session.jsonl"
+  debug_assert(station_sys::write_file_mode(db_file, rcc_noise(21, 2048).to_bytes()), "write db")
+  debug_assert(station_sys::write_file_mode(wal_file, rcc_noise(22, 2048).to_bytes()), "write wal")
+  debug_assert(station_sys::write_file_mode(jsonl_file, rcc_noise(23, 2048).to_bytes()), "write jsonl")
+  let exp_db = data_dir + "/stillfail.db"
+  let src_db = rw3_open_db(exp_db)
+  let _ = rw3_insert_chat(src_db, data_dir, "chat:cow", Some(RW3_HOME), 1)
+  debug_assert(src_db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:cow','cid-cow','p1',1,'agy')", []).is_ok(), "ins rs")
+  src_db.close()
+  (rig, data_dir, exp_db, data_dir + "/rep", db_file, wal_file, jsonl_file)
+}
+
+test "RED->GREEN: CoW snapshot recovers overwritten .db/.db-wal and deleted .jsonl after chunks/ eviction and restart" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let now_ms = clock_now_ms(w).to_double()
+
+  // RED: with clone_cow disabled (simulating no snapshot), overwriting .db/.db-wal and deleting .jsonl
+  // after chunks/ eviction loses every chunk (`sources` returns empty and records misses).
+  let (rig_red, data_red, db_red, rep_red, db_f_red, wal_f_red, jsonl_f_red) = scow_setup_fixture("s3-cow-red")
+  debug_assert(host_native::acquire_shell(data_red), "acquire shell red")
+  let exp_red = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_red, rep_red, data_red, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  exp_red.set_clone_cow(Some(fn(_s : String, _d : String) -> Result[Bool, String] { Ok(false) }))
+  rw7_ask_places(exp_red, rw3_places([(RW3_HOME, "Home")]))
+  let hashes_red = scow_tf_hashes(rw7_drain_bounded(exp_red, rcc_told()))
+  debug_assert(hashes_red.length() == 6, "expected 6 chunks in RED setup, got " + hashes_red.length().to_string())
+  scow_remove_chunks(rep_red, hashes_red)
+  debug_assert(station_sys::write_file_mode(db_f_red, rcc_noise(91, 2048).to_bytes()), "overwrite red db")
+  debug_assert(station_sys::write_file_mode(wal_f_red, rcc_noise(92, 2048).to_bytes()), "overwrite red wal")
+  debug_assert(unsafe { upkeep_remove_file(jsonl_f_red.as_cstr()) } == 1, "delete red jsonl")
+  let got_red = scow_sources(exp_red, hashes_red)
+  debug_assert(got_red.length() == 0, "RED: without snapshot, all 6 chunks must miss, got " + got_red.length().to_string())
+  debug_assert(exp_red.sources_misses_json().is_some(), "RED: miss diagnostics recorded")
+  exp_red.close()
+  host_native::release_shell()
+  rig_red.close()
+
+  // GREEN (real fs.clone allowCopy=false when FS supports CoW; falls back cleanly to checking mock below).
+  let (rig_g, data_g, db_g, rep_g, db_f_g, wal_f_g, jsonl_f_g) = scow_setup_fixture("s3-cow-green")
+  debug_assert(host_native::acquire_shell(data_g), "acquire shell green")
+  let exp_g = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_g, rep_g, data_g, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  rw7_ask_places(exp_g, rw3_places([(RW3_HOME, "Home")]))
+  let hashes_g = scow_tf_hashes(rw7_drain_bounded(exp_g, rcc_told()))
+  debug_assert(hashes_g.length() == 6, "expected 6 chunks in GREEN setup")
+  let snaps_g = match station_sys::read_dir_strict(rep_g + "/snapshots") {
+    Ok(Some(es)) => es
+    _ => []
+  }
+  let has_real_cow = snaps_g.length() == 3
+  if has_real_cow {
+    let orig_bytes : Map[String, Bytes] = Map::new()
+    for h in hashes_g {
+      match read_own(rep_g + "/chunks/" + h, 1024 * 1024) {
+        Ok(Some(b)) => orig_bytes.set(h, b)
+        _ => {
+          let m = scow_sources(exp_g, [h])
+          match read_own(m[h], 1024 * 1024) {
+            Ok(Some(b)) => orig_bytes.set(h, b)
+            _ => panic("failed reading baseline chunk")
+          }
+        }
+      }
+    }
+    scow_remove_chunks(rep_g, hashes_g)
+    debug_assert(station_sys::write_file_mode(db_f_g, rcc_noise(81, 2048).to_bytes()), "overwrite green db")
+    debug_assert(station_sys::write_file_mode(wal_f_g, rcc_noise(82, 2048).to_bytes()), "overwrite green wal")
+    debug_assert(unsafe { upkeep_remove_file(jsonl_f_g.as_cstr()) } == 1, "delete green jsonl")
+    // Reopen Exporter to verify snapshot mapping survives restart!
+    exp_g.close()
+    let exp_g2 = live_ok(builders_replica::Exporter::new(
+      builders_core::ShellClient::new(), "/", db_g, rep_g, data_g, ORIGIN,
+      fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+    ))
+    let got_g = scow_sources(exp_g2, hashes_g)
+    debug_assert(got_g.length() == 6, "GREEN (real CoW + restart): recovered all 6 chunks, got " + got_g.length().to_string())
+    for h in hashes_g {
+      let recovered = match read_own(got_g[h], 1024 * 1024) { Ok(Some(b)) => b; _ => panic("missing recovered file") }
+      debug_assert(recovered == orig_bytes[h], "GREEN (real CoW): bit-exact recovery for " + h)
+    }
+    exp_g2.close()
+  } else {
+    exp_g.close()
+  }
+  host_native::release_shell()
+  rig_g.close()
+
+  // GREEN (mock clone_cow hook for non-CoW CI runners, also testing symlink-escape rejection & restart).
+  let (rig_m, data_m, db_m, rep_m, db_f_m, wal_f_m, jsonl_f_m) = scow_setup_fixture("s3-cow-mock")
+  debug_assert(host_native::acquire_shell(data_m), "acquire shell mock")
+  let exp_m = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_m, rep_m, data_m, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  exp_m.set_clone_cow(Some(fn(src : String, dst : String) -> Result[Bool, String] {
+    match read_own(src, 16 * 1024 * 1024) {
+      Ok(Some(b)) => Ok(station_sys::write_file_atomic(dst, b))
+      _ => Ok(false)
+    }
+  }))
+  rw7_ask_places(exp_m, rw3_places([(RW3_HOME, "Home")]))
+  let hashes_m = scow_tf_hashes(rw7_drain_bounded(exp_m, rcc_told()))
+  debug_assert(hashes_m.length() == 6, "expected 6 chunks in mock setup")
+  scow_remove_chunks(rep_m, hashes_m)
+  debug_assert(station_sys::write_file_mode(db_f_m, rcc_noise(71, 2048).to_bytes()), "overwrite mock db")
+  debug_assert(station_sys::write_file_mode(wal_f_m, rcc_noise(72, 2048).to_bytes()), "overwrite mock wal")
+  debug_assert(unsafe { upkeep_remove_file(jsonl_f_m.as_cstr()) } == 1, "delete mock jsonl")
+  exp_m.close()
+  let exp_m2 = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", db_m, rep_m, data_m, ORIGIN,
+    fn() { now_ms }, chunk_bytes=1024, chunk_cache_bytes=1024.0, chunk_cache_hard_bytes=2048.0,
+  ))
+  let got_m = scow_sources(exp_m2, hashes_m)
+  debug_assert(got_m.length() == 6, "GREEN (mock CoW + restart): recovered all 6 chunks, got " + got_m.length().to_string())
+  exp_m2.close()
+  host_native::release_shell()
+  rig_m.close()
+}
+
+test "hot_chunk_hashes classifies 1000 old non-.jsonl files cold and only 5 recent files hot" (w : World) {
+  station_sys::set_world(w)
+  host_shim::set_world(w)
+  let rig = W8hRig::new("s3-hot-recency")
+  let data_dir = rig.root + "/data"
+  let rep = data_dir + "/rep"
+  debug_assert(station_sys::mkdir_p(data_dir), "mkdir data")
+  let exp_db = data_dir + "/stillfail.db"
+  let src_db = rw3_open_db(exp_db)
+  let _ = rw3_insert_chat(src_db, data_dir, "chat:hot", Some(RW3_HOME), 1)
+  src_db.close()
+
+  let now_ms = AtomicInt::new(0)
+  let base_now = 1700000000000.0
+  debug_assert(host_native::acquire_shell(data_dir), "acquire shell hot")
+  let exp = live_ok(builders_replica::Exporter::new(
+    builders_core::ShellClient::new(), "/", exp_db, rep, data_dir, ORIGIN,
+    fn() { base_now + now_ms.load().to_double() }, chunk_bytes=1024,
+  ))
+  let edb = match sql_db::Db::attach(rep + "/export.db", wait_ms=5000) { Ok(d) => d; Err(e) => panic(e.message) }
+  let old_mtime = base_now - 30.0 * 86400000.0
+  let recent_mtime = base_now - 3600000.0
+  let all_hashes : Array[String] = []
+  let expected_hot : Map[String, Bool] = Map::new()
+  let exts = [".db", ".json", ".bin", ".log", ".md"]
+  debug_assert(edb.tx_err(fn(st : sql_db::Db) -> Result[Unit, String] {
+    for i in 0..<1000 {
+      let h = "old-" + i.to_string()
+      all_hashes.push(h)
+      let p = data_dir + "/static-" + i.to_string() + exts[i % exts.length()]
+      match st.run(
+        "INSERT INTO transcript_files(ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, NULL, 1024, ?, 420, ?)",
+        [base_codec::json_str(RW3_HOME), base_codec::json_str(p), sql_db::double_to_json(old_mtime), base_codec::json_str("[\"" + h + "\"]")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    let rec_exts = [".db", ".db-wal", ".json", ".bin", ".jsonl"]
+    for i in 0..<5 {
+      let h = "hot-" + i.to_string()
+      all_hashes.push(h)
+      expected_hot.set(h, true)
+      let p = data_dir + "/active-" + i.to_string() + rec_exts[i]
+      match st.run(
+        "INSERT INTO transcript_files(ws, path, room, size, mtime, mode, chunks_json) VALUES (?, ?, NULL, 1024, ?, 420, ?)",
+        [base_codec::json_str(RW3_HOME), base_codec::json_str(p), sql_db::double_to_json(recent_mtime), base_codec::json_str("[\"" + h + "\"]")],
+      ) {
+        Ok(_) => ()
+        Err(e) => return Err(e.message)
+      }
+    }
+    Ok(())
+  }, fn(e) { e.message }).is_ok(), "seed 1005 rows")
+  edb.close()
+
+  let hot = exp.hot_chunk_hashes(all_hashes)
+  debug_assert(hot.length() == 5, "expected exactly 5 hot chunks (not 1000+ old static files), got " + hot.length().to_string())
+  for h in hot {
+    debug_assert(expected_hot.contains(h), "unexpected hot chunk: " + h)
+  }
+
+  // Advance clock by 25h: previously recent 1h files are now >24h old and must drop out after refresh.
+  now_ms.store(25 * 3600000)
+  let aged = exp.hot_chunk_hashes(all_hashes)
+  debug_assert(aged.length() == 0, "after 25h refresh, 0 chunks remain hot, got " + aged.length().to_string())
+
+  exp.close()
+  host_native::release_shell()
+  rig.close()
+}

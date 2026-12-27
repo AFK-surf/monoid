@@ -436,7 +436,7 @@ test "convergence testbench: hot mutations, cache eviction, 503 retries, oversiz
   for l in logs {
     debug_assert(!l.contains("conv-target-secret") && !l.contains(rig.root) && !l.contains("state.db"), "no raw target.id or paths leaked: " + l)
     if l.contains("reason=oversized") { saw_ov = true }
-    if l.contains("stepped yields=") && l.contains("uploaded_chunks=") && l.contains("remaining_chunks=") { saw_step = true }
+    if l.contains("stepped yields=") && l.contains("uploaded_chunks=") && l.contains("uploaded_logs=") && l.contains("remaining_chunks=") { saw_step = true }
   }
   debug_assert(saw_ov, "oversized attachment skip logged")
   debug_assert(final_hard_evicts.load() > 0, "expected hard evictions under constrained cache, got " + final_hard_evicts.load().to_string())

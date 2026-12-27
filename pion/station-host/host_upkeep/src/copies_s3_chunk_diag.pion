@@ -410,6 +410,7 @@ fn s3_log_stepped(log_err : (String) -> Unit, target_id : String, yields : Int, 
     let ms = if elapsed_ms < 0L { 0L } else { elapsed_ms }
     let tail = match stats {
       Some(ss) => " uploaded_chunks=" + ss.uploaded_chunks.to_string() +
+      " uploaded_logs=" + ss.uploaded_logs.to_string() +
       " uploaded_bytes=" + ss.uploaded_bytes.to_string() +
       " remaining_chunks=" + ss.remaining_chunks.to_string() +
       " remaining_bytes=" + ss.remaining_bytes.to_string() +
