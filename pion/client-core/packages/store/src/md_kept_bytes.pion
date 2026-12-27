@@ -144,8 +144,8 @@ pub fn md_kept_bytes_of(rows : Array[Array[base_codec::Json]]) -> Array[String] 
   md_kept_bytes_statements(had)
 }
 
-/// `md_kept` made where missing, with its counts' triggers where the logs' are kept (`ensureMdKept(sql, counted)`), out
-/// of any transaction (an account's database as it is opened): what makes them in one transaction of its own.
+/// `md_kept` made where missing, with its counts' triggers where the logs' are kept (`ensureMdKept(sql, counted)`), in
+/// one burst so the install can also run inside a new database's transaction.
 pub fn ensure_md_kept_counted(db : sql::Sql) -> sql::SqlResult[Unit] {
   match ensure_md_kept(db) {
     sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
@@ -157,26 +157,12 @@ pub fn ensure_md_kept_counted(db : sql::Sql) -> sql::SqlResult[Unit] {
   }
   let todo = md_kept_bytes_of(rows)
   if todo.length() == 0 { return sql::SqlResult::Ok(()) }
-  match db.exec("BEGIN IMMEDIATE") {
-    sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
-    sql::SqlResult::Ok(_) => ()
-  }
-  for s in todo {
-    match db.exec(s) {
-      sql::SqlResult::Err(e) => {
-        let _ = db.exec("ROLLBACK")
-        return sql::SqlResult::Err(e)
-      }
-      sql::SqlResult::Ok(_) => ()
+  sql::Burst::new(db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {
+    for s in todo {
+      if b.exec(s) is sql::SqlResult::Err(e) { return sql::SqlResult::Err(e) }
     }
-  }
-  match db.exec("COMMIT") {
-    sql::SqlResult::Err(e) => {
-      let _ = db.exec("ROLLBACK")
-      sql::SqlResult::Err(e)
-    }
-    sql::SqlResult::Ok(_) => sql::SqlResult::Ok(())
-  }
+    sql::SqlResult::Ok(())
+  })
 }
 
 /// What all the trees take (`MdStore`'s budget, kept-cache.ts `#mdSize`): of their counts where every station's are

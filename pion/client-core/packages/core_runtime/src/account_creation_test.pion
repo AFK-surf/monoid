@@ -1,0 +1,203 @@
+// Keep a second connection to the same SQLite database across a failed or successful account open.
+
+import "base_codec"
+import "shell"
+import "sql"
+import "sqlite_shell"
+import "store"
+
+fn creation_db(s : sqlite_shell::SqliteShell, name : String) -> sql::Sql {
+  match sql::Sql::open(s.sh, name) {
+    sql::SqlResult::Ok(db) => db
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+}
+
+fn created_account(sh : shell::Shell, name : String) -> sql::Sql {
+  match open_checked_account_db(sh, name) {
+    Ok((db, false)) => db
+    Ok(_) => panic("new account opened read-only")
+    Err(e) => panic(e)
+  }
+}
+
+fn creation_statements(s : sqlite_shell::SqliteShell, prefix : String) -> Int {
+  let mut n = 0
+  for q in s.ran { if q.starts_with(prefix) { n += 1 } }
+  n
+}
+
+fn creation_schema(db : sql::Sql) -> String {
+  let out : Array[String] = []
+  let schema = "SELECT type,name,tbl_name,sql FROM sqlite_master ORDER BY type,name"
+  for q in [schema, "SELECT * FROM meta ORDER BY key", "PRAGMA recursive_triggers", "PRAGMA user_version", "PRAGMA application_id", "PRAGMA foreign_keys", "PRAGMA journal_mode", "PRAGMA synchronous"] {
+    match db.all(q) {
+      sql::SqlResult::Err(e) => panic(e.message)
+      sql::SqlResult::Ok(rows) => {
+        for row in rows { out.push(base_codec::json_stringify(base_codec::Json::Arr(row))) }
+      }
+    }
+  }
+  out.join("\n")
+}
+
+test "account creation: one commit through the last index, same schema as a rebuild" {
+  let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+  let db = created_account(s.sh, "account-first")
+  mg_must(!db.has_soon_open() && db.in_transaction() is sql::SqlResult::Ok(false), "committed before return")
+  let commits = creation_statements(s, "COMMIT")
+  mg_must(commits == 1, "expected one commit, saw " + commits.to_string())
+  mg_must(creation_statements(s, "BEGIN") == 1 && s.ran[s.ran.length() - 1] == "COMMIT", "one outer transaction through the last install")
+  mg_must(creation_statements(s, "DROP INDEX chat_marked") == 1 && creation_statements(s, "DROP INDEX IF EXISTS chat_marked") == 0, "retire chat_marked just once")
+  let schema = creation_schema(db)
+  db.close()
+  let restored = match open_checked_account_db(s.sh, "account-rebuild", rebuilding=true) {
+    Ok((d, false)) => d
+    _ => panic("rebuild")
+  }
+  mg_must(creation_statements(s, "COMMIT") > 2 && creation_schema(restored) == schema, "same tables, indexes, triggers, metadata and pragmas as a rebuild")
+  restored.close()
+  s.ran.clear()
+  let old = creation_db(s, "account-older")
+  mg_exec(old, "CREATE TABLE older (x INTEGER); INSERT INTO older VALUES(42)")
+  old.close()
+  let other = created_account(s.sh, "account-older")
+  mg_must(mg_count(other, "SELECT x FROM older") == 42 && creation_statements(s, "COMMIT") > 2, "version zero with data still migrates in steps")
+  other.close()
+  s.ran.clear()
+  let again = created_account(s.sh, "account-first")
+  mg_must(creation_schema(again) == schema, "complete on the next open")
+  mg_must(creation_statements(s, "BEGIN") == 0 && creation_statements(s, "SELECT 1 FROM pragma_query_only") == 0, "skip the empty check and transaction on a current database")
+  again.close()
+  s.dispose()
+}
+
+let CREATION_OPTIONAL : String = "CREATE TRIGGER IF NOT EXISTS session_connect_active_put "
+
+// Fail after an install has made its table. SQLite can also roll the whole transaction back itself.
+fn creation_fault(s : sqlite_shell::SqliteShell, at : String, events : Array[String], lose : Bool = false, partial : Bool = false, fail_undo : String = "") -> shell::Shell {
+  shell::Shell::stood_in(s.sh.rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      if op == "sql.close" { events.push("close") }
+      let q = match base_codec::json_get(args, "sql") { Some(base_codec::Json::Str(v)) => v; _ => "" }
+      if op == "sql.exec" && fail_undo != "" && !events.is_empty() && q.starts_with(fail_undo) {
+        events.push("undo")
+        return shell::AskResult::Err(shell::ShellError::{ message: "SQLITE_CORRUPT: injected savepoint error" })
+      }
+      if op == "sql.exec" && q.starts_with(at) {
+        events.push("fault")
+        if lose || partial {
+          let id = base_codec::json_get(args, "id").unwrap_or(base_codec::Json::Null)
+          let stmt = if lose { "ROLLBACK" } else { q.split(";")[0] }
+          let r = s.answer(op, base_codec::json_obj([("id", id), ("sql", base_codec::json_str(stmt))]))
+          if r is shell::AskResult::Err(e) { panic(e.message) }
+        }
+        return shell::AskResult::Err(shell::ShellError::{ message: if lose { "database or disk is full" } else { "injected write error" } })
+      }
+      s.answer(op, args)
+    }, fn(n : Int) -> Bytes { Bytes::new(n) })
+}
+
+test "account creation: a required schema, tail, commit or lost transaction failure closes and leaves nothing" {
+  for at in ["CREATE TABLE IF NOT EXISTS shared_sidecar ", "CREATE TRIGGER log_bytes_md_kept_put ", "CREATE INDEX IF NOT EXISTS chat_recent ", "COMMIT", CREATION_OPTIONAL] {
+    let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+    let events : Array[String] = []
+    let sh = creation_fault(s, at, events, lose=at == CREATION_OPTIONAL)
+    guard open_checked_account_db(sh, "account-failed") is Err(e) else { panic("must refuse " + at) }
+    if at == CREATION_OPTIONAL {
+      mg_must(unavailable_database(e) && e.contains("database or disk is full"), "lost transaction must retain the disk error: " + e)
+    }
+    mg_must(events.join(",") == "fault,close", "close after " + at)
+    let db = creation_db(s, "account-failed")
+    mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master") == 0, "no partial schema after " + at)
+    mg_must(mg_count(db, "PRAGMA user_version") == 0, "no version after " + at)
+    db.close()
+    let retry = created_account(s.sh, "account-failed")
+    mg_must(mg_count(retry, "PRAGMA user_version") == store::schema_version(), "retry succeeds")
+    retry.close()
+    s.dispose()
+  }
+}
+
+test "account creation: failed savepoint cleanup closes the handle and keeps the fatal error" {
+  for op in ["ROLLBACK TO SAVEPOINT ", "RELEASE SAVEPOINT "] {
+    let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+    let events : Array[String] = []
+    let sh = creation_fault(s, CREATION_OPTIONAL, events, fail_undo=op)
+    guard open_checked_account_db(sh, "account-undo") is Err(e) else { panic("must refuse " + op) }
+    mg_must(events.join(",") == "fault,undo,close", "close after " + op)
+    mg_must(corrupt_database(e) && e.contains("injected savepoint error"), op + "lost the corruption error: " + e)
+    let db = creation_db(s, "account-undo")
+    mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master") == 0 && mg_count(db, "PRAGMA user_version") == 0, "no partial creation after " + op)
+    db.close()
+    s.dispose()
+  }
+}
+
+test "account creation: an empty query-only database follows the original migration path" {
+  let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+  let reader = shell::Shell::stood_in(s.sh.rt,
+    fn(_ : Int64, _ : String, _ : base_codec::Json, _ : Option[Bytes]) -> Unit {},
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let res = s.answer(op, args)
+      if op == "sql.open" && res is shell::AskResult::Ok(info) {
+        guard base_codec::json_get(info, "id") is Some(id) else { panic("missing connection id") }
+        let stmt = base_codec::json_obj([("id", id), ("sql", base_codec::json_str("PRAGMA query_only = ON"))])
+        if s.answer("sql.exec", stmt) is shell::AskResult::Err(e) { panic(e.message) }
+      }
+      res
+    }, fn(n : Int) -> Bytes { Bytes::new(n) })
+  guard open_checked_account_db(reader, "account-readonly") is Err(e) else { panic("query-only database accepted") }
+  mg_must(e.contains("readonly database") && creation_statements(s, "SELECT 1 FROM pragma_query_only") == 1, e)
+  mg_must(creation_statements(s, "SAVEPOINT ") == 0 && creation_statements(s, "COMMIT") == 0, "no outer creation transaction")
+  guard open_checked_account_db(reader, "account-readonly", rebuilding=true) is Err(original) else { panic("query-only rebuild accepted") }
+  mg_must(e == original, "same rejection as the original migration path")
+  s.dispose()
+}
+
+test "account creation: an optional install loses only its own savepoint" {
+  let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+  let events : Array[String] = []
+  let db = created_account(creation_fault(s, CREATION_OPTIONAL, events), "account-optional")
+  mg_must(events.join(",") == "fault", "reached optional trigger")
+  mg_must(creation_statements(s, "ROLLBACK TO SAVEPOINT ") == 1 && creation_statements(s, "COMMIT") == 1, "one savepoint rolled back")
+  mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master WHERE name='session_connect_active_row'") == 0, "no table left by the failed install")
+  mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master WHERE name IN ('shared_sidecar','md_kept','chat_marks')") == 3, "later installs committed")
+  db.close()
+  s.dispose()
+}
+
+test "account creation: a partial batch of optional DDL leaves no table behind" {
+  for target in [("CREATE TABLE IF NOT EXISTS chat_linked_meta ", "chat_linked_meta"), (store::SLACK_SAID_USER_DDL, "slack_who")] {
+    let (at, name) = target
+    let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+    let events : Array[String] = []
+    let sh = creation_fault(s, at, events, partial=name == "chat_linked_meta")
+    let db = created_account(sh, "account-partial")
+    mg_must(events.join(",") == "fault" && creation_statements(s, "COMMIT") == 1, "reached " + name)
+    mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master WHERE name='" + name + "'") == 0, "partial install of " + name)
+    mg_must(mg_count(db, "SELECT count(*) FROM sqlite_master WHERE name='md_kept'") == 1, "later install")
+    db.close()
+    s.dispose()
+  }
+}
+
+test "account creation: the store also commits once without extra indexes and skips newer databases" {
+  let s = sqlite_shell::SqliteShell::new(Harness::new().rt)
+  let h = match store::open_account_db(s.sh, "account-store") {
+    sql::SqlResult::Ok(h) => h
+    sql::SqlResult::Err(e) => panic(e.message)
+  }
+  mg_must(creation_statements(s, "COMMIT") == 1, "store open uses one transaction")
+  mg_exec(h.db, "PRAGMA user_version=9999")
+  h.db.close()
+  s.ran.clear()
+  let db = match open_checked_account_db(s.sh, "account-store") {
+    Ok((db, true)) => db
+    _ => panic("expected read-only")
+  }
+  mg_must(db.is_read_only() && creation_statements(s, "BEGIN") == 0 && creation_statements(s, "SELECT 1 FROM pragma_query_only") == 0, "no creation attempt on a newer database")
+  db.close()
+  s.dispose()
+}
