@@ -164,33 +164,49 @@ test "parity(screen-input): wheel with command, combined mods, right-modifier du
   debug_assert(j_int(w.mac[8], "keycode") == 122 && j_int(w.mac[8], "flags") == fn_flag, "F1 carries fn flag")
 }
 
-test "parity(screen-input): member handoff release drops button, modifiers, and still-down regular keys; helper close omits regular keys" {
+test "parity(screen-input): member handoff release and helper close release buttons, held non-modifier keys, and modifiers" {
   let w = CapturedWires::new()
   let pipe = test_capture(w)
   let inp = ScreenInput::new()
   let cmd = 1048576
   let shift = 131072
+  let numpad = 2097152
+  let fn_flag = 8388608
   inp.release(pipe)
-  debug_assert(w.mac.length() == 0, "idle release emits nothing")
-  // Already-released regular key must not be re-emitted on member handoff release.
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 0, "idle release and release_helper emit nothing")
+  // Already-released regular key must not be re-emitted on either release path.
   send_key(inp, pipe, "down", "KeyC", 0)
   send_key(inp, pipe, "up", "KeyC", 0)
   w.clear()
   inp.release(pipe)
-  debug_assert(w.mac.length() == 0, "already-released key emits 0 ops on release")
-  // Desktop helper close (`release_helper`) releases buttons first (with held modifier flags) then modifiers only, omitting bare regular keys.
-  send_key(inp, pipe, "down", "KeyC", 0)
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 0, "already-released key emits 0 ops on release and release_helper")
+  // Repeated bare Tab down (`keycode 48`) -> `release_helper` emits single Tab up (`flags=0`); second call is idempotent.
+  send_key(inp, pipe, "down", "Tab", 0)
+  send_key(inp, pipe, "down", "Tab", 0)
   w.clear()
   inp.release_helper(pipe)
-  debug_assert(w.mac.length() == 0, "helper close emits 0 ops for bare non-modifier key")
-  send_key(inp, pipe, "down", "KeyC", 0)
+  debug_assert(w.mac.length() == 1, "helper close emits single Tab up for repeated bare Tab down")
+  debug_assert(
+    j_int(w.mac[0], "keycode") == 48 &&
+    station_common::json_bool_field(w.mac[0], "down") == Some(false) &&
+    j_int(w.mac[0], "flags") == 0,
+    "helper close releases bare Tab with flags=0",
+  )
+  w.clear()
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 0, "second helper close after bare Tab emits nothing")
+  // Desktop helper close (`release_helper`) releases buttons first, then held non-modifier keys, then modifiers.
+  send_key(inp, pipe, "down", "Tab", 2)
   send_key(inp, pipe, "down", "MetaLeft", 4)
+  send_key(inp, pipe, "down", "ArrowLeft", 0)
   send_key(inp, pipe, "down", "ShiftLeft", 12)
   send_ptr(inp, pipe, "down", 0.2, 0.3, 1)
   send_ptr(inp, pipe, "move", 0.6, 0.7, 1)
   w.clear()
   inp.release_helper(pipe)
-  debug_assert(w.mac.length() == 3, "helper close emits mouse up + 2 modifier ups (no KeyC up)")
+  debug_assert(w.mac.length() == 5, "helper close emits mouse up + 2 non-modifier ups + 2 modifier ups")
   debug_assert(
     station_common::json_str_field(w.mac[0], "op") == Some("mouse") &&
     station_common::json_str_field(w.mac[0], "type") == Some("up") &&
@@ -203,16 +219,44 @@ test "parity(screen-input): member handoff release drops button, modifiers, and 
   )
   debug_assert(base_codec::json_get(w.linux[0], "flags").is_none(), "linux helper close mouse omits flags")
   debug_assert(
-    j_int(w.mac[1], "keycode") == 55 &&
+    j_int(w.mac[1], "keycode") == 48 &&
     station_common::json_bool_field(w.mac[1], "down") == Some(false) &&
-    j_int(w.mac[1], "flags") == shift,
-    "helper close releases MetaLeft second with remaining shift flag",
+    j_int(w.mac[1], "flags") == (cmd | shift),
+    "helper close releases Tab second with cmd|shift",
   )
   debug_assert(
-    j_int(w.mac[2], "keycode") == 56 &&
+    j_int(w.mac[2], "keycode") == 123 &&
     station_common::json_bool_field(w.mac[2], "down") == Some(false) &&
-    j_int(w.mac[2], "flags") == 0,
-    "helper close releases ShiftLeft third with 0 flags",
+    j_int(w.mac[2], "flags") == (cmd | shift | numpad | fn_flag),
+    "helper close releases ArrowLeft third with cmd|shift|numpad|fn",
+  )
+  debug_assert(
+    j_int(w.mac[3], "keycode") == 55 &&
+    station_common::json_bool_field(w.mac[3], "down") == Some(false) &&
+    j_int(w.mac[3], "flags") == shift,
+    "helper close releases MetaLeft fourth with remaining shift flag",
+  )
+  debug_assert(
+    j_int(w.mac[4], "keycode") == 56 &&
+    station_common::json_bool_field(w.mac[4], "down") == Some(false) &&
+    j_int(w.mac[4], "flags") == 0,
+    "helper close releases ShiftLeft fifth with 0 flags",
+  )
+  w.clear()
+  inp.release_helper(pipe)
+  debug_assert(w.mac.length() == 0, "second helper close emits nothing")
+  // Stale key.mods on a held non-modifier key must not leak after the modifier is released.
+  send_key(inp, pipe, "down", "ShiftLeft", 8)
+  send_key(inp, pipe, "down", "KeyC", 8)
+  send_key(inp, pipe, "up", "ShiftLeft", 0)
+  w.clear()
+  inp.release_helper(pipe)
+  debug_assert(
+    w.mac.length() == 1 &&
+    j_int(w.mac[0], "keycode") == 8 &&
+    station_common::json_bool_field(w.mac[0], "down") == Some(false) &&
+    j_int(w.mac[0], "flags") == 0,
+    "stale key.mods does not leak on KeyC up after ShiftLeft up",
   )
   // Member handoff (`release`, ScreenHub.#watchOnly) releases keys first (keeping original portal mods) and then mouse buttons (with flags=0).
   send_key(inp, pipe, "down", "MetaLeft", 4)
@@ -347,12 +391,115 @@ test "parity(screen-input): HelperView suppresses release writes once the deskto
   let pipe = ScreenCapture::{ ..test_capture(w), desktop: Some(helper) }
   let inp = ScreenInput::new()
   send_key(inp, pipe, "down", "ShiftLeft", 8)
-  debug_assert(w.mac.length() == 1, "key down forwarded while helper pipe is open")
+  send_key(inp, pipe, "down", "Tab", 0)
+  debug_assert(w.mac.length() == 2, "key downs forwarded while helper pipe is open")
   // Helper pipe hits EOF on read -> marks DesktopFrames closed.
   let eof = helper.fill(Bytes::new(5), clock_monotonic_us() + 1000000L)
   debug_assert(eof is Err(_), "helper EOF returns error")
   debug_assert(helper.closed, "helper marked closed on EOF")
-  // Release after pipe close must suppress all writes.
+  // Release after pipe close must suppress all writes (modifier and non-modifier).
   inp.release_helper(pipe)
-  debug_assert(w.mac.length() == 1, "release_helper emits 0 writes after helper pipe close")
+  debug_assert(w.mac.length() == 2, "release_helper emits 0 writes after helper pipe close")
+}
+
+test "parity(screen-input): WinNative helper close and handoff release non-modifier and Win-only keys and modifiers" {
+  let opts = desktop_video_options(base_codec::json_obj([("codecs", base_codec::json_arr([base_codec::json_str("h264")]))]))
+  let stop = host_runtime::CancelToken::new()
+  let sent : Array[String] = []
+  let write = fn(raw : String) -> Result[Unit, String] { sent.push(raw); Ok(()) }
+  let win_state = WinInputState::new()
+  let win_pipe = desktop_pipe(stop, WinNative(win_state), opts, "h264", fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) }, write)
+  let cap = desktop_screen_capture(win_pipe, "desktop")
+  let inp = ScreenInput::new()
+  // Already-released Win-only key emits 0 ops on release_helper.
+  send_key(inp, cap, "down", "Pause", 0)
+  send_key(inp, cap, "up", "Pause", 0)
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 0, "already-released Pause emits 0 frames")
+  // Held Tab (repeated) + Pause (Win-only) + ControlLeft + right mouse button -> mouse up, Tab, Pause, ControlLeft.
+  send_key(inp, cap, "down", "Tab", 0)
+  send_key(inp, cap, "down", "Tab", 0)
+  send_key(inp, cap, "down", "Pause", 0)
+  send_key(inp, cap, "down", "ControlLeft", 2)
+  send_ptr(inp, cap, "down", 0.3, 0.4, 2)
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 4, "WinNative release_helper emits 4 frames, got " + sent.length().to_string())
+  let f0 = decode_win_frame3_json(sent[0])
+  let f1 = decode_win_frame3_json(sent[1])
+  let f2 = decode_win_frame3_json(sent[2])
+  let f3 = decode_win_frame3_json(sent[3])
+  debug_assert(station_common::json_str_field(f0, "op") == Some("mouse") && station_common::json_str_field(f0, "type") == Some("up") && j_int(f0, "button") == 2, "WinNative mouse up first")
+  debug_assert(j_int(f1, "scan") == 0x0f && station_common::json_bool_field(f1, "down") == Some(false), "WinNative Tab up second")
+  debug_assert(j_int(f2, "vk") == 0x13 && station_common::json_bool_field(f2, "down") == Some(false), "WinNative Pause up third")
+  debug_assert(j_int(f3, "scan") == 0x1d && station_common::json_bool_field(f3, "down") == Some(false), "WinNative ControlLeft up fourth")
+  debug_assert(win_state.held.is_empty(), "WinInputState.held cleared after release_helper")
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 0, "second WinNative release_helper is idempotent")
+  // OSLeft (Win-only modifier) + Tab -> Tab up before OSLeft up (scan 0x5b, ext=true).
+  send_key(inp, cap, "down", "OSLeft", 4)
+  send_key(inp, cap, "down", "Tab", 0)
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 2, "WinNative OSLeft+Tab emits 2 frames")
+  let g0 = decode_win_frame3_json(sent[0])
+  let g1 = decode_win_frame3_json(sent[1])
+  debug_assert(j_int(g0, "scan") == 0x0f && station_common::json_bool_field(g0, "down") == Some(false), "Tab released before OSLeft")
+  debug_assert(j_int(g1, "scan") == 0x5b && station_common::json_bool_field(g1, "ext") == Some(true) && station_common::json_bool_field(g1, "down") == Some(false), "OSLeft released last")
+  debug_assert(win_state.held.is_empty(), "WinInputState.held cleared after OSLeft release_helper")
+  // WinNative watch-only handoff `release` also releases held Pause and OSLeft cleanly.
+  send_key(inp, cap, "down", "OSLeft", 4)
+  send_key(inp, cap, "down", "Pause", 0)
+  sent.clear()
+  inp.release(cap)
+  debug_assert(sent.length() == 2, "WinNative handoff release emits OSLeft and Pause ups")
+  let h0 = decode_win_frame3_json(sent[0])
+  let h1 = decode_win_frame3_json(sent[1])
+  debug_assert(j_int(h0, "scan") == 0x5b && station_common::json_bool_field(h0, "ext") == Some(true) && station_common::json_bool_field(h0, "down") == Some(false), "WinNative handoff releases OSLeft")
+  debug_assert(j_int(h1, "vk") == 0x13 && station_common::json_bool_field(h1, "down") == Some(false), "WinNative handoff releases Pause")
+  debug_assert(win_state.held.is_empty(), "WinInputState.held cleared after handoff release")
+  // OSLeft/MetaLeft and OSRight/MetaRight aliases deduplicate on both release_helper and handoff release.
+  send_key(inp, cap, "down", "OSLeft", 4)
+  send_key(inp, cap, "up", "MetaLeft", 0)
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 0 && win_state.held.is_empty(), "OSLeft down + MetaLeft up releases 0 frames")
+  send_key(inp, cap, "down", "MetaLeft", 4)
+  send_key(inp, cap, "up", "OSLeft", 0)
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 0 && win_state.held.is_empty(), "MetaLeft down + OSLeft up releases 0 frames")
+  send_key(inp, cap, "down", "OSRight", 4)
+  send_key(inp, cap, "down", "MetaRight", 4)
+  sent.clear()
+  inp.release_helper(cap)
+  debug_assert(sent.length() == 1 && win_state.held.is_empty(), "OSRight+MetaRight release_helper emits 1 frame")
+  let r_alias = decode_win_frame3_json(sent[0])
+  debug_assert(j_int(r_alias, "scan") == 0x5c && station_common::json_bool_field(r_alias, "ext") == Some(true) && station_common::json_bool_field(r_alias, "down") == Some(false), "OSRight+MetaRight release_helper emits single 0x5c up")
+  send_key(inp, cap, "down", "OSRight", 4)
+  send_key(inp, cap, "down", "MetaRight", 4)
+  sent.clear()
+  inp.release(cap)
+  debug_assert(sent.length() == 1 && win_state.held.is_empty(), "OSRight+MetaRight handoff release emits 1 frame")
+  let h_alias = decode_win_frame3_json(sent[0])
+  debug_assert(j_int(h_alias, "scan") == 0x5c && station_common::json_bool_field(h_alias, "ext") == Some(true) && station_common::json_bool_field(h_alias, "down") == Some(false), "OSRight+MetaRight handoff release emits single 0x5c up")
+  // Unmapped Pause and OSLeft on macOS Helper are still ignored.
+  let mw = CapturedWires::new()
+  let mhelper = desktop_pipe(
+    host_runtime::CancelToken::new(),
+    Helper,
+    opts,
+    "h264",
+    fn(_ : Int) -> Result[Option[Bytes], String] { Ok(None) },
+    fn(_ : String) -> Result[Unit, String] { Ok(()) },
+  )
+  let mpipe = ScreenCapture::{ ..test_capture(mw), desktop: Some(mhelper) }
+  let minp = ScreenInput::new()
+  send_key(minp, mpipe, "down", "Pause", 0)
+  send_key(minp, mpipe, "down", "OSLeft", 4)
+  mw.clear()
+  minp.release_helper(mpipe)
+  debug_assert(mw.mac.length() == 0, "unmapped Pause/OSLeft on macOS Helper emit 0 ops on release_helper")
 }
