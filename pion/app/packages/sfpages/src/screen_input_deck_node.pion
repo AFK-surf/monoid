@@ -1033,7 +1033,7 @@ fn deck_finger(n : view::View, s : ScreenSess, u : ScreenUi, e : view::Drag) -> 
         if !called_off && !d.moved && d.fingers.length() == 1 && (u.left_locked.untracked() || at - d.down_at <= screen_hold_ms) {
           // (the trackpad tapped: a click where it points; 左键 held from its button, let go there instead, as the stage's)
           if u.left_locked.untracked() {
-            left_let_go(s, u, Some(u.pad.at()))
+            left_let_go(s, u, Some(u.pad.at()), user=true)
           } else {
             click(send, u.pad.at(), btn_primary, u.held.consume_once())
             note_tap_anchor(s, u, u.pad.at())
@@ -1107,6 +1107,10 @@ fn input_deck_node(st : view::View, pg : ScreenPage) -> Unit {
       |> ignore
     }
   })
+  // While a deck request is deferred behind an active soft keyboard, allow app Back to cancel the pending request.
+  st.show(at_once=true, fn() { u.input_deck.get() && typing_now(st) && s.driving_now() && !s.simulator() }, fn(pending) {
+    pending.takes_back(hide) |> ignore
+  }, loc="src/sfpages/screen_input_deck_node.pion@stillfail")
   st.show(at_once=true, fn() { u.input_deck.get() && !typing_now(st) && s.driving_now() && !s.simulator() }, fn(o) {
     u.user_panned = false
     o.over(.Is(true), loc="src/sfpages/screen_input_deck_node.pion@stillfail") |> ignore

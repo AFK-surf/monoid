@@ -120,14 +120,17 @@ fn minimap_go(pg : ScreenPage, fx : Double, fy : Double, at : Double) -> Unit {
 ///|
 /// Whether placing the minimap at the stage's bottom-right corner (`under` above `u.tray_over()`) would cover the
 /// active focus anchor (`focus_anchor`) while the stage is wide enough to tuck the minimap at the leading corner
-/// instead. Followed via `focus_anchor`, `u.zoom.told()`, `u.box_w`, `u.box_h`, `u.tray_over()`.
-fn minimap_avoid_end(s : ScreenSess, u : ScreenUi, under : Double) -> Bool {
+/// instead. Uses a small hysteresis band (`currently_start`) so minor cursor jitter near the threshold never bounces
+/// the minimap across corners, while moving back right away if the anchor enters the leading corner. Followed via
+/// `focus_anchor`, `u.zoom.told()`, `u.box_w`, `u.box_h`, `u.tray_over()`.
+fn minimap_avoid_end(s : ScreenSess, u : ScreenUi, under : Double, currently_start : Bool) -> Bool {
   let bw = u.box_w.get()
   let bh = u.box_h.get()
   let (mw, mh) = minimap_outer(u)
   let side = ui::Space::S4.px()
-  let halo = ui::Space::S3.px()
-  guard bw > 2.0 * (side + mw) + halo && bh > 0.0 else { return false }
+  let enter_halo = ui::Space::S3.px()
+  let leave_halo = enter_halo + ui::Space::S2.px()
+  guard bw > 2.0 * (side + mw) + leave_halo && bh > 0.0 else { return false }
   u.zoom.told()
   let tray = u.tray_over()
   match focus_anchor(s, u) {
@@ -136,10 +139,17 @@ fn minimap_avoid_end(s : ScreenSess, u : ScreenUi, under : Double) -> Bool {
       guard r.w > 0.0 && r.h > 0.0 else { return false }
       let ax = r.x + px * r.w
       let ay = r.y + py * r.h
+      let halo = if currently_start { leave_halo } else { enter_halo }
       let x0 = bw - side - mw - halo
       let y1 = bh - tray - under + halo
       let y0 = bh - tray - under - mh - halo
-      ax >= x0 && ay >= y0 && ay <= y1
+      let in_end = ax >= x0 && ay >= y0 && ay <= y1
+      if currently_start {
+        let in_start = ax <= side + mw + enter_halo && ay >= bh - tray - under - mh - enter_halo && ay <= bh - tray - under + enter_halo
+        in_end && !in_start
+      } else {
+        in_end
+      }
     }
     Option::None => false
   }
@@ -249,11 +259,11 @@ fn minimap_node(parent : view::View, pg : ScreenPage) -> Unit {
     // (a finger on it: the view taken where it is on the map, its own press whole, nothing of it the stage's; let go
     // elsewhere than it last was, as Android says the lift's own place, taken there too; called off, nothing more)
     let was = signals::ref_new((0.0, 0.0))
-    m.owns(fn() { u.minimap_dragging = false }) |> ignore
+    m.owns(fn() { u.minimap_dragging.set(false) }) |> ignore
     m.on_drag(captures=true, fn(d) {
       match d.kind {
-        view::DragIs::Down => u.minimap_dragging = true
-        view::DragIs::Up | view::DragIs::Off => u.minimap_dragging = false
+        view::DragIs::Down => u.minimap_dragging.set(true)
+        view::DragIs::Up | view::DragIs::Off => u.minimap_dragging.set(false)
         _ => ()
       }
       match d.kind {

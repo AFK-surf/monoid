@@ -211,11 +211,12 @@ fn pointer_now(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
 }
 
 ///|
-/// Record the latest click/tap anchor on the picture (0..1 each way), tagged with the current remote cursor sequence so
-/// a newer remote cursor move supersedes it while a hidden remote cursor (`none`) still falls back to it.
+/// Record the latest click/tap anchor on the picture (0..1 each way), tagged with the current remote cursor position
+/// revision (`s.cursor_rev`) so any later remote cursor move (standalone, H.264 layered, or full state packet)
+/// supersedes it while a hidden remote cursor (`none`) still falls back to it.
 fn note_tap_anchor(s : ScreenSess, u : ScreenUi, p : (Double, Double)) -> Unit {
   u.tapped_at = Some(p)
-  u.tapped_cursor_seq = s.cursor_said.untracked()
+  u.tapped_cursor_rev = s.cursor_rev
   u.user_panned = false
   u.anchor_told.set(u.anchor_told.untracked() + 1)
 }
@@ -223,18 +224,18 @@ fn note_tap_anchor(s : ScreenSess, u : ScreenUi, p : (Double, Double)) -> Unit {
 ///|
 /// Invalidate any cached click/tap anchor (e.g. on control loss, reconnect/end, or frame geometry change).
 fn clear_tap_anchor(u : ScreenUi) -> Unit {
-  if u.tapped_at is Some(_) || u.tapped_cursor_seq != -1 {
+  if u.tapped_at is Some(_) || u.tapped_cursor_rev != -1 {
     u.tapped_at = Option::None
-    u.tapped_cursor_seq = -1
+    u.tapped_cursor_rev = -1
     u.anchor_told.set(u.anchor_told.untracked() + 1)
   }
 }
 
 ///|
 /// Where input is currently anchored on the picture (0..1 each way): the trackpad's pointer while it drives it so;
-/// otherwise the most recent among remote cursor moves (`pointer_now`) and local clicks/taps (`u.tapped_at`), falling
-/// back to `u.tapped_at` when the remote OS hides its cursor while typing (`none`). Followed via `pointer_now` and
-/// `u.anchor_told`.
+/// otherwise the most recent among remote cursor moves (`pointer_now` vs `s.cursor_rev`) and local clicks/taps
+/// (`u.tapped_at`), falling back to `u.tapped_at` when the remote OS hides its cursor while typing (`none`). Followed
+/// via `pointer_now` and `u.anchor_told`.
 fn focus_anchor(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
   u.anchor_told.get() |> ignore
   let ptr = pointer_now(s, u)
@@ -242,7 +243,7 @@ fn focus_anchor(s : ScreenSess, u : ScreenUi) -> Option[(Double, Double)] {
     Some(u.pad.at())
   } else {
     match (ptr, u.tapped_at) {
-      (Some(cur), Some(_)) if s.cursor_said.untracked() != u.tapped_cursor_seq => Some(cur)
+      (Some(cur), Some(_)) if s.cursor_rev != u.tapped_cursor_rev => Some(cur)
       (_, Some(p)) => Some(p)
       (Some(cur), Option::None) => Some(cur)
       (Option::None, Option::None) => Option::None
@@ -380,7 +381,7 @@ fn screen_stage_room(stage : view::View, pg : ScreenPage, room : view::Room, siz
         refit = true
         u.user_panned = false
       } else if boxed_anew {
-        let keep = if !u.user_panned && bh < was_h { signals::untracked(fn() { focus_anchor(s, u) }) } else { Option::None }
+        let keep = if !u.user_panned && (bw < was_w || bh < was_h) { signals::untracked(fn() { focus_anchor(s, u) }) } else { Option::None }
         u.zoom.resize_keeping(bw, bh, keep, screen_keep_margin, when=at)
       }
     }
@@ -956,8 +957,13 @@ fn screen_stage_foot(st : view::View, pg : ScreenPage, pair : () -> Bool) -> Uni
         // (the screen's map at the foot's end, under what is said there, while the keys row is not over it; tucked to
         // the leading corner when the active focus anchor falls inside its bottom-right footprint, frozen during drag)
         let map_start = signals::signal(false, same=fn(a, b) { a == b })
-        c.reacts(fn() { minimap_avoid_end(s, u, ui::Space::S4.px()) }, fn(want) {
-          if !u.minimap_dragging {
+        c.reacts(fn() {
+          let dragging = u.minimap_dragging.get()
+          let cur = map_start.untracked()
+          (dragging, minimap_avoid_end(s, u, ui::Space::S4.px(), cur))
+        }, fn(now) {
+          let (dragging, want) = now
+          if !dragging {
             map_start.set(want)
           }
         })
@@ -1804,10 +1810,10 @@ fn screen_finger(stage : view::View, s : ScreenSess, u : ScreenUi, d : view::Dra
         // 左键 held from its button: a tap lets it go (where the trackpad points, or where it is)
         0 if !called_off && locked && g.drives =>
         if g.pad {
-          left_let_go(s, u, Some(u.pad.at()))
+          left_let_go(s, u, Some(u.pad.at()), user=true)
           ui::haptic(.KeyboardTap)
         } else {
-          left_let_go(s, u, screen_frame_at(g.sx, g.sy, shown(), true))
+          left_let_go(s, u, screen_frame_at(g.sx, g.sy, shown(), true), user=true)
           u.ripple.set(Some((g.sx, g.sy, at)))
           ui::haptic(.KeyboardTap)
         }

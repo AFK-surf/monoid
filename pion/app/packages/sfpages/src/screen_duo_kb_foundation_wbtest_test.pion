@@ -361,7 +361,7 @@ test "17984: P1-4 hiding floating mouse pair never shifts minimap onto active fo
 
 ///|
 test "17984: P2 dynamic remote OS change updates keys_row_node in place without dropping an in-flight modifier press" {
-  let (w, h, kb) = (466.0, 678.0, 266.0)
+  let (w, h, kb) = (600.0, 678.0, 266.0)
   let os_sig = signals::signal("Windows 11 Pro")
   let r = screen_rig(w=w, h=h, os_sig=os_sig, comma=true)
   desktop_live(r)
@@ -384,6 +384,218 @@ test "17984: P2 dynamic remote OS change updates keys_row_node in place without 
   }
   if r.t.find("⌘") is Option::None || r.t.find("⌃") is Option::None {
     panic("keys_row_node did not update captions to macOS in place")
+  }
+  // Holding Shift on its right edge while switching Windows -> macOS keeps hit box stable until release,
+  // then applies macOS labels; sliding off / cancelling never leaves stale modifier state for later Activate.
+  os_sig.set("Windows 11 Pro")
+  r.t.run_for(ui::move_most_ms)
+  r.ui().held.clear()
+  let shift_rect = r.label_rect(tr("android-misc.screen.key.shift"))
+  let sx = shift_rect.0 + shift_rect.2 - 4.0
+  let sy = shift_rect.1 + shift_rect.3 / 2.0
+  r.t.touch(0, sx, sy)
+  r.t.draw()
+  os_sig.set("macOS 26.6.2")
+  r.t.draw()
+  // Hit box must not shrink out from under the held finger while Shift is still down
+  let shift_while_held = r.label_rect(tr("android-misc.screen.key.shift"))
+  if !(shift_while_held.0 + shift_while_held.2 >= sx) {
+    panic("Shift cap shrank out from under held finger on OS switch: \{shift_while_held.0 + shift_while_held.2} < \{sx}")
+  }
+  r.t.touch(2, sx, sy)
+  r.t.run_for(ui::move_most_ms)
+  if !r.ui().held.holds(mod_shift) {
+    panic("in-flight Shift press dropped after OS switch")
+  }
+  if r.t.find("⇧") is Option::None {
+    panic("keys_row_node did not apply deferred macOS labels after release")
+  }
+  // Cancel mid-press on Ctrl (slot 0 in Windows -> Command/mod_meta in macOS), then Activate -> must emit mod_meta
+  os_sig.set("Windows 11 Pro")
+  r.t.run_for(ui::move_most_ms)
+  r.ui().held.clear()
+  let ctrl2 = collections::opt_unwrap(r.labelled(tr("android-misc.screen.key.control")))
+  r.t.touch(0, ctrl2.0, ctrl2.1)
+  r.t.draw()
+  os_sig.set("macOS 26.6.2")
+  r.t.draw()
+  r.t.touch(3, ctrl2.0, ctrl2.1)
+  r.t.run_for(ui::move_most_ms)
+  if r.ui().held.held_now() != 0 {
+    panic("cancelled press should not arm any modifier")
+  }
+  r.press_key(tr("android-misc.screen.key.command"))
+  if r.ui().held.held_now() != mod_meta {
+    panic("post-cancel Activate emitted wrong modifier: \{r.ui().held.held_now()}")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: R2 P1-1 landscape dismiss button stays pinned on-screen at 480x390" {
+  let (w, h, kb) = (480.0, 390.0, 190.0)
+  for os in ["Windows 11 Pro", "macOS 26.6.2"] {
+    let r = screen_rig(w=w, h=h, os=os, comma=true)
+    desktop_live(r)
+    r.tap_label(tr("android-misc.screen.keyboard"))
+    r.t.set_ime_inset(kb)
+    r.t.resize(w, h - kb)
+    r.t.run_for(ui::move_most_ms)
+    let hide_rect = r.label_rect(tr("web-pages.terminal.hideKeyboard"))
+    if !(hide_rect.0 >= 0.0 && hide_rect.0 + hide_rect.2 <= w + 0.5) {
+      panic("dismiss button scrolled off-screen for \{os} at 480x390: \{hide_rect.0}..\{hide_rect.0 + hide_rect.2}")
+    }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "17984: R2 P1-2 control-loss teardown with left_locked never re-records stale tap anchor" {
+  let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+  desktop_live(r)
+  let u = r.ui()
+  let s = r.sess()
+  r.tap_at(0.2, 0.2)
+  r.t.run_for(screen_double_tap_ms)
+  left_hold(s, u)
+  r.t.draw()
+  if !u.left_locked.get() { panic("expected left_locked before control loss") }
+  // Control loss calls clear_tap_anchor then left_let_go (teardown): must NOT re-record stale tapped_at
+  r.state("live", control=false, others=["李雷"], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.t.draw()
+  if u.tapped_at is Some(_) {
+    panic("control-loss teardown with left_locked re-recorded stale tapped_at")
+  }
+  // Regain control with hidden cursor -> floating left click falls back to default (0.5, 0.5), not old (0.2, 0.2)
+  r.state("live", control=true, others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  s.cursor_shape_now = "none"
+  s.cursor_said.set(s.cursor_said.untracked() + 1)
+  r.t.draw()
+  let from = r.inputs().length()
+  r.tap_label(tr("android-misc.screen.key.mouseLeft"))
+  r.t.run_for(screen_double_tap_ms)
+  let ps = r.places_since(from)
+  if !(ps.length() >= 2 && (ps[0].1 - 0.5).abs() < 0.02 && (ps[0].2 - 0.5).abs() < 0.02) {
+    panic("floating left click after control-loss used stale point instead of (0.5, 0.5): \{ps.length()}")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: R2 P1-3 remote cursor moves via full state packet supersede stale tap anchor" {
+  let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1440.0, Option::None)), ("height", codec::Json::Number(900.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1440, 900)
+  r.t.draw()
+  r.t.run_for(ui::move_most_ms)
+  let u = r.ui()
+  // Direct tap near top
+  r.tap_at(0.4, 0.1)
+  r.t.run_for(screen_double_tap_ms)
+  // Full state packet updates BOTH title and cursor to (0.45, 0.93) (bumps s.said, NOT s.cursor_said)
+  let cur = codec::Json::Object(collections::ordered_map_from_array([("x", codec::Json::Number(0.45, Option::None)), ("y", codec::Json::Number(0.93, Option::None)), ("shape", codec::Json::String("default"))]))
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop")), ("title", codec::Json::String("Terminal")), ("cursor", cur)]))
+  r.t.draw()
+  deck_up(r)
+  let room = u.box_h.get() - signals::untracked(fn() { u.deck_h.get() })
+  let after = u.shown_at(r.t.time())
+  let active_y = after.y + 0.93 * after.h
+  if !(active_y <= room - screen_keep_margin + 1.0 && active_y >= 0.0) {
+    panic("full state packet cursor move (0.45, 0.93) was overridden by stale tap: y=\{active_y} room=\{room}")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: R2 P1-4 minimap re-evaluates corner avoidance immediately when drag ends or cancels" {
+  let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+  sf::native_bars.on.set(true)
+  sf::native_bars.side.set(84.0)
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1440.0, Option::None)), ("height", codec::Json::Number(900.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1440, 900)
+  r.t.draw()
+  r.t.run_for(ui::move_most_ms)
+  deck_up(r)
+  // Start a drag on the bottom-right minimap, move anchor under it while dragging (frozen), then cancel/lift in place
+  let (mx, my, mw, mh) = r.map_rect()
+  r.t.touch(0, mx + mw / 2.0, my + mh / 2.0)
+  r.t.draw()
+  // While dragging, set focus anchor inside the bottom-right minimap footprint
+  note_tap_anchor(r.sess(), r.ui(), (0.92, 0.55))
+  r.t.draw()
+  // Lift in place -> reactive minimap_dragging -> false must re-evaluate and tuck minimap to leading corner
+  r.t.touch(2, mx + mw / 2.0, my + mh / 2.0)
+  r.t.run_for(ui::move_most_ms)
+  let from = r.inputs().length()
+  r.tap_at(0.92, 0.55)
+  r.t.run_for(screen_double_tap_ms)
+  let ps = r.places_since(from)
+  if !(ps.length() >= 2 && ps[0].0 == "down" && ps[1].0 == "up") {
+    panic("minimap stayed parked over (0.92, 0.55) after drag ended: got \{ps.length()} events")
+  }
+  sf::native_bars.on.set(false)
+  sf::native_bars.side.set(0.0)
+  screen_done(r.t)
+}
+
+///|
+test "17984: R2 P1-5 narrowing window width keeps freshly tapped horizontal focus anchor in sight" {
+  let r = screen_rig(w=951.0, h=669.0, touch="direct", os="macOS 26.6.2", comma=true)
+  r.state("live", others=[], more=collections::ordered_map_from_array([("kind", codec::Json::String("desktop"))]))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("config", codec::Json::Object(collections::ordered_map_from_array([("codec", codec::Json::String("jpeg")), ("width", codec::Json::Number(1440.0, Option::None)), ("height", codec::Json::Number(900.0, Option::None))])))])))
+  r.say(codec::Json::Object(collections::ordered_map_from_array([("frame", codec::Json::Object(collections::ordered_map_from_array([("key", codec::Json::True), ("ts", codec::Json::Number(1000.0, Option::None))])))])), bytes="\xFF\xD8\xFF\xE0jpeg".to_bytes())
+  r.t.stream_shows(collections::opt_unwrap(r.sess().stream).id(), 1000.0, 1440, 900)
+  r.t.draw()
+  r.t.run_for(ui::move_most_ms)
+  let u = r.ui()
+  // Zoom in so narrowing width uses resize_keeping rather than refit
+  u.zoom.zoom_to(u.zoom.fit() * 1.5, u.box_w.get() / 2.0, u.box_h.get() / 2.0, false, at=r.t.time())
+  r.t.run_for(ui::move_most_ms)
+  // Freshly tap near right edge of visible viewport (resets user_panned = false)
+  let before = u.shown_at(r.t.time())
+  let target_px = (u.box_w.get() - 50.0 - before.x) / before.w
+  r.tap_at(target_px, 0.5)
+  r.t.run_for(screen_double_tap_ms)
+  // Narrow window width without shrinking height
+  r.t.resize(746.0, 669.0)
+  r.t.run_for(ui::move_most_ms)
+  let after = u.shown_at(r.t.time())
+  let ax = after.x + target_px * after.w
+  if !(ax >= 0.0 && ax <= u.box_w.get() - screen_keep_margin + 1.0) {
+    panic("horizontal focus anchor dropped off-screen on width narrow: x=\{ax} box_w=\{u.box_w.get()}")
+  }
+  screen_done(r.t)
+}
+
+///|
+test "17984: R2 P2 Back clears deferred input_deck request while soft keyboard is up" {
+  let (w, h, kb) = (951.0, 669.0, 260.0)
+  let r = screen_rig(w=w, h=h, touch="direct", os="macOS 26.6.2", comma=true)
+  desktop_live(r)
+  let u = r.ui()
+  r.t.set_ime_inset(kb)
+  r.t.resize(w, h - kb)
+  r.t.run_for(ui::move_most_ms)
+  deck_toggled(u)
+  r.t.run_for(ui::move_most_ms)
+  if !u.input_deck.get() || deck_shown(r) {
+    panic("expected pending deferred input_deck behind IME")
+  }
+  // App-delivered Back cancels the pending deck request
+  r.t.back() |> ignore
+  r.t.run_for(ui::move_most_ms)
+  if u.input_deck.get() {
+    panic("Back did not clear pending deferred input_deck")
+  }
+  r.t.set_ime_inset(0.0)
+  r.t.resize(w, h)
+  r.t.run_for(ui::move_most_ms)
+  if deck_shown(r) {
+    panic("cancelled deferred input_deck mounted after IME dismissed")
   }
   screen_done(r.t)
 }

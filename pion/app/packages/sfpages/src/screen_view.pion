@@ -60,10 +60,10 @@ struct ScreenUi {
   mut over_seen : Bool
   gesture : Gesture
   mut tapped_at : Option[(Double, Double)]
-  mut tapped_cursor_seq : Int
+  mut tapped_cursor_rev : Int
   anchor_told : signals::Signal[Int]
   mut user_panned : Bool
-  mut minimap_dragging : Bool
+  minimap_dragging : signals::Signal[Bool]
   mut at : Option[sfbase::ScreenAt]
   covered : signals::Signal[Bool]
   mouse : MouseDrive
@@ -161,10 +161,10 @@ fn screen_ui(key : String) -> ScreenUi {
         grab: signals::signal((false, -1.0e9, 0.0)),
         grab_live: false,
         tapped_at: Option::None,
-        tapped_cursor_seq: -1,
+        tapped_cursor_rev: -1,
         anchor_told: signals::signal(0),
         user_panned: false,
-        minimap_dragging: false,
+        minimap_dragging: signals::signal(false, same=fn(a, b) { a == b }),
         at: Option::None,
         covered: signals::signal(false, same=fn(a, b) { a == b }),
         mouse: mouse_drive_new(),

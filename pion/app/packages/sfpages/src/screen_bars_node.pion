@@ -1234,59 +1234,78 @@ fn keys_row_node(parent : view::View, pg : ScreenPage, mouse? : Bool) -> Unit {
   // (the row gone, however it went (its button, the system's own back or swipe, another look of the page): no modifier
   // locked on where nothing shows it. One for the next click is kept: upright, 左键 is on the foot once the row has gone.)
   parent.owns(fn() { u.held.unlock() }) |> ignore
-  parent.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
-    sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-    // (a finger slid off a key up or down: its press called off; across, the row scrolls)
-    row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
-    let keys = screen_row_keys(true)
-    let mut mod_idx = 0
-    for k in keys {
-      if k.mod_ != 0 {
-        let idx = mod_idx
-        mod_idx += 1
-        row.box(fn(slot) {
-          slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-          row_mod_key_node(slot, s, u, idx)
-        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        |> ignore
-      } else if k.button == 0 || mouse {
-        row.box(fn(slot) {
-          slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
-          row_key_node(slot, s, u, k)
-        }, loc="src/sfpages/screen_bars_node.pion@stillfail")
-        |> ignore
+  let os_mac = signals::signal(signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) }), same=fn(a, b) { a == b })
+  // Keep only the scrollable keys strip inside a shrinkable min_width(0) host so callers with pinned trailing controls
+  // (e.g. keys_capsule_over_node's divider + dismiss key) never scroll those controls off-screen.
+  parent.box(fn(host) {
+    host.shrink(.Is(1.0), loc="src/sfpages/screen_bars_node.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+    // Defer in-place OS label/width switches while any pointer/finger press is active so hit targets never shrink out
+    // from under a held finger; on lift/cancel, apply right after the synchronous tap handler finishes.
+    let was_held = signals::ref_new(false)
+    host.reacts(fn() { (combos_mac(screen_os(s.src, s.station)), host.window_held()) }, fn(now) {
+      let (mac, held) = now
+      let lifted = was_held.v && !held
+      was_held.v = held
+      if !held && mac != os_mac.untracked() {
+        if lifted {
+          host.at_moment(host.cause_at(), fn() {
+            if !signals::untracked(fn() { host.window_held() }) {
+              os_mac.set(signals::untracked(fn() { combos_mac(screen_os(s.src, s.station)) }))
+            }
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+        } else {
+          os_mac.set(mac)
+        }
       }
-    }
-  })
+    })
+    host.scrolls(view::Scroll::across(), slop=ui::touch_slop(), fn(row) {
+      sf::style_node(row, fn() { keys_row_box() }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+      // (a finger slid off a key up or down: its press called off; across, the row scrolls)
+      row.claims(fn(dx, dy) { dy.abs() > keys_row_h / 2.0 && dy.abs() > dx.abs() }).on_drag(fn(_) { }) |> ignore
+      let keys = screen_row_keys(true)
+      let mut mod_idx = 0
+      for k in keys {
+        if k.mod_ != 0 {
+          let idx = mod_idx
+          mod_idx += 1
+          row.box(fn(slot) {
+            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            row_mod_key_node(slot, u, idx, os_mac)
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+        } else if k.button == 0 || mouse {
+          row.box(fn(slot) {
+            slot.shrink(.Is(0.0), loc="src/sfpages/screen_bars_node.pion@stillfail") |> ignore
+            row_key_node(slot, s, u, k)
+          }, loc="src/sfpages/screen_bars_node.pion@stillfail")
+          |> ignore
+        }
+      }
+    })
+    |> ignore
+  }, loc="src/sfpages/screen_bars_node.pion@stillfail")
   |> ignore
 }
 
 ///|
 /// Reactive modifier slot `idx` (0..3) of the keys row in `slot`: updates caption, accessible name, and modifier bit in
-/// place if the remote OS changes while keeping the button node mounted so an in-flight finger press is never dropped.
-fn row_mod_key_node(slot : view::View, s : ScreenSess, u : ScreenUi, idx : Int) -> Unit {
-  let key_now = fn() { screen_row_mod(combos_mac(screen_os(s.src, s.station)), idx) }
-  let pressed_mod = signals::ref_new(0)
-  let cap = sf::key_cap_node(
+/// place from `os_mac` (deferred while a press is active) so neither hit boxes nor in-flight presses shift or drop on
+/// a dynamic remote OS change.
+fn row_mod_key_node(slot : view::View, u : ScreenUi, idx : Int, os_mac : signals::Signal[Bool]) -> Unit {
+  let key_now = fn() { screen_row_mod(os_mac.get(), idx) }
+  sf::key_cap_node(
     slot,
     "",
     fn() { key_now().name },
-    fn() {
-      let m = if pressed_mod.v != 0 { pressed_mod.v } else { signals::untracked(fn() { key_now().mod_ }) }
-      pressed_mod.v = 0
-      u.held.press(m)
-    },
+    fn() { u.held.press(signals::untracked(fn() { key_now().mod_ })) },
     cap_by=fn() { key_now().label },
     held=fn() { u.held.holds(key_now().mod_) },
     locked=fn() { u.held.is_locked(key_now().mod_) },
     steals_focus=false,
     loc="src/sfpages/screen_bars_node.pion@stillfail",
   )
-  cap.reacts(fn() { cap.pressed() }, fn(down) {
-    if down {
-      pressed_mod.v = signals::untracked(fn() { key_now().mod_ })
-    }
-  }, at_start=false)
+  |> ignore
 }
 
 ///|
@@ -1410,7 +1429,9 @@ fn button_clicked(s : ScreenSess, u : ScreenUi, button : Int) -> Unit {
   let mods = u.held.consume_once()
   let at = button_at(s, u)
   click(fn(j) { s.input(s.src, j) }, at, button, mods)
-  note_tap_anchor(s, u, at)
+  if s.input_goes() {
+    note_tap_anchor(s, u, at)
+  }
 }
 
 ///|
@@ -1428,13 +1449,15 @@ fn button_at(s : ScreenSess, u : ScreenUi) -> (Double, Double) {
 /// pointer is, the modifiers the keys row holds round it (two quick presses a double click there, as a mouse's).
 fn left_pressed(s : ScreenSess, u : ScreenUi) -> Unit {
   if u.left_locked.untracked() {
-    left_let_go(s, u, Option::None)
+    left_let_go(s, u, Option::None, user=true)
     return
   }
   let mods = u.held.consume_once()
   let at = button_at(s, u)
   click(fn(j) { s.input(s.src, j) }, at, btn_primary, mods)
-  note_tap_anchor(s, u, at)
+  if s.input_goes() {
+    note_tap_anchor(s, u, at)
+  }
 }
 
 ///|
@@ -1618,7 +1641,9 @@ fn left_hold(s : ScreenSess, u : ScreenUi) -> Unit {
   u.lock_mods = mods
   mods_round(send, mods, "down")
   send(pointer_input("down", at, btn_primary))
-  note_tap_anchor(s, u, at)
+  if s.input_goes() {
+    note_tap_anchor(s, u, at)
+  }
   u.left_locked.set(true)
   ui::haptic(.LongPress)
 }
@@ -1626,14 +1651,17 @@ fn left_hold(s : ScreenSess, u : ScreenUi) -> Unit {
 ///|
 /// 左键 held from its button let go of, at `at` (None: where the drag with it has got to, else where it went down), no
 /// button held after it (as a mouse's let go: screen_mouse_drag's), the keys held round it let go of after it; nothing
-/// while it is not held.
-fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)]) -> Unit {
+/// while it is not held. Only user-initiated releases (`user=true`) while driving update the focus anchor; control-loss
+/// and teardown cleanups never re-record a stale anchor.
+fn left_let_go(s : ScreenSess, u : ScreenUi, at : Option[(Double, Double)], user~ : Bool = false) -> Unit {
   guard u.left_locked.untracked() else { return }
   let send = fn(j : codec::Json) { s.input(s.src, j) }
   let pt = at.unwrap_or(u.lock_at)
   u.left_locked.set(false)
   send(pointer_input("up", pt, 0))
-  note_tap_anchor(s, u, pt)
+  if user && s.input_goes() {
+    note_tap_anchor(s, u, pt)
+  }
   mods_round(send, u.lock_mods, "up")
   u.lock_mods = 0
 }
