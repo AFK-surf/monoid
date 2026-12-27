@@ -288,3 +288,138 @@ test "R21 P2-1: single stepped publish landing A into proven then corrupting sha
     "corrupted=" + corrupted.to_string() + " landed_a=" + landed_a.to_string() + " step0_has_b=" + step0_has_b.to_string() + " opens=" + opens.to_string() + " after=" + opens_after_corrupt.to_string() + " must rescan existing and fail closed, got " + res_s)
   brd_rm_rf(rig.root)
 }
+
+test "R22 P1-A: stage live_use_legacy_raw_over_bad_c aborts and replans when existing shares corrupt pack L" (w : World) {
+  station_sys::set_world(w)
+  let (rig, b_hash, payload, b_meta, b_packed, _, _, paths) = llu_setup_compressible_v1(true)
+  let c_hash = b_meta.stored_sha256
+  let a_bytes = w8h_bytes("r22-p1a-a", 400); let a_hash = crypto::sha256_hex(a_bytes)
+  let x_bytes = w8h_bytes("r22-p1a-x", 400); let x_hash = crypto::sha256_hex(x_bytes)
+  let a_path = rig.root + "/" + a_hash; let x_path = rig.root + "/" + x_hash
+  debug_assert(station_sys::write_file_atomic(a_path, a_bytes) && station_sys::write_file_atomic(x_path, x_bytes), "write local A and X")
+  let paths_seed = paths.copy(); paths_seed.set(a_hash, a_path); paths_seed.set(x_hash, x_path)
+  let paths_p0 : Map[String, String] = Map::new(); paths_p0.set(a_hash, a_path); paths_p0.set(x_hash, x_path)
+  let paths_p1 = paths.copy(); paths_p1.set(x_hash, x_path)
+  llu_seed_archive_stored(rig, rig.hash, rig.payload, false)
+  let wpack = live_ok(rig.open_writer())
+  live_ok(wpack.stage_small(c_hash, b_packed.length(), "", fn() { Ok(b_packed) }))
+  live_ok(wpack.stage_small(a_hash, a_bytes.length(), "", fn() { Ok(a_bytes) }))
+  live_ok(wpack.commit([]))
+  let lk = live_ok(rig.open_writer())
+  let loc_c = live_ok(lk.get("b:s:" + c_hash)).unwrap_or("")
+  let loc_a = live_ok(lk.get("b:s:" + a_hash)).unwrap_or("")
+  debug_assert(loc_c != "" && loc_c == loc_a, "C and A share pack L")
+  let pack_l = live_ok(live_bundle_path(lk, loc_c))
+  let orig_len = rig.bucket.objects[pack_l].length()
+  let tf_a : Map[String, Int64] = Map::new(); tf_a.set(a_hash, a_bytes.length().to_int64())
+  let g1 = "abd-01234567"
+  let h1 = station_replica::Head::{ ..llu_next_batches(rig, g1, 1), files: Map::new(), transcript_files: Some(tf_a), transcript_manifest: None, partial: false }
+  let lvl0 = S3Level::{ client: rig.legacy.client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  debug_assert(live_publish(lvl0, rig.root, h1, fn() { llu_open_with(rig, rig.legacy.client) }, lpv_sources(paths_seed), fn(_) {}, false, fn(_) {}, None, "r22-p1a-h1", fn(_) {}) == Ok(0), "seed native H1 holding tf[A]")
+  // Single stepped live_publish on g2 (retire=true -> base=None so legacy G0 stays in heads alongside proven[A]).
+  // Pass 0 hides local B and c:B so it deterministically lands A into proven without committing B.
+  let g2 = "abd-01234568"
+  let tf2 : Map[String, Int64] = Map::new(); tf2.set(a_hash, a_bytes.length().to_int64()); tf2.set(x_hash, x_bytes.length().to_int64())
+  let files_b : Map[String, Int64] = Map::new(); files_b.set(b_hash, payload.length().to_int64())
+  let h2 = station_replica::Head::{ ..llu_next_batches(rig, g2, 1), made: h1.made + 1L, to: h1.to + 1L, files: files_b, transcript_files: Some(tf2), transcript_manifest: None, partial: false }
+  let old_file_key = rig.legacy.old_file(b_hash)
+  let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+  let mut landed_a = false
+  let mut corrupted = false
+  let mut step0_has_b = false
+  let mut asked_x_after_corrupt = false
+  let mut uploaded_x_after_corrupt = false
+  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if !corrupted && (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_file_key) { return test_s3_reply(404, Bytes::new(0)) }
+    if corrupted && m == "PUT" && clean.contains("/objects/cas/" + x_hash) { uploaded_x_after_corrupt = true }
+    base_send(m, u, hs, body)
+  })
+  let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+  let open_fn = fn() -> Result[Catalog, String] {
+    if landed_a && !corrupted {
+      let (_, r_mid) = rig.restore(g2)
+      step0_has_b = r_mid.meta.contains(b_hash)
+      llu_seed_archive_stored(rig, b_hash, payload, true)
+      corrupted = true
+      rig.bucket.objects.set(pack_l, Bytes::new(orig_len))
+    }
+    llu_open_with(rig, client)
+  }
+  let res = live_publish(lvl, rig.root, h2, open_fn, fn(hs) {
+    if corrupted { for h in hs { if h == x_hash { asked_x_after_corrupt = true } } }
+    lpv_sources(if corrupted { paths_p1 } else { paths_p0 })(hs)
+  }, fn(_) {}, true, fn(_) {}, None, "r22-p1a-h2", fn(_) {},
+  step_ms=3600000L, step_staged=1L, on_landed=fn(hs) { for h in hs { if h == a_hash { landed_a = true } } })
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(corrupted && landed_a && !step0_has_b && !asked_x_after_corrupt && !uploaded_x_after_corrupt && res != Ok(0) && rig.bucket.objects.contains(rig.old.key),
+    "corrupted=" + corrupted.to_string() + " landed_a=" + landed_a.to_string() + " step0_has_b=" + step0_has_b.to_string() + " asked_x=" + asked_x_after_corrupt.to_string() + " uploaded_x=" + uploaded_x_after_corrupt.to_string() + " must abort stage immediately before reading/uploading X and fail closed, got " + res_s)
+  let (_, r2) = rig.restore(g2)
+  debug_assert(!r2.meta.contains(b_hash) && r2.head.partial, "partial H2 preserved without committing bad full head")
+  brd_rm_rf(rig.root)
+}
+
+test "R22 P1-B: plan CandidateAbsent clears existing trust and switches to healthy native raw B" (w : World) {
+  station_sys::set_world(w)
+  for bundle in [false, true] {
+    let seed = if bundle { 278 } else { 277 }
+    let size = if bundle { 32768 } else { 1048576 }
+    let (rig, payload, _, b_packed, b_hash, c_hash, files) = r16_seed_v1_compressed(seed, size, false)
+    let x_bytes = w8h_bytes("r22-p1b-x-" + bundle.to_string(), 400); let x_hash = crypto::sha256_hex(x_bytes)
+    let b_path = rig.root + "/" + b_hash; let x_path = rig.root + "/" + x_hash
+    debug_assert(station_sys::write_file_atomic(b_path, payload) && station_sys::write_file_atomic(x_path, x_bytes), "write local B and X")
+    let paths_seed = rig.paths.copy(); paths_seed.set(b_hash, b_path)
+    let paths_x = rig.paths.copy(); paths_x.set(x_hash, x_path)
+    llu_seed_archive_stored(rig, rig.hash, rig.payload, false)
+    llu_seed_archive_stored(rig, c_hash, b_packed, bundle)
+    let wcat = live_ok(rig.open_writer())
+    let c_path = if bundle {
+      live_ok(live_bundle_path(wcat, live_ok(wcat.get("b:s:" + c_hash)).unwrap_or("")))
+    } else {
+      live_ok(wcat.get("c:" + c_hash)).unwrap_or("")
+    }
+    debug_assert(c_path != "" && rig.bucket.objects.contains(c_path), "c:C seeded")
+    let g1 = "abd-01234567"
+    let h1 = station_replica::Head::{ ..llu_next_batches(rig, g1, 1), files: files, transcript_files: None, transcript_manifest: None, partial: false }
+    let lvl0 = S3Level::{ client: rig.legacy.client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+    debug_assert(live_publish(lvl0, rig.root, h1, fn() { llu_open_with(rig, rig.legacy.client) }, lpv_sources(paths_seed), fn(_) {}, false, fn(_) {}, None, "r22-p1b-h1", fn(_) {}) == Ok(0), "seed native H1 holding meta[B]->C")
+    let (_, r_seed) = rig.restore(g1)
+    debug_assert(match r_seed.meta.get(b_hash) { Some(m) => m.stored_sha256 == c_hash; None => false }, "H1 points at C")
+    // Single stepped live_publish on g2 (retire=true -> base=None so legacy G0 stays in heads alongside proven[C]).
+    // Pass 0 lands meta[B]->C into proven and partial g2; before pass 1 seed healthy c:B, remove C (404), and mock old_cas(C) 404.
+    let _ = station_sys::unlink(b_path)
+    let g2 = "abd-01234568"
+    let tf2 : Map[String, Int64] = Map::new(); tf2.set(x_hash, x_bytes.length().to_int64())
+    let h2 = station_replica::Head::{ ..llu_next_batches(rig, g2, 1), made: h1.made + 1L, to: h1.to + 1L, files: files, transcript_files: Some(tf2), transcript_manifest: None, partial: false }
+    let old_cas_key = rig.legacy.old_cas(c_hash)
+    let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+    let mut deleted_c = false
+    let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+      let clean = ca_unquote(u.split("?")[0])
+      if deleted_c && (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) { return test_s3_reply(404, Bytes::new(0)) }
+      base_send(m, u, hs, body)
+    })
+    let lvl = S3Level::{ client: client, key: rig.legacy.key, base: rig.legacy.base, stop: host_runtime::CancelToken::new(), sink: None }
+    let mut landed_c = false
+    let mut step0_has_c = false
+    let open_fn = fn() -> Result[Catalog, String] {
+      if landed_c && !deleted_c {
+        let (_, r_mid) = rig.restore(g2)
+        step0_has_c = match r_mid.meta.get(b_hash) { Some(m) => m.stored_sha256 == c_hash; None => false }
+        llu_seed_archive_stored(rig, b_hash, payload, bundle)
+        let _ = rig.bucket.objects.remove(c_path)
+        deleted_c = true
+      }
+      llu_open_with(rig, client)
+    }
+    let res = live_publish(lvl, rig.root, h2, open_fn, lpv_sources(paths_x), fn(_) {}, true, fn(_) {}, None, "r22-p1b-h2", fn(_) {},
+      step_ms=3600000L, step_staged=1L, on_landed=fn(_) { landed_c = true })
+    let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+    let label = "bundle=" + bundle.to_string()
+    debug_assert(deleted_c && step0_has_c && res == Ok(0), label + ": deleted_c=" + deleted_c.to_string() + " step0_has_c=" + step0_has_c.to_string() + " must clear proven trust and switch to healthy native raw B, got " + res_s)
+    let (v, r2) = rig.restore(g2)
+    debug_assert(match r2.meta.get(b_hash) { Some(m) => m.stored_sha256 == b_hash; None => false }, label + ": switched to native raw B")
+    debug_assert(live_ok(v.read(r2, "", b_hash)) == Some(payload), label + ": restored B byte-for-byte")
+    brd_rm_rf(rig.root)
+  }
+}

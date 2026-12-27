@@ -162,7 +162,12 @@ fn live_recheck_inv_entry(
     let _ = live_recheck_optional_entry(snap, hash, st, verified_packs, carry.unwrap_or(LiveCarry::new()), existing_non_empty, from_stale_seq=from_stale_seq)?
     Ok(())
   } else {
-    live_recheck_entry(snap, hash, st, from_stale_seq=from_stale_seq, verified_packs=verified_packs)
+    live_recheck_entry(snap, hash, st, from_stale_seq=from_stale_seq, verified_packs=verified_packs)?
+    if let Some(c) = carry {
+      if let Some(loc) = st.verified_small.get(hash) { live_note_phys_loc(c, loc)? }
+      if let Some(loc) = st.confirmed_broken_locators.get(hash) { live_note_phys_loc(c, loc)? }
+    }
+    Ok(())
   }
 }
 
@@ -244,7 +249,10 @@ fn live_check_legacy_candidate_c(
   let stale = fn() -> Bool { catalog_mod_seq(level.client.target, head.workspace, head.origin) != mod_seq }
   let c_val = match cat.get("c:" + stored) {
     Ok(Some(v)) => v
-    Ok(None) => return Ok(CandidateAbsent)
+    Ok(None) => {
+      if existing.contains(stored) { carry.skip_existing_trust = true }
+      return Ok(CandidateAbsent)
+    }
     Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
     Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
     Err(e) => return Err(e)
@@ -273,6 +281,7 @@ fn live_check_legacy_candidate_c(
         Ok(true) => ()
         Ok(false) => {
           if let Some(vp) = verified_packs { vp.remove(b_loc) }
+          if existing.length() > 0 { carry.skip_existing_trust = true }
           return Ok(CandidateAbsent)
         }
         Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
@@ -294,6 +303,7 @@ fn live_check_legacy_candidate_c(
           Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
           Err(e) if e == not_found => {
             if let Some(vp) = verified_packs { vp.remove(b_loc) }
+            if existing.length() > 0 { carry.skip_existing_trust = true }
             return Ok(CandidateAbsent)
           }
           Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
@@ -317,7 +327,10 @@ fn live_check_legacy_candidate_c(
   let mut bad = false
   match live_exists_sink(cat.sink, obj_path) {
     Ok(true) => ()
-    Ok(false) => return Ok(CandidateAbsent)
+    Ok(false) => {
+      if existing.contains(stored) { carry.skip_existing_trust = true }
+      return Ok(CandidateAbsent)
+    }
     Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
     Err(e) if e == "Invalid S3 object size" => bad = true
     Err(e) => return Err(e)
@@ -335,7 +348,10 @@ fn live_check_legacy_candidate_c(
     match cat.verify_direct(obj_path, fn() { () }, cancelled=stop) {
       Ok(()) => return Ok(CandidateHealthy)
       Err(e) if stop() || e == CLOUD_STOPPED || e == S3_STOPPED => return Err(S3_STOPPED)
-      Err(e) if e == not_found => return Ok(CandidateAbsent)
+      Err(e) if e == not_found => {
+        if existing.contains(stored) { carry.skip_existing_trust = true }
+        return Ok(CandidateAbsent)
+      }
       Err(e) if live_is_stale_read_error(e) && stale() => return Ok(CandidateStale)
       Err(e) if is_corrupt(e) => bad = true
       Err(e) => return Err(e)
@@ -363,8 +379,9 @@ fn live_use_legacy_raw_over_bad_c(
     confirmed_broken_paths: plan.confirmed_broken_paths, confirmed_broken_locators: plan.confirmed_broken_locators,
   }
   match live_check_legacy_candidate_c(level, head, plan.cat, plan_st, carry, verified_packs, stored, plan.mod_seq, plan.existing)? {
-    CandidateBad => Ok(true)
-    CandidateAbsent | CandidateHealthy | CandidateStale => Ok(false)
+    CandidateBad => if carry.skip_existing_trust && plan.existing.length() > 0 { Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) } else { Ok(true) }
+    CandidateAbsent => if carry.skip_existing_trust && plan.existing.length() > 0 { Err(LIVE_PLAN_SWEEP_RETRY_SENTINEL) } else { Ok(false) }
+    CandidateHealthy | CandidateStale => Ok(false)
   }
 }
 
@@ -390,7 +407,8 @@ fn live_maybe_prefer_raw_over_bad_c(
   let ignore = if head_files.contains(stored) || tf.contains(stored) || live_meta_uses_stored(meta, stored) { "" } else { stored }
   match live_check_legacy_candidate_c(level, head, snap.cat, inv_state, carry, verified_packs, stored, snap.mod_seq, existing, ignore_hash=ignore)? {
     CandidateHealthy => Ok(KeepRaw(false))
-    CandidateStale | CandidateAbsent => Ok(RetryPlan(false))
+    CandidateStale => Ok(RetryPlan(false))
+    CandidateAbsent => Ok(RetryPlan(carry.skip_existing_trust && existing.length() > 0))
     CandidateBad => {
       if carry.skip_existing_trust && existing.length() > 0 { return Ok(RetryPlan(true)) }
       let mut probed = false

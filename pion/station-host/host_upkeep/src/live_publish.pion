@@ -628,7 +628,10 @@ fn live_publish(
           Err(e) => {
             if let Some(ss) = step_stats { let dt = clock_monotonic_us() / 1000L - t_up0; ss.upload_ms += if dt > 0L { dt } else { 0L } }
             if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-            return Err(e)
+            if e != LIVE_PLAN_SWEEP_RETRY_SENTINEL { return Err(e) }
+            proven.clear(); if let Some(vp) = verified_packs { vp.clear() }
+            retries += 1; if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+            pass -= 1; continue
           }
         }
         if stager.logs_left {
@@ -646,14 +649,10 @@ fn live_publish(
             match live_verify_legacy_reuse_unlocked(level, head, tf, open_catalog, plan, stager, verified_packs=verified_packs, carry=Some(carry)) {
               Ok(LegacyReuseOutcome::Verified(chk)) => Some(chk)
               Ok(LegacyReuseOutcome::Retry) => {
-                note_commit()
-                proven.clear()
-                if let Some(vp) = verified_packs { vp.clear() }
+                note_commit(); proven.clear(); if let Some(vp) = verified_packs { vp.clear() }
                 if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-                retries += 1
-                if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
-                pass -= 1
-                continue
+                retries += 1; if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+                pass -= 1; continue
               }
               Err(e) => {
                 note_commit()
@@ -670,12 +669,9 @@ fn live_publish(
           match live_verify_staged_unlocked(plan, stager, carry, plan.cat.client.catalog_time()) {
             Ok(true) => ()
             Ok(false) => {
-              note_commit()
-              if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-              retries += 1
-              if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
-              pass -= 1
-              continue
+              note_commit(); if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
+              retries += 1; if retries > LIVE_MAX_COMMIT_RETRIES { return Err("S3 catalog changed repeatedly during upload") }
+              pass -= 1; continue
             }
             Err(e) => { note_commit(); return Err(e) }
           }
