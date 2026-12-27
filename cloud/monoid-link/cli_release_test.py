@@ -500,6 +500,30 @@ class Workflow(unittest.TestCase):
             for script in re.findall(r"^ {8}run: (.*\n(?: {10}.*\n|\n)*)", job, re.M):
                 self.assertNotRegex(script, r"\$\{\{ *(?:github|inputs|secrets)", name)
 
+    def test_the_release_says_what_it_was_built_from(self):
+        """The step as it is, with a `gh` that only writes down what it is told."""
+        step = self.jobs["release"].partition("- name: Create the release\n")[2]
+        self.assertIn("          COMMIT_SHA: ${{ inputs.commit_sha }}\n", step)
+        script = textwrap.dedent(step.partition("        run: |\n")[2])
+        built = {"COMMIT_SHA": "c" * 40, "PION_REV": "b" * 40, "GITHUB_SHA": "a" * 40, "GITHUB_RUN_ID": "12345", "GITHUB_RUN_ATTEMPT": "2"}
+        with tempfile.TemporaryDirectory() as tmp:
+            at = Path(tmp)
+            (at / "cli").mkdir()
+            for name in (*cli.PROGRAMS, "SHA256SUMS", "THIRD_PARTY_NOTICES.txt"):
+                (at / "cli" / name).touch()
+            (at / "gh").write_text('#!/bin/sh\n[ "$2" = create ] || exit 1\nprintf "%s\\n" "$@" > "$RUNNER_TEMP/told"\n', "utf-8")
+            (at / "gh").chmod(0o755)
+            subprocess.run(["bash", "-c", script], check=True, env={
+                **built, "PATH": f"{at}:/usr/bin:/bin", "RUNNER_TEMP": tmp, "GITHUB_REPOSITORY": "AFK-surf/monoid", "VERSION": "1.2.3"})
+            told = (at / "told").read_text("utf-8").splitlines()
+            notes = (at / "release-notes.md").read_text("utf-8")
+        self.assertEqual(told[:3], ["release", "create", "monoid-link-cli-v1.2.3"])
+        self.assertEqual(told[told.index("--target") + 1], "main")
+        self.assertEqual(sorted(told[-len(cli.PROGRAMS) - 2:]), sorted((*cli.PROGRAMS, "SHA256SUMS", "THIRD_PARTY_NOTICES.txt")))
+        self.assertNotRegex(notes, "__[A-Z]+__")
+        self.assertIn("\n### What this release was built from\n\n- Source: `AFK-surf/monoid-link` (private) at `" + "c" * 40 + "`\n- Compiler: Pion `" + "b" * 40 + "`\n"
+                      "- Run: https://github.com/AFK-surf/monoid/actions/runs/12345/attempts/2, with the workflow and the release script at `" + "a" * 40 + "`\n", notes)
+
     def test_release_notes_install_script(self):
         text = WORKFLOW.read_text("utf-8")
         self.assertNotIn("not from the GitHub release", text)

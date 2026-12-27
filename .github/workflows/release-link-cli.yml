@@ -467,6 +467,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
         run: |
           set -euo pipefail
           tag="monoid-link-cli-v$VERSION"
@@ -643,10 +644,19 @@ jobs:
           第二行
           '@ | monoid-link room send <number> -
           ```
+
+          ### What this release was built from
+
+          - Source: `AFK-surf/monoid-link` (private) at `__COMMIT__`
+          - Compiler: Pion `__PION__`
+          - Run: https://github.com/AFK-surf/monoid/actions/runs/__RUN__, with the workflow and the release script at `__WORKFLOW__`
+
+          The tag only names the release. It can be on a later commit of this repository than the run was.
           NOTES_EOF
-          sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" "$notes.tmpl" > "$notes"
-          # (the tag goes on the newest main, not on $GITHUB_SHA: when a workflow changed on main during the run, GitHub refuses
-          # this token a tag on the older commit. What was built is said by commit_sha, in the other repository.)
+          sed -e "s/__VERSION__/$VERSION/g" -e "s/__TAG__/$tag/g" -e "s/__COMMIT__/$COMMIT_SHA/g" -e "s/__PION__/$PION_REV/g" \
+            -e "s/__RUN__/$GITHUB_RUN_ID\/attempts\/$GITHUB_RUN_ATTEMPT/g" -e "s/__WORKFLOW__/$GITHUB_SHA/g" "$notes.tmpl" > "$notes"
+          # (on main, not on $GITHUB_SHA: GitHub refuses this token a release on a commit that brought a workflow file which main has in
+          # another form by now, and says so only here, with everything built. The tag is not what says what was built: the notes are.)
           gh release create "$tag" -R "$GITHUB_REPOSITORY" --target main --prerelease --latest=false \
             --title "monoid-link command line $VERSION" \
             --notes-file "$notes" \
