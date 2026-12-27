@@ -21,6 +21,10 @@ fn bm_write(path : String, body : String) -> Unit {
 
 test "browser metrics: removes >=1h closed .pma, keeps <1h, open fd/hardlink alias, symlink, and unrelated files" (w : World) {
   station_sys::set_world(w)
+  debug_assert(is_regular_proc_target("/dev/shm/alias.dat"), "/dev/shm regular file target allowed")
+  debug_assert(!is_regular_proc_target("/dev/null"), "/dev/null skipped")
+  debug_assert(!is_regular_proc_target("/proc/1/stat"), "/proc skipped")
+  debug_assert(!is_regular_proc_target("/sys/fs/foo"), "/sys skipped")
   let now = 1800000000000L
   let root = bm_mktemp("clean")
   let home = root + "/home"

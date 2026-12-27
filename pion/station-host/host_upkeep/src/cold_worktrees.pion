@@ -4,6 +4,7 @@
 import "base_codec"
 import "host_runtime"
 import "host_shim"
+import "nodepath"
 import "sql_db"
 import "station_common"
 import "station_jobs"
@@ -424,7 +425,7 @@ fn path_hit_busy(room_path : String, wt_path : String, busy_paths : Array[String
 }
 
 fn resolve_relative_posix(base_dir : String, rel : String) -> Option[String] {
-  let raw = if rel.starts_with("/") { rel } else { base_dir + "/" + rel }
+  let raw = if nodepath::is_absolute("/", rel) { rel } else { base_dir + "/" + rel }
   let parts : Array[String] = []
   for seg in raw.split("/") {
     if seg == "" || seg == "." { continue }

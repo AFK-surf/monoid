@@ -181,7 +181,10 @@ fn collect_stale_browser_metrics(
 }
 
 fn is_regular_proc_target(cleaned : String) -> Bool {
-  cleaned.starts_with("/") && !cleaned.starts_with("/proc/") && !cleaned.starts_with("/sys/") && !cleaned.starts_with("/dev/")
+  cleaned.starts_with("/") &&
+  !cleaned.starts_with("/proc/") &&
+  !cleaned.starts_with("/sys/") &&
+  (!cleaned.starts_with("/dev/") || cleaned.starts_with("/dev/shm/"))
 }
 
 fn collect_open_browser_metrics(
