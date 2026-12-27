@@ -30,17 +30,18 @@ function runHook(input: unknown, stateDir?: string, arg = "agy-stop-hook") {
   return { status: ran.status, out: ran.stdout.toString().trim(), err: ran.stderr.toString() };
 }
 
-test("removed hook and TUI .mjs files are absent from station build", () => {
+test("claude-tui.mjs is removed while the 3 hook .mjs shims remain for the 7-day upgrade window", () => {
   const build: string = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).scripts.build;
   const copied = build.split("&&").map((step) => step.trim().split(/\s+/)).find((words) => words[0] === "cp" && words.at(-1) === "dist/" && words[1] !== "-R") ?? [];
+  assert.ok(!copied.includes("assets/agents/claude-tui.mjs"), `assets/agents/claude-tui.mjs must be removed from build: ${copied.join(" ")}`);
+  assert.ok(!existsSync(new URL("../assets/agents/claude-tui.mjs", import.meta.url)), "assets/agents/claude-tui.mjs must be deleted");
   for (const rel of [
     "assets/agents/agy-stop-hook.mjs",
     "assets/agents/repo-rules-hook.mjs",
     "assets/agents/subagent-hook.mjs",
-    "assets/agents/claude-tui.mjs",
   ]) {
-    assert.ok(!copied.includes(rel), `${rel} must be removed from build: ${copied.join(" ")}`);
-    assert.ok(!existsSync(new URL(`../${rel}`, import.meta.url)), `${rel} must be deleted`);
+    assert.ok(copied.includes(rel), `${rel} must remain in build during the 7-day upgrade compatibility window: ${copied.join(" ")}`);
+    assert.ok(existsSync(new URL(`../${rel}`, import.meta.url)), `${rel} must remain present as a 7-day compatibility shim`);
   }
 });
 

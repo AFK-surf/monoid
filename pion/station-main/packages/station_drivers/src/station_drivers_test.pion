@@ -313,6 +313,43 @@ test "rules_folder and repo_rules: quoting, native executable resolution, and ho
   )
   // Prefers assets_dir binary over self_exe; falls back to self_exe, then bare executable name.
   expect(resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/self/bin")) == native_path, "assets_dir wins over self_exe")
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/opt/my-pion-last-good-app/bin")) == native_path,
+    "assets_dir still wins when segment only shares prefix",
+  )
+  // Rollback copies under pion-last-good / pion-last-good-prev must keep invoking themselves.
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/data/run/pion-last-good/stillfail-station-pion")) ==
+    "/data/run/pion-last-good/stillfail-station-pion",
+    "posix pion-last-good wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("/data/run/pion-last-good-prev/stillfail-station-pion")) ==
+    "/data/run/pion-last-good-prev/stillfail-station-pion",
+    "posix pion-last-good-prev wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("pion-last-good/stillfail-station-pion")) ==
+    "pion-last-good/stillfail-station-pion",
+    "relative pion-last-good wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe("/opt/app/station", has_native, "/", "linux", Some("pion-last-good-prev/stillfail-station-pion")) ==
+    "pion-last-good-prev/stillfail-station-pion",
+    "relative pion-last-good-prev wins over assets_dir",
+  )
+  let win_assets = "C:\\app\\station"
+  let has_win_native = fn(p : String) -> Bool { p == "C:\\app\\station\\stillfail-station-pion.exe" }
+  expect(
+    resolve_native_station_exe(win_assets, has_win_native, "\\", "win32", Some("C:\\data\\run\\pion-last-good\\stillfail-station-pion.exe")) ==
+    "C:\\data\\run\\pion-last-good\\stillfail-station-pion.exe",
+    "windows pion-last-good wins over assets_dir",
+  )
+  expect(
+    resolve_native_station_exe(win_assets, has_win_native, "\\", "win32", Some("C:\\data\\run\\pion-last-good-prev\\stillfail-station-pion.exe")) ==
+    "C:\\data\\run\\pion-last-good-prev\\stillfail-station-pion.exe",
+    "windows pion-last-good-prev wins over assets_dir",
+  )
   expect(resolve_native_station_exe("/empty", fn(_ : String) -> Bool { false }, "/", "linux", Some("/self/bin")) == "/self/bin", "self_exe fallback")
   expect(resolve_native_station_exe("/empty", fn(_ : String) -> Bool { false }, "/", "linux", None) == "stillfail-station-pion", "bare unix fallback")
   expect(resolve_native_station_exe("C:\\empty", fn(_ : String) -> Bool { false }, "\\", "win32", None) == "stillfail-station-pion.exe", "bare win32 fallback")

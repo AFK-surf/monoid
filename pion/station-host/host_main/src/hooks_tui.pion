@@ -22,7 +22,7 @@ fn classify_hooks_tui_command(arg : String) -> Option[HooksTuiCommand] {
   if arg == "subagent-hook" || station_hooks_tui::is_subagent_hook_arg(arg) {
     return Some(HooksTuiCommand::SubagentHook)
   }
-  if arg == "agy-stop-hook" || station_hooks_tui::is_agy_stop_hook_arg(arg) {
+  if station_hooks_tui::is_agy_stop_hook_arg(arg) {
     return Some(HooksTuiCommand::AgyStopHook)
   }
   if arg == "claude-tui" || arg == "claude-tui.mjs" {
@@ -291,7 +291,10 @@ fn run_agy_stop_hook_os() -> Int {
   let state_dir = station_sys::env_get("STILLFAIL_AGY_STATE_DIR")
   let is_win = station_sys::os_name() == "win32"
   let sep = if is_win { "\\" } else { "/" }
-  let _ = host_shim::start("", true)
+  if !host_shim::start("", true) {
+    let _ = host_shim::write_stdout("{}".to_bytes())
+    return 0
+  }
   let io = station_hooks_tui::AgyStopHookIo::{
     state_dir: state_dir,
     sep: sep,

@@ -39,9 +39,19 @@ pub fn native_station_exe(assets_dir : String, has_path : (String) -> Bool, sep 
   None
 }
 
+fn is_last_good_exe(path : String) -> Bool {
+  let norm = str_replace_all(path, "\\", "/")
+  station_common::str_contains(norm, "/pion-last-good/") ||
+  station_common::str_contains(norm, "/pion-last-good-prev/") ||
+  station_common::str_has_prefix(norm, "pion-last-good/") ||
+  station_common::str_has_prefix(norm, "pion-last-good-prev/")
+}
+
 /// Resolve the native `stillfail-station-pion` executable for hooks and TUI mode:
-/// prefer `<assets_dir>/stillfail-station-pion[.exe]` (release bundle, stable across in-place
-/// updates), else `self_exe` (dev/e2e binary outside `assets_dir`), else bare executable name.
+/// when running from a rollback copy under `pion-last-good` / `pion-last-good-prev`, prefer
+/// `self_exe` so hooks and `claude-tui` do not invoke a broken newer `<assets_dir>` binary;
+/// otherwise prefer `<assets_dir>/stillfail-station-pion[.exe]` (release bundle, stable across
+/// in-place updates), else `self_exe`, else bare executable name.
 pub fn resolve_native_station_exe(
   assets_dir : String,
   has_path : (String) -> Bool,
@@ -49,6 +59,10 @@ pub fn resolve_native_station_exe(
   os_name : String,
   self_exe : Option[String],
 ) -> String {
+  match self_exe {
+    Some(p) if p != "" && is_last_good_exe(p) => return p
+    _ => ()
+  }
   match native_station_exe(assets_dir, has_path, sep) {
     Some(p) => return p
     None => ()
