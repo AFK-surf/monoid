@@ -231,7 +231,7 @@ test "pr5 R2-2 & R2-3: negotiated capabilities override manifest mcp; default fa
   let sse_st = "event: text.delta\ndata: {\"turnId\":\"old\",\"text\":\"ghost\"}\n\nevent: usage\ndata: {\"turnId\":\"old\",\"totalTokens\":777}\n\nevent: error\ndata: {\"turnId\":\"old\",\"code\":\"old\",\"message\":\"stale\"}\n\nevent: text.delta\ndata: {\"turnId\":\"cur\",\"text\":\"real\"}\n\nevent: turn.ended\ndata: {\"turnId\":\"cur\",\"stopReason\":\"end_turn\"}\n\n"
   debug_assert(direct_http_exchange(st_st, man_d, cfg_d, pr5s_net_sse([[Ok(Some(sse_st.to_bytes()))]], [], ""), no_sec, [], "go", pr3_input(dir, home, "cur", host_runtime::CancelToken::new(), ib, ev, rq), host_runtime::CancelToken::new(), host_runtime::CancelToken::new(), [TurnFailKind::Other]) is Ok(_), "stale frames filtered")
   let tr_st = pr3_read_transcript(home, st_st)
-  debug_assert(tr_st.contains("real") && !tr_st.contains("ghost") && !tr_st.contains("777"), "stale direct HTTP frames dropped: " + tr_st)
+  debug_assert(tr_st.contains("real") && !tr_st.contains("ghost") && !tr_st.contains("\"totalTokens\":777") && !tr_st.contains("\"unattributed\":777") && !tr_st.contains("\"type\":\"usage\""), "stale direct HTTP frames dropped: " + tr_st)
 
   // R2-3c: Host defaults missing error.fatal to true (Err + 0 posts); explicit fatal:false completes.
   let ready_f = "{\"status\":\"pending\",\"effects\":[{\"id\":1,\"kind\":\"runtime_emit\",\"event\":{\"type\":\"session.ready\",\"runtimeSessionId\":\"rf\",\"capabilities\":[]}}],\"state\":\"\"}"

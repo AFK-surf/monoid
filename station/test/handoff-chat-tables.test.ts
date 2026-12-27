@@ -85,7 +85,7 @@ const STATION_LOCAL = [
   "usage_chat_progress", "usage_chat_scopes", "usage_chat_stats", "usage_chat_totals", "usage_compaction_backfill",
   "usage_compaction_events", "usage_compactions", "usage_counter", "usage_files_by_session",
   "usage_files_session_by_path", "usage_files_session_meta", "usage_main_calls", "usage_quarter_totals",
-  "usage_scope_totals", "usage_span", "usage_totals", "widget_source_changed", "widget_source_invalid",
+  "usage_scope_totals", "usage_span", "usage_totals", "usage_unattributed_meta", "widget_source_changed", "widget_source_invalid",
   "widget_source_meta", "widget_source_rows", "widget_source_scopes", "workspace_activity",
   "workspace_activity_meta", "workspace_activity_replaced", "workspace_settings", "workspace_up_meta",
   "workspace_up_session_replaced", "workspace_up_sessions",

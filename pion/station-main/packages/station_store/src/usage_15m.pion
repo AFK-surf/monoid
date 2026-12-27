@@ -351,9 +351,9 @@ pub fn has_usage_15m_gen(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
     match db.sqlite_master_sql("trigger", name)? {
       Some(sql) =>
       if !station_common::str_contains(sql, "gen_ms") ||
-        !station_common::str_contains(sql, "gen_output") ||
-        !station_common::str_contains(sql, "unattributed_tokens") ||
-        !station_common::str_contains(sql, "unattributed_calls") {
+      !station_common::str_contains(sql, "gen_output") ||
+      !station_common::str_contains(sql, "unattributed_tokens") ||
+      !station_common::str_contains(sql, "unattributed_calls") {
         return Ok(false)
       }
       None => return Ok(false)
