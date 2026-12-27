@@ -5,15 +5,22 @@ import "base_codec"
 import "station_sys"
 
 // A new chat's turn, with config of its own, and one of a chat that ran before, with none, on an app-server that says
-// `agent` at its start or, taken up from the process before (`left`), in the output it left: how each thread was
-// opened, and the config it was opened with.
-fn cbc_opened(dir : String, agent : String, left : Bool) -> Array[String] {
+// `agent` at its start (`how` "new") or was taken up from the process before ("left"), which was left long enough ago
+// for its runner to have given back what it said first ("left long"): how each thread was opened, and the config it was
+// opened with.
+fn cbc_opened(w : World, dir : String, agent : String, how : String) -> Array[String] {
   let said = "\"result\":{\"userAgent\":" + base_codec::json_stringify(base_codec::json_str(agent)) + "}"
   let made = fake_codex()
-  let codex = if left {
-    debug_assert(station_sys::write_file_atomic(dir + "/codex-left.out", ("{\"id\":1," + said + "}\n").to_bytes()), "its output")
-    FakeCodex::{ ..made, account: made.account.taken_up(dir, "codex-left") }
-  } else { made }
+  let left = how != "new"
+  let put = fn(name : String, bytes : Bytes) -> Unit { debug_assert(station_sys::write_file_atomic(dir + "/codex-left" + name, bytes), name) }
+  forget_who(dir, "codex-left")
+  if left { put(".out", ("{\"id\":1," + said + "}\n").to_bytes()) }
+  if how == "left long" {
+    put(".json", "{\"runner\":4242}".to_bytes())
+    AccountRunner::{ ..fake_codex().account.taken_up(dir, "codex-left"), id: "codex-left" }.version_kept(w, dir)
+    put(".out", Bytes::new(8192))
+  }
+  let codex = if left { FakeCodex::{ ..made, account: made.account.taken_up(dir, "codex-left") } } else { made }
   let own = "{\"model\":\"m\",\"config\":{\"features.apps\":false,\"model_context_window\":200000}}"
   let turns = [
     cx_make_turn(dir, "new", "t-new", "", own, rdl_prompt_json("hi"), false, codex.state.sessions).0,
@@ -42,16 +49,16 @@ test "codex background compaction: every thread is opened asking for it, of an a
     ("stillfail/0.178.12 (Linux)", false),
     ("stillfail", false),
   ]
-  for left in [false, true] {
+  for how in ["new", "left", "left long"] {
     for one in agents {
       let (agent, asked) = one
-      let opened = cbc_opened(dir, agent, left)
+      let opened = cbc_opened(w, dir, agent, how)
       // (a plain `true`, never a table: a Codex without the feature would open no thread; the thread's own config kept)
       let own = "\"features.apps\":false,\"model_context_window\":200000"
       let want = if asked {
         ["thread/start  {" + own + ",\"features.async_compaction\":true}", "thread/resume thr-old {\"features.async_compaction\":true}"]
       } else { ["thread/start  {" + own + "}", "thread/resume thr-old null"] }
-      debug_assert(opened == want, agent + (if left { ", left: " } else { ": " }) + opened.join(" | "))
+      debug_assert(opened == want, how + ", " + agent + ": " + opened.join(" | "))
     }
   }
   rl_rm_tree(dir)

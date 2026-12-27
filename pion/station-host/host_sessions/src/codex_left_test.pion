@@ -69,6 +69,27 @@ test "codex left: the version it runs is read from its own output, for a turn re
   rig.close()
 }
 
+// (its runner gives back what was read of its output, 32 MiB at a time, from the start)
+test "codex left: the version it runs is known to each process after, its first line gone or not" (w : World) {
+  station_sys::set_world(w)
+  let r = match clk_runner(w, "codex-long") { Some(r) => r; None => return }
+  let of = fn() -> String { fake_codex().account.taken_up(r.runners, r.id).said_version() }
+  let frame = match base_codec::json_parse("{\"result\":{\"userAgent\":\"codex_cli_rs/0.179.0 (test)\"}}") { Ok(j) => j; Err(e) => panic(e) }
+  debug_assert(of() == "", "never said")
+  let _ = clk_hosted(w, r, fn(account : AccountRunner, _ : host_runtime::Mailbox[String]) -> Unit {
+    codex_note_version(account, frame)
+    host_runtime::cancel(account.leave)
+    host_runtime::cancel(account.stop)
+  })
+  debug_assert(r.alive() && of() == "0.179.0", "kept by the one that left it: " + of())
+  mark_who_stale(r.runners, r.id)
+  debug_assert(of() == "0.179.0", "beside what else is kept of it: " + of())
+  // (another runner has its id since)
+  debug_assert(station_sys::write_file_atomic(r.runners + "/" + r.id + ".who", "{\"runner\":2,\"version\":\"0.90.0\"}".to_bytes()), "written")
+  debug_assert(of() == "", "of itself alone: " + of())
+  r.over()
+}
+
 test "codex left: of two left on one account, the one that serves waits for the other, whichever is taken up first" (w : World) {
   station_sys::set_world(w)
   let dir = scratch("codex-left-two")

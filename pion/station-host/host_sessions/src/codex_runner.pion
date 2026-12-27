@@ -157,7 +157,7 @@ fn codex_hosted(w : World, account : AccountRunner, state : CodexState, first : 
   let told = !left && !lost && codex_renewal_kept(w, account, state, run, result, fn(w : World, t : host_runtime::CancelToken) -> Option[AgentIo] {
     if link.read_under(w, t) { Some(watch.over(link_io(w, link), link)) } else { None }
   }, leaving~)
-  let over = if left { link.leave(w); false } else { link_ended(w, link, agent) }
+  let over = if left { account.version_kept(w, runners); link.leave(w); false } else { link_ended(w, link, agent) }
   if !told { codex_actor_cleanup(account, state, handed=handed, result=result) }
   if !left { codex_strays_end(state, link.pid, agent, over) }
   (result, left)
