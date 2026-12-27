@@ -849,10 +849,7 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
             Some(raw) => {
               if codex_marks_taken(state, turn, raw) { continue }
               let (seq, line) = unpack_steer(raw)
-              let steer_text = match UserInput::from_json(line) {
-                Ok(u) => prompt_text(u.message)
-                Err(_) => line
-              }
+              let steer_text = codex_steer_text(match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line }, state.waits.version)
               let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
               let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id)),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))])
               codex_mark(state,steer_mark(raw),steer_text)
