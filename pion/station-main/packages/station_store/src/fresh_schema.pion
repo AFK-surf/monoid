@@ -190,8 +190,7 @@ fn fresh_schema_copy_locked(db : sql_db::Db, key : String) -> Result[Bool, sql_d
 }
 
 /// The rows the steps keep `now_ms` in, made this store's own (`fresh_schema_test.pion` reads every row of a store given
-/// beside those the steps made). This is a commit through the log, as the steps leave theirs there: until the first, its
-/// shared header names no page size, and other connections' writes cannot be told by it (`Db::external_write_token`).
+/// beside those the steps made), with the lock still held: no other connection finds the template's time in them.
 fn fresh_seed_times(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::SqlError] {
   let at = [sql_db::int64_to_json(now_ms)]
   db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
@@ -199,6 +198,13 @@ fn fresh_seed_times(db : sql_db::Db, now_ms : Int64) -> Result[Unit, sql_db::Sql
     let _ = t.run("UPDATE usage_cache_fill SET until = ?1", at)?
     Ok(())
   })
+}
+
+/// A commit through the log, as the steps leave theirs there: until the first, its shared header names no page size, and
+/// other connections' writes cannot be told by it (`Db::external_write_token`). Refused, it is another connection's that
+/// is under way, and that one does as well.
+fn fresh_first_commit(db : sql_db::Db) -> Unit {
+  let _ = db.exec("PRAGMA user_version = " + SCHEMA_VERSION.to_string())
 }
 
 /// A fresh empty store made, in one step, a copy of what the steps made in a private `:memory:` template of the same
@@ -212,6 +218,7 @@ fn fresh_schema_given(db : sql_db::Db, now_ms : Int64, cur_ver : Int) -> Result[
     return Ok(None)
   }
   let orig_lm = fresh_pragma_str(db, "PRAGMA locking_mode")?
+  // (this reads the schema, so a log is open the shared way by now: one first opened under the exclusive lock keeps it)
   let orig_jm = fresh_pragma_str(db, "PRAGMA journal_mode")?
   let orig_sync = fresh_pragma_i64(db, "PRAGMA synchronous")?
   let took_exclusive = orig_lm == "normal" && fresh_is_named_file_db(db)?
@@ -242,12 +249,14 @@ fn fresh_schema_given(db : sql_db::Db, now_ms : Int64, cur_ver : Int) -> Result[
     Ok(Some(key)) => if took_exclusive && !fresh_write_once(db) { Ok(false) } else { fresh_schema_copy_locked(db, key) }
     _ => Ok(false)
   }
+  let seeded = if copied is Ok(true) { fresh_seed_times(db, now_ms) } else { Ok(()) }
   if took_exclusive {
     fresh_release_exclusive(db, orig_jm, orig_sync)?
   }
+  seeded?
   match copied {
     Ok(true) => {
-      fresh_seed_times(db, now_ms)?
+      if took_exclusive && orig_jm == "wal" { fresh_first_commit(db) }
       Ok(Some(user_version(db)?))
     }
     _ => Ok(None)

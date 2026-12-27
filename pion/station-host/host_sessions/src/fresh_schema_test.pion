@@ -443,7 +443,7 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
   fsp_assert(c1.external_write_token() is Some(_), "other connections' writes to c1's file can be told")
   // (busy, frames in the log, frames written back)
   let log = c1.all_rows("PRAGMA wal_checkpoint(PASSIVE)", []).unwrap_or([])
-  fsp_assert(log.length() == 1 && fsp_row(log[0]) == "0|2|2", "the copy went to the file, two pages alone through the log")
+  fsp_assert(log.length() == 1 && fsp_row(log[0]) == "0|1|1", "the copy went to the file, one page alone through the log")
   let c2 = match sql_db::Db::create(p1, wait_ms=50) {
     Ok(db) => db
     Err(e) => panic("open c2 after init: " + e.message)
@@ -501,6 +501,37 @@ test "fresh schema: two-connection WAL and DELETE exclusive lock preserves pre-c
   fsp_assert(d2.has_schema("table", "sessions").unwrap_or(false), "d2 sees sessions after d1 released exclusive lock")
   d2.close()
   fsp_close(d1, dp)
+}
+
+/// The two times a store is given as it is made.
+fn fsp_times(db : sql_db::Db) -> String {
+  fsp_row(db.all_rows("SELECT (SELECT at FROM session_work_from), (SELECT until FROM usage_cache_fill)", []).unwrap_or([[]])[0])
+}
+
+test "fresh schema: another connection finds the store's own times in it, or no store yet" (w : World) {
+  station_sys::set_world(w)
+  let now_ms = 1796955000012L
+  let (db, path) = fsp_open("times")
+  fsp_assert(db.exec("PRAGMA journal_mode = WAL").is_ok(), "WAL")
+  // (opened at each statement `init_schema` runs, and closed before the next)
+  let found : Array[String] = []
+  db.set_query_observer(Some(fn(_s : String, _p : Array[base_codec::Json], _r : Int, _v : Int) -> Unit {
+    match sql_db::Db::create(path, wait_ms=1) {
+      Ok(other) => {
+        if station_store::user_version(other).unwrap_or(0) == station_store::SCHEMA_VERSION { found.push(fsp_times(other)) }
+        other.close()
+      }
+      Err(_) => ()
+    }
+  }))
+  let made = station_store::init_schema(db, now_ms=now_ms)
+  db.set_query_observer(None)
+  fsp_assert(made is Ok(_), "made with another connection looking")
+  let own = now_ms.to_string() + "|" + now_ms.to_string()
+  fsp_assert(fsp_times(db) == own, "its own times: " + fsp_times(db))
+  fsp_assert(found.length() > 0, "found made before `init_schema` was through")
+  for times in found { fsp_assert(times == own, "another connection found " + times) }
+  fsp_close(db, path)
 }
 
 test "fresh schema: anonymous temp db (empty path) takes fast path without locking_mode error" {
