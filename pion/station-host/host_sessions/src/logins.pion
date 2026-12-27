@@ -372,16 +372,22 @@ fn Logins::here(self : Logins) -> (String,String) {
   }
 }
 
-// The link that opens a login in a person's client (logins/module.ts `loginLink`): none on a control plane without pages.
-fn Logins::link(self : Logins, ws : Option[String], id : String) -> Option[String] {
-  let cloud = match host_native::cloud_snapshot(self.data) {
-    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(c) => c; _ => return None }
-    Err(_) => return None
+// The link that opens a login in a person's client (logins/module.ts `loginLink`), on this station or on `station`: none
+// on a control plane without pages.
+fn Logins::link(self : Logins, ws : Option[String], id : String, station~ : String = "") -> Option[String] {
+  match host_native::cloud_snapshot(self.data) {
+    Ok(raw) => match base_codec::json_parse(raw.raw) { Ok(cloud) => login_link(cloud,ws,station,id); _ => None }
+    Err(_) => None
   }
+}
+
+// `station` "": the one `cloud` (mesh/cloud.json) is of.
+fn login_link(cloud : base_codec::Json, ws : Option[String], station : String, id : String) -> Option[String] {
   let origin = field(cloud,"origin")
   if origin == "" || field(cloud,"provider") == "comma" || field(cloud,"station") == "" { return None }
   let at = match ws { Some(w) if w != "" => w; _ => field(cloud,"workspace") }
-  Some(origin + "/w/" + at + "/s/" + field(cloud,"station") + "/login/" + station_common::encode_uri_component(id))
+  let on = if station != "" { station } else { field(cloud,"station") }
+  Some(origin + "/w/" + at + "/s/" + station_common::encode_uri_component(on) + "/login/" + station_common::encode_uri_component(id))
 }
 
 // What the agent is told of a login (tool.ts `told`).

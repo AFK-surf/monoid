@@ -573,7 +573,7 @@ pub fn hand_over(w : World, o : HandOut, hooks : HandoverHooks, ask0 : (base_cod
 fn mark_sessions_handed(db : sql_db::Db, keys : Array[String], ws : String) -> Result[Unit, String] {
   match db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     for k in keys {
-      let _ = t.run("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')", [base_codec::json_str("handed:" + ws), base_codec::json_str(k)])?
+      let _ = t.run_opened_view_session("UPDATE sessions SET ws=?1, came_from=NULL WHERE key=?2 AND (ws IS NULL OR ws NOT LIKE 'handed:%')", [base_codec::json_str("handed:" + ws), base_codec::json_str(k)], k, false)?
     }
     Ok(())
   }) {

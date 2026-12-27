@@ -1,3 +1,4 @@
+import "core_bus"
 import "hostapi"
 import "sf"
 import "sfbase"
@@ -31,24 +32,26 @@ enum StandingFace {
 #derive(Eq)
 enum StandingAct {
   Call(String, String, String)
-  Install(sfbase::Install)
-  Software(sfbase::NoticeSoftware)
+  Install(core_bus::TypedRuntimeInstall)
+  Software(core_bus::TypedNoticeSoftware)
   Profile(String)
   Elsewhere(String)
   Move(String, Bool)
   Dismiss(String)
+  DismissFailure(String)
 }
 
 ///|
 fn StandingAct::words(self : StandingAct) -> String {
   match self {
     .Call(words, _, _) => words
-    .Install(i) => i.action
+    .Install(i) => i.action.unwrap_or("")
     .Software(s) => s.action
     .Profile(words) => words
     .Elsewhere(words) => words
     .Move(words, _) => words
     .Dismiss(words) => words
+    .DismissFailure(_) => sf::t("web-main.attention.dismiss")
   }
 }
 

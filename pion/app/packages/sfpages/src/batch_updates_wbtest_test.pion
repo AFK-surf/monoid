@@ -289,7 +289,7 @@ test "batch staging reads no Said rows at the foot or away" {
     let sent = sfbase::sent_local("stage", None, "send", [], from=Some(sfbase::SentFrom::{ words: Some((1.0, 2.0)), words_room: None, quote_ids: [], parts: [], delay: 0.0, looks: [] }), now=0.0)
     let mine = ChatBodyRow::new(.Said(said_msg(mine=true)), .Apart)
     let msg = sfbase::Message::{ ..said_msg(), author_kind: "agent", ending: "done", said: true }
-    let reply = sfbase::Message::{ ..msg, by: sfbase::By::{ ..msg.by, agent: agent.key } }
+    let reply = sfbase::Message::{ ..msg, by: core_bus::TypedMessageBy::{ ..msg.by, agent: Some(agent.key) } }
     let keys = ["first", sent, "anonymous", "next", "answer"]
     let rows = ChatBodyRows::{ keys, rows: collections::ordered_map_from_array([
       ("first", mine), (sent, mine), ("anonymous", ChatBodyRow::new(.Said(msg), .Apart)), ("next", mine),

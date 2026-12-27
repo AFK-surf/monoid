@@ -21,8 +21,8 @@ enum ForwardDone {
   Ack(Option[Channel[Bool]])
 }
 
-// Its station took the event (`ok`) or not.
-fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
+// Its station took the event (`ok`) or not; `tell`: what whoever pressed is told of why not, where it said so.
+fn ForwardDone::done(self : ForwardDone, ok : Bool, tell~ : String = "") -> Unit {
   match self {
     FeishuCard(ts) => host_connects::feishu_card_delivery_done(ts, ok)
     Press(pool, ok_job, err_job, answered) => {
@@ -30,7 +30,7 @@ fn ForwardDone::done(self : ForwardDone, ok : Bool) -> Unit {
         let _ = submit_slack_press_with_retry(pool, ok_job, answered)
       } else {
         match answered { Some((a, asked)) => a.drop(asked); None => () }
-        let _ = pool.submit(SlackPress(err_job))
+        let _ = submit_slack_press_with_retry(pool, if tell == "" { err_job } else { SlackPressJob::{ ..err_job, tell } }, None)
       }
     }
     Cap(_, _, _, _, _, _) | FeishuCap(_) => self.status(if ok { "ok" } else { "err" })
@@ -75,8 +75,8 @@ fn PeerConnectForward::run(self : PeerConnectForward, w : World, forwards : Peer
   else { forwards.ask(w,self.plane,self.target,self.workspace,request,KeptConnect(self)) }
 }
 
-fn PeerConnectForward::done(self : PeerConnectForward, ok : Bool, status : String) -> Unit {
-  match self.on_done { Some(d) => d.done(ok); None => () }
+fn PeerConnectForward::done(self : PeerConnectForward, ok : Bool, status : String, tell~ : String = "") -> Unit {
+  match self.on_done { Some(d) => d.done(ok, tell~); None => () }
   match self.on_status { Some(d) => d.status(status); None => () }
 }
 
@@ -87,7 +87,7 @@ fn PeerConnectForward::told(self : PeerConnectForward, w : World, got : Result[h
     Ok(ans) => {
       let j = ans.json()
       let ok = peer_connect_forward_ok(Ok(j))
-      self.done(ok,if field(j,"status") == "stale" { "stale" } else if ok { "ok" } else { "err" })
+      self.done(ok,if field(j,"status") == "stale" { "stale" } else if ok { "ok" } else { "err" },tell=field(j,"tell"))
     }
     Err(e) => {
       if self.target != station_mesh::HUB_PEER { io_eprintln(w,"connect.event forward to "+self.target+" failed: "+e) }

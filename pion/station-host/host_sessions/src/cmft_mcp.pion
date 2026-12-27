@@ -286,6 +286,7 @@ fn CmftMcpConn::request_with(self : CmftMcpConn, method : String, params : base_
     for d in sse_datas(text) {
       match base_codec::json_parse(d) {
         Ok(m) if field(m, "method") == "notifications/tools/list_changed" => self.changed.store(1)
+        Ok(m) if prop(m, "method") is Str(_) => ()
         Ok(m) if prop(m, "id") is Num(n, _) && n.to_int() == id => replies.push(m)
         _ => ()
       }

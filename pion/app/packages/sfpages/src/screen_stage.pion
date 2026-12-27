@@ -780,8 +780,8 @@ fn pointer_drawn(s : ScreenSess, ptr : view::View, shape : String) -> (String, D
 }
 
 ///|
-/// How the view is on its way (in the middle of the stage, in the pill every wait is said in, said once it has been
-/// waited on a moment: later_ms) in `stage`.
+/// How the view is on its way (in the middle of the stage, of what the keys over its foot leave of it; in the pill every
+/// wait is said in, said once it has been waited on a moment: later_ms) in `stage`.
 fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, over : () -> Bool) -> Unit {
   ignore(over)
   let s = pg.s
@@ -796,7 +796,9 @@ fn screen_stage_said(stage : view::View, pg : ScreenPage, phase : () -> String, 
   stage.pick(at_once=true, words, fn(c, said) {
     c.over(.Is(true), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     guard said is Some(w) else { return }
-    sf::style_node(c, fn() { stage_center() }, loc="src/sfpages/screen_stage.pion@stillfail")
+    // (over 按键's tray and 全键盘, at once as they come and go)
+    sf::style_node(c, fn() { stage_center().then(ui::style(pb=sf::room_of(pg.u.tray_over()))) }, loc="src/sfpages/screen_stage.pion@stillfail")
+    c.lays_anew(.By(fn() { pg.u.tray_over() }), loc="src/sfpages/screen_stage.pion@stillfail") |> ignore
     // (said once it has been a moment: its room kept till then)
     let later = signals::signal(false)
     c.at_moment_active(c.cause_at() + sf::later_ms, fn() { later.set(true) }, later=true, while_covered=true, loc="src/sfpages/screen_stage.pion@stillfail") |> ignore

@@ -31,7 +31,7 @@ struct Forward {
   controlled : Bool
 }
 
-enum TunnelStep { TConnect; TOpen; THead; TFinish; TRead }
+enum TunnelStep { TConnect; TOpen; THead; TFinish; TRead; TWhy }
 
 // A connection to another station's port: a forwarded one (`tcp` its socket here) or a probe of whether it would
 // be taken (`tcp` -1, `told` waiting for the answer).
@@ -57,6 +57,9 @@ struct Tunnel {
   greet : Bool
   // Till when it may wait for a rig told of a grant's end (0: it did not yet, rig_gate.pion).
   rig_until : Int64
+  // What it is told it failed for, and whether as a station not reached (`TWhy`: till its connection's end says more).
+  mut lost : String
+  mut lost_unreachable : Bool
 }
 
 enum ServeStep { SRead; SOpen; SAnswer; SEnd; SFinish; SDrain }
@@ -94,7 +97,7 @@ struct Pump {
   mut failed : String
 }
 
-enum ForwardCall { Listening(Int64,Forward,Reply,String,Int); Accepting(Int, Int64); AcceptingPeer(Int64); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64) }
+enum ForwardCall { Listening(Int64,Forward,Reply,String,Int); Accepting(Int, Int64); AcceptingPeer(Int64); Tunneling(Tunnel); Serving(Served); UpRead(Pump); UpWrite(Pump); DownRead(Pump); DownWrite(Pump); Drained(Int64); LastSaid(Int64) }
 
 struct Forwards {
   by_local : Map[Int,Forward]
@@ -550,11 +553,12 @@ fn tunnel_timeout_why(t : Tunnel) -> String {
 }
 
 // Admits a peer station on `stillfail/http/1` across BOTH full and rig workspaces
-// (unlike `eligible` in `peer_rpc.pion`, which filters to `full_memberships` only).
+// (unlike `eligible` in `peer_rpc.pion`, which filters to `full_memberships` only). As for requests, the roster kept
+// stands while the cloud's socket is lost: `reached` holds back an org one-way workspace alone.
 fn eligible_peer_http(store : station_cloud::CloudStore, ws : String, id : String, secs : Int64) -> Option[base_codec::Json] {
-  if !store.reached || !store.peers_current || store.removed() { return None }
+  if !store.peers_current || store.removed() { return None }
   for m in store.memberships(secs.to_double()) {
-    if m.is_oneway() && (!store.managed_by_org() || m.rig.is_some() || !org_serves_oneway(store)) { continue }
+    if m.is_oneway() && (!store.reached || !store.managed_by_org() || m.rig.is_some() || !org_serves_oneway(store)) { continue }
     if m.workspace != ws || waiting_for_lock(store, ws, secs) || (m.locked && store.chain(ws=Some(ws)).is_none()) { continue }
     for peer in m.peers {
       if station_common::json_str_field(peer, "id") == Some(id) { return Some(peer) }

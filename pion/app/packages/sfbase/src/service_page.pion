@@ -71,9 +71,11 @@ pub struct ServicePage {
   mut run : Int
   pub owner : String
   pub closed : signals::Signal[Bool]
-  // how many nodes hold it now, and whether it is let go of as the last goes (service_left)
+  // how many nodes hold it now, and whether it is let go of as the last goes (service_left); the window of each, or, none
+  // left (its tab behind another), of the last that went
   mut held : Int
   mut leaving : Bool
+  shown_in : Array[Int]
   // the page asked for that got no answer: its path, and why ("": its port there did not answer)
   pub unanswered : signals::Signal[Option[(String, String)]]
   pub marks : PageMarks
@@ -204,6 +206,7 @@ pub fn service_page_for(station : String, job : String, prefs? : Option[codec::J
         closed: signals::signal(false, same=fn(a, b) { a == b }),
         held: 0,
         leaving: false,
+        shown_in: [],
         unanswered: signals::signal(Option::None, same=fn(a, b) { a == b }),
         marks: page_marks_new(),
         custom_w: ui::Field::new(),
@@ -224,9 +227,14 @@ pub fn service_page_held(n : view::View, src : Source, station : String, job : S
 
   let key = service_key(station, job)
   let p = service_page_for(station, job, prefs=prefs)
+  let wid = ui::reactive_window_id()
+  if p.held <= 0 { p.shown_in.clear() }
   p.held += 1
+  p.shown_in.push(wid)
   n.owns(fn() {
     p.held -= 1
+    // (another node has it still: its window's then, whichever of them came last)
+    if p.held > 0 && collections::arr_search(p.shown_in, wid) is Some(i) { collections::arr_remove(p.shown_in, i) |> ignore }
     // (one closed under it, revoked, is no longer the page of that name: another's now, never let go of by it)
     if p.held <= 0 && p.leaving && service_is(key, p) {
       service_left(src, station, job)
@@ -313,21 +321,32 @@ fn service_page_close(src : Source, p : ServicePage) -> Unit {
 }
 
 ///|
-/// Where the page of `station`'s `job` opens (a link that names a path of it): its view made there, or one made or kept
-/// already sent there; the root says no place, so a page there already stays where it is.
-pub fn service_opens_at(station : String, job : String, path : String) -> Unit {
+/// Where the page of `station`'s `job` opens (a link that names a path of it, pressed in window `by`): its view made
+/// there, or one made or kept already sent there; the root says no place, so a page there already stays where it is. One
+/// another window has, with notes on it not put in its chat yet, stays where it is too, to be seen with them: they are of
+/// the document it shows, and would go with it.
+fn service_opens_at(station : String, job : String, path : String, by : Int) -> Unit {
   if path == "" || path == "/" {
     return
   }
   let key = service_key(station, job)
-  let p = match service_pages.get(key) {
-    Some(p) => Some(p)
-    None => match service_kept.get(key) { Some(k) => Some(k.page); None => None }
+  // (the windows that have it: each that shows it, or, closed and kept, the one it opens in again)
+  let (page, wids) = match service_pages.get(key) {
+    Some(p) => (Some(p), p.shown_in)
+    None => (collections::opt_map(service_kept.get(key), fn(k) { k.page }), [current_shell()])
   }
-  match p {
-    Some(p) if p.site is Some(v) => v.load(path)
+  match page {
+    Some(p) if p.site is Some(v) => if p.marks.marks.is_empty() || collections::arr_iter(wids).all(fn(w) { w == by }) { v.load(path) }
     _ => service_starts.set(key, path)
   }
+}
+
+///|
+/// Whether a window that shows the page of `station`'s `job` asks something, to be answered before a link pressed in
+/// window `by` sends that page to `path` (service_opens_at): that window to the front then (window_asks_first).
+fn service_asks_first(station : String, job : String, path : String, by : Int) -> Bool {
+  guard path != "" && path != "/" && service_pages.get(service_key(station, job)) is Some(p) else { return false }
+  collections::arr_iter(p.shown_in).any(fn(w) { window_asks_first(w, by=by) })
 }
 
 ///|

@@ -184,7 +184,7 @@ fn exclusive_paths_scan(
       _ => None
     }
     None => match keep {
-      Some(c) if fallback && c.file_key == "" && c.connection == db.handle_id() && c.data_version == dv && c.total_changes == tc => Some(c)
+      Some(c) if fallback && c.file_key == "" && c.connection == db.conn_token() && c.data_version == dv && c.total_changes == tc => Some(c)
       _ => local
     }
   }
@@ -239,7 +239,7 @@ fn exclusive_paths_scan(
       }
       if cancelled() { return ExclusivePathsScan::Shared }
       let (file_key, ext_gen) = token.unwrap_or(("", -1))
-      let fresh = SessionPathsCache::{ file_key, gen, ext_gen, connection: db.handle_id(), data_version: dv, total_changes: tc, rows, ws_by_key: by }
+      let fresh = SessionPathsCache::{ file_key, gen, ext_gen, connection: db.conn_token(), data_version: dv, total_changes: tc, rows, ws_by_key: by }
       if token.is_some() { share_session_paths(fresh) }
       fresh
     }

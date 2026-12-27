@@ -2,7 +2,9 @@
 // order, with a depth-first walk in readdir order. Only files present in this checkout count
 // for toolchain and sources, and source hashing skips inputs.excludeExtensions (case-insensitive,
 // never applied to toolchain or locks). For locks inside a git worktree, read tracked entries from the
-// git index per pattern so sparse checkouts produce the same cache key as full checkouts.
+// git index per pattern so sparse checkouts produce the same cache key as full checkouts. The last
+// digest keys pionc's git checkouts: the toolchain, then the locks, as a new pionc can make again what
+// an older one checked out.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
@@ -142,7 +144,7 @@ export function hashScope(scope, cwd = process.cwd(), inputsPath = defaultInputs
     throw new Error("Unknown Pion CAS scope");
   }
   const { toolchain, sources, locks } = cfg;
-  return [digest([toolchain], cwd, env), digest(sources, cwd, env, false, excludeExtensions), digest(locks, cwd, env, true)].join(":");
+  return [digest([toolchain], cwd, env), digest(sources, cwd, env, false, excludeExtensions), digest([toolchain, ...locks], cwd, env, true)].join(":");
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {

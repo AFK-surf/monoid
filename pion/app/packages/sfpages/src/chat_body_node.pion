@@ -562,7 +562,7 @@ fn chat_body_made_as(r : ChatBodyRow, piece : Option[sf::MdPiece]) -> (ChatBodyK
 fn mine_embeds_quote(m : sfbase::Message) -> Bool {
   if m.text != "" && m.quotes.length() == 1 && !sf::comma_look_now() {
     let q = m.quotes[0]
-    quote_file(q, m.attachments) is Option::None && !sf::is_quote_pin(q.author, q.role) && q.comment == ""
+    quote_file(q, m.attachments) is Option::None && !sf::is_quote_pin(q.author, q.role.unwrap_or("")) && q.comment == ""
   } else {
     false
   }
@@ -653,7 +653,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
       if e.received {
         return Some(chat_sent_received_shape)
       }
-      return Some(if signals::untracked(fn() { message_agent_of(here, e.by.agent) }) == "" { chat_sent_shape } else { chat_sent_agent_shape })
+      return Some(if signals::untracked(fn() { message_agent_of(here, e.by.agent.unwrap_or("")) }) == "" { chat_sent_shape } else { chat_sent_agent_shape })
     }
     // (a group of notices: its pill, open or not, and its notices read through its key, `opened` and the group)
     .NoticeGroup(_) => return Some(chat_notice_group_shape)
@@ -682,7 +682,7 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
         guard card.phone is None && card.signin is None && card.rig is None && card.password is None && card.plugin is None else { return Option::None }
         // A legacy vault request may have no ask. The ask itself can select an editor even without a vault ID.
         if card.vault != "" || card.ask is Some(_) {
-          guard card.ask is Some(ask) && !ask.typed else { return Option::None }
+          guard card.ask is Some(ask) && !(match ask.save { Some(sv) => sv.typed.unwrap_or(false); _ => false }) else { return Option::None }
         }
         return Some(chat_approval_shape)
       }
@@ -707,9 +707,9 @@ fn chat_body_shape(here : MessageNodeHere, r : ChatBodyRow, piece : Option[sf::M
     let live_first = if m.said && !after_first { 1 } else { 0 }
     4 + ((chat_body_piece_code(piece, false) * 8 + kind) * 2 + table) * 2 + live_first
   }
-  let agent = if made < 4 || m.by.agent == "" {
+  let agent = if made < 4 || m.by.agent.is_none() {
     0
-  } else if signals::untracked(fn() { message_agent_of(here, m.by.agent) }) == "" {
+  } else if signals::untracked(fn() { message_agent_of(here, m.by.agent.unwrap_or("")) }) == "" {
     1
   } else {
     2
@@ -888,7 +888,7 @@ fn chat_agent_of_key(here : MessageNodeHere, agent_key : String) -> Option[sfbas
 /// picture (none held for it: chat_body_node's held keys): its agent's line goes at once, the answer taking its place on the list's
 /// one way (the old view's chat_tick: `answered`). One held goes as it comes out (chat_body_node's held keys, as it is let in).
 fn chat_turn_out(v : view::View, here : MessageNodeHere, turns : ChatTurnsOut, m : sfbase::Message) -> Unit {
-  chat_turn_out_by_agent(v, here, turns, m.by.agent)
+  chat_turn_out_by_agent(v, here, turns, m.by.agent.unwrap_or(""))
 }
 
 ///|
@@ -2119,10 +2119,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         chat_to_newest(src, r, jump, place, here.view)
         true
       })
+      |> ignore
+      sfbase::menu_lit(v, "chat.latest", fn() { chat_jumps(jump, here.view) })
       // ⌘G 对话目录, ⌥⇧↑ and ⌥⇧↓ the message a person said before and after the reader's (outline_entries_of's keys;
       // none in a replay of a run from before the outline, Source's `asks_outline`); ⌘G's beside the round button
       // while it shows, else beside the rail while that does; the steps along the outline while the rail holds it
-      .on_action("chat.outline", fn(_) {
+      v.on_action("chat.outline", fn(_) {
         (src.asks_outline)() &&
         outline_open_keys(src, r, chat_whole(src, r, signals::untracked(here.view)), stint=signals::untracked(here.stint), button?=jump.outline_at, rail?=jump.rail_at)
       })
@@ -2310,12 +2312,12 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
 /// the middle of the room over the row `under` its last (that row's room as the list has it; none under it, as far
 /// again as it starts under its own top), so the bands of two messages meet; never a piece of it each row's (2026-11-17:
 /// a long answer's 11 rows each lit apart, a pixel between each where the list set their tops on the pixels). Lit so: the
-/// message gone to whole (its flash, `jump`'s, chat_band_lit), and the last whose menu showed, right clicked or its ⋯'s
-/// (lit while it shows, going as it closes, till another's shows).
+/// message gone to whole (its flash, `jump`'s, chat_band_lit), and the last whose menu lights a whole row, right clicked or
+/// its ⋯'s (lit while it shows, going as it closes, till another's shows). Comma's own text bubbles light themselves.
 fn chat_body_bands(o : view::View, list : ChatBodyList, under : (String) -> Option[String], jump : ChatJump, here : MessageNodeHere) -> (() -> Array[view::ListBand[String]], (view::View, () -> view::ListBand[String]) -> Unit) {
   let menu_last : signals::Signal[String] = signals::signal("", same=fn(a, b) { a == b })
   o.reacts(fn() {
-    let k = sfbase::message_menu.get()
+    let k = sfbase::message_row_menu()
     if k != "" {
       k
     } else {

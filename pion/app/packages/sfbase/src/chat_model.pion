@@ -79,27 +79,19 @@ pub fn attachment_kept(f : core_bus::TypedKeptFile) -> Attachment {
 
 ///|
 /// A passage quoted with a message (Quote).
-
-#derive(Eq)
-pub struct Quote {
-  pub author : String
-  pub text : String
-  pub comment : String
-  pub ts : String
-  pub role : String
-  pub file : String
-}
-
-///|
-pub fn quote_of(q : codec::Json) -> Quote {
+pub fn quote_of(q : codec::Json) -> core_bus::TypedQuote {
   let s = Some(q)
-  Quote::{
+  let opt = fn(k : String) {
+    let v = settings::text(s, k)
+    if v == "" { Option::None } else { Some(v) }
+  }
+  core_bus::TypedQuote::{
     author: settings::text(s, "author"),
     text: settings::text(s, "text"),
     comment: settings::text(s, "comment"),
-    ts: settings::text(s, "ts"),
-    role: settings::text(s, "role"),
-    file: settings::text(s, "file"),
+    ts: opt("ts"),
+    role: opt("role"),
+    file: opt("file"),
   }
 }
 
@@ -111,39 +103,17 @@ pub fn attachment_owner(a : Attachment, agent : Option[String], session : String
 
 ///|
 /// Files drawn by the message itself, except those already in its quotes.
-pub fn files_beside_quotes(quotes : Array[Quote], files : Array[Attachment]) -> Array[Attachment] {
-  let own = collections::arr_filter_map(quotes, fn(q) { if q.file == "" { None } else { Some(q.file) } })
+pub fn files_beside_quotes(quotes : Array[core_bus::TypedQuote], files : Array[Attachment]) -> Array[Attachment] {
+  let own = collections::arr_filter_map(quotes, fn(q) {
+    match q.file {
+      Some(f) => if f == "" { None } else { Some(f) }
+      Option::None => None
+    }
+  })
   if own.length() == 0 {
     files
   } else {
     collections::arr_filter(files, fn(a) { !own.contains(a.name) })
-  }
-}
-
-///|
-/// An answer a card offers (DecisionOption).
-
-#derive(Eq)
-pub struct Choice {
-  pub label : String
-  pub detail : String
-  pub recommended : Bool
-  pub closes : Bool
-}
-
-///|
-pub fn choices_of(v : Option[codec::Json], key : String) -> Option[Array[Choice]] {
-  match settings::field(v, key) {
-    Some(codec::Json::Array(a)) =>
-    Some(collections::arr_map(a, fn(o) {
-      Choice::{
-        label: settings::text(Some(o), "label"),
-        detail: settings::text(Some(o), "detail"),
-        recommended: settings::flag(Some(o), "recommended"),
-        closes: settings::flag(Some(o), "closes"),
-      }
-    }),)
-    _ => Option::None
   }
 }
 
@@ -155,169 +125,39 @@ pub struct Card {
   pub kind : String
   pub assignee_text : Option[String]
   pub assignee : String
-  pub options : Option[Array[Choice]]
+  pub options : Option[core_bus::Rows[core_bus::TypedDecisionOption]]
   pub multiple : Bool
   pub placeholder : String
   pub login : String
   pub station : String
   pub vault : String
-  pub ask : Option[VaultAsk]
+  pub ask : Option[core_bus::TypedVaultAsk]
   pub phone : Option[core_bus::TypedPhoneAsk]
-  pub signin : Option[SignInAsk]
+  pub signin : Option[core_bus::TypedSignInAsk]
   pub rig : Option[core_bus::TypedRigAsk]
-  pub password : Option[PasswordAsk]
+  pub password : Option[core_bus::TypedPasswordAsk]
   pub plugin : Option[core_bus::TypedPluginAsk]
   pub enroll : Option[core_bus::TypedEnrollAsk]
   pub folder_organize : Option[core_bus::TypedFolderOrganizeAsk]
 }
 
 ///|
-
-#derive(Eq)
-pub struct PasswordAsk {
-  pub request : String
-  pub query : String
-  pub uri : String
-  pub kind : String
-  pub reason : String
-  pub mode : String
-  pub hosts : Array[String]
-  pub how_text : String
-  pub command : String
-  pub timeout_kind : String
-  pub timeout_seconds : Int
-  pub status : String
-  pub scope_ : String
-  pub approved_timeout_kind : String
-  pub approved_timeout_seconds : Int
-  pub provider : String
-  pub matched_name : String
-  pub answer : String
-  pub matched_item_id : String
-  pub matched_item_name : String
-  pub matched_notice_fields : Array[String]
-  pub matched_env_fields : Array[String]
+fn opt_s(v : Option[codec::Json], k : String) -> Option[String] {
+  match settings::text(v, k) { "" => None; s => Some(s) }
 }
 
 ///|
-/// An agent's ask to sign in to a site as its card says it (SignInAsk 登录态): its id, the site,
-/// why, the chat's tab it is on (a screen of the chat's station), and how it goes (`status`: "" waiting, filling, code,
-/// person, left, done, denied, expired, ended; `why` a person is needed; what the agent `said` is left; whether it is
-/// to be kept, `keep`; the vault request keeping it, `save`, and how that went, `kept`).
-
-#derive(Eq)
-pub struct SignInAsk {
-  pub id : String
-  pub site : String
-  pub origin : String
-  pub farview : Bool
-  pub reason : String
-  pub screen : String
-  pub status : String
-  pub why : String
-  pub said : String
-  pub keep : Bool
-  pub save : String
-  pub kept : String
-}
-
-///|
-/// An agent's request about a vault item as its card says it (VaultAsk): the item, how it is given, the command it is
-/// for; one to keep a secret (`save_kind` not empty): what kind, the account (a file: its name), whether the person
-/// types it in (`typed`); once decided, how (`status`, `scope`).
-
-#derive(Eq)
-pub struct VaultAsk {
-  pub name : String
-  pub reason : String
-  pub timeout_kind : String
-  pub timeout_seconds : Int
-  pub approved_timeout_kind : String
-  pub approved_timeout_seconds : Int
-  pub mode : String
-  pub command : String
-  pub how_text : String
-  pub save_kind : String
-  pub save_vault_name : String
-  pub save_shared : Bool
-  pub save_targets : Array[(String, String, Bool)]
-  pub username : String
-  pub filename : String
-  pub typed : Bool
-  pub oauth : String
-  pub describe : Bool
-  pub new_name : String
-  pub new_about : String
-  pub was_about : String
-  pub remove : Bool
-  pub browse : Bool
-  pub browse_hint : String
-  pub browse_workspaces : Int
-  pub browse_items : Int
-  pub cross_workspace : String
-  pub cross_workspace_name : String
-  pub cross_vault_name : String
-  pub status : String
-  pub scope_ : String
-  pub station : String
-  pub answer : String
-  pub lasts : String
-  pub hosts : Array[String]
-  pub save_plain : Bool
-  /// The station offers one approval shared by the chats its owner starts there (its card's `mine`).
-  pub mine : Bool
-  /// So offered, its item not shared so yet (its card's `mineAsk`): the card's row starts unticked.
-  pub mine_ask : Bool
-}
-
-///|
-/// Where a card stands (MessageDecision).
-
-#derive(Eq)
-pub struct Decision {
-  pub resolved : Bool
-  pub dismissed : Bool
-  pub text : Option[String]
-  pub chosen : Option[String]
-  pub chosen_options : Array[String]
-}
-
-///|
-/// Who said a message (MessageBy).
-
-#derive(Eq)
-pub struct By {
-  pub name : String
-  pub agent : String
-  pub maker : String
-  pub runtime : String
-  pub picture : String
-  pub from : String
-}
-
-///|
-pub fn by_of(v : Option[codec::Json]) -> By {
+pub fn by_of(v : Option[codec::Json]) -> core_bus::TypedMessageBy {
   let b = settings::field(v, "by")
-  By::{
+  let id = settings::text(settings::field(b, "maker"), "id")
+  core_bus::TypedMessageBy::{
     name: settings::text(b, "name"),
-    agent: settings::text(b, "agent"),
-    maker: settings::text(settings::field(b, "maker"), "id"),
-    runtime: settings::text(b, "runtime"),
-    picture: settings::text(b, "picture"),
-    from: settings::text(b, "from"),
+    agent: opt_s(b, "agent"),
+    maker: if id == "" { None } else { Some(core_bus::TypedMaker::{ id }) },
+    runtime: opt_s(b, "runtime"),
+    picture: opt_s(b, "picture"),
+    from: opt_s(b, "from"),
   }
-}
-
-///|
-/// A place a message went to or came from (Place).
-
-#derive(Eq)
-pub struct Place {
-  pub name : String
-  pub surface : String
-  pub session : String
-  pub url : String
-  pub app : String
 }
 
 ///|
@@ -328,30 +168,32 @@ pub struct Elsewhere {
   pub key : String
   pub after : Double
   pub text : String
-  pub place : Option[Place]
+  pub place : Option[core_bus::TypedPlace]
   pub failed : Bool
   pub received : Bool
   pub attachments : Array[Attachment]
-  pub by : By
+  pub by : core_bus::TypedMessageBy
   pub time : Option[Stamp]
 }
 
 ///|
 pub fn elsewhere_of(e : codec::Json) -> Elsewhere {
   let s = Some(e)
+  let p = settings::field(s, "place")
   Elsewhere::{
     key: settings::text(s, "key"),
     after: settings::number(s, "after"),
     text: settings::text(s, "text"),
-    place: match settings::field(s, "place") {
-      p if (match p { Some(codec::Json::Object(_)) => true, _ => false }) => Some(Place::{
+    place: if p is Some(.Object(_)) {
+      Some(core_bus::TypedPlace::{
         name: settings::text(p, "name"),
         surface: settings::text(p, "surface"),
-        session: settings::text(p, "session"),
-        url: settings::text(p, "url"),
-        app: settings::text(p, "app"),
+        session: opt_s(p, "session"),
+        url: opt_s(p, "url"),
+        app: opt_s(p, "app"),
       })
-      _ => Option::None
+    } else {
+      None
     },
     failed: settings::flag(s, "failed"),
     received: settings::flag(s, "received"),
@@ -362,98 +204,26 @@ pub fn elsewhere_of(e : codec::Json) -> Elsewhere {
 }
 
 ///|
-/// A runtime a notice says the station lacks, or a message of the viewer's waits for (RuntimeInstall).
-
-#derive(Eq)
-pub struct Install {
-  pub runtime : String
-  pub state : String
-  pub title : String
-  pub note : String
-  pub action : String
-  pub percent : Option[Double]
-  pub detail : String
-}
-
-///|
-pub fn install_of(v : Option[codec::Json], key : String) -> Option[Install] {
-  match settings::field(v, key) {
-    i if (match i { Some(codec::Json::Object(_)) => true, _ => false }) => Some(Install::{
-      runtime: settings::text(i, "runtime"),
-      state: settings::text(i, "state"),
-      title: settings::text(i, "title"),
-      note: settings::text(i, "note"),
-      action: settings::text(i, "action"),
-      percent: opt_number(i, "percent"),
-      detail: settings::text(i, "detail"),
-    })
-    _ => Option::None
+/// Distinct agents of a linked chat (maker, runtime), keyed by maker or runtime when maker is empty.
+pub fn linked_chat_agents(c : core_bus::TypedLinkedChat) -> Array[(String, String)] {
+  let agents : Array[(String, String)] = []
+  if c.agents is Some(xs) {
+    for a in xs.items {
+      let maker = a.maker.unwrap_or("")
+      let key = if maker != "" { maker } else { a.runtime }
+      let mut has = false
+      for o in agents {
+        if (if o.0 != "" { o.0 } else { o.1 }) == key {
+          has = true
+          break
+        }
+      }
+      if !has {
+        agents.push((maker, a.runtime))
+      }
+    }
   }
-}
-
-///|
-/// A chat a message links to, as the core says it (LinkedChat): its link as written, its title (what the link written
-/// bare reads as), whether it is archived and its words for where it stands then (已归档).
-
-#derive(Eq)
-pub struct LinkedChat {
-  pub href : String
-  pub title : String
-  pub archived : Bool
-  pub note : String
-  pub thread : Option[Double]
-  /// its agents (maker, runtime; maker "" where its model names none), one of each maker in their order, as the core
-  /// says them (its `agents`): the marks its mention leads with
-  pub agents : Array[(String, String)]
-}
-
-///|
-/// A chat's run changed to another runtime or model, as the core says it (RunSides): what changed as it was and as it
-/// is now, each drawn after the mark of who made its model ("": its runtime's maker's, @sf.maker_mark's), and what
-/// leads what it is now said alone (换成).
-
-#derive(Eq)
-pub struct RunSides {
-  pub was : String
-  pub now : String
-  pub to : String
-  pub was_maker : String
-  pub was_runtime : String
-  pub now_maker : String
-  pub now_runtime : String
-}
-
-///|
-/// How the agent a notice is of stands where it left it (NoticeStanding): waiting to try again (`retry`), for the station
-/// that lends its account (`host`), for its quota (`refill`), for a slot on its account (`slot`) or for its account's
-/// calls of the hour to drop (`calls`), each gone on from by itself, `at` when, where that is known, or `goes` in words;
-/// or `stopped`, till a person has it go on (`at`: when what stopped it is over).
-
-#derive(Eq)
-pub struct NoticeStanding {
-  pub session : String
-  pub state : String
-  pub at : Option[Double]
-  pub goes : String
-}
-
-///|
-/// Whether the agent goes on by itself from where it stands.
-pub fn NoticeStanding::goes_on(self : NoticeStanding) -> Bool {
-  self.state != "stopped"
-}
-
-///|
-/// What a failure about a runtime's software offers (NoticeSoftware): `kind`'s `action`, or, while one runs, what it does
-/// (`title`) and how much of it is done.
-
-#derive(Eq)
-pub struct NoticeSoftware {
-  pub runtime : String
-  pub kind : String
-  pub action : String
-  pub title : String
-  pub percent : Option[Double]
+  agents
 }
 
 ///|
@@ -470,21 +240,21 @@ pub struct Message {
   pub md : Option[codec::Json]
   pub words : Option[codec::Json]
   pub attachments : Array[Attachment]
-  pub quotes : Array[Quote]
+  pub quotes : Array[core_bus::TypedQuote]
   pub created_at : Double
   pub mine : Bool
   pub system : Bool
   pub profile : String
-  pub install : Option[Install]
-  pub blocked : Option[Install]
-  pub by : By
+  pub install : Option[core_bus::TypedRuntimeInstall]
+  pub blocked : Option[core_bus::TypedRuntimeInstall]
+  pub by : core_bus::TypedMessageBy
   pub waiting : Bool
   pub followed : Bool
   pub joined : Bool
   pub time : Option[Stamp]
-  pub options : Option[Array[Choice]]
+  pub options : Option[core_bus::Rows[core_bus::TypedDecisionOption]]
   pub card : Option[Card]
-  pub decision : Option[Decision]
+  pub decision : Option[core_bus::TypedMessageDecision]
   pub asked : Bool
   pub ending : String
   pub elsewhere : Array[Elsewhere]
@@ -497,7 +267,7 @@ pub struct Message {
   pub notice_words : String
   pub notice_link : Int
   pub notice_profile_action : String
-  pub notice_software : Option[NoticeSoftware]
+  pub notice_software : Option[core_bus::TypedNoticeSoftware]
   pub notice_md : Option[codec::Json]
   pub notice_retry_session : String
   pub notice_again_session : String
@@ -509,29 +279,13 @@ pub struct Message {
   pub notice_last_seq : Double
   pub notice_opened_chat : Bool
   pub notice_lines : Array[String]
-  pub notice_sides : Option[RunSides]
+  pub notice_sides : Option[core_bus::TypedRunSides]
   pub notice_note : String
   pub notice_said : String
   pub notice_said_md : Option[codec::Json]
-  pub notice_standing : Option[NoticeStanding]
-  pub chats : Array[LinkedChat]
-  pub proposal : Option[MessageProposal]
-}
-
-///|
-/// A silent project proposal embedded in a message (`MessageProposal`).
-
-#derive(Eq)
-pub struct MessageProposal {
-  pub id : String
-  pub name : String
-  pub note : String
-  pub refs : Array[String]
-  pub proposer : String
-  pub status : String
-  pub resolved_project : Option[String]
-  pub resolved_by : String
-  pub resolved_at : Option[Double]
+  pub notice_standing : Option[core_bus::TypedNoticeStanding]
+  pub chats : Array[core_bus::TypedLinkedChat]
+  pub proposal : Option[core_bus::TypedMessageProposal]
 }
 
 ///|
@@ -597,7 +351,7 @@ fn msg_without_trees(m : codec::Json) -> codec::Json {
 
 ///|
 /// The chat a message's link `href` names, as the core says it with the message (Message's `chats`).
-pub fn Message::linked(self : Message, href : String) -> Option[LinkedChat] {
+pub fn Message::linked(self : Message, href : String) -> Option[core_bus::TypedLinkedChat] {
   collections::arr_iter(self.chats).find_first(fn(c) { c.href == href })
 }
 
@@ -610,7 +364,7 @@ pub struct Outgoing {
   pub text : String
   pub words : Option[codec::Json]
   pub attachments : Array[Attachment]
-  pub quotes : Array[Quote]
+  pub quotes : Array[core_bus::TypedQuote]
   pub state : String
   pub error : String
   pub joined : Bool
@@ -684,41 +438,9 @@ pub fn agent_badge(a : Agent) -> String {
 }
 
 ///|
-/// How far a chat's move to another station has gone in the step it is at (the core's ChatMoving `progress`): what is
-/// done of `total` (`unit` "bytes" or "files", as measured there), and that in the core's words. Never more than the
-/// step's own measure: none where the step measures nothing.
-
-#derive(Eq)
-pub struct MoveProgress {
-  pub done : Double
-  pub total : Double
-  pub unit : String
-  pub text : String
-}
-
-///|
-/// A chat going to another station now (the core's ChatMoving, on its page's view and on its row alike): where it goes
-/// (`to`, by name), what its composer said of it (`text`, from a core before `detail`), whether its agent is held for the
-/// last of it (`held`), the step it is at or what it waits on in words (`detail`, "" where the core says none) and how
-/// far that step is (`progress`). While it is so the chat is read only here: it is browsed, nothing of it is changed.
-
-#derive(Eq)
-pub struct ChatMoving {
-  pub can_move : Bool
-  pub can_pause : Bool
-  pub paused : Bool
-  pub stopping : Bool
-  pub to : String
-  pub text : String
-  pub held : Bool
-  pub detail : String
-  pub progress : Option[MoveProgress]
-}
-
-///|
 /// Its `moving` as the core says it (`m`), None where it says none. A progress with nothing to measure (no total, or
 /// one done past it) is none: no share made up.
-pub fn chat_moving_of(m : Option[codec::Json]) -> Option[ChatMoving] {
+pub fn chat_moving_of(m : Option[codec::Json]) -> Option[core_bus::TypedChatMoving] {
   guard m is Some(codec::Json::Object(_)) else { return Option::None }
   let p = settings::field(m, "progress")
   let progress = match p {
@@ -726,24 +448,36 @@ pub fn chat_moving_of(m : Option[codec::Json]) -> Option[ChatMoving] {
       let done = settings::number(p, "done")
       let total = settings::number(p, "total")
       let unit = settings::text(p, "unit")
-      if settings::field(p, "done") is Some(codec::Json::Number(_, _)) && (unit == "bytes" || unit == "files") && total > 0.0 && done >= 0.0 && done <= total {
-        Some(MoveProgress::{ done, total, unit, text: settings::text(p, "text") })
+      if settings::field(p, "done") is Some(codec::Json::Number(_, _)) && (unit == "bytes" || unit == "files") && total > 0.0 && total <= 9007199254740991.0 && done >= 0.0 && done <= total && done == done.floor() && total == total.floor() {
+        Some(core_bus::TypedMoveProgress::{ done: done.to_int64(), total: total.to_int64(), unit, text: settings::text(p, "text") })
       } else {
         Option::None
       }
     }
     _ => Option::None
   }
-  Some(ChatMoving::{ can_move: settings::flag(m, "canMove"), can_pause: settings::flag(m, "canPause"), paused: settings::flag(m, "paused"), stopping: settings::flag(m, "stopping"), to: settings::text(m, "to"), text: settings::text(m, "text"), held: settings::flag(m, "held"), detail: settings::text(m, "detail"), progress })
+  let flag_opt = fn(k : String) { if settings::flag(m, k) { Some(true) } else { Option::None } }
+  let detail = settings::text(m, "detail")
+  Some(core_bus::TypedChatMoving::{
+    can_move: flag_opt("canMove"),
+    can_pause: flag_opt("canPause"),
+    paused: flag_opt("paused"),
+    stopping: flag_opt("stopping"),
+    to: settings::text(m, "to"),
+    text: settings::text(m, "text"),
+    held: settings::flag(m, "held"),
+    detail: if detail == "" { Option::None } else { Some(detail) },
+    progress,
+  })
 }
 
 ///|
 /// How far `p` is, 0 to 1.
-pub fn move_progress_share(p : MoveProgress) -> Double {
-  if p.total <= 0.0 {
+pub fn move_progress_share(p : core_bus::TypedMoveProgress) -> Double {
+  if p.total <= 0L {
     0.0
   } else {
-    move_clamp01(p.done / p.total)
+    move_clamp01(p.done.to_double() / p.total.to_double())
   }
 }
 
@@ -759,21 +493,13 @@ fn move_clamp01(x : Double) -> Double {
 }
 
 ///|
-#derive(Eq)
-pub struct OpenedSummary {
-  pub count : Int
-  pub led_count : Int
-  pub tone : String
-}
-
-///|
 pub fn ChatView::opened_count(self : ChatView) -> Int {
-  match self.opened_summary { Some(s) => s.count; None => self.opened.length() }
+  match self.opened_summary { Some(s) => s.count.to_int(); None => self.opened.length() }
 }
 
 ///|
 pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
-  if self.opened_summary is Some(s) { return s.led_count }
+  if self.opened_summary is Some(s) { return s.led_count.to_int() }
   let mut n = 0
   for o in self.opened { if o.led { n += 1 } }
   n
@@ -781,7 +507,7 @@ pub fn ChatView::led_subchats_count(self : ChatView) -> Int {
 
 ///|
 pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
-  if self.opened_summary is Some(s) { return s.tone }
+  if self.opened_summary is Some(s) { return s.tone.unwrap_or("") }
   let mut tone = ""
   for o in self.opened {
     if !o.led || o.archived { continue }
@@ -799,32 +525,10 @@ pub fn ChatView::opened_summary_tone(self : ChatView) -> String {
 ///|
 /// A chat's page (ChatView): its chat with the viewer's read position, its agents and people.
 
-#derive(Eq)
-pub struct ChatSwitchTarget {
-  pub id : String
-  pub name : String
-  pub fit : String
-  /// Its account that takes the chat best ("" where its accounts are not known), and how much of its quota is left.
-  pub profile : String
-  pub left : Option[Double]
-}
-
 ///|
-#derive(Eq)
-pub struct ChatSwitchStation {
-  pub session : String
-  pub reason : String
-  pub at : Double
-  pub targets : Array[ChatSwitchTarget]
-}
-
-///|
-#derive(Eq)
-pub struct ChatHandoffStage {
-  pub stage : String
-  pub done : Int
-  pub total : Int
-  pub to_name : String
+/// Valid targets of a switch-station suggestion (drops entries with an empty id).
+pub fn switch_targets(sw : core_bus::TypedChatSwitchStation) -> Array[core_bus::TypedChatSwitchStationTarget] {
+  collections::arr_filter(sw.targets.to_array(), fn(t) { t.id != "" })
 }
 
 ///|
@@ -906,10 +610,10 @@ pub struct ChatView {
   /// Why its station is taken for down, as the device can tell (the core's `link.cause`): `network` (this device off
   /// the network), `unreached`, `station`, `lock`, `updating`; none while it is not down, or from a core before it.
   pub link_cause : Option[String]
-  pub moving : Option[ChatMoving]
+  pub moving : Option[core_bus::TypedChatMoving]
   pub move_failed : Option[(String, String, String, Double)]
-  pub switch_station : Option[ChatSwitchStation]
-  pub handoff_stage : Option[ChatHandoffStage]
+  pub switch_station : Option[core_bus::TypedChatSwitchStation]
+  pub handoff_stage : Option[core_bus::TypedChatHandoffStage]
   pub cache_cold : Option[(String, String, String, Bool)]
   pub state : Option[(String, String, String)]
   pub state_ask : Option[Double]
@@ -926,13 +630,13 @@ pub struct ChatView {
   pub mine_asks : Array[Double]
   pub station_update : Option[core_bus::TypedStationUpdateNotice]
   pub me : String
-  pub tabs : ChatTabs
-  pub cc : Array[ChatCcTo]
-  pub screens : Array[ChatScreen]
+  pub tabs : core_bus::TypedChatTabs
+  pub cc : core_bus::Rows[core_bus::TypedChatCcTo]
+  pub screens : Array[core_bus::TypedChatScreen]
   pub opener : Option[Opener]
   pub openers : Array[Opener]
   pub opened : Array[OpenedChat]
-  pub opened_summary : Option[OpenedSummary]
+  pub opened_summary : Option[core_bus::TypedOpenedSummary]
   pub opened_text : String
   pub projects : Bool
   pub projects_writable : Bool
@@ -940,45 +644,6 @@ pub struct ChatView {
   pub pinned : Bool
   pub tags : Array[String]
   pub pin_folder : Option[String]
-}
-
-///|
-/// One of the screens of a chat's station (the chat view's `screens`): its id, kind, title, what its station says of it,
-/// and whether an agent drives it now.
-
-#derive(Eq)
-pub struct ChatScreen {
-  pub id : String
-  pub kind : String
-  pub title : String
-  pub line : String
-  pub agent : Bool
-}
-
-///|
-/// A thread a chat's messages can be copied to (the chat view's `cc`): its id (`chat.cc`'s `to`),
-/// where it is (#channel, 私信, the Feishu group), its platform for its mark ("slack" or "feishu"), and whether it is
-/// ticked.
-
-#derive(Eq)
-pub struct ChatCcTo {
-  pub thread : Double
-  pub place : String
-  pub via : String
-  pub on : Bool
-}
-
-///|
-/// A chat's side panel's tabs (the chat view's `tabs`): those open, in order (an agent's history by its session's key,
-/// `jobs`, `files`, `letters`, the web's `service:<job>` and `file:[…]`), the one in front, and whether they are the
-/// ones the chat opens by itself (its agent with no chat yet: its history), not opened by anyone.
-
-#derive(Eq)
-pub struct ChatTabs {
-  pub open : Array[String]
-  pub shown : Option[String]
-  pub auto : Bool
-  pub can_reopen : Bool
 }
 
 ///|

@@ -179,6 +179,7 @@ fn sync_mem_accounts_from_list(
   sess : RuntimeSession,
   list : Array[views::StoredAccount],
   sessions : Map[String, String],
+  signed_in? : String,
 ) -> Unit {
   // Clone inputs BEFORE clearing live containers so passing `sess.core.auth_store.accounts`
   // or `sess.core.account_sessions` directly can NEVER alias and wipe them!
@@ -240,15 +241,17 @@ fn sync_mem_accounts_from_list(
   // that answers the device, the primary slot's, whichever slot the accounts were said in; a provider that delivers
   // pushes its own way, Comma's, is given none)
   let mut added = false
+  let mut new_login : Option[String] = None
   for a in sess.accounts {
     if !before.contains(a.sub) {
       added = true
+      if signed_in == Some(a.sub) { new_login = signed_in }
     }
   }
   let dev = slot_dev(sess)
   handover_accounts_moved(dev, before)
   if added && dev.comma.is_none() {
-    dev.core.push_accounts_changed()
+    dev.core.push_accounts_changed(signed_in?=new_login)
   }
   // (an account gone from the list is no longer waited for: the pages of a workspace no account left reaches are
   // refused now that every one of them answered, `refuse_unreached_held`)

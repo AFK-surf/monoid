@@ -173,3 +173,138 @@ test "a chat open says how long its press was and how far ahead its chat was rea
   cor_must(quick.contains("\"press_ms\":62") && !quick.contains("ahead_ms") && quick.contains("\"ahead_state\":\"none\""), quick)
   cor_must(!none.contains("press_ms") && !none.contains("ahead_"), "opened by no press of a row: " + none)
 }
+
+///|
+test "reports_start forwards warm and first_frame_ms on ui.interaction and wires profiles_cache_timing" {
+  let sent : Array[String] = []
+  let _ = core::serve(fn(s) { sent.push(s) })
+  sfpages::reset()
+  sfbase::interaction_reset()
+  reports_start()
+  let tell_inter = match sfbase::interaction_timing.v {
+    Some(f) => f
+    Option::None => {
+      sfbase::interaction_reset()
+      core::serve_end()
+      panic("reports_start did not set interaction_timing")
+    }
+  }
+  let cache_timing = match sfbase::profiles_cache_timing.v {
+    Some(t) => t
+    Option::None => {
+      sfbase::interaction_reset()
+      core::serve_end()
+      panic("reports_start did not set profiles_cache_timing")
+    }
+  }
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Setting Usage",
+    via: "stack",
+    ready_ms: 42.0,
+    cut: false,
+    cancelled: false,
+    untold: "",
+    warm: Option::None,
+    first_frame_ms: Option::None,
+  })
+  let non_prof = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Setting ProfilesOverview",
+    via: "sidebar",
+    ready_ms: 14.4,
+    cut: false,
+    cancelled: false,
+    untold: "",
+    warm: Some(true),
+    first_frame_ms: Some(14.4),
+  })
+  let prof = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  (cache_timing.tell)(sfbase::ProfilesCacheReport::{
+    page: "Setting ProfilesOverview",
+    via: "mount",
+    warm: false,
+    cache_ready_ms: 63.6,
+    first_frame_ms: 12.2,
+    duration_ms: 75.8,
+    cut: false,
+    cancelled: false,
+  })
+  let cache = if sent.length() > 0 { sent[0] } else { "" }
+  // Wrong page, cancelled/cut, non-finite, negative, and over-cap values are omitted by the producer
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Setting Usage",
+    via: "stack",
+    ready_ms: 1.0e30,
+    cut: false,
+    cancelled: false,
+    untold: "",
+    warm: Some(true),
+    first_frame_ms: Some(12.0),
+  })
+  let bad_inter_page = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Setting ProfilesOverview",
+    via: "sidebar",
+    ready_ms: 10.0,
+    cut: false,
+    cancelled: true,
+    untold: "",
+    warm: Some(true),
+    first_frame_ms: Some(10.0),
+  })
+  let cancelled_inter = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  tell_inter(sfbase::InteractionTiming::{
+    page: "Place profiles",
+    via: "stack",
+    ready_ms: 3001.0,
+    cut: true,
+    cancelled: false,
+    untold: "profiles",
+    warm: Some(false),
+    first_frame_ms: Some(3001.0),
+  })
+  let cut_inter = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  (cache_timing.tell)(sfbase::ProfilesCacheReport::{
+    page: "Setting ProfilesOverview",
+    via: "wake",
+    warm: true,
+    cache_ready_ms: 1.0 / 0.0,
+    first_frame_ms: 5.0,
+    duration_ms: 3001.0,
+    cut: true,
+    cancelled: false,
+  })
+  let cut_cache = if sent.length() > 0 { sent[0] } else { "" }
+  sent.clear()
+  (cache_timing.tell)(sfbase::ProfilesCacheReport::{
+    page: "Setting Usage",
+    via: "mount",
+    warm: true,
+    cache_ready_ms: 5.0,
+    first_frame_ms: 5.0,
+    duration_ms: -4.0,
+    cut: false,
+    cancelled: false,
+  })
+  let bad_cache_page = if sent.length() > 0 { sent[0] } else { "" }
+  let enabled_ok = (cache_timing.enabled)()
+  sfbase::interaction_reset()
+  core::time_topics(Option::None)
+  core::serve_end()
+  cor_must(enabled_ok, "profiles_cache_timing.enabled must report true when reporting is allowed")
+  cor_must(!non_prof.contains("\"warm\"") && !non_prof.contains("\"first_frame_ms\""), "non-profiles interaction must omit warm/first_frame_ms: " + non_prof)
+  cor_must(prof.contains("\"kind\":\"interaction\"") && prof.contains("\"warm\":true") && prof.contains("\"first_frame_ms\":14"), "profiles interaction mismatch: " + prof)
+  cor_must(cache.contains("\"kind\":\"profiles_cache\"") && cache.contains("\"duration_ms\":76") && cache.contains("\"cache_ready_ms\":64") && cache.contains("\"first_frame_ms\":12") && cache.contains("\"warm\":false"), "profiles_cache mismatch: " + cache)
+  cor_must(bad_inter_page.contains("\"duration_ms\":0") && !bad_inter_page.contains("\"warm\"") && !bad_inter_page.contains("first_frame_ms"), "wrong-page/over-cap interaction mismatch: " + bad_inter_page)
+  cor_must(cancelled_inter.contains("\"warm\":true") && !cancelled_inter.contains("first_frame_ms"), "cancelled interaction must omit first_frame_ms: " + cancelled_inter)
+  cor_must(cut_inter.contains("\"warm\":false") && cut_inter.contains("\"cut\":true") && cut_inter.contains("\"cancelled\":false") && !cut_inter.contains("first_frame_ms"), "cut interaction must omit first_frame_ms: " + cut_inter)
+  cor_must(!cut_cache.contains("cache_ready_ms") && !cut_cache.contains("first_frame_ms") && cut_cache.contains("\"duration_ms\":3001"), "cut/non-finite cache mismatch: " + cut_cache)
+  cor_must(bad_cache_page.contains("\"duration_ms\":0") && !bad_cache_page.contains("\"warm\"") && !bad_cache_page.contains("cache_ready_ms") && !bad_cache_page.contains("first_frame_ms"), "wrong-page/negative cache mismatch: " + bad_cache_page)
+}

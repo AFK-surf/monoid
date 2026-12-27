@@ -115,6 +115,7 @@ pub struct SttHost {
   // (0 not begun, 1 live, 2 committed and flushing, 3 ended)
   mut phase : Int
   mut committing : Bool
+  mut commit_running : Bool
   mut busy : Bool
   mut fuel_left : Int64
   mut steps : Int64
@@ -231,7 +232,7 @@ pub fn SttHost::open(session : String, m : proto::Manifest, bytes : Bytes, net :
     None => "stream"
   }
   Ok(SttHost::{
-    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, committing: false, busy: false,
+    session, m, mode, inst, net, opts, secret, ev, clock, config, given: [], conn_urls: Map::new(), conns: [], timers: [], queue: [], seq: 0L, state: "", phase: 0, committing: false, commit_running: false, busy: false,
     fuel_left: 0L, steps: 0L, flush_until: -1L, next_seq: 0L, batch: StringBuilder::new(), batch_bytes: 0, refused: [], waiting_state: "", results: [],
     out: 0, performing: false, began: -1L, encoding: "",
   })
@@ -421,9 +422,9 @@ pub fn SttHost::ws_dropped(self : SttHost, conn : Int64) -> Unit {
     return
   }
   self.forget(conn)
-  if self.phase == 2 && self.conns.length() == 0 && !self.busy {
+  if self.phase == 2 && self.conns.length() == 0 && !self.busy && self.queue.length() == 0 {
     self.finish("", "", "commit")
-  } else if self.phase == 1 && self.mode == "stream" && self.conns.length() == 0 {
+  } else if self.phase == 1 && !self.commit_running && self.mode == "stream" && self.conns.length() == 0 {
     self.cancel_now("stt_unavailable", "the speech-to-text service ended the connection")
   }
 }
@@ -562,6 +563,9 @@ fn SttHost::run(self : SttHost, op : SttHostOp) -> Unit {
     }
     SttHostOp::Frame(conn, frame, binary) => (proto::OP_STT_WS_FRAME, [("conn", proto::ji(conn)), ("frame", proto::js(frame)), ("binary", proto::Json::Bool(binary))])
     SttHostOp::End(reason, mime) => {
+      if reason == "commit" {
+        self.commit_running = true
+      }
       // (what the plugin set to come while it heard is let go of: what its commit sets, a flush's own deadline, stands)
       self.timers.clear()
       let fs = [("reason", proto::js(reason))]
@@ -650,17 +654,17 @@ fn SttHost::answered(self : SttHost, op : Int, r : proto::InvokeResult) -> Unit 
 fn SttHost::op_done(self : SttHost, op : Int) -> Unit {
   self.busy = false
   if op == proto::OP_STT_END && self.phase == 1 {
-    if self.mode == "batch" || self.conns.length() == 0 {
+    if self.mode == "batch" {
       self.finish("", "", "commit")
       return
     }
     self.phase = 2
     self.flush_until = self.now() + 10000L
-  } else if self.phase == 2 && self.conns.length() == 0 {
-    self.finish("", "", "commit")
-    return
   }
   self.pump()
+  if self.phase == 2 && !self.busy && self.conns.length() == 0 && self.queue.length() == 0 {
+    self.finish("", "", "commit")
+  }
 }
 
 ///|

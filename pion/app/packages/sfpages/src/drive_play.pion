@@ -56,7 +56,7 @@ pub fn play_page_node(v : view::View, src : sfbase::Source, at : sfbase::DriveAt
 ///|
 /// A drive's text read (`p`: DriveRead) or its film played (DrivePlay) in a window of its own, in `v` (all of it: sfapp's
 /// lone_tree): what it reads or plays handed over as it was, its bar's back 移回主窗口 (taken back where it came from, the
-/// window closed: sfbase's window_take_back), its 选集's next played in its place in this window.
+/// window closed: sfbase's window_take_in), its 选集's next played in its place in this window.
 pub fn drive_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page) -> Unit {
   v.grow(.Is(1.0)).min_height(.Is(Some(0.0))) |> ignore
   // (no way back at its bar's start, 移回主窗口 at its end, as every window of its own beside the app's has it)
@@ -71,12 +71,8 @@ pub fn drive_window_node(v : view::View, src : sfbase::Source, p : sfbase::Page)
 }
 
 ///|
-/// Page `p` in a window of its own taken back to the first window (移回主窗口): where it is on its stack still, shown there
-/// again; else put on top of it there.
+/// Page `p` in a window of its own taken back to the app's (移回主窗口; sfbase's window_take_in): where it is on its stack
+/// still, shown there again; else put on top of it there.
 pub fn drive_window_back(p : sfbase::Page) -> Unit {
-  let page = sfbase::lone_page.v.unwrap_or(p)
-  if !sfbase::window_take_back(page) {
-    return
-  }
-  sfbase::window_page_on_top(page)
+  sfbase::window_take_in(sfbase::lone_page.v.unwrap_or(p)) |> ignore
 }

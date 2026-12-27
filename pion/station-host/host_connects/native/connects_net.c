@@ -231,7 +231,12 @@ static void hc_mcp_sse_line(hc_mcp_sse_ctx *ctx, const char *s, size_t n) {
   if (n > 0 && s[n - 1] == '\r') --n;
   if (n == 0) {
     if (ctx->ev.len > 0) {
-      if (hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) ctx->found = 1;
+      size_t mlen = 0;
+      const char *mv = hn_find(ctx->ev.p, ctx->ev.len, "method", &mlen);
+      if (!(mv && mlen > 0 && mv[0] == '"') &&
+          hn_int(ctx->ev.p, ctx->ev.len, "id", INT64_MIN) == ctx->want_id) {
+        ctx->found = 1;
+      }
       ctx->ev.len = 0;
     }
     return;

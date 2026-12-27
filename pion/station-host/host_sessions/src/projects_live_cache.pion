@@ -39,7 +39,7 @@ struct ProjectsLiveKept {
   gen : Int
   /// The touches told up to it (`sql_db::projects_live_touched_since` from here).
   ring_seq : Int
-  /// The connection `dv` was read on (`sql_db::Db::handle_id`): another's data_version counts on its own.
+  /// The connection `dv` was read on (`sql_db::Db::conn_token`): another's data_version counts on its own.
   conn : Int64
   dv : Int64
   ext_token : Option[(String,Int)]
@@ -331,7 +331,7 @@ fn owned_live_project_and_tag_counts_at(db : sql_db::Db, home : String, ws : Str
     None => return owned_live_project_and_tag_counts_uncached(db,home,ws)
   }
   let key = path + "\u{0000}" + home + "\u{0000}" + ws
-  let conn = db.handle_id()
+  let conn = db.conn_token()
   let mut found : Option[ProjectsLiveKept] = None
   PROJECTS_LIVE_KEPT.with_lock(fn(m : Map[String,ProjectsLiveKept]) -> Unit { found = m.get(key) })
   let hit = match found { Some(k) if k.gen == gen0 => Some(k); _ => None }

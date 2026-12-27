@@ -26,17 +26,7 @@ pub struct DriveFile {
 }
 
 ///|
-/// A folder lent (DriveRoot): where it is on the station, its name, whether it can be browsed now.
-
-#derive(Eq)
-pub struct DvRoot {
-  pub path : String
-  pub name : String
-  pub state : String
-}
-
-///|
-/// A station as its drive is seen: its name, whether it is up, whether its overview has come and has a drive, the
+/// A station of the workspace as its drive is seen: its name, whether it is up, whether its overview has come and has a drive, the
 /// folders it lends, whether the viewer browses every folder (from `home`), deletes to a trash, zips.
 
 #derive(Eq)
@@ -46,7 +36,7 @@ pub struct DvStation {
   pub online : Bool
   pub overview : Bool
   pub drive : Bool
-  pub roots : Array[DvRoot]
+  pub roots : Array[core_bus::TypedDriveRoot]
   pub anywhere : Bool
   pub home : String
   pub trash : Bool
@@ -99,7 +89,7 @@ pub fn dv_station(v : codec::Json) -> DvStation {
     drive: d is Some(codec::Json::Object(_)),
     roots: collections::arr_map(settings::items(d, "roots"), fn(r) {
       let r = Some(r)
-      DvRoot::{ path: settings::text(r, "path"), name: settings::text(r, "name"), state: settings::text(r, "state") }
+      core_bus::TypedDriveRoot::{ path: settings::text(r, "path"), name: settings::text(r, "name"), state: settings::text(r, "state") }
     }),
     anywhere: settings::flag(d, "anywhere"),
     home: settings::text(d, "home"),
@@ -226,7 +216,7 @@ pub fn dv_name(path : String) -> String {
 
 ///|
 /// What a root is called: its name as the station lends it, else its path's last part.
-pub fn dv_root_label(roots : Array[DvRoot], root : String) -> String {
+pub fn dv_root_label(roots : Array[core_bus::TypedDriveRoot], root : String) -> String {
   match collections::arr_iter(roots).find_first(fn(r) { r.path == root }) {
     Some(r) => r.name
     None => {

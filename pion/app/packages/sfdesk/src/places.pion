@@ -488,6 +488,17 @@ fn profiles_place_node(v : view::View, src : sfbase::Source, core : settings::Co
       Option::None => ProfilesShown::First
     }
   }
+  sfbase::pane_opens_timed(v, src, fn() {
+    match sfbase::workspace_in_view(src).0 {
+      Some(w) =>
+      match place_route(src, w, "profiles") {
+        Some(.Profiles("")) => Some((w.id, settings::Route::ProfilesOverview))
+        Some(r) => Some((w.id, r))
+        Option::None => Option::None
+      }
+      Option::None => Option::None
+    }
+  }, fn() { 3000.0 })
   let overview_actions : signals::Ref[Option[((view::View) -> Unit, (sf::Look) -> Double)]] = signals::ref_new(Option::None)
   let overview_actions_ver : signals::Signal[Int] = signals::signal(0)
   match bar_actions {

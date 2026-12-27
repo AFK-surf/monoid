@@ -212,6 +212,12 @@ test "station mention trigger respects code and word boundaries" {
   let closed = "```sh\n#Mac\n```\n#Mac"
   mn_must(ref_at_pos(closed, 10, stations=true).is_none(), "inside closed fence")
   mn_must(ref_at_pos(closed, words_units(closed).length(), stations=true).is_some(), "after closed fence")
+  let closed_crlf = "```sh\r\n#Mac\r\n```\r\n#Mac"
+  mn_must(ref_at_pos(closed_crlf, 11, stations=true).is_none(), "inside CRLF closed fence")
+  mn_must(ref_at_pos(closed_crlf, words_units(closed_crlf).length(), stations=true).is_some(), "after CRLF closed fence")
+  mn_must(!in_code_at(closed_crlf, words_units(closed_crlf).length()), "not in code after CRLF closed fence")
+  let crlf_eof = "```\r\ncode\r\n```\r"
+  mn_must(!in_code_at(crlf_eof, words_units(crlf_eof).length()), "not in code at EOF after CRLF closing fence")
   mn_must(ref_at_pos("`type #Mac`", 10, stations=true).is_none(), "inline code")
   for s in ["##", "##title", "# ", "word#Mac", "https://site/#Mac", "`#Mac", "```\n#Mac", "\\#Mac"] {
     mn_must(ref_at_pos(s, words_units(s).length(), stations=true).is_none(), "plain text " + s)
@@ -262,6 +268,13 @@ test "member mention round trips in drafts and runs without matching plain mailt
     ("```\n[@Unclosed](mailto:unclosed@example.com)", []),
     ("~~~\n[@UnclosedTilde](mailto:ut@example.com)", []),
     ("~~~\n> ~~~\n[@Ana](mailto:ana@example.com)\n~~~\n[@Bo](mailto:bo@example.com)", ["bo@example.com"]),
+    ("```ts\r\n[@Fence](mailto:fence@example.com)\r\n```\r\n[@After](mailto:after@example.com)", ["after@example.com"]),
+    ("~~~\r\n[@Tilde](mailto:tilde@example.com)\r\n~~~  \r\n[@AfterTilde](mailto:at@example.com)", ["at@example.com"]),
+    ("```\r\n[@UnclosedCrlf](mailto:uc@example.com)\r\n", []),
+    ("```\r\n```\rnot-close\r\n[@Inside](mailto:in@example.com)\r\n```\r\n[@After](mailto:after@example.com)", ["in@example.com"]),
+    ("```\r\n```not-close\r\n[@Inside](mailto:in@example.com)\r\n```\r\n[@After](mailto:after@example.com)", ["after@example.com"]),
+    ("```ts\r[@Fence](mailto:fence@example.com)\r```\r[@AfterCr](mailto:cr@example.com)", ["cr@example.com"]),
+    ("```\r\n[@One](mailto:one@example.com)\r\n```\r\n```\r\n[@Two](mailto:two@example.com)\r\n```\r\n[@Three](mailto:three@example.com)", ["three@example.com"]),
     ("`[@Inline](mailto:inline@example.com)`", []),
     ("\\[@Esc](mailto:esc@example.com)", []),
     ("\\\\[@Even](mailto:even@example.com)", ["even@example.com"]),
@@ -330,6 +343,71 @@ test "member mention round trips in drafts and runs without matching plain mailt
   long_code_sb.write_string(" [@Ana](mailto:ana@example.com)`")
   let long_code = long_code_sb.to_string()
   mn_must(parse_mentions(long_code).mentions.is_empty(), "long inline code (>2048) must suppress mention")
+}
+
+test "CRLF and standalone CR fenced code blocks trim trailing CR from pre body and preserve UTF-16 styles" {
+  // 1) Standard CRLF fenced block: `pre` body has no trailing `\r` and style ranges match exact UTF-16 spans.
+  let crlf_one = "```ts\r\nx\r\n```"
+  let runs_one = words_runs_of(crlf_one)
+  mn_must(runs_one.length() == 1 && runs_one[0].pre && runs_one[0].text == "x", "CRLF pre body must be \"x\", got: " + (if runs_one.length() > 0 { runs_one[0].text } else { "<none>" }))
+  let st_one = words_styles_of(crlf_one)
+  mn_must(
+    st_one.length() == 3 &&
+    st_one[0].start == 0 && st_one[0].end == 5 &&
+    st_one[1].start == 7 && st_one[1].end == 8 &&
+    st_one[2].start == 10 && st_one[2].end == 13,
+    "CRLF one-line style offsets",
+  )
+
+  // 2) Empty CRLF fenced line: no stray `\r` pre run; opening and closing marks keep exact UTF-16 spans.
+  let crlf_empty = "```\r\n\r\n```"
+  let runs_empty = words_runs_of(crlf_empty)
+  mn_must(runs_empty.is_empty(), "empty CRLF fence must not emit stray CR pre run")
+  let st_empty = words_styles_of(crlf_empty)
+  mn_must(
+    st_empty.length() == 2 &&
+    st_empty[0].start == 0 && st_empty[0].end == 3 &&
+    st_empty[1].start == 7 && st_empty[1].end == 10,
+    "empty CRLF fence style offsets",
+  )
+
+  // 3) Zero-line CRLF fence: opening and closing marks match exact UTF-16 spans.
+  let crlf_zero = "```\r\n```"
+  mn_must(words_runs_of(crlf_zero).is_empty(), "zero-line CRLF fence emits no pre run")
+  let st_zero = words_styles_of(crlf_zero)
+  mn_must(
+    st_zero.length() == 2 &&
+    st_zero[0].start == 0 && st_zero[0].end == 3 &&
+    st_zero[1].start == 5 && st_zero[1].end == 8,
+    "zero-line CRLF fence style offsets",
+  )
+
+  // 4) Multi-line CRLF fence followed by a mention: internal CRLF kept, trailing `\r` stripped, mention parsed.
+  let crlf_multi = "```ts\r\na\r\nb\r\n```\r\n[@After](mailto:after@example.com)"
+  let runs_multi = words_runs_of(crlf_multi)
+  mn_must(runs_multi.length() == 3 && runs_multi[0].pre && runs_multi[0].text == "a\r\nb", "multi-line CRLF pre body")
+  mn_must(runs_multi[2].ref_ && runs_multi[2].link == Some("mailto:after@example.com"), "mention after multi-line CRLF fence")
+  let st_multi = words_styles_of(crlf_multi)
+  mn_must(
+    st_multi.length() == 3 &&
+    st_multi[0].start == 0 && st_multi[0].end == 5 &&
+    st_multi[1].start == 7 && st_multi[1].end == 11 &&
+    st_multi[2].start == 13 && st_multi[2].end == 16,
+    "multi-line CRLF style offsets",
+  )
+
+  // 5) Standalone CR fence: `pre` body has no trailing `\r` and style ranges match exact UTF-16 spans.
+  let cr_one = "```ts\rx\r```"
+  let runs_cr = words_runs_of(cr_one)
+  mn_must(runs_cr.length() == 1 && runs_cr[0].pre && runs_cr[0].text == "x", "CR pre body must be \"x\"")
+  let st_cr = words_styles_of(cr_one)
+  mn_must(
+    st_cr.length() == 3 &&
+    st_cr[0].start == 0 && st_cr[0].end == 5 &&
+    st_cr[1].start == 6 && st_cr[1].end == 7 &&
+    st_cr[2].start == 8 && st_cr[2].end == 11,
+    "CR one-line style offsets",
+  )
 }
 
 test "production parse_mentions scanner stays linear (1x/2x/4x) on unclosed mentions and near-max emails" {

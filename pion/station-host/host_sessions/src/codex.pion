@@ -638,7 +638,7 @@ fn codex_frame(write : (String) -> Result[Unit,String], state : CodexState, fram
       // leave the message unacknowledged so the next turn delivers it.
       if matches_null(prop(frame,"error")) {
         let input = turn.request.input
-        if !input.receipt(seq, BatchReceipt::Wrote) { return Err("station stopped") }
+        if !input.receipt(seq, BatchReceipt::Took(id.to_string())) { return Err("station stopped") }
         if seen {
           (state.waits.names.read)(input.turn, id.to_string())
           if !input.receipt(seq, BatchReceipt::Echo) { return Err("station stopped") }

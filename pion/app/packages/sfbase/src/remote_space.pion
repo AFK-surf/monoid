@@ -92,12 +92,20 @@ pub fn remote_space_tab(ws : String, id : String) -> Option[RemoteTabItem] {
 }
 
 ///|
-/// The workspace a remote page's station belongs to (`"<ws>/<station>"` -> `"<ws>"`), or `""` when the station
-/// address carries no workspace prefix.
-pub fn remote_page_workspace(p : Page) -> String {
+/// The workspace page `p` is of, by its station's address (`"<ws>/<station>"` -> `"<ws>"`; a page of the open web its
+/// chat's), or `""` when that carries no workspace prefix or the page is of no station.
+fn page_workspace(p : Page) -> String {
   let station = match p {
-    Page::Screen(at) => at.station
-    Page::Terminal(at) => at.station
+    .Chat(r) => r.station
+    .SideTab(f) => f.chat.station
+    .Screen(at) => at.station
+    .Terminal(at) => at.station
+    .DriveRead(at) | .DrivePlay(at) => at.station
+    .Service(station, _) | .PreviewFile(station, _, _, _) => station
+    .WebPage(at) => match web_chat_of(at) {
+      Some(r) => r.station
+      None => ""
+    }
     _ => ""
   }
   match utf16::find(station, "/") {
@@ -110,7 +118,7 @@ pub fn remote_page_workspace(p : Page) -> String {
 /// The workspace bucket where page `p` belongs in 远程: its station's own workspace when prefixed (`"<ws>/<station>"`),
 /// falling back to `ws` otherwise.
 pub fn remote_space_open_ws(ws : String, p : Page) -> String {
-  let own = remote_page_workspace(p)
+  let own = page_workspace(p)
   if own != "" { own } else { ws }
 }
 

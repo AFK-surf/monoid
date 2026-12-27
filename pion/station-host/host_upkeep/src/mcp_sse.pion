@@ -319,8 +319,8 @@ fn SseMcp::handle_event(
     Ok(Obj(fs)) => base_codec::json_obj(fs)
     _ => return None
   }
-  if station_common::json_str_field(msg, "method") == Some("notifications/tools/list_changed") {
-    on_changed()
+  if let Some(m) = station_common::json_str_field(msg, "method") {
+    if m == "notifications/tools/list_changed" { on_changed() }
     return None
   }
   let id = match base_codec::json_get(msg, "id") {

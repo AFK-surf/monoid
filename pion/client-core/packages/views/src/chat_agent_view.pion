@@ -28,6 +28,8 @@ pub struct ChatReads {
   pub person_by : (base_codec::Json) -> Option[base_codec::Json]
   pub elsewhere : (Array[ShownChatAgent], Array[session_state::RawSession], Option[String], Array[core_bus::TypedChatMessage], Bool, Bool) -> Array[core_bus::TypedChatSentElsewhere]
   pub is_viewer : (String) -> Bool
+  pub viewer_id : String
+  pub failure_dismissed : Option[(String) -> Bool]
   pub expand_mentions : (String, Array[ShownChatAgent]) -> String
   pub on_agent_jobs : (String, Array[base_codec::Json]) -> Unit
   pub on_thread_times : (Option[Int64], Option[Int64]) -> Unit
@@ -59,6 +61,8 @@ pub fn ChatReads::none() -> ChatReads {
     person_by: fn(_) { None },
     elsewhere: no_elsewhere,
     is_viewer: fn(_ : String) -> Bool { false },
+    viewer_id: "",
+    failure_dismissed: None,
     expand_mentions: fn(text : String, _ : Array[ShownChatAgent]) -> String { text },
     on_agent_jobs: fn(_ : String, _ : Array[base_codec::Json]) -> Unit { () },
     on_thread_times: fn(_ : Option[Int64], _ : Option[Int64]) -> Unit { () },

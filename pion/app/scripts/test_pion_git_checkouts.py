@@ -264,14 +264,22 @@ exec "$REAL_GIT" "$@"
     def test_keys_and_publication(self) -> None:
         with patch.object(cache, "INVAR", self.invar):
             locks = (self.app, self.ui)
+            pin = self.root / "TOOLCHAIN"
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
 
             def keys():
                 buf = io.StringIO()
                 with redirect_stdout(buf):
-                    cache.keys(locks)
+                    cache.keys(locks, pin)
                 return dict(line.split("=") for line in buf.getvalue().splitlines())
 
             original = keys()
+            # A new pionc makes the partial checkouts again. It takes Invar's whole commits.
+            pin.write_text("2" * 40 + "\n", encoding="utf-8")
+            self.assertNotEqual(keys()["deps"], original["deps"])
+            self.assertEqual(keys()["invar"], original["invar"])
+            pin.write_text("1" * 40 + "\n", encoding="utf-8")
+            self.assertEqual(keys(), original)
             lock(self.ui, [(self.invar, self.irevs[1], "packages/ui")])
             self.assertNotEqual(keys()["invar"], original["invar"])
             self.assertEqual(keys()["deps"], original["deps"])
@@ -454,12 +462,12 @@ class WorkflowTest(unittest.TestCase):
     def test_split_keys_and_release_consumer(self) -> None:
         for key, path in (("invar", "win-invar.tar"), ("deps", "win-deps.tar")):
             pair = "path: ~/.cache/pion/" + path + r"\s+key: pion-ui-git-win-" + key + r"-v2-\$\{\{ steps.pin.outputs\." + key + r" \}\}"
-            self.assertEqual(len(re.findall(pair, self.wf)), 3)
+            self.assertEqual(len(re.findall(pair, self.wf)), 5)
             self.assertEqual(len(re.findall(pair, self.action)), 1)
             self.assertNotRegex(self.action, pair + r"\s+restore-keys:")
             if key == "invar":
                 self.assertNotRegex(self.wf, pair + r"\s+restore-keys:")
-        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 2)
+        self.assertEqual(self.wf.count("restore-keys: |\n            pion-ui-git-win-deps-v2-"), 4)
         self.assertIn("win_git_cache.py unpack", self.action)
         self.assertIn("win_git_cache.py publish", self.action)
         for step in ("invar", "git-win", "git"):

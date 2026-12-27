@@ -446,7 +446,7 @@ fn post_state_core(
           let card_arg = effective_card_arg(args)
           let card = match card_arg {
             Null => None
-            value => match validate_and_serialize_card(value) {
+            value => match validate_and_serialize_card(value, data=owner_data) {
               Ok(s) => Some(s)
               Err(e) => return Err(reject(e))
             }

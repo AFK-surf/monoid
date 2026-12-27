@@ -1,0 +1,645 @@
+// Tests dynamic warm loaded_limit scaling on >256-page catalogs, unlocked retries on
+// warm_roots_aborted, archive mark and commit observability fields, commit_now clock advance,
+// and skipping prewrite_root when catalog_mod_seq changed.
+import "crypto"
+import "host_runtime"
+import "station_replica"
+import "station_store"
+import "station_sys"
+
+fn lcs_hex2(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice((n / 16) % 16, (n / 16) % 16 + 1) + digits.slice(n % 16, n % 16 + 1)
+}
+
+fn lcs_hex1(n : Int) -> String {
+  let digits = "0123456789abcdef"
+  digits.slice(n % 16, n % 16 + 1)
+}
+
+fn lcs_expand_a_pages(cat : Catalog) -> Unit {
+  let kept : Map[String, String] = Map::new()
+  let existing = cat.pages.keys()
+  for p in existing {
+    if p == "" || p.starts_with("A") {
+      let rows = live_ok(cat.page(p))
+      for k in rows.keys() { kept.set(k, rows[k]) }
+      cat.retired.set(cat.path(cat.pages[p]), true)
+      cat.remove_page(p)
+    }
+  }
+  cat.loaded.clear()
+  let buckets : Map[String, Map[String, String]] = Map::new()
+  for i in 1..<256 {
+    buckets.set("A" + lcs_hex2(i), Map::new())
+  }
+  for j in 0..<16 {
+    buckets.set("A00" + lcs_hex1(j), Map::new())
+  }
+  for k in kept.keys() {
+    let r = catalog_route(k)
+    let pfx = if r.starts_with("A00") { r.slice(0, 4) } else { r.slice(0, 3) }
+    let m = buckets.get(pfx).unwrap_or(Map::new())
+    m.set(k, kept[k])
+    buckets.set(pfx, m)
+  }
+  for pfx in buckets.keys() {
+    let pid = live_ok(cat.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", buckets[pfx])))))
+    cat.set_page(pfx, pid)
+  }
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+}
+
+fn lcs_split_b_rows(cat : Catalog, prefix : String, rows : Map[String, String]) -> Unit {
+  if rows.length() == 0 { return }
+  let depth = prefix.length()
+  if prefix.starts_with("B") && depth < 9 {
+    let groups : Map[String, Bool] = Map::new()
+    for k in rows.keys() {
+      groups.set(catalog_route(k).slice(0, 9), true)
+      if groups.length() > 1 { break }
+    }
+    if groups.length() > 1 {
+      let children : Map[String, Map[String, String]] = Map::new()
+      for k in rows.keys() {
+        let cp = catalog_route(k).slice(0, depth + 1)
+        let m = children.get(cp).unwrap_or(Map::new())
+        m.set(k, rows[k])
+        children.set(cp, m)
+      }
+      for cp in children.keys() { lcs_split_b_rows(cat, cp, children[cp]) }
+      return
+    }
+  }
+  let pid = live_ok(cat.write_page("P1", live_ok(catalog_pack_page(catalog_encode("P1", rows)))))
+  cat.set_page(prefix, pid)
+}
+
+fn lcs_make_chunks(rig : LpuRig, tag : String, count : Int) -> Map[String, Int64] {
+  let files : Map[String, Int64] = Map::new()
+  for i in 0..<count {
+    let payload = ("lcs-" + tag + "-" + i.to_string() + "-").to_bytes()
+    let h = crypto::sha256_hex(payload)
+    let path = rig.root + "/" + h
+    debug_assert(station_sys::write_file_atomic(path, payload), "write lcs chunk")
+    rig.paths.set(h, path)
+    files.set(h, payload.length().to_int64())
+  }
+  files
+}
+
+fn lcs_seed_live_270_b_pages(
+  rig : LpuRig,
+  level : S3Level,
+  open_cat : () -> Catalog,
+) -> (Map[String, Int64], Int) {
+  let files = lcs_make_chunks(rig, "init", 270)
+  let init_head = w8b_make_head(1L, files, [S3_BATCH])
+  let got = live_publish(level, rig.root, init_head, fn() { Ok(open_cat()) }, rhp_sources(rig),
+    fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(got == Ok(0), "seed 270 live publish failed")
+  let cat = open_cat()
+  let orig = live_ok(cat.page(""))
+  match cat.pages.get("") { Some(id) => cat.retired.set(cat.path(id), true); None => () }
+  cat.remove_page("")
+  cat.loaded.clear()
+  let a_rows : Map[String, String] = Map::new()
+  let b_rows : Map[String, String] = Map::new()
+  for k in orig.keys() {
+    if catalog_family(k) == "A" { a_rows.set(k, orig[k]) } else { b_rows.set(k, orig[k]) }
+  }
+  if a_rows.length() > 0 { lcs_split_b_rows(cat, "A", a_rows) }
+  lcs_split_b_rows(cat, "B", b_rows)
+  cat.root_dirty = true
+  live_ok(cat.commit([], 1700000000000L))
+  let check = open_cat()
+  debug_assert(check.pages.length() >= 270, "expected >=270 B pages, got " + check.pages.length().to_string())
+  (files, check.pages.length())
+}
+
+fn lcs_503() -> Result[station_replica::S3HttpResponse, String] {
+  Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: Bytes::new(0) })
+}
+
+test "lcs: >256-page delete_batch and compact keep locked leaf_gets at 0" (w : World) {
+  station_sys::set_world(w)
+  // 1) delete_batch on 287-page catalog (271 A* + 16 B*).
+  let rig_d = CaRig::new()
+  let (t_d, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_d, true, false)
+  let seed_d = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
+  lcs_expand_a_pages(seed_d)
+  let check_d = live_ok(rig_d.cloud().catalog(rig_d.db, t_d, "ws", CA_ORIGIN))
+  debug_assert(check_d.pages.length() >= 287, "delete pages=" + check_d.pages.length().to_string())
+  let root_d = check_d.path(match check_d.state { Some(s) => s.root.unwrap_or(""); None => "" })
+  let r_d = ca_receipt(rig_d, "s1")
+  cb_run(rig_d.db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig_d.db, t_d.id, "ws", CA_ORIGIN, "s1", r_d.archive_id, r_d.manifest_key,
+    r_d.manifest_sha256, "", "[]", rig_d.now_ref[0], target_scope=delete_target_scope(t_d),
+  )))
+  let mut d_locked_leaf_gets = 0
+  let mut d_locked_idx_puts = 0
+  let mut d_pw_idx_puts = 0
+  let base_d = rig_d.bucket.send("kept")
+  let c_d = esu_cloud_with_hooks(rig_d, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if w8b_is_idx_enc(key) {
+      if catalog_write_locks_held() > 0 {
+        if method == "GET" && key != root_d { d_locked_leaf_gets += 1 }
+        if method == "PUT" { d_locked_idx_puts += 1 }
+      } else if method == "PUT" {
+        d_pw_idx_puts += 1
+      }
+    }
+    base_d(method, url, h, body)
+  }, fn() {})
+  ca_round_must(live_ok(c_d.drain_delete_queue(rig_d.db)) == 1, "287-page delete_batch drained")
+  debug_assert(d_locked_leaf_gets == 0, "delete_batch locked leaf_gets=" + d_locked_leaf_gets.to_string())
+  debug_assert(d_pw_idx_puts >= 2 && d_locked_idx_puts == 0,
+    "delete_batch pw_puts=" + d_pw_idx_puts.to_string() + " locked_puts=" + d_locked_idx_puts.to_string())
+  rig_d.db.close()
+  ca_cleanup(rig_d.root)
+
+  // 2) compact on 287-page catalog (271 A* + 16 B*) with sweep due.
+  let rig_c = CaRig::new()
+  let (t_c, _, _, _, old_pack, orphan, _) = dcu_seed_split_fixture(rig_c, true, true)
+  let seed_c = live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN))
+  lcs_expand_a_pages(seed_c)
+  cb_run(rig_c.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let check_c = live_ok(rig_c.cloud().catalog(rig_c.db, t_c, "ws", CA_ORIGIN))
+  debug_assert(check_c.pages.length() >= 287, "compact pages=" + check_c.pages.length().to_string())
+  let root_c = check_c.path(match check_c.state { Some(s) => s.root.unwrap_or(""); None => "" })
+  let mut c_locked_leaf_gets = 0
+  let mut c_locked_idx_puts = 0
+  let mut c_pw_idx_puts = 0
+  let base_c = rig_c.bucket.send("kept")
+  let c_c = esu_cloud_with_hooks(rig_c, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if w8b_is_idx_enc(key) {
+      if catalog_write_locks_held() > 0 {
+        if method == "GET" && key != root_c { c_locked_leaf_gets += 1 }
+        if method == "PUT" { c_locked_idx_puts += 1 }
+      } else if method == "PUT" {
+        c_pw_idx_puts += 1
+      }
+    }
+    base_c(method, url, h, body)
+  }, fn() {})
+  live_ok(c_c.compact(rig_c.db, rig_c.now_ref[0], false, workspace="ws"))
+  debug_assert(!rig_c.bucket.objects.contains(old_pack) && !rig_c.bucket.objects.contains(orphan), "compact cleaned")
+  debug_assert(c_locked_leaf_gets == 0, "compact locked leaf_gets=" + c_locked_leaf_gets.to_string())
+  debug_assert(c_pw_idx_puts >= 2 && c_locked_idx_puts == 0,
+    "compact pw_puts=" + c_pw_idx_puts.to_string() + " locked_puts=" + c_locked_idx_puts.to_string())
+  rig_c.db.close()
+  ca_cleanup(rig_c.root)
+}
+
+test "lcs: >256-page live_publish (ByoS3 + CloudBroker) keeps leaf_gets==0 pw_root=hit pw_head=hit" (w : World) {
+  station_sys::set_world(w)
+  // Part A: ByoS3.
+  let rig = LpuRig::new("lcs-live-s3")
+  let base_send = rig.bucket.send(rig.target.bucket)
+  let base_level = lpu_level(rig.target, base_send)
+  let (init_files, _) = lcs_seed_live_270_b_pages(rig, base_level, fn() { lpu_open(base_level.client) })
+  let mut s3_root = w8b_current_root_id(base_level.client, "w1", ORIGIN)
+  let mut p1_done = false
+  let mut locked_leaf_gets = 0
+  let send = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig.target.bucket, url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) { p1_done = true }
+    if p1_done && catalog_write_locks_held() > 0 && method == "GET" && w8b_is_idx_enc(key) && dcu_idx_id(key) != s3_root {
+      locked_leaf_gets += 1
+    }
+    base_send(method, url, h, body)
+  }
+  let level = lpu_level(rig.target, send)
+  let warm_files = init_files.copy()
+  let extra_w = lcs_make_chunks(rig, "s3w", 1)
+  for h in extra_w.keys() { warm_files.set(h, extra_w[h]) }
+  debug_assert(live_ok(lpu_publish(level, rig, w8b_make_head(2L, warm_files, [S3_BATCH]))) == 0, "s3 warm-up")
+  s3_root = w8b_current_root_id(base_level.client, "w1", ORIGIN)
+  p1_done = false
+  locked_leaf_gets = 0
+  let next_files = warm_files.copy()
+  let extra_n = lcs_make_chunks(rig, "s3n", 1)
+  for h in extra_n.keys() { next_files.set(h, extra_n[h]) }
+  let mut s3_cat : Option[Catalog] = None
+  let got = live_publish(level, rig.root, w8b_make_head(3L, next_files, [S3_BATCH]), fn() {
+    let c = lpu_open(level.client)
+    s3_cat = Some(c)
+    Ok(c)
+  }, rhp_sources(rig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(got == Ok(0), "s3 270-page live_publish ok")
+  let sc = match s3_cat { Some(c) => c; None => panic("no s3 cat") }
+  debug_assert(sc.last_stats.leaf_gets == 0 && locked_leaf_gets == 0,
+    "s3 leaf_gets=" + sc.last_stats.leaf_gets.to_string() + " http=" + locked_leaf_gets.to_string())
+  debug_assert(sc.last_stats.pw_root == "hit" && sc.last_stats.pw_head == "hit", "s3 detail=" + sc.commit_detail())
+  brd_rm_rf(rig.root)
+
+  // Part B: CloudBroker.
+  let brig = LpuRig::new("lcs-live-brk")
+  let brk_key_hex = "3333333333333333333333333333333333333333333333333333333333333333"
+  let target = ca_backup_cfg(true, true, 15, "kept").s3[0]
+  let poison = station_replica::S3Client::new(target, fn() { 1700000000000L }, fn(_m, _u, _h, _b) { Err("no direct S3") })
+  let (broker, _, _, assert_clean) = cb_make_broker("lcs-broker-domain", target.prefix, brk_key_hex, fn() { 1700000000000L })
+  let mut pinned : Option[station_replica::FencePin] = None
+  let mk_access = fn() -> CatalogAccess {
+    CatalogAccess::{ owner: ORIGIN, formerly: false, pin: pinned, check: fn() { Ok(()) }, save: fn(p, _c) { pinned = Some(p); Ok(()) }, replay: empty_catalog_replay }
+  }
+  let base_sink = broker.to_sink()
+  let raw_key = match crypto::hex_to_bytes(base_sink.encryption_key) { Some(b) => b; None => panic("bad key") }
+  let base_blevel = S3Level::{
+    client: poison, key: raw_key,
+    base: station_replica::s3_known_base(base_sink.prefix, raw_key, "w1", ORIGIN),
+    stop: host_runtime::CancelToken::new(), sink: Some(base_sink),
+  }
+  let open_base_b = fn() -> Catalog { live_ok(Catalog::open(poison, "w1", ORIGIN, Some(mk_access()), sink=Some(base_sink))) }
+  let (b_init, _) = lcs_seed_live_270_b_pages(brig, base_blevel, open_base_b)
+  let mut b_root = match open_base_b().state { Some(s) => s.root.unwrap_or(""); None => "" }
+  let mut b_p1_done = false
+  let mut b_locked_leaf_gets = 0
+  let p2_sink = station_replica::ReplicaSink::{
+    ..base_sink,
+    get_versioned: fn(k, max_b) {
+      if b_p1_done && catalog_write_locks_held() > 0 && w8b_is_idx_enc(k) && dcu_idx_id(k) != b_root {
+        b_locked_leaf_gets += 1
+      }
+      (base_sink.get_versioned)(k, max_b)
+    },
+    put_control: fn(k, body) {
+      if catalog_write_locks_held() == 0 && w8b_is_idx_enc(k) { b_p1_done = true }
+      (base_sink.put_control)(k, body)
+    },
+  }
+  let blevel = S3Level::{ ..base_blevel, sink: Some(p2_sink) }
+  let b_warm = b_init.copy()
+  let b_ew = lcs_make_chunks(brig, "brkw", 1)
+  for h in b_ew.keys() { b_warm.set(h, b_ew[h]) }
+  debug_assert(live_publish(blevel, brig.root, w8b_make_head(2L, b_warm, [S3_BATCH]),
+    fn() { Catalog::open(poison, "w1", ORIGIN, Some(mk_access()), sink=Some(p2_sink)) },
+    rhp_sources(brig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () }) == Ok(0), "broker warm-up")
+  b_root = match open_base_b().state { Some(s) => s.root.unwrap_or(""); None => "" }
+  b_p1_done = false
+  b_locked_leaf_gets = 0
+  let b_next = b_warm.copy()
+  let b_en = lcs_make_chunks(brig, "brkn", 1)
+  for h in b_en.keys() { b_next.set(h, b_en[h]) }
+  let mut b_cat : Option[Catalog] = None
+  let b_got = live_publish(blevel, brig.root, w8b_make_head(3L, b_next, [S3_BATCH]), fn() {
+    let c = Catalog::open(poison, "w1", ORIGIN, Some(mk_access()), sink=Some(p2_sink))?
+    b_cat = Some(c)
+    Ok(c)
+  }, rhp_sources(brig), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(b_got == Ok(0), "broker 270-page live_publish ok")
+  let bc = match b_cat { Some(c) => c; None => panic("no bcat") }
+  debug_assert(bc.last_stats.leaf_gets == 0 && b_locked_leaf_gets == 0,
+    "broker leaf_gets=" + bc.last_stats.leaf_gets.to_string() + " http=" + b_locked_leaf_gets.to_string())
+  debug_assert(bc.last_stats.pw_root == "hit" && bc.last_stats.pw_head == "hit", "broker detail=" + bc.commit_detail())
+  assert_clean()
+  brd_rm_rf(brig.root)
+}
+
+test "lcs: warm_roots_aborted retries unlocked with 0 wasted prewrite PUTs and exhausts cleanly" (w : World) {
+  station_sys::set_world(w)
+  // 1) delete_batch: 1st unlocked head GET returns 503 -> 0 locks, 0 pw PUTs; 2nd commits cleanly.
+  let rig_dr = CaRig::new()
+  let (t_dr, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_dr, true, false)
+  let (_, q_dr) = w8d_seed_multi_bucket_delete(rig_dr, t_dr, ["B0"], "lcs-del-roots")
+  let root_dr = live_ok(rig_dr.cloud().catalog(rig_dr.db, t_dr, "ws", CA_ORIGIN)).path(
+    match live_ok(rig_dr.cloud().catalog(rig_dr.db, t_dr, "ws", CA_ORIGIN)).state { Some(s) => s.root.unwrap_or(""); None => "" })
+  let base_dr = rig_dr.bucket.send("kept")
+  let mut dr_503 = 0
+  let mut dr_pw_before_ok = 0
+  let mut dr_locks = 0
+  let mut dr_was_locked = false
+  let mut dr_locked_leaf_gets = 0
+  let c_dr = esu_cloud_with_hooks(rig_dr, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !dr_was_locked { dr_locks += 1 }
+    dr_was_locked = locked
+    if !locked && dr_503 == 0 && method == "GET" && key.contains("/objects/head/") {
+      dr_503 += 1
+      return lcs_503()
+    }
+    if !locked && dr_503 == 1 && dr_locks == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      dr_pw_before_ok += 1
+    }
+    if locked && method == "GET" && w8b_is_idx_enc(key) && key != root_dr { dr_locked_leaf_gets += 1 }
+    base_dr(method, url, h, body)
+  }, fn() {})
+  live_ok(c_dr.delete_batch(rig_dr.db, q_dr, Map::new(), try_only=false))
+  debug_assert(dr_503 == 1 && dr_locks == 1 && dr_locked_leaf_gets == 0,
+    "del roots 503=" + dr_503.to_string() + " locks=" + dr_locks.to_string() + " lgets=" + dr_locked_leaf_gets.to_string())
+  debug_assert(dr_pw_before_ok >= 2, "2nd attempt prewrote leaves+root")
+  rig_dr.db.close()
+  ca_cleanup(rig_dr.root)
+
+  // 2) delete_batch: 1st unlocked a: leaf scan GET returns 503 -> 0 locks, 0 pw PUTs; 2nd commits.
+  let rig_ds = CaRig::new()
+  let (t_ds, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_ds, true, false)
+  let (_, q_ds) = w8d_seed_multi_bucket_delete(rig_ds, t_ds, ["B0"], "lcs-del-scan")
+  let root_ds = live_ok(rig_ds.cloud().catalog(rig_ds.db, t_ds, "ws", CA_ORIGIN)).path(
+    match live_ok(rig_ds.cloud().catalog(rig_ds.db, t_ds, "ws", CA_ORIGIN)).state { Some(s) => s.root.unwrap_or(""); None => "" })
+  let base_ds = rig_ds.bucket.send("kept")
+  let mut ds_503 = 0
+  let mut ds_locks = 0
+  let mut ds_was_locked = false
+  let mut ds_pw_puts_while_503 = 0
+  let c_ds = esu_cloud_with_hooks(rig_ds, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !ds_was_locked { ds_locks += 1 }
+    ds_was_locked = locked
+    if !locked && ds_503 == 0 && method == "GET" && w8b_is_idx_enc(key) && key != root_ds {
+      ds_503 += 1
+      return lcs_503()
+    }
+    if !locked && ds_503 == 1 && ds_locks == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      ds_pw_puts_while_503 += 1
+    }
+    base_ds(method, url, h, body)
+  }, fn() {})
+  live_ok(c_ds.delete_batch(rig_ds.db, q_ds, Map::new(), try_only=false))
+  debug_assert(ds_503 == 1 && ds_locks == 1 && ds_pw_puts_while_503 >= 2,
+    "del scan 503=" + ds_503.to_string() + " locks=" + ds_locks.to_string())
+  rig_ds.db.close()
+  ca_cleanup(rig_ds.root)
+
+  // 3) delete_batch: 3x unlocked head GET 503 -> 0 lock entries, 0 pw PUTs, Err(catalog_busy).
+  let rig_de = CaRig::new()
+  let (t_de, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_de, true, false)
+  let (_, q_de) = w8d_seed_multi_bucket_delete(rig_de, t_de, ["B0"], "lcs-del-exh")
+  let base_de = rig_de.bucket.send("kept")
+  let mut de_503 = 0
+  let mut de_locks = 0
+  let mut de_pw_puts = 0
+  let c_de = esu_cloud_with_hooks(rig_de, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 { de_locks += 1 }
+    if method == "PUT" && w8b_is_idx_enc(key) { de_pw_puts += 1 }
+    if method == "GET" && key.contains("/objects/head/") {
+      de_503 += 1
+      return lcs_503()
+    }
+    base_de(method, url, h, body)
+  }, fn() {})
+  let res_de = c_de.delete_batch(rig_de.db, q_de, Map::new(), try_only=false)
+  let de_real_err = match res_de { Err(e) => e != "" && e != catalog_busy; Ok(()) => false }
+  debug_assert(de_real_err && de_503 == 3 && de_locks == 0 && de_pw_puts == 0,
+    "del exhaust 503=" + de_503.to_string() + " locks=" + de_locks.to_string() + " pw=" + de_pw_puts.to_string())
+  rig_de.db.close()
+  ca_cleanup(rig_de.root)
+
+  // 4) compact: 1st head GET 503 -> 0 locks on attempt 0; 2nd commits in 1 lock.
+  let rig_cr = CaRig::new()
+  let (_, _, _, _, old_pack_cr, orphan_cr, _) = dcu_seed_split_fixture(rig_cr, true, true)
+  cb_run(rig_cr.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_cr = rig_cr.bucket.send("kept")
+  let mut cr_503 = 0
+  let mut cr_locks = 0
+  let mut cr_was_locked = false
+  let mut cr_bundle_puts_before_2nd = 0
+  let c_cr = esu_cloud_with_hooks(rig_cr, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && !cr_was_locked { cr_locks += 1 }
+    cr_was_locked = locked
+    if !locked && cr_503 == 0 && method == "GET" && key.contains("/objects/head/") {
+      cr_503 += 1
+      return lcs_503()
+    }
+    if !locked && cr_503 == 0 && method == "PUT" && key.contains("/objects/bundle/") {
+      cr_bundle_puts_before_2nd += 1
+    }
+    base_cr(method, url, h, body)
+  }, fn() {})
+  live_ok(c_cr.compact(rig_cr.db, rig_cr.now_ref[0], false, workspace="ws"))
+  debug_assert(cr_503 == 1 && cr_locks == 1 && cr_bundle_puts_before_2nd == 0 &&
+    !rig_cr.bucket.objects.contains(old_pack_cr) && !rig_cr.bucket.objects.contains(orphan_cr),
+    "cmp retry 503=" + cr_503.to_string() + " locks=" + cr_locks.to_string())
+  rig_cr.db.close()
+  ca_cleanup(rig_cr.root)
+
+  // 5) compact: 4x head GET 503 -> force=false Ok(()), force=true Err(catalog_busy), all 0 locks.
+  let rig_ce = CaRig::new()
+  let (_, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_ce, true, true)
+  cb_run(rig_ce.db, "UPDATE cloud_catalog_upkeep SET swept_at=NULL")
+  let base_ce = rig_ce.bucket.send("kept")
+  let mut ce_503 = 0
+  let mut ce_locks = 0
+  let mut ce_puts = 0
+  let c_ce = esu_cloud_with_hooks(rig_ce, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if catalog_write_locks_held() > 0 { ce_locks += 1 }
+    if method == "PUT" && (w8b_is_idx_enc(key) || key.contains("/objects/bundle/")) { ce_puts += 1 }
+    if method == "GET" && key.contains("/objects/head/") {
+      ce_503 += 1
+      return lcs_503()
+    }
+    base_ce(method, url, h, body)
+  }, fn() {})
+  let cmp_false_res = c_ce.compact(rig_ce.db, rig_ce.now_ref[0], false, workspace="ws")
+  let cmp_false_err = match cmp_false_res { Err(e) => e != "" && e != catalog_busy; Ok(()) => false }
+  debug_assert(cmp_false_err && ce_503 == 4 && ce_locks == 0 && ce_puts == 0, "cmp false 503=" + ce_503.to_string())
+  ce_503 = 0
+  let cmp_true_res = c_ce.compact(rig_ce.db, rig_ce.now_ref[0], true, workspace="ws")
+  let cmp_true_err = match cmp_true_res { Err(e) => e != "" && e != catalog_busy; Ok(()) => false }
+  debug_assert(cmp_true_err && ce_503 == 4 && ce_locks == 0 && ce_puts == 0, "cmp true 503=" + ce_503.to_string())
+  rig_ce.db.close()
+  ca_cleanup(rig_ce.root)
+}
+
+test "lcs: mark_stats breakdown, pw_head, round_leaves leaf_gets, commit_now, and mod_seq skip" (w : World) {
+  station_sys::set_world(w)
+  // 1) ArchiveMarkStats detail fields + head_gets delta + round_leaves leaf_gets counter.
+  let rig_m = CaRig::new()
+  let (t_m, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_m, true, false)
+  let cloud_m = rig_m.cloud()
+  let cat_m1 = live_ok(cloud_m.catalog(rig_m.db, t_m, "ws", CA_ORIGIN))
+  let ms1 = ArchiveMarkStats::new()
+  ms1.pw_abort = "none"
+  live_ok(cloud_m.mark_archives(rig_m.db, cat_m1, [], mark_stats=Some(ms1)))
+  let md1 = ms1.detail()
+  for tok in ["roots_ms=", "receipts_ms=", "scan_a_ms=", "rewrite_ms=", "legacy_ms=", "cat_pages=", "head_gets=", "pw_abort=none"] {
+    debug_assert(md1.contains(tok), "missing mark stat token " + tok + " in " + md1)
+  }
+  debug_assert(ms1.cat_pages == cat_m1.pages.length() && ms1.head_gets >= 1, "mark stats counts: " + md1)
+  let view_m = live_ok(LiveView::new(cat_m1.client, "ws", CA_ORIGIN, cat_m1))
+  let heads_m = live_ok(view_m.all_heads())
+  let cached_m : Map[String, LiveHead] = Map::new()
+  for gen in heads_m.keys() { if !heads_m[gen].legacy { cached_m.set(heads_m[gen].key, heads_m[gen]) } }
+  let cat_m2 = live_ok(cloud_m.catalog(rig_m.db, t_m, "ws", CA_ORIGIN))
+  let ms2 = ArchiveMarkStats::new()
+  live_ok(cloud_m.mark_archives(rig_m.db, cat_m2, [], cached_heads=Some(cached_m), mark_stats=Some(ms2)))
+  debug_assert(ms2.head_gets == 0, "cached_heads must give head_gets==0, got " + ms2.head_gets.to_string())
+
+  // round_leaves cache hit must not increment leaf_gets.
+  let rl = CatalogRoundLeaves::new()
+  let some_pfx = cat_m2.pages.keys()[0]
+  let some_id = cat_m2.pages[some_pfx]
+  let r1 = live_ok(Catalog::open(cat_m2.client, "ws", CA_ORIGIN, None, round_leaves=Some(rl)))
+  let _ = live_ok(r1.load("P1", some_id))
+  debug_assert(r1.last_stats.leaf_gets == 1, "cold P1 load leaf_gets==1")
+  let r2 = live_ok(Catalog::open(cat_m2.client, "ws", CA_ORIGIN, None, round_leaves=Some(rl)))
+  let _ = live_ok(r2.load("P1", some_id))
+  debug_assert(r2.last_stats.leaf_gets == 0, "round_leaves hit leaf_gets==0")
+  debug_assert(r1.commit_detail().contains("leaf_gets=1") && r1.commit_detail().contains("head_gets="), "detail fields")
+  rig_m.db.close()
+  ca_cleanup(rig_m.root)
+
+  // 2) pw_head=none / pw_head=miss in Catalog::commit_detail().
+  let rig_h = LpuRig::new("lcs-pw-head")
+  let (files_h, _) = w8b_bucket_chunks(rig_h, "pwh", 1)
+  let base_h = rig_h.bucket.send(rig_h.target.bucket)
+  let lvl_h = lpu_level(rig_h.target, base_h)
+  debug_assert(live_ok(lpu_publish(lvl_h, rig_h, w8b_make_head(1L, files_h, [S3_BATCH]))) == 0, "pwh seed")
+  let cat_hn = lpu_open(lvl_h.client)
+  let view_hn = live_ok(LiveView::new(lvl_h.client, "w1", ORIGIN, cat_hn))
+  let heads_hn = live_ok(view_hn.all_heads())
+  live_ok(view_hn.publish(heads_hn, w8b_make_head(2L, files_h, []), Map::new(), false, prewritten_head=None))
+  debug_assert(cat_hn.last_stats.pw_head == "none" && cat_hn.commit_detail().contains("pw_head=none"), "pw_head=none")
+  let cat_hm = lpu_open(lvl_h.client)
+  let view_hm = live_ok(LiveView::new(lvl_h.client, "w1", ORIGIN, cat_hm))
+  let heads_hm = live_ok(view_hm.all_heads())
+  let bogus_pw = PrewrittenHead::{
+    gen: GEN, key: cat_hm.base + "/objects/head/" + crypto::sha256_hex("bogus".to_bytes()) + ".enc",
+    bytes_sha256: "0000000000000000000000000000000000000000000000000000000000000000", uploaded_at_ms: 1700000000000L,
+  }
+  live_ok(view_hm.publish(heads_hm, w8b_make_head(3L, files_h, []), Map::new(), false, prewritten_head=Some(bogus_pw)))
+  debug_assert(cat_hm.last_stats.pw_head == "miss" && cat_hm.commit_detail().contains("pw_head=miss"), "pw_head=miss")
+  brd_rm_rf(rig_h.root)
+
+  // 3) commit_now clock advance with first-time partially invalidated bundle keeps pw_root=hit & pw_head=hit.
+  let rig_clk = LpuRig::new("lcs-commit-now")
+  let (old_clk, old_hashes_clk) = w8b_seed_split_live_16(rig_clk)
+  let base_clk = rig_clk.bucket.send(rig_clk.target.bucket)
+  let now_ref : Array[Int64] = [1700000000000L]
+  let mut clk_p1_done = false
+  let mut clk_bumped = false
+  let mut clk_locked_idx = 0
+  let mut clk_locked_head = 0
+  let send_clk = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig_clk.target.bucket, url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      clk_p1_done = true
+      let resp = base_clk(method, url, h, body)
+      if !clk_bumped {
+        // Advance clock after every unlocked /idx/ PUT (final one is prewrite_root).
+        now_ref[0] = now_ref[0] + 5000L
+      }
+      return resp
+    }
+    if clk_p1_done && catalog_write_locks_held() > 0 {
+      clk_bumped = true
+      if method == "PUT" && w8b_is_idx_enc(key) { clk_locked_idx += 1 }
+      if method == "PUT" && key.contains("/objects/head/") { clk_locked_head += 1 }
+    }
+    base_clk(method, url, h, body)
+  }
+  let client_clk = station_replica::S3Client::new(rig_clk.target, fn() { now_ref[0] }, send_clk)
+  let key_clk = live_ok(ca_key_bytes(rig_clk.target))
+  let lvl_clk = S3Level::{
+    client: client_clk, key: key_clk,
+    base: station_replica::s3_known_base(rig_clk.target.prefix, key_clk, "w1", ORIGIN),
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+  // Drop one old bundled chunk and add one new chunk to trigger a first-time dirty bundle row.
+  let next_clk = old_clk.copy()
+  let _ = next_clk.remove(old_hashes_clk[0])
+  let rep_clk = lcs_make_chunks(rig_clk, "clk-rep", 1)
+  for h in rep_clk.keys() { next_clk.set(h, rep_clk[h]) }
+  let mut cat_clk : Option[Catalog] = None
+  let clk_res = live_publish(lvl_clk, rig_clk.root, w8b_make_head(2L, next_clk, [S3_BATCH]), fn() {
+    let c = lpu_open(client_clk)
+    cat_clk = Some(c)
+    Ok(c)
+  }, rhp_sources(rig_clk), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(clk_res == Ok(0) && clk_bumped, "commit_now publish succeeded")
+  let cc = match cat_clk { Some(c) => c; None => panic("no clk cat") }
+  debug_assert(cc.last_stats.pw_root == "hit" && cc.last_stats.pw_head == "hit", "commit_now detail=" + cc.commit_detail())
+  debug_assert(clk_locked_idx == 0 && clk_locked_head == 0,
+    "commit_now locked idx=" + clk_locked_idx.to_string() + " head=" + clk_locked_head.to_string())
+  brd_rm_rf(rig_clk.root)
+
+  // 4) catalog_mod_seq change before prewrite_root skips the wasted prewrite_root PUT.
+  let rig_ms = LpuRig::new("lcs-mod-seq")
+  let (_, _) = w8b_seed_split_live_16(rig_ms)
+  let (ms_files, _) = w8b_bucket_chunks(rig_ms, "ms", 1)
+  let base_ms = rig_ms.bucket.send(rig_ms.target.bucket)
+  let mut ms_unlocked_idx = 0
+  let mut ms_locked_idx = 0
+  let mut ms_noted = false
+  let send_ms = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(rig_ms.target.bucket, url)
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      ms_unlocked_idx += 1
+      let resp = base_ms(method, url, h, body)
+      if !ms_noted && ms_unlocked_idx == 16 {
+        ms_noted = true
+        catalog_note_mod(rig_ms.target, "w1", ORIGIN)
+      }
+      return resp
+    }
+    if ms_noted && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      ms_locked_idx += 1
+    }
+    base_ms(method, url, h, body)
+  }
+  let lvl_ms = lpu_level(rig_ms.target, send_ms)
+  let mut cat_ms : Option[Catalog] = None
+  let ms_res = live_publish(lvl_ms, rig_ms.root, w8b_make_head(2L, ms_files, [S3_BATCH]), fn() {
+    let c = lpu_open(lvl_ms.client)
+    cat_ms = Some(c)
+    Ok(c)
+  }, rhp_sources(rig_ms), fn(_) { () }, false, fn(_) { () }, None, "", fn(_) { () })
+  debug_assert(ms_res == Ok(0) && ms_noted, "mod_seq live_publish ok")
+  let cm = match cat_ms { Some(c) => c; None => panic("no ms cat") }
+  debug_assert(ms_unlocked_idx == 16 && ms_locked_idx == 1 && cm.last_stats.pw_root == "none",
+    "expected skip prewrite_root: unlocked=" + ms_unlocked_idx.to_string() + " locked=" + ms_locked_idx.to_string() +
+    " detail=" + cm.commit_detail())
+  brd_rm_rf(rig_ms.root)
+
+  // 5) delete_batch skips prewrite_root PUT when catalog_mod_seq changed after leaf prewrite.
+  let rig_dm = CaRig::new()
+  let (t_dm, _, _, _, _, _, _) = dcu_seed_split_fixture(rig_dm, true, false)
+  let r_dm = ca_receipt(rig_dm, "s1")
+  cb_run(rig_dm.db, "DELETE FROM cloud_archives WHERE conversation_key='s1'")
+  live_ok(catalog_sql(station_store::cloud_delete_queue_enqueue_one(
+    rig_dm.db, t_dm.id, "ws", CA_ORIGIN, "s1", r_dm.archive_id, r_dm.manifest_key,
+    r_dm.manifest_sha256, "", "[]", rig_dm.now_ref[0], target_scope=delete_target_scope(t_dm),
+  )))
+  let q_dm = cs_queue(rig_dm)
+  let base_dm = rig_dm.bucket.send("kept")
+  let mut dm_unlocked_idx = 0
+  let mut dm_locked_idx = 0
+  let mut dm_deleted_pw = 0
+  let dm_pw_keys : Map[String, Bool] = Map::new()
+  let mut dm_noted = false
+  let c_dm = esu_cloud_with_hooks(rig_dm, fn(method, url, h, body) {
+    let key = dcu_url_key("kept", url)
+    if method == "DELETE" && dm_pw_keys.contains(key) { dm_deleted_pw += 1 }
+    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      dm_unlocked_idx += 1
+      dm_pw_keys.set(key, true)
+      let resp = base_dm(method, url, h, body)
+      if !dm_noted && dm_unlocked_idx == 1 {
+        dm_noted = true
+        catalog_note_mod(t_dm, "ws", CA_ORIGIN)
+      }
+      return resp
+    }
+    if dm_noted && catalog_write_locks_held() > 0 && method == "PUT" && w8b_is_idx_enc(key) {
+      dm_locked_idx += 1
+    }
+    base_dm(method, url, h, body)
+  }, fn() {})
+  live_ok(c_dm.delete_batch(rig_dm.db, q_dm, Map::new(), try_only=false))
+  // With only mod_seq changed (no S3 root change), skipping prewrite_root leaves 1 locked root PUT and 0 deleted prewritten /idx/ keys regardless of dirty leaf count.
+  debug_assert(dm_noted && dm_unlocked_idx >= 1 && dm_locked_idx == 1 && dm_deleted_pw == 0,
+    "del mod_seq skip: unlocked=" + dm_unlocked_idx.to_string() + " locked=" + dm_locked_idx.to_string() + " deleted_pw=" + dm_deleted_pw.to_string())
+  rig_dm.db.close()
+  ca_cleanup(rig_dm.root)
+  debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
+}

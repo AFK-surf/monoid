@@ -296,6 +296,9 @@ fn ClientCore::update_late_moved(self : ClientCore, st : String, now : Int64) ->
   }
   let next = StationLinkSeen::{ ..seen, cause, late }
   self.station_links.set(st, next)
+  if views::link_down(next.state, next.last, next.cause) {
+    self.clear_host_silent(st)
+  }
   if views::link_down(seen.state, seen.last, seen.cause) != views::link_down(next.state, next.last, next.cause) {
     self.pc_link_moved(st)
   }
