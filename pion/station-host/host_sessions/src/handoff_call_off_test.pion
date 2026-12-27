@@ -208,6 +208,8 @@ test "handoff_call_off: what its person stops while they move the chat is given 
     ("on its way", true, "4 given"),
     ("on its way, and says more", false, "4 given, 6 waits"),
     ("on its way, and says more", true, "4 given, 6 waits"),
+    // (4 is what its last turn failed on, held for their retry)
+    ("on its way, failed", true, "4 given"),
     // (asked to go on there after all)
     ("before", true, "4 waits"),
   ] {
@@ -220,10 +222,12 @@ test "handoff_call_off: what its person stops while they move the chat is given 
     }
     ha_said(a, 4)
     if when == "before" { stops(9000L) }
+    let failed = when.contains("failed")
+    if failed { match pending_newest_for(a.db, owner, LR_KEY) { Ok(Some(newest)) => fail_input(owner, LR_KEY, newest); _ => panic("nothing waits") } }
     let out = NativeChatHandoffOutcome::{ ..lr_stage(w, a, b, 10000L, resume~), token: 7L }
     owner.failover.handoff_in_flight.set(LR_KEY, 7L)
     owner.failover.handoff_active_jobs.set(LR_KEY, true)
-    if when != "before" { ha_said(a, 5); stops(10500L) }
+    if when != "before" { if !failed { ha_said(a, 5) }; stops(10500L) }
     if when.contains("says more") { ha_said(a, 6) }
     hco_goes(w, a, owner, b, out)
     debug_assert(ha_state(b) == want, "stopped " + when + ", to go on there " + resume.to_string() + ": " + ha_state(b))
