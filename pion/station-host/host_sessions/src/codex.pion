@@ -314,6 +314,7 @@ fn codex_finish(state : CodexState, turn : ThreadTurn, why : Option[String], fai
     Some(e) if sessions_actors::bare_bad_request(e) => state.refused.set(input.key,if turn.restarting && !turn.fresh { 2 } else { 1 })
     _ => { let _ = state.refused.remove(input.key) }
   }
+  turn.unlisten()
   let _ = state.turns.remove(input.key)
   input.inbox.stop()
   let _ = input.report(Request::Ended(input.key,input.turn,why,fail_kind))
@@ -727,7 +728,7 @@ fn codex_now_us() -> Int64 {
 
 // Its app-server's lines read and answered while it is the profile's: a new one asked `initialize` first, one the process
 // before left (`run.taken`) ready already, the turns it left under way followed (codex_runner.pion).
-fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS) -> Result[Unit,String] {
+fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState, first : Option[CodexTurn], run : CodexRun, on_log~ : (String) -> Unit = codex_diag_noop, now_ms~ : () -> Int64 = codex_diag_now_ms, now_us~ : () -> Int64 = codex_now_us, renewals~ : RenewalStop = STATION_RENEWALS, poll~ : Option[CodexPoll] = None) -> Result[Unit,String] {
   if run.taken {
     state.ready = true
     state.waits.version = account.said_version()
@@ -843,23 +844,16 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
       let _ = codex_check_overload(turn, now_turn)
       let stopping = host_runtime::cancelled(turn.request.stop)
       let gave_up = codex_gave_up(turn)
-      if !stopping && gave_up.is_none() {
-        if turn.thread_id != "" && turn.turn_id != "" {
-          match turn.request.input.inbox.receive() {
-            Some(raw) => {
-              if codex_marks_taken(state, turn, raw) { continue }
-              let (seq, line) = unpack_steer(raw)
-              let steer_text = codex_steer_text(match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line }, state.waits.version)
-              let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
-              let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id)),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))])
-              codex_mark(state,steer_mark(raw),steer_text)
-              codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn, steer_text, false, seq))?
-            }
-            None => ()
-          }
-        }
-        continue
+      if let Some(raw) = turn.next_steer(poll, stopping, gave_up.is_some()) {
+        if codex_marks_taken(state, turn, raw) { continue }
+        let (seq, line) = unpack_steer(raw)
+        let steer_text = codex_steer_text(match UserInput::from_json(line) { Ok(u) => prompt_text(u.message); Err(_) => line }, state.waits.version)
+        let item = base_codec::json_obj([("type",base_codec::json_str("text")),("text",base_codec::json_str(steer_text))])
+        let params = base_codec::json_obj([("threadId",base_codec::json_str(turn.thread_id)),("input",base_codec::json_arr([item])),("expectedTurnId",base_codec::json_str(turn.turn_id)),("clientUserMessageId",base_codec::json_str(codex_client_id(state.next_id)))])
+        codex_mark(state,steer_mark(raw),steer_text)
+        codex_send(io.write,state,"turn/steer",params,Answer::Steer(turn, steer_text, false, seq))?
       }
+      if !stopping && gave_up.is_none() { continue }
       codex_interrupt(io.write, state, turn, on_log~, now_ms~)?
       if codex_unconfirmed(clock, turn, stopping, now_turn) {
         on_log(codex_diag_format_ended(state.profile, turn, if stopping { "aborted" } else { "failed" }, now_turn))
@@ -868,7 +862,11 @@ fn codex_actor_loop_on(io : AgentIo, account : AccountRunner, state : CodexState
         codex_probe(io.write,state)?
       }
     }
-    match (io.read)() {
+    let got = match poll {
+      Some(p) => match p.read() { Some(out) => out; None => continue }
+      None => (io.read)()
+    }
+    match got {
       Ok(Out(bytes)) => {
         state.waits.probe_at = -1L
         let at = (run.at)()

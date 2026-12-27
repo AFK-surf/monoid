@@ -12,11 +12,19 @@ extern "C" fn host_runner_send(fd : Int, line : Ptr, length : Int64, sent : Ptr)
 extern "C" fn host_runner_exit_handle(fd : Int) -> Int
 extern "C" fn host_runner_wait_exit(handle : Int) -> Unit
 
+let RUNNER_WAIT_MS : Int = 50
+
+enum RunnerSource {
+  RunnerOutput
+  TurnSteer
+  TurnStop
+}
+
 struct RunnerSocket {
   pid : Int
   exit_handle : Int
   fd : Int
-  mut reactor : host_runtime::Reactor[Int]
+  mut reactor : host_runtime::Reactor[RunnerSource]
   parts : pieces::Pieces
   queue : station_common::FifoQueue[AgentOutput]
   // Where its stdout stood as it was first handed on (-1: none yet), and how much of it was taken in since, whole lines
@@ -149,10 +157,10 @@ struct RunnerLinked {
 }
 
 fn RunnerLinked::open(self : RunnerLinked, w : World) -> Result[RunnerSocket,String] {
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,self.stop)
+  let opened : Result[host_runtime::Reactor[RunnerSource],String] = host_runtime::Reactor::open(w,self.stop)
   let reactor = match opened { Ok(r) => r; Err(e) => { tcp_close(w,self.fd); if self.exit_handle >= 0 { tcp_close(w,self.exit_handle) }; return Err(e) } }
   let link = RunnerSocket::{pid:self.pid,exit_handle:self.exit_handle,fd:self.fd,reactor:reactor,parts:pieces::Pieces::new(),queue:station_common::FifoQueue::new(),out_from:-1L,taken:0L,err:0L,keep:-1L,kept:-1L,unheard:false,mark:"",told:false,marks:"",run:"",written:[],read:[],broke:None}
-  if !reactor.add(w,self.fd,1,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
+  if !reactor.add(w,self.fd,RunnerOutput,net::EV_READ) { let _ = link.close(w); return Err(RUNNER_NOT_ATTACHED) }
   Ok(link)
 }
 
@@ -296,13 +304,23 @@ fn RunnerSocket::attach_told(self : RunnerSocket, w : World, ms : Int64) -> Resu
   Ok(())
 }
 
-// What comes next from the runner put in `queue`. Idle or Closed where nothing came.
-fn RunnerSocket::take_in(self : RunnerSocket, w : World) -> Result[Option[AgentOutput],String] {
-  for ev in self.reactor.wait(w,50)? {
+// Read one batch for the Codex loop. A turn wake or an incomplete frame lets it check the turns again.
+// Only a real timeout can mean the runner has no more output (heard in agent_io.pion).
+fn RunnerSocket::read_ready(self : RunnerSocket, w : World, ms~ : Int = RUNNER_WAIT_MS) -> Result[Option[AgentOutput],String] {
+  if self.queue.is_empty() {
+    if let Some(out) = self.take_in(w,ms~)? { return Ok(Some(out)) }
+  }
+  Ok(self.queue.pop())
+}
+
+// Read the runner even when a turn woke in the same batch. The loop checks every turn once per read.
+fn RunnerSocket::take_in(self : RunnerSocket, w : World, ms~ : Int = RUNNER_WAIT_MS) -> Result[Option[AgentOutput],String] {
+  for ev in self.reactor.wait(w,ms)? {
     match ev {
       Cancelled => return Err("agent stopped")
       Timeout => return Ok(Some(Idle))
-      Source(_,_) => {
+      Source(TurnSteer,_) | Source(TurnStop,_) => ()
+      Source(RunnerOutput,_) => {
         let buf = StringBuilder::new()
         let n = tcp_read_nb(w,self.fd,buf,65536)
         if n==net::IO_AGAIN { continue }
@@ -317,9 +335,9 @@ fn RunnerSocket::take_in(self : RunnerSocket, w : World) -> Result[Option[AgentO
 
 // Read on until `stop` is cancelled, in place of what it was opened with.
 fn RunnerSocket::read_under(self : RunnerSocket, w : World, stop : host_runtime::CancelToken) -> Bool {
-  let opened : Result[host_runtime::Reactor[Int],String] = host_runtime::Reactor::open(w,stop)
+  let opened : Result[host_runtime::Reactor[RunnerSource],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(_) => return false }
-  if !reactor.add(w,self.fd,1,net::EV_READ) { reactor.close(w); return false }
+  if !reactor.add(w,self.fd,RunnerOutput,net::EV_READ) { reactor.close(w); return false }
   self.reactor.close(w)
   self.reactor = reactor
   true

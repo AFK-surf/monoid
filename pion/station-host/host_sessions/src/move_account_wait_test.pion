@@ -1,0 +1,102 @@
+import "base_codec"
+import "host_mesh"
+import "host_runtime"
+import "host_upkeep"
+import "station_sys"
+
+fn maw_account(w : World) -> String {
+  station_sys::set_world(w)
+  let dir = mwp_tmp_dir("account-stop")
+  let cfg = "{\"profiles\":[{\"id\":\"p\",\"name\":\"Lin\",\"runtime\":\"codex\",\"access\":{\"kind\":\"subscription\"}}]}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", cfg.to_bytes()))
+  let db = mwp_db(dir)
+  debug_assert(db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('chat:c','chat','thread','codex','p','/w','t',1,1,'ws')").is_ok())
+  db.close()
+  dir
+}
+
+test "account wait: shutdown starts nothing, leaves no false progress, and still counts a queued answer" (w : World) {
+  let dir = maw_account(w)
+  let lang = host_upkeep::config_lang(w, dir)
+  for when in ["before", "leaving", "stopping", "answered", "refused"] {
+    let h = MoveHandle::new_inert(dir)
+    let plane = host_mesh::PlaneInbox::new()
+    let done : Array[base_codec::Json] = []
+    let moved : Array[String] = []
+    let handled : Array[String] = []
+    let sent : Array[String] = []
+    if when == "before" { host_runtime::cancel(h.leaving) }
+    let send = fn(msg : host_upkeep::ShareMsg) -> Bool {
+      match msg {
+        MoveHost(pid, _, _, ch, _) => {
+          sent.push(pid)
+          if when == "answered" { debug_assert(ch.send(Ok(("there", "")))) }
+          if when == "refused" { debug_assert(ch.send(Err("refused"))) }
+          host_runtime::cancel(if when == "stopping" { h.stop_token } else { h.leaving })
+          true
+        }
+        _ => panic("expected a host move")
+      }
+    }
+    let (_, failure) = h.move_whole_accounts(w, dir, lang, plane, "here", "ws", "there", "ws", None, "", done, [], share_send=Some(send), moved_profiles=moved, handled_profiles=handled)
+    debug_assert(sent.length() == (if when == "before" { 0 } else { 1 }))
+    if when == "answered" {
+      debug_assert(failure is Null && done.length() == 1 && moved.length() == 1 && moved[0] == "p" && handled.length() == 1 && handled[0] == "p")
+      match plane.input.try_recv() {
+        Ok(Some(Ask(_, _, raw, _, _, _))) => debug_assert(field(prop(sched_j(raw), "item"), "id") == "own:p@here")
+        _ => panic("the peer should hear that the account arrived")
+      }
+    } else {
+      let why = match when {
+        "before" => lang.tr("station.move.why.stopping", [])
+        "refused" => "refused"
+        _ => lang.tr("station.refused.station.stoppingUnsure", [])
+      }
+      debug_assert(field(failure, "error") == why && done.length() == 0 && moved.length() == 0 && handled.length() == 0)
+    }
+    plane.input.close()
+  }
+  mwp_cleanup(dir)
+}
+
+test "account wait: a late answer leaves dependent chats for startup to check against the actual login" (w : World) {
+  let dir = maw_account(w)
+  let h = MoveHandle::new_inert(dir)
+  let plane = host_mesh::PlaneInbox::new()
+  plane.input.close()
+  let made : Result[host_runtime::Mailbox[Request], String] = host_runtime::Mailbox::new(1)
+  let box = match made { Ok(b) => b; Err(e) => panic(e) }
+  let done : Array[base_codec::Json] = []
+  let stopped : Array[base_codec::Json] = []
+  let late : Array[host_runtime::WaitChan[Result[(String, String), String]]] = []
+  let send = fn(msg : host_upkeep::ShareMsg) -> Bool {
+    match msg {
+      MoveHost(_, _, _, ch, restore_id) => {
+        debug_assert(restore_id == "old")
+        late.push(ch)
+        host_runtime::cancel(h.leaving)
+        true
+      }
+      _ => panic("expected a host move")
+    }
+  }
+  let failure = h.move_single_account(w, dir, plane, box, "there", "ws", "own:p@", done, stopped, restore_id="old", share_send=Some(send))
+  debug_assert(field(failure, "error") != "" && done.length() == 0 && stopped.length() == 0 && late.length() == 1)
+  debug_assert(late[0].send(Ok(("there", ""))) && box.receive() is None)
+  let cfg = station_sys::read_file_strict(dir + "/config.json")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", "{\"profiles\":[]}".to_bytes()))
+  match host_upkeep::take_arrived_ready(dir, "ws", here="here") {
+    Ok(keys) => debug_assert(keys.length() == 0)
+    Err(e) => panic(e)
+  }
+  let waiting = host_upkeep::arrived_stopped(dir)
+  debug_assert(waiting.length() == 1 && waiting[0].0 == "chat:c")
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", match cfg { Ok(bytes) => bytes; Err(_) => panic("config") }))
+  match host_upkeep::take_arrived_ready(dir, "ws", here="here") {
+    Ok(keys) => debug_assert(keys.length() == 1 && keys[0] == "chat:c")
+    Err(e) => panic(e)
+  }
+  box.stop()
+  box.release(w)
+  mwp_cleanup(dir)
+}
