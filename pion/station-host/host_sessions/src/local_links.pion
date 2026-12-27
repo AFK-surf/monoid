@@ -740,13 +740,17 @@ pub fn prepare_local_links(text : String, paths : Array[String], workspace : Str
     let raw_dest = ll_slice_bytes(bs, link.dest_start, link.dest_end)
     if raw_dest != link.destination { return Err("write local file link " + link.destination + " without Markdown escapes (use <…> around paths with spaces)") }
     let canonical = match station_sys::realpath(path) { Some(c) => c; None => return Err("no such file: " + path) }
-    let mut already = false
+    // If another link or an explicit attachment supplied this file, use the name it will be uploaded under.
+    let mut existing : Option[String] = Option::None
     for p in out_paths {
       let full = if nodepath::is_absolute(sep, p) || workspace == "" { p } else { nodepath::join(sep, [workspace, p]) }
-      if station_sys::realpath(full) == Some(canonical) { already = true; break }
+      if station_sys::realpath(full) == Some(canonical) { existing = Some(p); break }
     }
-    if !already { out_paths.push(path) }
-    let fname = nodepath::basename(sep, path)
+    let kept = match existing {
+      Some(p) => p
+      None => { out_paths.push(path); path }
+    }
+    let fname = nodepath::basename(sep, kept)
     if fname == "" { return Err("not a file: " + path) }
     replacements.push((link.dest_start, link.dest_end, ll_percent_encode_non_alnum(fname)))
   }
