@@ -465,6 +465,7 @@ typedef struct {
   char door[1024];  // its local door as it says it (own_door), "" none: `local_door`'s alone
 } local_kept;
 
+static void own_watch(const WCHAR *data);
 // One look at this machine's station (station_snap.h: on a thread of its own, or an act's as it ends): its data, its
 // task (the Task Scheduler asked over COM, brought up on this thread and let go on it), its run\station.json, release,
 // workspace and Git Bash; what is being done to it is the host's own, said as it is asked (sf_station_said_utf8).
@@ -495,7 +496,8 @@ static void local_probe(station_probe *out) {
   }
   _snwprintf(path, MAX_PATH * 2, L"%ls\\run\\station.json", data);
   jv run = local_json(path);
-  int alive = local_alive(jnumber(&run, "pid"));
+  double pid = jnumber(&run, "pid");
+  int alive = local_alive(pid);
   said_put(b, &o, cap, "\"runner\":\"%s\"", !alive ? "none" : task ? "service" : "other");
   const char *version = alive ? jtext(&run, "version") : "";
   char build[32] = "";
@@ -528,7 +530,10 @@ static void local_probe(station_probe *out) {
   _snwprintf(path, MAX_PATH * 2, L"%ls\\bundled", data);
   if (GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES) said_put(b, &o, cap, ",\"bundled\":true");
   // its local door: told anew by this as it changes, handed to the core by `local_door` alone
-  if (alive) own_door(data, k->door, sizeof k->door);
+  // (watched from before it is read, station_own.h's station_own_door_watched; ended before that, a door it left is
+  // nobody's)
+  if (alive) own_watch(data);
+  if (alive && local_alive(pid)) own_door(data, k->door, sizeof k->door);
   if (k->door[0]) said_put(b, &o, cap, ",\"door\":\"%08x\"", own_door_mark(k->door));
   else if (alive || task || own_can(data)) lstrcpynA(k->door, "{\"can\":true}", sizeof k->door);
   // taken away here (stillfail uninstall, or 卸载本机 Station), its data kept: never brought back unasked
@@ -962,10 +967,16 @@ static DWORD WINAPI own_wait(void *arg) {
   return 0;
 }
 
-// Once the app uses the station here, its door is watched for as long as the app runs (station_own.h's
-// station_own_watch): one stat a second and a look at the pid it was last said by.
+// Once a station is seen up here or the app has one run, its door is watched for as long as the app runs (station_own.h's
+// station_own_watch): one stat a second and a look at the pid it was last said by. `begun` is told once it was first
+// looked at: what changes after own_watch returned is told.
+typedef struct {
+  WCHAR *data;
+  HANDLE begun;
+} own_watched;
 static DWORD WINAPI own_watch_loop(void *arg) {
-  WCHAR *data = (WCHAR *)arg, door[MAX_PATH * 2], run[MAX_PATH * 2], cloud[MAX_PATH * 2];
+  own_watched w = *(own_watched *)arg;
+  WCHAR *data = w.data, door[MAX_PATH * 2], run[MAX_PATH * 2], cloud[MAX_PATH * 2];
   _snwprintf(door, MAX_PATH * 2, L"%ls\\run\\app.json", data);
   _snwprintf(run, MAX_PATH * 2, L"%ls\\run\\station.json", data);
   // (what it is in: a workspace joined, or left)
@@ -989,7 +1000,10 @@ static DWORD WINAPI own_watch_loop(void *arg) {
       station_snap_refresh();
       station_changed();
     }
-    was = st.ftLastWriteTime, in = at.ftLastWriteTime, up = now, first = 0;
+    was = st.ftLastWriteTime, in = at.ftLastWriteTime, up = now;
+    // (`arg` is own_watch's no longer once it is told)
+    if (first) SetEvent(w.begun);
+    first = 0;
     // timer: a sample of this machine (another program's file and its end)
     Sleep(1000);
   }
@@ -997,9 +1011,16 @@ static DWORD WINAPI own_watch_loop(void *arg) {
 static void own_watch(const WCHAR *data) {
   static LONG watching;
   if (InterlockedExchange(&watching, 1)) return;
-  WCHAR *kept = _wcsdup(data);
-  HANDLE t = kept ? CreateThread(NULL, 0, own_watch_loop, kept, 0, NULL) : NULL;
-  if (t) CloseHandle(t);
+  own_watched w = {_wcsdup(data), CreateEventW(NULL, TRUE, FALSE, NULL)};
+  HANDLE t = w.data && w.begun ? CreateThread(NULL, 0, own_watch_loop, &w, 0, NULL) : NULL;
+  if (t) {
+    WaitForSingleObject(w.begun, INFINITE);
+    CloseHandle(t);
+  } else {
+    free(w.data);
+    InterlockedExchange(&watching, 0);
+  }
+  if (w.begun) CloseHandle(w.begun);
 }
 
 static int own_running(void) {

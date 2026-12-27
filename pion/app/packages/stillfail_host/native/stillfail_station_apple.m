@@ -102,6 +102,7 @@ static NSString *local_carried(void) {
   const char *given = getenv("STILLFAIL_CARRIED_STATION");
   return given && *given ? @(given) : [NSBundle.mainBundle.resourcePath stringByAppendingPathComponent:@"station"] ?: @"/nonexistent";
 }
+static void local_own_changed(void);
 // One look at this machine's station (station_snap.h: on a thread of its own, or an act's as it ends): its data, its
 // launchd service, its run/station.json, release and workspace, as a JSON object opened (its "}" left off); what is
 // being done to it is the main thread's own, said as it is asked (sf_station_said).
@@ -135,7 +136,7 @@ static void local_probe(station_probe *out) {
     // run by the app itself, its own release (station_own.h): no login service is made of it unasked
     if ([NSFileManager.defaultManager fileExistsAtPath:[data stringByAppendingPathComponent:@"bundled"]]) o[@"bundled"] = @YES;
     // its local door: told anew by this as it changes, handed to the core by `local_door` alone
-    char *door = pid ? station_own_door(data.fileSystemRepresentation) : NULL;
+    char *door = station_own_door_watched(data.fileSystemRepresentation, pid, local_own_changed);
     if (door) o[@"door"] = [NSString stringWithFormat:@"%08x", station_own_door_mark(door)];
     if (!door && (pid || service || station_own_can(data.fileSystemRepresentation, local_carried().fileSystemRepresentation))) door = strdup("{\"can\":true}");
     if (door) {
