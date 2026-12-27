@@ -1232,7 +1232,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
     // (a store that took no note of what was read, after a whole wait, is not waited for again below: each turn that ends
     // in a stop waits as long as before, and those rows are left to the next station all the same)
     let mut noted = false
-    let note = fn() -> Unit { noted = settle_ending_acks(w_opt, db, owner, key, run, wall_now(), owner.mono_ms(), wait=true) }
+    let note = fn() -> Unit { noted = settle_ending_acks(w_opt, db, owner, key, run, wall_now(), owner.mono_ms(), wait=true); if !noted { e.owed.owe_given(given_unnoted(owner, key, run, wall_now())) } }
     let (error, fail_kind) = match ended.get(key) {
       Some(pair) => {
         settle_completed_switch(db, owner, key, run.turn, pair.0)
@@ -1256,7 +1256,7 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
               } else {
                 match acknowledge(db, owner, key, run, wall_now()) {
                   Ok(_) => run.clear_steer_written()
-                  Err(err) => log_err(err.message)
+                  Err(err) => { log_err(err.message); e.owed.owe_given(given_unnoted(owner, key, run, wall_now(), whole=true)) }
                 }
               }
             }
@@ -1373,6 +1373,8 @@ fn settle_for_handover_at(w_opt : Option[World], e : SessionEngine, db : sql_db:
   match w_opt { Some(w) => settle_auth_recheck_for_handover(w, e, db, owner); None => () }
   // (what is still owed after this goes in handover.json)
   let _ = settle_owed_acks(w_opt, db, owner, owner.mono_ms(), all=true)
+  // (a turn that goes on: what of its acks the store did not take even now)
+  for key in owner.active.keys() { e.owed.owe_given(given_unnoted(owner, key, owner.active[key], wall_now())) }
   // (a turn under way is handed on without what it was told: the store alone says that)
   owner.notices.save_kept(wait_ms=STOP_LOCKS_MS)
   settle_owed_ends(w_opt, e, db, owner, owner.mono_ms(), all=true, lengths~)

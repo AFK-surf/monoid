@@ -1,5 +1,6 @@
 // A station stopped while another process holds its store throughout stops in its time whatever the number of turns,
-// over before the stop, over during it or still under way, and the next one ends each of them as it ended.
+// over before the stop, over during it or still under way, and the next one ends each of them as it ended
+// and gives no agent its message twice.
 import assert from "node:assert/strict";
 import { rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -45,6 +46,8 @@ for (const [over, later, running] of (process.env.STOP_TURNS ?? "4,0,0;2,2,2").s
     assert.equal(child.exitCode, 0, `stopped in its time: ${took} ms\n${c.logs()}`);
     rmSync(holds[2]!);
     c.launched[0] = await h.launch(data, app, { PATH: c.path, FAKE_OUT: c.out, FAKE_STATION: "alpha", STILLFAIL_MESH_BIND_ADDR: c.peers[0]!.ips[0]! }, door);
+    // (a message the next one took for not given would have begun its second turn by the time nothing waits)
+    await given("no message waits", () => readDb(data, (d) => d.prepare("SELECT 1 FROM deliveries WHERE delivered_at IS NULL").get() === undefined), () => c.logs());
     for (const chat of chats) await idle(data, chat.key);
     const ends = readDb(data, (d) => d.prepare("SELECT outcome, detail, COUNT(*) AS n FROM turns WHERE outcome<>'completed' GROUP BY outcome, detail").all());
     assert.deepEqual(ends.map((r) => ({ ...r })), [{ outcome: "failed", detail: "model: refused for the test", n: turns }]);

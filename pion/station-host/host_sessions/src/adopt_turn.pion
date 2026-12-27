@@ -296,7 +296,7 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
   }
   let mut pending_input : Option[PendingInput] = None
   let apart : Map[String, Bool] = Map::new()
-  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
+  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs()) {
     Ok(batches) if !apart.contains(key) => {
       for b in batches {
         if text_column(b.session, "key") == key && b.messages.length() > 0 {

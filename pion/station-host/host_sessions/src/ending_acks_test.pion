@@ -152,7 +152,7 @@ fn ea_stop_waits(engine : SessionEngine, db : sql_db::Db, owner : TurnOwner) -> 
   (waits[0], waits[1])
 }
 
-test "ending acks: a store locked through the stop loses neither message, and a turn over before it holds it up for nothing" (w : World) {
+test "ending acks: a store locked through the stop gives what was read once and the rest again, and a turn over before it holds it up for nothing" (w : World) {
   station_sys::set_world(w)
   for before in [true, false] {
     for end in ea_ends() {
@@ -182,7 +182,7 @@ test "ending acks: a store locked through the stop loses neither message, and a 
       let ended = if end.0 == "ended" { "completed" } else if end.0 == "stopped" { "aborted" } else { "failed" }
       debug_assert(ea_turn_ended(db) && text_column(dreg_turn_row(db, WS_KEY, "t"), "outcome") == ended, what + ": ended by it as it ended here: " + text_column(dreg_turn_row(db, WS_KEY, "t"), "outcome"))
       written_steers_left(db, next, fn(why : String) -> Unit { panic(why) })
-      debug_assert(dreg_stamp_of(db, WS_KEY, false, "more words") == -1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, what + ": both wait")
+      ea_once(w, db, next, false, what)
       after.close()
       engine.close()
       ws_close(dir, db)

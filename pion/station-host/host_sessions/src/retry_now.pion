@@ -35,7 +35,7 @@ import "station_store"
 
 // What the next look at the inbox would find there for `key`, one made once the edits of an older store are indexed.
 fn waiting_batch(db : sql_db::Db, owner : TurnOwner, key : String, walked~ : Map[Int64, Map[Int64, String]] = Map::new()) -> Result[Option[InputBatch], sql_db::SqlError] {
-  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key, walked~)?
+  let (batches, _) = inbox_batches(db, owner.notices, None, Map::new(), Map::new(), "", None, owner.failover.held_runners, asked=key, walked~, given=owner.failover.owed.given_refs())?
   for b in batches { if text_column(b.session, "key") == key { return Ok(Some(b)) } }
   Ok(None)
 }

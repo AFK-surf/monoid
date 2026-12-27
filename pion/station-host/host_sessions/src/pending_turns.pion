@@ -603,8 +603,9 @@ fn pending_batches_read(
   people~ : Option[host_connects::PeopleNames] = None,
   held~ : Map[String, HeldRunner] = Map::new(),
   apart~ : Map[String, Bool] = Map::new(),
+  given~ : Map[String, Bool] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
-  let found = inbox_batches(db, notices, on_said, active, bots, data, people, held)?
+  let found = inbox_batches(db, notices, on_said, active, bots, data, people, held, given~)?
   let mut back = false
   let mut locked = false
   for b in found.0 {
@@ -614,11 +615,11 @@ fn pending_batches_read(
     if locked { apart.set(key, true); continue }
     match station_store::put_back(db, key) { Ok(any) => if any { back = true }; Err(err) => { apart.set(key, true); locked = sql_db::is_busy(err) } }
   }
-  if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
+  if back { inbox_batches(db, notices, None, active, bots, data, people, held, given~) } else { Ok(found) }
 }
 
 // `asked`: the chat a person acts on, whose messages are read with no wait for the index of older edits (`last_edit_in`, which
-// fills `walked`).
+// fills `walked`). `given`: messages an agent has, the store yet to note it (owed_given.pion), in no batch.
 fn inbox_batches(
   db : sql_db::Db,
   notices : InboxNotices,
@@ -630,6 +631,7 @@ fn inbox_batches(
   held : Map[String, HeldRunner],
   asked~ : String = "",
   walked~ : Map[Int64, Map[Int64, String]] = Map::new(),
+  given~ : Map[String, Bool] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -701,6 +703,7 @@ fn inbox_batches(
         }
       }
       let with_process = if has_pending { written_steers_with(sp_db, held)? } else { Map::new() }
+      for ref in given.keys() { with_process.set(ref, true) }
       let by_key : Map[String,InputBatch] = Map::new()
       let ordered : Array[InputBatch] = []
       for key in keys {
@@ -808,8 +811,8 @@ fn inbox_batches(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new(), apart~ : Map[String, Bool] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~, apart~)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new(), apart~ : Map[String, Bool] = Map::new(), given~ : Map[String, Bool] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~, apart~, given~)?
   Ok(batches)
 }
 
@@ -936,7 +939,9 @@ fn deliver_pending_prepare(
   apart~ : Map[String, Bool] = Map::new(),
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
+  // (no turn begins on a store that takes this no more than it would the turn)
+  let _ = settle_owed_given(None, db, owner, owner.failover.owed, owner.mono_ms())
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~, given=owner.failover.owed.given_refs()) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }

@@ -1,0 +1,113 @@
+import "base_codec"
+import "sql_db"
+import "station_store"
+
+// What a turn's agent was given and the store took no note of as the station stopped (locked by another writer). It is
+// handed on with the turn's end (`OwedEnds::hand_on`), by itself where the turn goes on in the next station: there it is
+// noted before a turn begins (`deliver_pending_prepare`), and until then nothing of it is put into a batch
+// (`given_refs`). Its notices are not in it: they are handed on told, and say themselves that they may have been read.
+struct GivenInput {
+  key : String
+  turn : String
+  // When its agent had it (wall ms).
+  at : Int64
+  given : PendingInput
+  // Written to its process, not said to be read: kept as `written_steers_keep` keeps it.
+  unread : PendingInput
+}
+
+fn no_input() -> PendingInput { PendingInput::{ deliveries: [], notices_upto: 0L, choices: [], widgets: [], moved: false, newest: "" } }
+
+fn PendingInput::is_nothing(self : PendingInput) -> Bool {
+  self.deliveries.length() == 0 && self.choices.length() == 0 && self.widgets.length() == 0 && !self.moved
+}
+
+// Both, but for their notices.
+fn PendingInput::and_input(self : PendingInput, other : PendingInput) -> PendingInput {
+  let out = PendingInput::{ ..no_input(), moved: self.moved || other.moved }
+  for p in [self, other] {
+    for m in p.deliveries { out.deliveries.push(m) }
+    for c in p.choices { out.choices.push(c) }
+    for x in p.widgets { out.widgets.push(x) }
+  }
+  out
+}
+
+// What the acks owed of `run` say its agent was given. `whole`: what it holds as pending too, whatever is owed of it.
+fn given_unnoted(owner : TurnOwner, key : String, run : Running, at : Int64, whole~ : Bool = false) -> GivenInput {
+  let acks = owner.failover.owed_acks.by
+  let owes = fn(kind : OwedAckKind) -> Bool { match acks.get(owed_ack_map_key(key, kind)) { Some(o) => o.turn == run.turn; None => false } }
+  let mut given = no_input()
+  let mut unread = no_input()
+  match run.pending {
+    Some(p) if whole || owes(OwedAckKind::Written) || (owes(OwedAckKind::Read) && run.has_steer_written()) => given = given.and_input(p)
+    _ => ()
+  }
+  for b in run.queue.written {
+    if run.queue.was_read(b.seq) { given = given.and_input(b.pending) }
+    else if run.queue.exact && owes(OwedAckKind::SteerKeep(b.seq)) { unread = unread.and_input(b.pending) }
+  }
+  GivenInput::{ key, turn: run.turn, at, given, unread }
+}
+
+fn OwedEnds::owe_given(self : OwedEnds, g : GivenInput) -> Unit {
+  if !self.given.contains(g.turn) && !(g.given.is_nothing() && g.unread.is_nothing()) { self.given.set(g.turn, g) }
+}
+
+fn input_json(p : PendingInput) -> base_codec::Json {
+  let fields : Array[(String, base_codec::Json)] = []
+  vibe_pending_fields(fields, p)
+  base_codec::json_obj(fields)
+}
+
+fn GivenInput::to_json(self : GivenInput) -> base_codec::Json {
+  base_codec::json_obj([("at", sql_db::int64_to_json(self.at)), ("read", input_json(self.given)), ("unread", input_json(self.unread))])
+}
+
+fn OwedEnds::take_up_given(self : OwedEnds, key : String, turn : String, j : base_codec::Json) -> Unit {
+  let at = match prop(j, "at") { Num(n, _) if n > 0.0 => n.to_int64(); _ => return }
+  let of = fn(name : String) -> PendingInput { no_input().and_input(vibe_pending_from_fields(prop(j, name), turn)) }
+  self.owe_given(GivenInput::{ key, turn, at, given: of("read"), unread: of("unread") })
+}
+
+// Every message owed so (`written_ref_key`): none is put into a batch, its agent has it.
+fn OwedEnds::given_refs(self : OwedEnds) -> Map[String, Bool] {
+  let out : Map[String, Bool] = Map::new()
+  for turn in self.given.keys() {
+    let g = self.given[turn]
+    for r in written_refs(g.given.and_input(g.unread)) {
+      let row : Map[String, base_codec::Json] = Map::new()
+      row.set("thread", r.1)
+      row.set("n", r.2)
+      out.set(written_ref_key(base_codec::json_str(g.key), r.0, row), true)
+    }
+  }
+  out
+}
+
+// Noted now, with no wait for a lock. Whether nothing is owed any more: a store that is shut leaves it all owed, what it
+// refuses for another reason it would refuse for good, and is let go of (as `settle_ending_acks`).
+fn settle_owed_given(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, owed : OwedEnds, now_mono_ms : Int64) -> Bool {
+  for turn in owed.given.keys() {
+    let g = owed.given[turn]
+    let log = fn(why : String) -> Unit { match w_opt { Some(w) => io_eprintln(w, "what turn " + turn + " of " + g.key + " was given is not noted" + why); None => () } }
+    let noted = station_store::try_now_db(db, fn() -> Result[Option[Int64], sql_db::SqlError] {
+      written_steers_keep(db, g.key, turn, g.unread)?
+      commit_pending_input(db, owner.notices, g.key, g.given, g.at, turn~, written=true)
+    })
+    match noted {
+      Ok(left) => match left { Some(n) => told_session_pending(owner, g.key, n, running=owner.active.contains(g.key)); None => () }
+      Err(why) if store_shut(why) => {
+        log(", tried again: " + why.message)
+        owed.given_tries += 1
+        owed.given_due = now_mono_ms + owed_end_wait(owed.given_tries - 1)
+        return false
+      }
+      Err(why) => log(", given up: " + why.message)
+    }
+    let _ = owed.given.remove(turn)
+  }
+  owed.given_tries = 0
+  owed.given_due = 0L
+  true
+}

@@ -1,0 +1,105 @@
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+// What a turn's agent was given, not noted before the station stopped on a locked store: the next one notes it, and
+// gives it to no turn again.
+
+// Where the turn stands as the station stops.
+let OG_STANDS : Array[String] = ["over before the stop", "over in the stop", "cut by the stop", "going on"]
+
+// The station of `WS_KEY` stops with its store locked, turn "t" standing as `stands`: what it hands on, as the next reads it.
+fn og_stop(dir : String, db : sql_db::Db, owner : TurnOwner, stands : String) -> Array[base_codec::Json] {
+  let engine = r2_test_engine(dir, owner.events)
+  if stands == OG_STANDS[0] { ea_end(engine, db, owner, dir) }
+  if stands == OG_STANDS[1] { debug_assert(owner.box.send(Request::Ended(WS_KEY, "t", None, TurnFailKind::Other)), "told") }
+  if stands == OG_STANDS[3] {
+    let slot = osr_make_warm(WS_KEY, "t")
+    owner.warm.set(WS_KEY, slot)
+    let _ = slot.joined.send(false)
+  }
+  let (left, _) = settle_for_handover_at(None, engine, db, owner, owner.box, fn() -> Int64 { 3000L }, wait_ms=0L)
+  debug_assert(left.contains(WS_KEY) == (stands == OG_STANDS[3]), stands + ": left running or not")
+  let handed = engine.owed.hand_on()
+  engine.close()
+  match base_codec::json_parse(base_codec::json_stringify(base_codec::json_arr(handed))) { Ok(Arr(xs)) => xs; _ => panic("handed on") }
+}
+
+test "owed given: a message given as the store was locked till the station was gone is given to no turn again" (w : World) {
+  station_sys::set_world(w)
+  for letter in [false, true] {
+    for stands in OG_STANDS {
+      let dir = fo_temp("given")
+      let db = hr_open_db(dir)
+      debug_assert(db.set_busy_timeout_ms(0).is_ok())
+      dreg_seed_base(db, WS_KEY, "t")
+      dreg_insert_incoming(db, WS_KEY, letter, 100, "the words", 2010L)
+      let owner = wt_test_owner(dir)
+      let batch = match pending_batches(db, owner.notices) { Ok(bs) => bs[0]; Err(e) => panic(e.message) }
+      let run = Running::{ ..r2_make_run("cc1", "t", ["cc1"]), opening: true, pending: Some(PendingInput::{ ..no_input(), deliveries: batch.deliveries, notices_upto: 7L }) }
+      owner.active.set(WS_KEY, run)
+      let next = wt_test_owner(dir)
+      let after = r2_test_engine(dir, next.events)
+      next.failover.owed = after.owed
+      let look = fn(at : Int64) -> Array[String] {
+        let started : Array[String] = []
+        let _ = pt_deliver(w, db, next, WS_KEY, [], started, at)
+        started
+      }
+      owe_locked(db, fn() -> Unit {
+        debug_assert(handle_turn_written(db, owner, WS_KEY, "t", 2100L).is_err(), "refused")
+        note_owed_turn_ack(owner, WS_KEY, "t", OwedAckKind::Written, 2100L, 2100L)
+        let handed = og_stop(dir, db, owner, stands)
+        debug_assert(handed.length() == 1, stands + ": one of the turn: " + handed.length().to_string())
+        after.owed.take_up(handed)
+        debug_assert(after.owed.by.length() == (if stands == OG_STANDS[3] { 0 } else { 1 }), stands + ": its end too, if it is over")
+        settle_owed_ends(None, after, db, next, 4000L, all=true)
+        debug_assert(after.owed.given.length() == 1 && after.owed.delay(4000L) == OWED_END_FIRST_MS, stands + ": locked still, tried again")
+        debug_assert(look(4010L).length() == 0, stands + ": no turn has it meanwhile")
+        debug_assert(match pending_batches(db, next.notices, given=after.owed.given_refs()) { Ok(bs) => bs.length() == 0; Err(e) => panic(e.message) }, stands + ": in no batch")
+      })
+      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "the words") == -1L, "the store was locked")
+      // (the look at the inbox itself notes it, before what was said since begins a turn)
+      dreg_insert_incoming(db, WS_KEY, false, 200, "said since", 4100L)
+      let started = look(4200L)
+      debug_assert(started.length() == 1 && started[0].contains("said since") && !started[0].contains("the words"), stands + ": " + started.join("|"))
+      debug_assert(dreg_stamp_of(db, WS_KEY, letter, "the words") > 0L && after.owed.given.length() == 0, stands + ": noted")
+      debug_assert(next.notices.pending.length() == 0, "no notice of the next station's is taken for one of these")
+      after.close()
+      ws_close(dir, db)
+    }
+  }
+}
+
+test "owed given: what a running agent has yet to read is kept as with its process by the next station" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, _) = ws_written(w, "given-unread", told=false)
+  debug_assert(db.set_busy_timeout_ms(0).is_ok())
+  let handed : Array[base_codec::Json] = []
+  owe_locked(db, fn() -> Unit {
+    debug_assert(batch_receipt(db, owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L).is_err(), "refused")
+    note_owed_steer_receipt(owner, WS_KEY, "t", 1, BatchReceipt::Wrote, 2100L, 2100L)
+    for j in og_stop(dir, db, owner, OG_STANDS[3]) { handed.push(j) }
+  })
+  debug_assert(ws_rows(db) == 0L && handed.length() == 1, "not kept, handed on")
+  let next = wt_test_owner(dir)
+  next.failover.owed.take_up(handed)
+  debug_assert(settle_owed_given(None, db, next, next.failover.owed, 4000L), "taken")
+  debug_assert(ws_rows(db) == 1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, "kept, not delivered till read")
+  let _ = ws_follow(w, dir, db)
+  ws_close(dir, db)
+}
+
+test "owed given: a note refused for good is let go of, and nothing owed is handed on as nothing" (w : World) {
+  station_sys::set_world(w)
+  let (dir, db, owner, run) = ws_written(w, "given-refused")
+  let owed = owner.failover.owed
+  owed.owe_given(given_unnoted(owner, WS_KEY, run, 2200L))
+  debug_assert(owed.hand_on().length() == 0, "nothing of a turn whose acks are not owed")
+  let pending = run.queue.written[0].pending
+  owed.owe_given(GivenInput::{ key: WS_KEY, turn: "t", at: 2200L, given: pending, unread: no_input() })
+  ea_unnoted(db, false, fn() -> Unit { debug_assert(settle_owed_given(None, db, owner, owed, 4000L), "not tried for ever") })
+  debug_assert(owed.given.length() == 0 && owed.delay(4000L) == -1L && dreg_stamp_of(db, WS_KEY, false, "unread words") == -1L, "let go of")
+  ws_close(dir, db)
+}

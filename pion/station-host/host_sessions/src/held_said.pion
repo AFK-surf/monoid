@@ -41,7 +41,7 @@ fn can_give(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   // (nothing begins for it while a process holds messages of its: written_held.pion)
   if with_process && !owner.active.contains(key) { return false }
   if !owner.failover.held_said.contains(key) && !held_unanswered(owner, key) && !with_process { return true }
-  match pending_batches(db, owner.notices, held=owner.failover.held_runners) {
+  match pending_batches(db, owner.notices, held=owner.failover.held_runners, given=owner.failover.owed.given_refs()) {
     Ok(batches) => {
       for b in batches { if text_column(b.session, "key") == key { return !only_held(owner, key, b) } }
       if with_process { return false }
