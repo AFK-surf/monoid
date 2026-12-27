@@ -1414,7 +1414,7 @@ fn peer_owns_learned_connect(data : String, local : String, peer : String, works
 /// `account`: a new chat's run and why it is refused where the workspace's scheduling policy is in force
 /// (connect_account_sched.pion `connect_run`, of the event and the connect's bind as its station said it: the hub's
 /// description's, else the one the forwarding station sent), none given: as with no policy.
-fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None) -> Result[Bool, String] {
+fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_ws : Option[String], now : Int64, peer : String, workspace : String, request : base_codec::Json, imported : Option[String] = None, account : Option[(host_connects::ConnectInboundEvent, base_codec::Json) -> (Option[InboundRun], String)] = None, made~ : Array[String] = [], on_rows~ : Option[(Array[base_codec::Json]) -> Unit] = None, hub_inbox_key : Option[station_store::HubInboxScope] = None, hub_relay_key : Option[station_store::HubRelayDedupKey] = None, hub_dup~ : Array[Bool] = [], told_bots~ : Option[Mutex[Map[String, Array[String]]]] = None, cfg_json : base_codec::Json = base_codec::json_null(), console_only~ : Option[Bool] = None, resolved_local~ : Option[String] = None) -> Result[Bool, String] {
   if hub_inbox_precheck(db, hub_inbox_key, relay_key=hub_relay_key, now~)? {
     hub_dup.push(true)
     return Ok(false)
@@ -1437,14 +1437,21 @@ fn handle_connect_event_db(db : sql_db::Db, data : String, here : String, home_w
   let from_hub = peer == station_mesh::HUB_PEER
   let is_hub_relay = prop(request, "hubRelay") is Bool(true)
   let local = if from_hub {
-    match imported {
-      Some(imp) => imp
-      None => {
-        let ev_obj = prop(request, "event")
-        let ev_kind = field(ev_obj, "type")
-        let ev_item = if ev_kind == "message" || ev_kind == "ownNotice" { prop(ev_obj, "message") } else { ev_obj }
-        let ev_thread = optional(field(ev_item, "threadTs")).unwrap_or(field(ev_item, "ts"))
-        remote_hub_alias_for_thread(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), ev_thread, relayed=is_hub_relay).unwrap_or(connect_local_of(id, origin, here))
+    match resolved_local {
+      Some(l) => l
+      None => match imported {
+        Some(imp) => imp
+        None => {
+          let ev_obj = prop(request, "event")
+          let ev_kind = field(ev_obj, "type")
+          let ev_item = if ev_kind == "message" || ev_kind == "ownNotice" { prop(ev_obj, "message") } else { ev_obj }
+          let ev_thread = optional(field(ev_item, "threadTs")).unwrap_or(field(ev_item, "ts"))
+          match remote_hub_alias_for_thread(db, data, here, home_ws.unwrap_or(""), workspace, id, prop(request, "described"), field(ev_item, "channel"), ev_thread, relayed=is_hub_relay) {
+            Ok(Some(l)) => l
+            Ok(None) => connect_local_of(id, origin, here)
+            Err(e) => return Err(e.message)
+          }
+        }
       }
     }
   } else {
@@ -1596,6 +1603,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   }
   let mut hub_relay_key : Option[station_store::HubRelayDedupKey] = None
   let mut imported : Option[String] = None
+  let mut hub_resolved_local : Option[String] = None
   if from_hub || relayed {
     let wire = field(request,"connect")
     if !wire.ends_with("@hub") || wire.length() <= 4 || wire.length() > 132 {
@@ -1634,7 +1642,13 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
     let alias = if imported.is_some() && !relayed {
       None
     } else {
-      remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~)
+      match remote_hub_alias_for_thread(self.db,self.data,here,home,req.workspace,connect,desc,channel,thread,relayed~) {
+        Ok(a) => a
+        Err(e) => {
+          if from_hub && sql_db::is_busy(e) { req.retry_hub_event(e.message) } else { req.answer(Err(e.message)) }
+          return
+        }
+      }
     }
     if relayed && alias.is_none() { req.reject("Hub connector handover not found"); return }
     if from_hub && !relayed && imported.is_none() && !has_direct_alias {
@@ -1644,8 +1658,9 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
       }
     }
     let local = imported.unwrap_or(alias.unwrap_or(connect_local_of(connect,"hub." + req.workspace,here)))
+    hub_resolved_local = Some(local)
     let args = [base_codec::json_str(local),base_codec::json_str(channel),base_codec::json_str(thread),base_codec::json_str(home),base_codec::json_str(req.workspace)]
-    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 LIMIT 1",args) {
+    let target = match self.db.first("SELECT h.station FROM thread_sessions m JOIN threads t ON t.id=m.thread JOIN handed_over h ON h.session=m.session WHERE m.connect=?1 AND m.left_at IS NULL AND t.channel=?2 AND t.thread_ts=?3 AND COALESCE(h.ws,?4)=?5 LIMIT 1",args) {
       Ok(Some(row)) => text_column(row,"station")
       Ok(None) => ""
       Err(e) => {
@@ -1942,7 +1957,7 @@ fn Remoting::connect_event(self : Remoting, w : World, s : Scope, engine : Sessi
   let made : Array[String] = []
   let hub_dup : Array[Bool] = []
   let now = clock_now_ms(w)
-  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only)) {
+  match handle_connect_event_db(self.db, self.data, here, home, now, author, req.workspace, request, imported=imported, account=Some(account), made~, on_rows=events_rows_sink(self.events), hub_inbox_key=hub_key, hub_relay_key~, hub_dup~, told_bots=Some(self.told_bots), cfg_json=cfg_json, console_only=Some(console_only), resolved_local=hub_resolved_local) {
     Ok(deliver) => {
       let is_dup = hub_dup.length() > 0 && hub_dup[0]
       if !is_dup {
