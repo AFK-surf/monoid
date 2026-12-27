@@ -557,8 +557,9 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
   self.maint.sizes.remove(t.name)
   if t.job is MaintJob::Prune { self.jobs_kept.pruning = false }
   if t.job is MaintJob::ChatFind {
-    self.station_searches.find_sweep_progressed = false
-    self.station_searches.find_sweep_yield = false
+    self.station_searches.find_refresh_due = false
+    self.station_searches.find_refresh_turns = 0
+    self.station_searches.find_in_progress_push = false
   }
   if t.job is MaintJob::Prune || t.job is MaintJob::FileTrim {
     if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
@@ -827,7 +828,7 @@ pub fn ClientCore::maint_turn(self : ClientCore, now : Int64, quiet : Option[sto
       if !more {
         self.maint_ended(t, spec, force, "done")
         self.maint_drop(t)
-      } else if t.job is MaintJob::ChatFind && self.take_chat_find_yield() {
+      } else if t.job is MaintJob::ChatFind && self.maint.pending.length() > 1 {
         let left : Array[MaintTask] = []
         for p in self.maint.pending {
           if p.name != t.name { left.push(p) }

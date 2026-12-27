@@ -329,6 +329,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   if !self.chat_find_kept() || self.db.is_read_only() {
     return store::MaintStepped::More(false)
   }
+  if !inline && self.chat_find_progress_push_turn() { return store::MaintStepped::More(true) }
   if self.chat_find_filling() {
     match store::chat_find_fill_at(self.db) {
       Some(at) =>
@@ -362,7 +363,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   match s.find_planned {
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
       return self.chat_find_planned_step(b, t0, read_b, run, n, inline=inline)
-    } else if inline && run.key == key && run.at > 0 && run.at < run.plans.length() {
+    } else if inline && run.key == key && run.at < run.plans.length() {
       return store::MaintStepped::More(true)
     } else if !inline && run.key == key && run.at < run.plans.length() {
       let promoted = ChatFindChunkRun::{ gen: run.gen, key, plan: run.plans[run.at], at: 0, more_after: true }
@@ -465,21 +466,23 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
 fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool, inline~ : Bool = false) -> store::MaintStepped {
   self.chat_find_made(made, gone, more)
   let s = self.station_searches
+  if (inline || more) && (made.length() > 0 || gone.length() > 0) {
+    s.find_refresh_due = true
+  }
   if inline {
     // Never re-enter a subscription. The registered step owns every outstanding refresh.
     if !more && made.length() == 1 && gone.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
       s.find_one = s.chat_table_gen.gen
     }
   } else if !more {
-    s.find_sweep_progressed = false
-    s.find_sweep_yield = false
+    s.find_refresh_due = false
+    s.find_refresh_turns = 0
+    s.find_in_progress_push = false
     s.find_planned = None
     if s.find_owed {
       s.find_owed = false
       self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
     }
-  } else if made.length() > 0 || gone.length() > 0 {
-    s.find_sweep_progressed = true
   }
   if !more {
     self.chat_find_clear_sweep()
@@ -888,6 +891,7 @@ pub fn ClientCore::chat_find_turn(self : ClientCore) -> Bool {
 /// The rows a search reads made first where few are left (those a station's last writes marked); the search
 /// answered with rows left is said again once they are made (`find_owed`).
 fn ClientCore::chat_find_settle(self : ClientCore) -> Unit {
+  if self.station_searches.find_in_progress_push { return }
   // (asked of the database each search, one probe of the index: a write this core's statements did not say, as
   // another core's or a test's at the database, marks rows all the same)
   self.station_searches.find_checked = -1L

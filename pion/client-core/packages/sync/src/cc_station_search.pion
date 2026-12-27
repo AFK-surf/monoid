@@ -109,9 +109,11 @@ struct StationSearches {
   /// so hot rows changing every turn cannot starve older rows behind them.
   mut find_sweep_after : Option[store::ChatFindSweepAfter]
   mut find_sweep_key : String
-  /// Whether this background sweep pass committed at least one row, and whether tail wrap asks `cc_maint` to rotate.
-  mut find_sweep_progressed : Bool
-  mut find_sweep_yield : Bool
+  /// Whether committed rows wait for a dedicated bounded progress push turn, how many background turns passed since
+  /// the last push, and whether a progress push is currently running (blocks `chat_find_settle` reentry).
+  mut find_refresh_due : Bool
+  mut find_refresh_turns : Int
+  mut find_in_progress_push : Bool
   /// How many turns walked what was said (`search_said_turn`): whose turn it is.
   mut said_turns : Int
 }
@@ -142,7 +144,7 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_walk_kept: Map::new(), find_walk_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
     find_gram_chunk: CHAT_FIND_GRAM_CHUNK, find_chunk_run: None, find_out_shrank: false, find_planned: None,
-    find_sweep_after: None, find_sweep_key: "", find_sweep_progressed: false, find_sweep_yield: false,
+    find_sweep_after: None, find_sweep_key: "", find_refresh_due: false, find_refresh_turns: 0, find_in_progress_push: false,
   }
 }
 
@@ -216,8 +218,9 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.find_planned = None
   self.find_sweep_after = None
   self.find_sweep_key = ""
-  self.find_sweep_progressed = false
-  self.find_sweep_yield = false
+  self.find_refresh_due = false
+  self.find_refresh_turns = 0
+  self.find_in_progress_push = false
 }
 
 fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {
@@ -647,19 +650,23 @@ fn ClientCore::chat_find_advance_sweep(self : ClientCore, key : String, plans : 
   self.chat_find_set_sweep(key, best)
 }
 
-fn ClientCore::take_chat_find_yield(self : ClientCore) -> Bool {
-  let y = self.station_searches.find_sweep_yield
-  self.station_searches.find_sweep_yield = false
-  y
-}
+/// Background turns between progress pushes while `find_owed && find_refresh_due` (a sweep wrap arms the next turn).
+let CHAT_FIND_PROGRESS_TURNS : Int = 12
 
-fn ClientCore::chat_find_wrap_yield(self : ClientCore) -> Unit {
+fn ClientCore::chat_find_progress_push_turn(self : ClientCore) -> Bool {
   let s = self.station_searches
-  s.find_sweep_yield = true
-  if s.find_owed && s.find_sweep_progressed {
-    s.find_sweep_progressed = false
-    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+  if s.find_owed && s.find_refresh_due {
+    if s.find_refresh_turns >= CHAT_FIND_PROGRESS_TURNS {
+      s.find_refresh_due = false
+      s.find_refresh_turns = 0
+      s.find_in_progress_push = true
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+      s.find_in_progress_push = false
+      return true
+    }
+    s.find_refresh_turns += 1
   }
+  false
 }
 
 fn ClientCore::chat_find_finish_sweep(
@@ -704,17 +711,13 @@ fn ClientCore::chat_find_read_unmade(
         self.chat_find_clear_sweep()
         match self.chat_find_left_budget(b, t0) {
           None => {
-            if !inline {
-              self.chat_find_wrap_yield()
-            }
+            if !inline && s.find_owed && s.find_refresh_due { s.find_refresh_turns = CHAT_FIND_PROGRESS_TURNS }
             ([], false, Some(store::MaintStepped::More(true)))
           }
           Some(rem) => match store::chat_find_all_made_within(self.db, rem, key) {
             sql::Within::Done(true) => ([], false, None)
             _ => {
-              if !inline {
-                self.chat_find_wrap_yield()
-              }
+              if !inline && s.find_owed && s.find_refresh_due { s.find_refresh_turns = CHAT_FIND_PROGRESS_TURNS }
               ([], false, Some(store::MaintStepped::More(true)))
             }
           }
