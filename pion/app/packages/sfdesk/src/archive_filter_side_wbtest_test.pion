@@ -293,8 +293,8 @@ test "archive sidebar keeps hover ground over title text and expands truncated t
     panic("long archive row lost hover ground over title text: bg=\{long_bg_alpha} title=\{long_title_alpha}")
   }
   let tip = t.get(.Tooltip, label=long_title).rect
-  if (tip.0 - (wl.1 - ui::Space::px(.S1_5))).abs() > 0.5 || (tip.1 - (wl.2 - ui::Space::px(.S1))).abs() > 0.5 {
-    panic("archive tip origin (\{tip.0}, \{tip.1}) != expected (\{wl.1 - ui::Space::px(.S1_5)}, \{wl.2 - ui::Space::px(.S1)})")
+  if (tip.0 - (wl.1 - ui::Space::px(.S0_5))).abs() > 0.5 || (tip.1 - (wl.2 - ui::Space::px(.S1))).abs() > 0.5 {
+    panic("archive tip origin (\{tip.0}, \{tip.1}) != expected (\{wl.1 - ui::Space::px(.S0_5)}, \{wl.2 - ui::Space::px(.S1)})")
   }
   if tip.0 + tip.2 <= 280.0 + 10.0 {
     panic("archive tip did not extend past 280pt sidebar: right=\{tip.0 + tip.2}")

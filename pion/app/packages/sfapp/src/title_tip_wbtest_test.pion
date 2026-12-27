@@ -52,8 +52,9 @@ fn title_tip_home() -> ui::Tester {
 ///|
 /// The fixture's compact Comma sidebar on 大屏 with a mouse: row 1 running/unread with a long title, row 2 short,
 /// optionally followed by `extra_rows` extra chats so the list scrolls under its top bar.
-fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String]) -> ui::Tester {
+fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String], dark? : Bool) -> ui::Tester {
   let extra_rows = extra_rows.unwrap_or(0)
+  let dark = dark.unwrap_or(false)
   new_run()
   let source : signals::Ref[Option[sfbase::Source]] = signals::ref_new(None)
   let made = fn() {
@@ -84,7 +85,7 @@ fn title_tip_compact_home(extra_rows? : Int, calls? : Array[String]) -> ui::Test
       }
     }
   }
-  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/title_tip_wbtest_test.pion:65@stillfail")
+  let t = ui::Tester::new(fn(c) { view(c, made()) }, tree=fn(root) { app_tree(made())(root) }, w=1280.0, h=800.0, dark=dark, platform=0, scale=2.0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfapp/title_tip_wbtest_test.pion:65@stillfail")
   t.run_for(first_page_ms + ui::move_most_ms)
   t
 }
@@ -547,5 +548,71 @@ test "大屏: compact sidebar top_covered keeps flush rows aligned and hides hal
     panic("half-covered sidebar row kept expansion visible")
   }
   t.dispose()
+  sf::set_comma_look(false)
+}
+
+///|
+/// Verifies the seamless in-place expansion bar matches the composited row ground RGB with no border or shadow.
+fn assert_seamless_row_tip(t : ui::Tester, label : String, ctx : String) -> Unit {
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let row1 = t.get(.Link, label=label).rect
+  let tip = t.get(.Tooltip, label=label).rect
+  // Locate the row's composited ground from its sidebar background and row overlay drawn box.
+  let mut row_bg : Int64 = 0L
+  for d in tree.drawn() {
+    if (d.x - row1.0).abs() < 1.0 && (d.y - row1.1).abs() < 1.0 && (d.w - row1.2).abs() < 1.0 && (d.h - row1.3).abs() < 1.0 && d.ground != 0L {
+      row_bg = d.ground
+    }
+  }
+  if row_bg == 0L {
+    panic("\{ctx}: missing row background draw")
+  }
+  let want_ground = sf::over(sf::theme().p.sidebar, row_bg)
+  let want_rgb = (want_ground >> 8) & 0xFFFFFFL
+  let mut saw_tip = false
+  for d in tree.drawn() {
+    if (d.x - tip.0).abs() < 1.0 && (d.y - tip.1).abs() < 1.0 && (d.w - tip.2).abs() < 1.0 && (d.h - tip.3).abs() < 1.0 && d.ground != 0L {
+      saw_tip = true
+      let got_rgb = (d.ground >> 8) & 0xFFFFFFL
+      let got_a = d.ground & 0xFFL
+      if got_a != 255L || got_rgb != want_rgb {
+        panic("\{ctx}: tip ground rgba=\{d.ground} (rgb=\{got_rgb} a=\{got_a}) != expected rgb=\{want_rgb}")
+      }
+      if d.edge.0 != 0.0 || d.shadow.0 != 0.0 {
+        panic("\{ctx}: tip unexpectedly drew border=\{d.edge.0} or shadow=\{d.shadow.0}")
+      }
+    }
+  }
+  if !saw_tip {
+    panic("\{ctx}: missing drawn expansion surface")
+  }
+  if !t.corner_faults().is_empty() {
+    panic("\{ctx}: corner faults: \{t.corner_faults().join(", ")}")
+  }
+  if !t.words_over_now().is_empty() {
+    panic("\{ctx}: words_over faults: \{t.words_over_now().length()}")
+  }
+}
+
+///|
+test "大屏: Comma compact in-place expansion matches hovered and selected row ground without border or shadow" {
+  let label = title_tip_long()
+  for dark in [false, true] {
+    let t = title_tip_compact_home(dark=dark)
+    let row1 = t.get(.Link, label=label).rect
+    let bw = title_tip_word_in(t, row1, "整理发布清单")
+    let at = (bw.1 + 12.0, bw.2 + bw.4 / 2.0)
+    // 1. Hovered (unselected) row.
+    title_tip_rest(t, at)
+    assert_seamless_row_tip(t, label, "hover dark=\{dark}")
+    // 2. Click to select row 1, then leave and re-hover while selected.
+    t.tap(at.0, at.1)
+    t.run_for(ui::move_most_ms)
+    t.move_to(900.0, 500.0)
+    t.frame()
+    title_tip_rest(t, at)
+    assert_seamless_row_tip(t, label, "selected-hover dark=\{dark}")
+    t.dispose()
+  }
   sf::set_comma_look(false)
 }

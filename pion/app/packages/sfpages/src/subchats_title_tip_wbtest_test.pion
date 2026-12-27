@@ -173,7 +173,7 @@ fn assert_full_normal_bubble(t : ui::Tester, tip : (Double, Double, Double, Doub
 ///|
 /// Verifies an in-place expansion inside a 340pt desktop popover at x=[490, 830] aligns with row 1, clears x=830, stays single-line, and does not overlap row 2's title.
 fn assert_popover_in_place(t : ui::Tester, label1 : String, label2 : String, ctx : String) -> Unit {
-  let pad_l = ui::Space::px(.S1_5)
+  let pad_l = ui::Space::px(.S0_5)
   let pad_y = ui::Space::px(.S1)
   let r1 = t.get(.Button, label=label1).rect
   let r2 = t.get(.Button, label=label2).rect

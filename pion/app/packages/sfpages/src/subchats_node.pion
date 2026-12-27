@@ -706,7 +706,9 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
     b.box(fn(inner) {
       // (the title, station and agents with tips take the pointer themselves: lit by any of what the row holds)
       sf::hover_ground_node(inner, by=b, lit=Some(fn() { sf::lit_in_node(b) }))
-      subchat_row_body_node(inner, item, .Side, found=found, here?=here, tips?=tips, in_place?=in_place, now?=now, pressed=fn() { b.pressed() })
+      let in_place_ground = fn() { sf::over(sf::panel_ground(), if sf::lit_in_node(b) { ui::tree_theme().color(.Hover) } else { 0L }) }
+      let in_place_radius = fn() { if sf::comma_look_now() && !made_archived { sf::comma_float_corner } else { ui::tree_theme().corner(sf::side_row_radius) } }
+      subchat_row_body_node(inner, item, .Side, found=found, here?=here, tips?=tips, in_place?=in_place, in_place_ground=in_place_ground, in_place_radius=in_place_radius, now?=now, pressed=fn() { b.pressed() })
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -723,7 +725,7 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
 /// row unless it was archived as it was made (nothing under its title but what a search matched). Tips in the panel's
 /// tip layer, else the window's: its title, cut short, whole in one as a mouse rests on it, gone as what holds the row
 /// is pressed (`pressed`, none: the title itself).
-pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String, tips? : sf::TipLayer, in_place? : Bool, now? : () -> Double, pressed? : () -> Bool) -> Unit {
+pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String, tips? : sf::TipLayer, in_place? : Bool, in_place_ground? : () -> Int64, in_place_radius? : () -> Double, now? : () -> Double, pressed? : () -> Bool) -> Unit {
   let found = match found { Some(v) => v, None => fn() { "" } }
   let here = match here { Some(v) => v, None => "" }
   let in_place = match in_place { Some(x) => x, None => false }
@@ -798,7 +800,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       // (as chat_row_node's title: whole in a tip, the pointer over it the row's)
       if signals::untracked(sf::pointer_rests) {
         if in_place {
-          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, pressed?=pressed) |> ignore
+          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, pressed?=pressed) |> ignore
         } else {
           sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, pressed?=pressed) |> ignore
         }
