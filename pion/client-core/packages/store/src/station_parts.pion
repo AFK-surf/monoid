@@ -1202,6 +1202,133 @@ pub fn station_brief_committed(db : sql::Sql, address : String, value : base_cod
   }
 }
 
+/// Non-`pion/*` `station_fit` key storing a 2-bit mask of whether `s.json` lacks
+/// inline overrides for workspace page fast paths: bit 0 (`1`) means no top-level
+/// or `overview.*` `software`/`dismissedUpdate`, bit 1 (`2`) means no
+/// `overview.copies.formerly`. Must not start with `pion/` so `budget_station_fit`
+/// and `kept_for_language` ignore it.
+pub let PAGE_CLEAN_KEY : String = "page/clean/1"
+
+/// Compute the 2-bit `PAGE_CLEAN_KEY` mask for a parsed station overview JSON value.
+/// Returns `0` (fail-closed) for any non-object value.
+pub fn station_page_clean_mask(value : base_codec::Json) -> Int64 {
+  if !(value is base_codec::Json::Obj(_)) { return 0L }
+  let nested = base_codec::json_get(value, "overview")
+  let sw_clean = base_codec::json_get(value, "software").is_none() &&
+  base_codec::json_get(value, "dismissedUpdate").is_none() &&
+  match nested {
+    Some(n) => base_codec::json_get(n, "software").is_none() && base_codec::json_get(n, "dismissedUpdate").is_none()
+    None => true
+  }
+  let fm_clean = match nested {
+    Some(n) => formerly_of(n).is_none()
+    None => true
+  }
+  (if sw_clean { 1L } else { 0L }) + (if fm_clean { 2L } else { 0L })
+}
+
+let STATION_PAGE_CLEAN_PUT : String = sql_guarded_upsert("station_fit", ["address", "shapes"], ["readable"])
+
+/// Guarded upsert SQL for the non-`pion/*` `PAGE_CLEAN_KEY` row in `station_fit`.
+pub fn sql_station_page_clean_put() -> String {
+  STATION_PAGE_CLEAN_PUT
+}
+
+pub fn write_station_page_clean(db : sql::Sql, address : String, mask : Int64) -> sql::SqlResult[Int] {
+  db.run_typed(sql_station_page_clean_put(),
+    params=[sql::SqlParam::Text(address), sql::SqlParam::Text(PAGE_CLEAN_KEY), sql::SqlParam::Int64(mask)])
+}
+
+pub fn write_station_page_clean_in_burst(b : sql::Burst, address : String, mask : Int64) -> sql::SqlResult[Int] {
+  b.run_typed(sql_station_page_clean_put(),
+    params=[sql::SqlParam::Text(address), sql::SqlParam::Text(PAGE_CLEAN_KEY), sql::SqlParam::Int64(mask)])
+}
+
+fn sort_page_rows(rows : Array[(String, Option[Int64], String, Bool)]) -> Unit {
+  for i in 1..<rows.length() {
+    let mut j = i
+    while j > 0 && rows[j].0 < rows[j - 1].0 {
+      let t = rows[j]
+      rows[j] = rows[j - 1]
+      rows[j - 1] = t
+      j -= 1
+    }
+  }
+}
+
+fn read_page_clean_rows(db : sql::Sql, page : String, query_ws : String, cols : String, cache : String) -> Option[Array[(String, Option[Int64], String, Bool)]] {
+  let is_sw = page == "software"
+  let ready = if is_sw {
+    "(f.readable & 1) != 0 AND p.brief IS NOT NULL AND p.brief_rev IS NOT NULL AND p.software_rev IS NOT NULL"
+  } else {
+    "(f.readable & 2) != 0 AND p.formerly IS NOT NULL AND p.formerly_rev IS NOT NULL"
+  }
+  let proj = if is_sw {
+    "json_object('id',p.brief->'$.id','name',p.brief->'$.name','online',p.brief->'$.online','software',json(p.software),'dismissedUpdate',NULL)"
+  } else {
+    "json_object('copies',json_object('formerly',json(p.formerly)))"
+  }
+  let stmt = "SELECT s.address,s.confirmed,CASE WHEN " + ready + " THEN " + proj + " END,f.readable IS NULL FROM station s LEFT JOIN station_part p ON p.address=s.address LEFT JOIN station_fit f ON f.address=s.address AND f.shapes=?1 WHERE s.kind='overview' AND (?2='' OR substr(s.address,1,length(?2)+1)=?2||'/' OR s.address=?2) ORDER BY s.address,s.confirmed"
+  let missing : Array[base_codec::Json] = []
+  let unclassified : Map[String, Bool] = Map::new()
+  let parts : Array[(String, Option[Int64], String, Bool)] = []
+  let track = is_sw && !db.is_read_only()
+  if db.query_each(stmt, [sql::SqlParam::Text(PAGE_CLEAN_KEY), sql::SqlParam::Text(query_ws)], fn(r : sql::SqlRow) -> Bool {
+    let addr = r.col_text(0)
+    match r.col_opt_text(2) {
+      Some(json) => parts.push((addr, r.col_opt_int64(1), json, false))
+      None => {
+        missing.push(base_codec::json_str(addr))
+        if track && r.col_int(3) != 0 {
+          unclassified.set(addr, true)
+        }
+      }
+    }
+    true
+  }) is sql::SqlResult::Err(_) { return None }
+  if missing.length() > 0 {
+    let keys = base_codec::json_stringify(base_codec::json_arr(missing))
+    let mask_col = if is_sw {
+      ",CASE WHEN json_type(s.json)='object' THEN (CASE WHEN json_type(s.json,'$.software') IS NULL AND json_type(s.json,'$.dismissedUpdate') IS NULL AND json_type(s.json,'$.overview.software') IS NULL AND json_type(s.json,'$.overview.dismissedUpdate') IS NULL THEN 1 ELSE 0 END)+(CASE WHEN json_type(s.json,'$.overview.copies.formerly') IS NULL THEN 2 ELSE 0 END) ELSE 0 END"
+    } else { "" }
+    let fill = "SELECT s.address,s.confirmed,json_object(" + cols + ")" + mask_col + MISSING_STATIONS + " LEFT JOIN station_part p ON p.address=s.address WHERE json_valid(s.json)"
+    let to_fill : Array[(String, Int64)] = []
+    if db.query_each(fill, [sql::SqlParam::Text(keys)], fn(r : sql::SqlRow) -> Bool {
+      let addr = r.col_text(0)
+      parts.push((addr, r.col_opt_int64(1), r.col_text(2), false))
+      if track && unclassified.contains(addr) {
+        to_fill.push((addr, r.col_int64(3)))
+      }
+      true
+    }) is sql::SqlResult::Err(_) { return None }
+    if to_fill.length() > 0 {
+      let write_back = fn(b : sql::Burst) -> sql::SqlResult[Int] {
+        for pair in to_fill {
+          if write_station_page_clean_in_burst(b, pair.0, pair.1) is sql::SqlResult::Err(e) {
+            return sql::SqlResult::Err(e)
+          }
+        }
+        sql::SqlResult::Ok(to_fill.length())
+      }
+      let losses_before = db.soon_rollback_count()
+      if db.has_soon_open() {
+        let _ = sql::Burst::new(db).in_soon_tx(fn(_go : () -> Unit) -> () -> Unit { fn() -> Unit {} }, write_back)
+      } else {
+        match db.in_transaction() {
+          sql::SqlResult::Ok(true) => { let _ = sql::Burst::in_host_tx(db, write_back) }
+          sql::SqlResult::Ok(false) => { let _ = sql::Burst::new(db).in_tx(write_back) }
+          _ => ()
+        }
+      }
+      if db.soon_rollback_count() != losses_before {
+        return None
+      }
+    }
+    if cache == "" { sort_page_rows(parts) }
+  }
+  Some(parts)
+}
+
 /// Read the station fields a workspace page uses. On older account layouts
 /// without the verified projection tables, use the ordinary document reader.
 pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) -> sql::SqlResult[Array[StationDocRow]] {
@@ -1229,7 +1356,9 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
     "formerly" => "'copies',json_object('formerly',coalesce(s.json->'$.overview.copies.formerly',json(p.formerly),s.json->'$.copies.formerly'))"
     _ => common + ",'running',s.json->'$.running','updating',s.json->'$.updating','emoji',s.json->'$.emoji','icon',s.json->'$.icon','offlineText',s.json->'$.offlineText','reconnectingText',s.json->'$.reconnectingText'"
   }
-  let extras = cache == "station_brief" && db.verified_tables.contains("station_part")
+  let has_parts = db.verified_tables.contains("station_part")
+  let extras = cache == "station_brief" && has_parts
+  let use_clean = (page == "software" || page == "formerly") && has_parts
   let query_ws = if cache != "" { "" } else { workspace }
   let read = fn(r : sql::SqlRow) -> (String, Option[Int64], String, Bool) {
     (r.col_text(0), r.col_opt_int64(1), r.col_text(2), extras && r.col_text(3) == "true")
@@ -1249,6 +1378,11 @@ pub fn station_page_documents(db : sql::Sql, workspace : String, page : String) 
       parts.push(read(r))
     }) { return list_stations(db, kind="overview") }
     sql::SqlResult::Ok(parts)
+  } else if use_clean {
+    match read_page_clean_rows(db, page, query_ws, cols, cache) {
+      Some(parts) => sql::SqlResult::Ok(parts)
+      None => return list_stations(db, kind="overview")
+    }
   } else {
     let stmt = "SELECT s.address,s.confirmed,json_object(" + cols + ") FROM station s LEFT JOIN station_part p ON p.address=s.address WHERE s.kind='overview' AND json_valid(s.json) AND (?1='' OR substr(s.address,1,length(?1)+1)=?1||'/' OR s.address=?1) ORDER BY s.address"
     rows_typed(db, stmt, [sql::SqlParam::Text(query_ws)], read)

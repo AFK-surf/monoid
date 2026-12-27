@@ -270,8 +270,8 @@ const STATION_ROW_WRITERS = {
   "packages/store/src/chat_list.pion": 11,
   // (store `upsert_station_usage_with_tag` / `trim_held_usage_with_tag`: write only `kind = 'usage'` and preserve `station_ov_gen` via `station_brief_cache_preserved`)
   "packages/store/src/station_usage_store.pion": 2,
-  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes)
-  "packages/store/src/station_parts.pion": 2,
+  // (store trigger definitions for `station_part` / `station_part_profiles` synced on overview writes, plus guarded `page/clean/1` `station_fit` upsert that never changes `station` or `OVERVIEW_FIT_KEY`; callers bump `station_fit_row_written` or rely on `station_fit` table gen)
+  "packages/store/src/station_parts.pion": 3,
   // The station upsert, both projections and deletion of stale fit shapes share the SSE transaction and OverviewChanged.
   "packages/store/src/station_parts_project.pion": 6,
   // (store `prune_station_memory_kind`: deletes non-overview `memory\n*` rows and calls `station_brief_cache_preserved`)

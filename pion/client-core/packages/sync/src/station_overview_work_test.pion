@@ -55,11 +55,14 @@ test "warm station pages match cold SQL including nested values and explicit nul
   let (core, s) = pcs_open(rt, 3)
   let pages = ["software", "formerly"]
   for page in pages { let _ = page_text(core, page) }
-  for patch in [
-    "{\"updates\":[{\"id\":\"station\",\"version\":\"2\",\"latest\":\"3\",\"builtAt\":12}],\"builtAt\":13,\"copies\":{\"formerly\":[\"old\",1]}}",
-    "{\"overview\":{\"software\":{\"latest\":\"4\"},\"dismissedUpdate\":\"3\",\"copies\":{\"formerly\":[\"nested\"]}}}",
-    "{\"software\":null,\"dismissedUpdate\":null,\"name\":\"Desk\",\"online\":false,\"overview\":{\"software\":{},\"dismissedUpdate\":\"4\",\"copies\":{\"formerly\":null}}}",
+  for entry in [
+    // Patch #1: clean (top-level copies.formerly only, no software/dismissedUpdate) -> 1-SQL covering-index fast path.
+    ("{\"updates\":[{\"id\":\"station\",\"version\":\"2\",\"latest\":\"3\",\"builtAt\":12}],\"builtAt\":13,\"copies\":{\"formerly\":[\"old\",1]}}", 1),
+    // Patch #2/#3: explicit legacy overview.* / null overrides -> Pass 1 + Pass 2 (2 SQL, 0 writes).
+    ("{\"overview\":{\"software\":{\"latest\":\"4\"},\"dismissedUpdate\":\"3\",\"copies\":{\"formerly\":[\"nested\"]}}}", 2),
+    ("{\"software\":null,\"dismissedUpdate\":null,\"name\":\"Desk\",\"online\":false,\"overview\":{\"software\":{},\"dismissedUpdate\":\"4\",\"copies\":{\"formerly\":null}}}", 2),
   ] {
+    let (patch, cold_sqls) = entry
     let e = wire::Event::{ id: None, name: "overview-patch", data: "{\"set\":" + patch + "}" }
     pcs_must(core.events.apply_sse_batch([e]) is sql::SqlResult::Ok(_), "page update")
     for page in pages {
@@ -68,7 +71,8 @@ test "warm station pages match cold SQL including nested values and explicit nul
       pcs_must(s.ran.length() == from, page + " stayed warm")
       core.db.row_caches.remove("station_" + page)
       let cold = page_text(core, page)
-      pcs_must(s.ran.length() == from + 1 && warm == cold, page + ": " + warm + " vs " + cold)
+      let writes = pcs_asked(s, from, s.ran.length(), "INSERT") + pcs_asked(s, from, s.ran.length(), "UPDATE") + pcs_asked(s, from, s.ran.length(), "DELETE")
+      pcs_must(s.ran.length() == from + cold_sqls && writes == 0 && warm == cold, page + ": sql=" + (s.ran.length() - from).to_string() + " writes=" + writes.to_string() + " " + warm + " vs " + cold)
     }
   }
   let _ = store::upsert_station_doc(core.db, DL_ST, "usage", "{}")

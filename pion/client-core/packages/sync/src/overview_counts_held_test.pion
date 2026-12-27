@@ -210,7 +210,7 @@ fn och_patch(core : ClientCore, set : Array[(String, base_codec::Json)], profile
 }
 
 fn och_fit(core : ClientCore) -> Option[Int] {
-  match core.db.all("SELECT readable FROM station_fit WHERE address = ?", params=[base_codec::json_str(och_st())]) {
+  match core.db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?", params=[base_codec::json_str(och_st()), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => Some(sql::col_int(rs[0], 0))
     _ => None
   }

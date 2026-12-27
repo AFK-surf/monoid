@@ -905,7 +905,7 @@ fn StationEvents::write_overview_as(
       if b.db.verified_tables.contains("station_fit") {
         let profiled_unchanged = before.get("profiled").is_some() && before.get("profiled") == after.get("profiled")
         let fit_value = overview_for_fit_check(value, db_fit_prior == Some(true), profiled_unchanged, prior_fields, moved_edits)
-        match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior, kept_readable=if skip_primary { fit_kept } else { None }) {
+        match keep_overview_fit_checked(b.db, self.station, fit_value, fit_prior, kept_readable=if skip_primary { fit_kept } else { None }, page_clean=Some(store::station_page_clean_mask(value))) {
           sql::SqlResult::Err(e) => return sql::SqlResult::Err(e)
           sql::SqlResult::Ok((readable, fchg)) => {
             fit_known = true

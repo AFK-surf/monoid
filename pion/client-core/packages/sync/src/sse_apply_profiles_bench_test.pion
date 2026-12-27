@@ -60,7 +60,7 @@ fn sab_fields(profiles : Array[base_codec::Json]) -> Array[(String, base_codec::
 /// Whether the station's overview, as kept, reads as an `Overview` (`station_fit`): a station's real overview does,
 /// so its profiles not moved are not checked again.
 fn sab_fits(core : ClientCore) -> Bool {
-  match core.db.all("SELECT readable FROM station_fit WHERE address = ?", params=[base_codec::json_str(OR_ST)]) {
+  match core.db.all("SELECT readable FROM station_fit WHERE address = ? AND shapes = ?", params=[base_codec::json_str(OR_ST), base_codec::json_str(store::OVERVIEW_FIT_KEY)]) {
     sql::SqlResult::Ok(rs) if rs.length() == 1 => sql::col_int(rs[0], 0) == 1
     _ => false
   }
