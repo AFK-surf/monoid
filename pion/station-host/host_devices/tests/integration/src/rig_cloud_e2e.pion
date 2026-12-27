@@ -1,5 +1,5 @@
 import "base_codec"
-import "sqlite_ffi"
+import "sql_db"
 import "crypto"
 import "host_devices"
 import "host_runtime"
@@ -382,9 +382,15 @@ fn test_rig_slow_peers(w : World) -> Unit {
     }
     debug_assert(done.recv_timeout(5000L) == Ok(Some(Ok(true))), "settings delivered")
     let check = match host_devices::DevicesStore::open(db, ws) { Ok(v) => v; Err(e) => panic(e) }
-    let stmt = match check.db.prepare("SELECT n FROM rig_outbox") { Ok(v) => v; Err(_) => panic("read outbox") }
-    debug_assert(stmt.step() == sqlite_ffi::SQLITE_DONE, "delivered row deleted before reply")
-    let _ = stmt.finalize()
+    let mut has_row = false
+    debug_assert(check.db.each_row_while(
+      "SELECT n FROM rig_outbox",
+      [],
+      fn(_row : sql_db::RowCursor) -> Bool {
+        has_row = true
+        false
+      },
+    ).is_ok() && !has_row, "delivered row deleted before reply")
     check.close()
     bridge.close()
     svc.stop()

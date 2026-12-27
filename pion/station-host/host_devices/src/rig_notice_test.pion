@@ -1,14 +1,19 @@
 import "base_codec"
+import "sql_db"
 import "station_rig"
 
 // What a rig request tells its agent as it is decided or let go (rigs/requests.ts `#settle`: `hub.notify`) goes to the
 // sessions actor as a station notice (`DeviceEventsQueue::push_notice`), never an entry or a delivery of its chat.
 
 fn rn_count(store : DevicesStore, sql : String) -> Int64 {
-  let stmt = match store.db.prepare(sql) { Ok(s) => s; Err(e) => panic(sql_err(e)) }
-  let n = if stmt.step() == sqlite_ffi::SQLITE_ROW { stmt.column_int64(0) } else { -1L }
-  let _ = stmt.finalize()
-  n
+  let mut n = -1L
+  match store.db.each_row_while(sql, [], fn(row : sql_db::RowCursor) -> Bool {
+    n = row.raw_i64(0)
+    false
+  }) {
+    Ok(_) => n
+    Err(e) => panic(sql_err(e))
+  }
 }
 
 test "a rig grant ended there tells its agent as a station notice, writing nothing in its chat" {

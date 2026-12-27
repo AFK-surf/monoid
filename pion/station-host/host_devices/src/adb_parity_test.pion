@@ -1,5 +1,6 @@
+import "base_codec"
 import "grant_proto"
-import "sqlite_ffi"
+import "sql_db"
 
 // Parity tests for station/test/adb-grants-bounded.test.ts and station/test/adb.test.ts:
 // - EXPLAIN QUERY PLAN directly on production constants ADB_GRANTS_BY_OWNER_SQL,
@@ -10,18 +11,19 @@ import "sqlite_ffi"
 // - adb_pack_msg frames 24-byte ADB wire header with ~cmd magic and payload
 // - parse_pid_csv / format_pid_csv round-trip
 
-fn explain_plan(db : sqlite_ffi::Db, sql : String) -> String {
-  let stmt = match db.prepare("EXPLAIN QUERY PLAN " + sql) {
-    Ok(s) => s
+fn explain_plan(db : sql_db::Db, sql : String, params : Array[base_codec::Json]) -> String {
+  let sb = StringBuilder::new()
+  match db.each_row(
+    "EXPLAIN QUERY PLAN " + sql,
+    params,
+    fn(row : sql_db::RowCursor) -> Unit {
+      if sb.length() > 0 { sb.write_string(" | ") }
+      sb.write_string(row.str(3))
+    },
+  ) {
+    Ok(_) => sb.to_string()
     Err(e) => panic("EXPLAIN failed: " + sql_err(e))
   }
-  let sb = StringBuilder::new()
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    if sb.length() > 0 { sb.write_string(" | ") }
-    sb.write_string(stmt.column_text(3))
-  }
-  let _ = stmt.finalize()
-  sb.to_string()
 }
 
 test "adb-grants-bounded parity: EXPLAIN QUERY PLAN on production SQL constants and 400-pending isolation" {
@@ -36,34 +38,27 @@ test "adb-grants-bounded parity: EXPLAIN QUERY PLAN on production SQL constants 
   for i in 0..<400 {
     let id = "p-" + i.to_string()
     let body = "{\"id\":\"" + id + "\",\"session\":\"s\",\"chat\":\"CHAT/1\",\"owner\":\"p@example.test\",\"reason\":\"test\",\"at\":1,\"status\":\"pending\",\"thread\":1,\"cardTs\":\"card\"}"
-    let stmt = match store.db.prepare("INSERT INTO adb_requests (id, session, owner, status, body) VALUES (?1, 's', 'p@example.test', 'pending', ?2)") {
-      Ok(st) => st
-      Err(e) => panic(sql_err(e))
-    }
-    let _ = stmt.bind_text(1, id)
-    let _ = stmt.bind_text(2, body)
-    let _ = stmt.step()
-    let _ = stmt.finalize()
+    debug_assert(store.db.run(
+      "INSERT INTO adb_requests (id, session, owner, status, body) VALUES (?1, 's', 'p@example.test', 'pending', ?2)",
+      [base_codec::json_str(id), base_codec::json_str(body)],
+    ).is_ok(), "insert pending")
   }
   let live_body = "{\"id\":\"live\",\"session\":\"s\",\"chat\":\"CHAT/1\",\"owner\":\"p@example.test\",\"reason\":\"test\",\"at\":1,\"status\":\"granted\",\"thread\":1,\"cardTs\":\"card\",\"exp\":" + exp_sec.to_string() + "}"
-  let ins_live = match store.db.prepare("INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('live', 's', 'p@example.test', 'granted', ?1)") {
-    Ok(st) => st
-    Err(e) => panic(sql_err(e))
-  }
-  let _ = ins_live.bind_text(1, live_body)
-  let _ = ins_live.step()
-  let _ = ins_live.finalize()
+  debug_assert(store.db.run(
+    "INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('live', 's', 'p@example.test', 'granted', ?1)",
+    [base_codec::json_str(live_body)],
+  ).is_ok(), "insert live")
 
   // 1. EXPLAIN QUERY PLAN directly on production constants with exact composite index constraints.
-  let p_owner = explain_plan(store.db, ADB_GRANTS_BY_OWNER_SQL)
+  let p_owner = explain_plan(store.db, ADB_GRANTS_BY_OWNER_SQL, [base_codec::json_str("p@example.test")])
   debug_assert(p_owner.contains("SEARCH adb_requests USING INDEX adb_requests_by_owner (owner=? AND status=?)"), "owner plan must bind (owner=? AND status=?): " + p_owner)
   debug_assert(!p_owner.contains("SCAN ") && !p_owner.contains("TEMP B-TREE"), "owner plan has no scan/temp: " + p_owner)
 
-  let p_sess = explain_plan(store.db, ADB_GRANTS_BY_SESSION_SQL)
+  let p_sess = explain_plan(store.db, ADB_GRANTS_BY_SESSION_SQL, [base_codec::json_str("s")])
   debug_assert(p_sess.contains("SEARCH adb_requests USING INDEX adb_requests_by_session (session=? AND status=?)"), "session plan must bind (session=? AND status=?): " + p_sess)
   debug_assert(!p_sess.contains("SCAN ") && !p_sess.contains("TEMP B-TREE"), "session plan has no scan/temp: " + p_sess)
 
-  let p_pend = explain_plan(store.db, ADB_PENDING_BY_SESSION_SQL)
+  let p_pend = explain_plan(store.db, ADB_PENDING_BY_SESSION_SQL, [base_codec::json_str("s"), base_codec::json_str("p@example.test")])
   debug_assert(p_pend.contains("SEARCH adb_requests USING INDEX adb_requests_by_session (session=? AND status=?)"), "pending plan must bind (session=? AND status=?): " + p_pend)
   debug_assert(!p_pend.contains("SCAN ") && !p_pend.contains("TEMP B-TREE"), "pending plan has no scan/temp: " + p_pend)
 

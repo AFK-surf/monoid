@@ -869,8 +869,6 @@ const SCHEMA_READS_ALLOWED: Record<string, [fn: string, where: "actor" | "builde
   "pion/station-main/packages/station_store/src/card_scan_guard.pion": [["triggers_valid", "open"]],
   "pion/station-main/packages/station_store/src/schema.pion": [["init_schema", "open"], ["ensure_restore_target_schema", "open"], ["ensure_restore_target_schema", "open"]],
   "pion/station-main/packages/station_store/src/usage_compact.pion": [["install_compact_usage", "open"], ["stop_usage_indexes", "open"], ["stop_usage_indexes", "open"]],
-  "pion/station-host/host_devices/src/phone_card_outbox.pion": [["table_exists_in_tx", "actor"]],
-  "pion/station-host/host_devices/src/store.pion": [["DevicesStore::init_schema", "open"]],
   "pion/station-host/host_sessions/src/usage_maintenance.pion": [["usage_maint_install_all", "open"], ["has_retired_usage_tables", "open"]],
   "pion/station-host/host_vault/src/schema.pion": [["schema_installed", "open"], ["has_legacy_lookup_triggers", "open"]],
 };

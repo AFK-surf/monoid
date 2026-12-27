@@ -4,6 +4,7 @@ import "host_runtime"
 import "host_upkeep"
 import "net"
 import "rig_proto"
+import "sql_db"
 import "sqlite_ffi"
 import "station_devices"
 import "station_common"
@@ -17,21 +18,18 @@ fn device_tunnel_error(status : Int, message : String) -> RigTunnelError {
 }
 
 fn DevicesStore::whole_device_body(self : DevicesStore, workspace : String, device : String) -> Result[Option[String], RigTunnelError] {
-  let stmt = match self.db.prepare("SELECT body FROM devices WHERE id = ?1 AND ws = ?2") {
-    Ok(s) => s
-    Err(_) => return Err(device_tunnel_error(500, "cannot read the device registry"))
+  let mut found : Option[String] = None
+  match self.db.each_row_while(
+    "SELECT body FROM devices WHERE id = ?1 AND ws = ?2",
+    [base_codec::json_str(device), base_codec::json_str(workspace)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      found = Some(row.str(0))
+      false
+    },
+  ) {
+    Ok(_) => Ok(found)
+    Err(_) => Err(device_tunnel_error(500, "cannot read the device registry"))
   }
-  let row = if stmt.bind_text(1, device) != sqlite_ffi::SQLITE_OK || stmt.bind_text(2, workspace) != sqlite_ffi::SQLITE_OK {
-    Err(device_tunnel_error(500, "cannot bind the device lookup"))
-  } else {
-    match stmt.step() {
-      sqlite_ffi::SQLITE_ROW => Ok(Some(stmt.column_text(0)))
-      sqlite_ffi::SQLITE_DONE => Ok(None)
-      _ => Err(device_tunnel_error(500, "cannot read the device registry"))
-    }
-  }
-  let _ = stmt.finalize()
-  row
 }
 
 enum DeviceEndpoint {
@@ -570,18 +568,18 @@ fn device_role(cloud : base_codec::Json, row : base_codec::Json, home : Bool) ->
 
 fn DevicesStore::org_devices(self : DevicesStore, ws : String) -> Array[base_codec::Json] {
   let out : Array[base_codec::Json] = []
-  let stmt = match self.db.prepare("SELECT id, body FROM devices WHERE ws = ?1 ORDER BY id") { Ok(s) => s; Err(_) => return out }
-  if stmt.bind_text(1, ws) == sqlite_ffi::SQLITE_OK {
-    while stmt.step() == sqlite_ffi::SQLITE_ROW {
-      let doc = match base_codec::json_parse(stmt.column_text(1)) { Ok(v) => v; _ => continue }
-      let fields = [("id", base_codec::json_str(stmt.column_text(0))), ("open", base_codec::json_bool(true))]
+  let _ = self.db.each_row(
+    "SELECT id, body FROM devices WHERE ws = ?1 ORDER BY id",
+    [base_codec::json_str(ws)],
+    fn(row : sql_db::RowCursor) -> Unit {
+      let doc = match base_codec::json_parse(row.str(1)) { Ok(v) => v; _ => return }
+      let fields = [("id", base_codec::json_str(row.str(0))), ("open", base_codec::json_bool(true))]
       for k in ["name", "kind", "target", "baud", "model", "protocols", "paired"] {
         match base_codec::json_get(doc, k) { Some(v) => fields.push((k, v)); None => () }
       }
       out.push(base_codec::json_obj(fields))
-    }
-  }
-  let _ = stmt.finalize()
+    },
+  )
   out
 }
 

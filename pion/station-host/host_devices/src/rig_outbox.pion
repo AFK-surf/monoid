@@ -1,7 +1,7 @@
 // Persistent `rig_outbox` (1:1 with `station/src/rigs/carry.ts`), bounded backoff retry scheduler,
 // and whole-station `heard` cache populated by `rig.hello` / `rig.changed` and on-demand `rig.describe`.
 import "base_codec"
-import "sqlite_ffi"
+import "sql_db"
 import "station_common"
 import "station_rig"
 
@@ -90,7 +90,17 @@ fn rig_snapshot_order_accept(outbox : RigOutboxState, ws : String, rig_id : Stri
 }
 
 fn rig_pair_key(ws : String, rig : String) -> String { ws + "\u{0000}" + rig }
-fn ensure_rig_outbox_schema(db : sqlite_ffi::Db) -> Unit { let _ = db.exec(RIG_OUTBOX_DDL) }
+fn ensure_rig_outbox_schema(db : sql_db::Db) -> Unit {
+  let ready = match db.has_schemas([
+    ("table", "rig_outbox"),
+    ("index", "rig_outbox_by_rig"),
+  ]) {
+    Ok(xs) => xs.length() == 2 && xs[0] && xs[1]
+    Err(_) => false
+  }
+  if ready { return }
+  let _ = db.exec(RIG_OUTBOX_DDL)
+}
 
 fn carry_backoff_ms(step : Int) -> Int64 {
   match step {
@@ -102,31 +112,22 @@ fn carry_backoff_ms(step : Int) -> Int64 {
   }
 }
 
-fn rig_outbox_rows_checked(db : sqlite_ffi::Db, ws : String, rig : String) -> Result[Array[(Int64, String, String)], String] {
+fn rig_outbox_rows_checked(db : sql_db::Db, ws : String, rig : String) -> Result[Array[(Int64, String, String)], String] {
   ensure_rig_outbox_schema(db)
   let out : Array[(Int64, String, String)] = []
-  let stmt = match db.prepare("SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n ASC") {
-    Ok(s) => s
-    Err(e) => return Err(e.message)
+  match db.each_row(
+    "SELECT n, kind, body FROM rig_outbox WHERE ws = ?1 AND rig = ?2 ORDER BY (kind != 'added'), (kind = 'revoke.carry'), n ASC",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+    fn(row : sql_db::RowCursor) -> Unit {
+      out.push((row.raw_i64(0), row.str(1), row.str(2)))
+    },
+  ) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(e.message)
   }
-  let _ = stmt.bind_text(1, ws)
-  let _ = stmt.bind_text(2, rig)
-  let mut rc = stmt.step()
-  while rc == sqlite_ffi::SQLITE_ROW {
-    let n = stmt.column_int64(0)
-    let kind = stmt.column_text(1)
-    let body = stmt.column_text(2)
-    out.push((n, kind, body))
-    rc = stmt.step()
-  }
-  stmt.finalize()
-  if rc != sqlite_ffi::SQLITE_DONE {
-    return Err(db.errmsg())
-  }
-  Ok(out)
 }
 
-fn rig_outbox_rows(db : sqlite_ffi::Db, ws : String, rig : String) -> Array[(Int64, String, String)] {
+fn rig_outbox_rows(db : sql_db::Db, ws : String, rig : String) -> Array[(Int64, String, String)] {
   match rig_outbox_rows_checked(db, ws, rig) { Ok(rows) => rows; Err(_) => [] }
 }
 
@@ -138,27 +139,26 @@ fn rig_carry_schedule_startup(outbox : RigOutboxState, ws : String, rig : String
   }
 }
 
-fn rig_outbox_hydrate_carry(db : sqlite_ffi::Db, outbox : RigOutboxState, now_ms : Int64, peers : Option[Mutex[Map[String, Bool]]] = None) -> Unit {
+fn rig_outbox_hydrate_carry(db : sql_db::Db, outbox : RigOutboxState, now_ms : Int64, peers : Option[Mutex[Map[String, Bool]]] = None) -> Unit {
   ensure_rig_outbox_schema(db)
-  let stmt = match db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox") {
-    Ok(s) => s
-    Err(_) => return
-  }
-  while stmt.step() == sqlite_ffi::SQLITE_ROW {
-    let ws = stmt.column_text(0)
-    let rig = stmt.column_text(1)
-    rig_carry_schedule_startup(outbox, ws, rig, now_ms)
-    if ws != "" && rig != "" {
-      match peers {
-        Some(m) => {
-          let k = rig_pair_key(ws, rig)
-          m.with_lock(fn(map) { map.set(own_str(k), true) })
+  let _ = db.each_row(
+    "SELECT DISTINCT ws, rig FROM rig_outbox",
+    [],
+    fn(row : sql_db::RowCursor) -> Unit {
+      let ws = row.str(0)
+      let rig = row.str(1)
+      rig_carry_schedule_startup(outbox, ws, rig, now_ms)
+      if ws != "" && rig != "" {
+        match peers {
+          Some(m) => {
+            let k = rig_pair_key(ws, rig)
+            m.with_lock(fn(map) { map.set(own_str(k), true) })
+          }
+          None => ()
         }
-        None => ()
       }
-    }
-  }
-  stmt.finalize()
+    },
+  )
 }
 
 fn rig_carry_schedule_later(outbox : RigOutboxState, ws : String, rig : String, now_ms : Int64) -> Unit {

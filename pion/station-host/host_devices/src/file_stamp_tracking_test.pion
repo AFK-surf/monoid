@@ -1,0 +1,418 @@
+import "grant_proto"
+import "rig_use_proto"
+import "sql_db"
+import "station_sys"
+
+fn fst_temp_dir(tag : String) -> String {
+  let suffix = station_sys::random_hex(6).unwrap_or("1")
+  let dir = station_sys::tmpdir() + "/sf-hd-fst-" + tag + "-" + suffix
+  debug_assert(station_sys::mkdir_p(dir), "mkdir " + dir)
+  dir
+}
+
+fn fst_cleanup(dir : String, path : String) -> Unit {
+  for end in ["", "-wal", "-shm"] {
+    let _ = station_sys::unlink(path + end)
+  }
+  let _ = station_sys::rmdir(dir)
+}
+
+fn fst_seed_full_db(path : String) -> sql_db::Db {
+  let seed = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("seed create failed: " + e.message)
+  }
+  debug_assert(seed.set_journal_wal().is_ok(), "seed wal")
+  let ddl =
+  DEVICES_DDL +
+  RIG_OUTBOX_DDL +
+  RIG_CLOUD_REVOKES_DDL +
+  card_outbox_ddl() +
+  "DROP TABLE IF EXISTS sessions;" +
+  "CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, archived_by TEXT, title TEXT, created_by TEXT, conv TEXT);" +
+  "CREATE TABLE threads (id INTEGER PRIMARY KEY AUTOINCREMENT, surface TEXT NOT NULL, channel TEXT NOT NULL, thread_ts TEXT NOT NULL, title TEXT, auto_title TEXT, created_by TEXT, created_at INTEGER NOT NULL, home TEXT, hidden_at INTEGER, hidden_by TEXT);" +
+  "CREATE TABLE thread_sessions (thread INTEGER NOT NULL, session TEXT NOT NULL, connect TEXT NOT NULL, joined_at INTEGER NOT NULL, left_at INTEGER, PRIMARY KEY (thread, session));" +
+  "CREATE TABLE entries (thread INTEGER NOT NULL, n INTEGER NOT NULL, kind TEXT NOT NULL, target INTEGER, ts TEXT, author_kind TEXT NOT NULL, author TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, card TEXT, PRIMARY KEY (thread, n));" +
+  "CREATE TABLE deliveries (thread INTEGER NOT NULL, n INTEGER NOT NULL, session TEXT NOT NULL, delivered_at INTEGER);"
+  debug_assert(seed.exec(ddl).is_ok(), "seed ddl")
+  // Keep `seed` open so SQLite keeps the initialized WAL `-shm` index mapped for `external_write_token()`.
+  seed
+}
+
+fn fst_phone_req(id : String, session : String, owner : String) -> grant_proto::PhoneRequestRecord {
+  grant_proto::PhoneRequestRecord::{
+    id: id,
+    session: session,
+    chat: "CHAT/1",
+    owner: owner,
+    reason: "debug",
+    at: 1800000000L,
+    status: grant_proto::GrantStatus::Pending,
+    grant_scope: Some(grant_proto::GrantScope::Hour),
+    exp: None,
+    thread: None,
+    card_ts: None,
+    why: None,
+    last_used_at: None,
+    signed: None,
+    link: None,
+    told_link: None,
+  }
+}
+
+fn fst_rig_req(id : String, ws : String, session : String) -> rig_use_proto::StationUseRecord {
+  rig_use_proto::StationUseRecord::{
+    id: id,
+    ws: ws,
+    session: session,
+    chat: Some("CHAT/1"),
+    station: Some("st-1"),
+    rig: "rig-1",
+    rig_name: Some("Build Box"),
+    owner: "pat",
+    owner_email: Some("pat@example.com"),
+    reason: "build",
+    timeout: Some(rig_use_proto::UseTimeout::{ kind: "idle", seconds: 3600L }),
+    status: rig_use_proto::UseStatus::Pending,
+    at: 1800000000L,
+    exp: None,
+    until: None,
+    delivered: None,
+    device: None,
+    why: None,
+    signed: None,
+    chain: None,
+  }
+}
+
+test "DevicesStore warm open keeps external stamp unchanged with zero shared_create" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let dir = fst_temp_dir("warm")
+  let path = dir + "/stillfail.db"
+  let seed = fst_seed_full_db(path)
+
+  let reader = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("reader attach failed: " + e.message)
+  }
+  debug_assert(reader.has_schema("table", "sessions").is_ok(), "reader maps wal shm")
+  let (fk, gen) = match reader.external_write_token() {
+    Some(tok) => tok
+    None => panic("expected external write token")
+  }
+  let o0 = sql_db::outflow_all_counts()
+  let e0 = sql_db::ext_gen_bump_counts()
+  let mut opened_store : Option[DevicesStore] = None
+  let mut o1 = o0
+  let mut e1 = e0
+
+  // Hold an IMMEDIATE write lock on `seed` while opening DevicesStore so warm open is proven strictly read-only.
+  let hold_res = seed.tx_err(fn(_t : sql_db::Db) -> Result[Unit, String] {
+    let s = match DevicesStore::open(path, "ws-1") {
+      Ok(s) => s
+      Err(e) => panic("warm open failed under write lock: " + e)
+    }
+    o1 = sql_db::outflow_all_counts()
+    e1 = sql_db::ext_gen_bump_counts()
+    opened_store = Some(s)
+    Err("release write lock")
+  }, sql_err)
+  debug_assert(hold_res == Err("release write lock"), "seed lock rolled back cleanly")
+  let store = match opened_store {
+    Some(s) => s
+    None => panic("expected opened DevicesStore")
+  }
+
+  debug_assert(o1.shared_create == o0.shared_create, "warm open must not increment shared_create")
+  debug_assert(e1.mismatch_token == e0.mismatch_token, "warm open mismatch_token must stay 0")
+  debug_assert(e1.mismatch_wave_pre == e0.mismatch_wave_pre, "warm open mismatch_wave_pre must stay 0")
+  debug_assert(e1.mismatch_delta_commit == e0.mismatch_delta_commit, "warm open mismatch_delta_commit must stay 0")
+  debug_assert(e1.forget == e0.forget, "warm open forget must stay 0")
+  debug_assert(reader.external_unchanged(fk, gen), "reader external stamp stays unchanged after warm open")
+
+  store.close()
+  reader.close()
+  seed.close()
+  fst_cleanup(dir, path)
+}
+
+test "DevicesStore private table writes keep external stamp and unrelated caches intact with zero shared_exec" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let dir = fst_temp_dir("private")
+  let path = dir + "/stillfail.db"
+  let seed = fst_seed_full_db(path)
+
+  let reader = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("reader attach failed: " + e.message)
+  }
+  debug_assert(reader.has_schema("table", "sessions").is_ok(), "reader maps wal shm")
+  let store = match DevicesStore::open(path, "ws-1") {
+    Ok(s) => s
+    Err(e) => panic("open failed: " + e)
+  }
+  let (fk, gen) = match reader.external_write_token() {
+    Some(tok) => tok
+    None => panic("expected external write token")
+  }
+
+  let e0 = sql_db::ext_gen_bump_counts()
+  let o0 = sql_db::outflow_all_counts()
+  let g_outflow0 = sql_db::outflow_chats_write_gen()
+  let g_threads0 = sql_db::search_threads_write_gen()
+  let g_jobs0 = sql_db::search_jobs_write_gen()
+  let g_cards0 = sql_db::pending_cards_write_gen()
+
+  debug_assert(store.create_phone_request(fst_phone_req("p-priv-1", "s-1", "lin@example.com")).is_ok(), "adb_requests write")
+  debug_assert(store.create_rig_request(fst_rig_req("r-priv-1", "ws-1", "s-1")).is_ok(), "rig_requests write")
+  debug_assert(store.save_rig_grant_last_used("ws-1", "r-priv-1", 1800000100L).is_ok(), "rig_grant_usage write")
+  debug_assert(rig_outbox_queue(store.db, "ws-1", "rig-1", "settings", "{}"), "rig_outbox write")
+  debug_assert(rig_cloud_revoke_insert_row(store.db, "ws-1", "rig-1", "r-priv-1", "{}").is_ok(), "rig_cloud_revokes write")
+  debug_assert(store.with_immediate_tx(fn() -> Result[Unit, String] {
+    let _ = enqueue_card_outcome_in_tx(store.db, 1L, "1.1", "s-1", false, "{\"status\":\"pending\"}")?
+    Ok(())
+  }).is_ok(), "card_outbox write")
+
+  let e1 = sql_db::ext_gen_bump_counts()
+  let o1 = sql_db::outflow_all_counts()
+
+  debug_assert(e1.mismatch_token == e0.mismatch_token, "private writes mToken delta == 0")
+  debug_assert(e1.mismatch_wave_pre == e0.mismatch_wave_pre, "private writes mWavePre delta == 0")
+  debug_assert(e1.mismatch_delta_commit == e0.mismatch_delta_commit, "private writes mDeltaCommit delta == 0")
+  debug_assert(reader.external_unchanged(fk, gen), "reader external stamp stays unchanged after private writes")
+  debug_assert(sql_db::outflow_chats_write_gen() == g_outflow0, "outflow_chats_write_gen unchanged")
+  debug_assert(sql_db::search_threads_write_gen() == g_threads0, "search_threads_write_gen unchanged")
+  debug_assert(sql_db::search_jobs_write_gen() == g_jobs0, "search_jobs_write_gen unchanged")
+  debug_assert(sql_db::pending_cards_write_gen() == g_cards0, "pending_cards_write_gen unchanged")
+  debug_assert(o1.shared_exec == o0.shared_exec, "ensure_*_schema guards prevent shared_exec")
+
+  store.close()
+  reader.close()
+  seed.close()
+  fst_cleanup(dir, path)
+}
+
+test "DevicesStore shared table writes advance exact write generations without mDeltaCommit" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let dir = fst_temp_dir("shared")
+  let path = dir + "/stillfail.db"
+  let seed = fst_seed_full_db(path)
+
+  let reader = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("reader attach failed: " + e.message)
+  }
+  let store = match DevicesStore::open(path, "ws-1") {
+    Ok(s) => s
+    Err(e) => panic("open failed: " + e)
+  }
+  debug_assert(store.db.exec(
+    "INSERT INTO sessions(key, workspace, ws, title, created_by) VALUES ('comma:TASK:1.1', '/tmp/w', 'ws-1', 'Task', 'lin@example.com');" +
+    "INSERT INTO threads(id, surface, channel, thread_ts, title, created_at) VALUES (10, 'comma:cm', 'TASK', '1.1', 'Task', 1000);" +
+    "INSERT INTO thread_sessions(thread, session, connect, joined_at) VALUES (10, 'comma:TASK:1.1', 'cm', 1000);",
+  ).is_ok(), "seed chat rows")
+  debug_assert(reader.has_schema("table", "sessions").is_ok(), "reader maps wal shm")
+  let (fk, gen) = match reader.external_write_token() {
+    Some(tok) => tok
+    None => panic("expected external write token")
+  }
+  let o_all0 = sql_db::outflow_all_counts()
+
+  // 1. jobs write via upsert_job
+  let ej0 = sql_db::ext_gen_bump_counts()
+  let ja0 = sql_db::jobs_added_gen()
+  let sj0 = sql_db::search_jobs_write_gen()
+  debug_assert(store.upsert_job("job-1", "comma:TASK:1.1", "running", Some(123)).is_ok(), "upsert_job")
+  let ej1 = sql_db::ext_gen_bump_counts()
+  debug_assert(ej1.mismatch_delta_commit == ej0.mismatch_delta_commit, "upsert_job mDeltaCommit == 0")
+  debug_assert(sql_db::jobs_added_gen() > ja0, "jobs_added_gen advanced")
+  debug_assert(sql_db::search_jobs_write_gen() > sj0, "search_jobs_write_gen advanced")
+
+  // 2. entries write via create_phone_request_with_card
+  let ee0 = sql_db::ext_gen_bump_counts()
+  let oe0 = sql_db::outflow_all_counts()
+  let se0 = sql_db::search_entries_write_gen()
+  let ans0 = sql_db::answers_write_gen()
+  let oc0 = sql_db::outflow_chats_write_gen()
+  let created = match store.create_phone_request_with_card(fst_phone_req("p-sh-1", "comma:TASK:1.1", "lin@example.com"), 1800000000000L) {
+    Ok(r) => r
+    Err(e) => panic("create_phone_request_with_card failed: " + e)
+  }
+  let ee1 = sql_db::ext_gen_bump_counts()
+  let oe1 = sql_db::outflow_all_counts()
+  debug_assert(ee1.mismatch_delta_commit == ee0.mismatch_delta_commit, "entries write mDeltaCommit == 0")
+  debug_assert(sql_db::search_entries_write_gen() > se0, "search_entries_write_gen advanced")
+  debug_assert(sql_db::answers_write_gen() > ans0, "answers_write_gen advanced")
+  debug_assert(sql_db::outflow_chats_write_gen() > oc0, "outflow_chats_write_gen advanced")
+  debug_assert(oe1.shared_stmt == oe0.shared_stmt, "entries write must not bump shared_stmt")
+
+  // 3. closed_cards write via decide_phone_request_atomic
+  let ec0 = sql_db::ext_gen_bump_counts()
+  let pc0 = sql_db::pending_cards_write_gen()
+  let st0 = sql_db::search_threads_write_gen()
+  let decided = grant_proto::PhoneRequestRecord::{
+    ..created,
+    status: grant_proto::GrantStatus::Granted,
+    exp: Some(1800003600L),
+    last_used_at: Some(1800000000000L),
+  }
+  debug_assert(store.decide_phone_request_atomic(decided, Some(ClosedCard::{ thread: 10L, n: 1L, viewer: "lin@example.com", at: 1800000001000L })).is_ok(), "decide atomic")
+  let ec1 = sql_db::ext_gen_bump_counts()
+  debug_assert(ec1.mismatch_delta_commit == ec0.mismatch_delta_commit, "closed_cards write mDeltaCommit == 0")
+  debug_assert(sql_db::pending_cards_write_gen() > pc0, "pending_cards_write_gen advanced")
+  debug_assert(sql_db::search_threads_write_gen() > st0, "search_threads_write_gen advanced")
+
+  // 4. threads + thread_sessions write via ensure_rig_home_chat_host
+  let eh0 = sql_db::ext_gen_bump_counts()
+  let pl0 = sql_db::projects_live_write_gen()
+  let oc_h0 = sql_db::outflow_chats_write_gen()
+  match ensure_rig_home_chat_host(store, "comma:TASK:1.1", "lin@example.com", 1800000002000L) {
+    Ok(Some(tid)) => debug_assert(tid > 0L, "home chat created")
+    Ok(None) => panic("expected home chat id")
+    Err(e) => panic("ensure_rig_home_chat_host failed: " + e)
+  }
+  let eh1 = sql_db::ext_gen_bump_counts()
+  debug_assert(eh1.mismatch_delta_commit == eh0.mismatch_delta_commit, "home chat mDeltaCommit == 0")
+  debug_assert(sql_db::projects_live_write_gen() > pl0, "projects_live_write_gen advanced")
+  debug_assert(sql_db::outflow_chats_write_gen() > oc_h0, "outflow_chats_write_gen advanced")
+
+  // 5. atomic entries INSERT ... RETURNING n via insert_rig_entry_host (each_row_thread_entry)
+  let er0 = sql_db::ext_gen_bump_counts()
+  let ss0 = sql_db::outflow_all_counts().shared_stmt
+  let seq0 = match reader.outflow_chats_cache_gen() {
+    Some((_, s)) => s
+    None => panic("expected outflow_chats_cache_gen before insert_rig_entry_host")
+  }
+  let aseq0 = sql_db::answers_told_seq()
+  match insert_rig_entry_host(store.db, 10L, "comma:TASK:1.1", "rig req", Some("{\"type\":\"options\"}"), 1800000003000L) {
+    Ok((tid, n, _)) => debug_assert(tid == 10L && n > 0L, "insert_rig_entry_host returned exact n")
+    Err(e) => panic("insert_rig_entry_host failed: " + e)
+  }
+  let er1 = sql_db::ext_gen_bump_counts()
+  debug_assert(er1.mismatch_delta_commit == er0.mismatch_delta_commit, "insert_rig_entry_host mDeltaCommit == 0")
+  debug_assert(sql_db::outflow_all_counts().shared_stmt == ss0, "insert_rig_entry_host must not bump shared_stmt")
+  match sql_db::outflow_chats_touched_since(seq0) {
+    Some((s1, ts, ss)) => debug_assert(s1 > seq0 && ts.length() == 1 && ts[0] == 10L && ss.length() == 0, "outflow touch scoped strictly to thread 10")
+    None => panic("insert_rig_entry_host must not publish OutflowTouch::All")
+  }
+  match sql_db::answers_touched_since(aseq0) {
+    Some((as1, ids)) => debug_assert(as1 > aseq0 && ids.length() == 1 && ids[0] == 10L, "answers touch scoped strictly to thread 10")
+    None => panic("insert_rig_entry_host must not publish AnswersTouch(None)")
+  }
+
+  debug_assert(reader.external_unchanged(fk, gen), "reader external stamp stays unchanged after shared writes")
+  debug_assert(sql_db::outflow_all_counts().shared_create == o_all0.shared_create, "shared writes must not bump shared_create")
+
+  store.close()
+  reader.close()
+  seed.close()
+  fst_cleanup(dir, path)
+}
+
+test "DevicesStore ensure_*_schema creates missing tables once then hits cache with zero shared_exec" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let dir = fst_temp_dir("ensure")
+  let path = dir + "/stillfail.db"
+  let seed = match sql_db::Db::create(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("seed create failed: " + e.message)
+  }
+  debug_assert(seed.set_journal_wal().is_ok(), "seed wal")
+  let base_ddl =
+  DEVICES_DDL +
+  card_outbox_ddl() +
+  "DROP TABLE IF EXISTS sessions;" +
+  "CREATE TABLE sessions (key TEXT PRIMARY KEY, workspace TEXT NOT NULL, ws TEXT, archived_at INTEGER, archived_by TEXT, title TEXT, created_by TEXT, conv TEXT);"
+  debug_assert(seed.exec(base_ddl).is_ok(), "seed base ddl without rig_outbox or rig_cloud_revokes")
+
+  let reader = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("reader attach failed: " + e.message)
+  }
+  let store = match DevicesStore::open(path, "ws-1") {
+    Ok(s) => s
+    Err(e) => panic("open failed: " + e)
+  }
+  debug_assert(!store.db.has_schema("table", "rig_outbox").unwrap_or(true), "rig_outbox initially absent")
+  debug_assert(!store.db.has_schema("table", "rig_cloud_revokes").unwrap_or(true), "rig_cloud_revokes initially absent")
+
+  // First call auto-creates missing tables and indexes.
+  debug_assert(rig_outbox_queue(store.db, "ws-1", "rig-1", "settings", "{}"), "first rig_outbox write creates schema")
+  debug_assert(rig_cloud_revoke_insert_row(store.db, "ws-1", "rig-1", "r-init", "{}").is_ok(), "first rig_cloud_revokes write creates schema")
+  debug_assert(store.db.has_schema("table", "rig_outbox").unwrap_or(false), "rig_outbox created")
+  debug_assert(store.db.has_schema("table", "rig_cloud_revokes").unwrap_or(false), "rig_cloud_revokes created")
+
+  let (fk, gen) = match reader.external_write_token() {
+    Some(tok) => tok
+    None => panic("expected external write token after schema creation")
+  }
+  let e0 = sql_db::ext_gen_bump_counts()
+  let o0 = sql_db::outflow_all_counts()
+
+  // Second call hits SHARED_SCHEMA cache: zero shared_exec and zero mDeltaCommit.
+  debug_assert(rig_outbox_queue(store.db, "ws-1", "rig-1", "settings", "{\"v\":2}"), "second rig_outbox write hits cache")
+  debug_assert(rig_cloud_revoke_insert_row(store.db, "ws-1", "rig-1", "r-next", "{}").is_ok(), "second rig_cloud_revokes write hits cache")
+
+  let e1 = sql_db::ext_gen_bump_counts()
+  let o1 = sql_db::outflow_all_counts()
+  debug_assert(o1.shared_exec == o0.shared_exec, "second ensure_*_schema calls must keep shared_exec delta == 0")
+  debug_assert(e1.mismatch_delta_commit == e0.mismatch_delta_commit, "second writes must keep mDeltaCommit delta == 0")
+  debug_assert(reader.external_unchanged(fk, gen), "reader external stamp stays unchanged on second writes")
+
+  store.close()
+  reader.close()
+  seed.close()
+  fst_cleanup(dir, path)
+}
+
+test "DevicesStore close keeps external stamp intact with zero mismatch_wave_dms" (w : World) {
+  station_sys::set_world(w)
+  sql_db::set_schema_file_id_mode(sql_db::SchemaFileIdMode::Stat)
+  let dir = fst_temp_dir("close")
+  let path = dir + "/stillfail.db"
+  let seed = fst_seed_full_db(path)
+
+  let reader = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("reader attach failed: " + e.message)
+  }
+  debug_assert(reader.has_schema("table", "sessions").is_ok(), "reader maps wal shm")
+  let store = match DevicesStore::open(path, "ws-1") {
+    Ok(s) => s
+    Err(e) => panic("open failed: " + e)
+  }
+  let (fk, gen) = match reader.external_write_token() {
+    Some(tok) => tok
+    None => panic("expected external write token")
+  }
+  let e0 = sql_db::ext_gen_bump_counts()
+
+  store.close()
+
+  let writer = match sql_db::Db::attach(path, wait_ms=5000) {
+    Ok(d) => d
+    Err(e) => panic("writer attach failed: " + e.message)
+  }
+  debug_assert(writer.tx_err(fn(t : sql_db::Db) -> Result[Unit, String] {
+    match t.run(
+      "INSERT INTO adb_requests (id, session, owner, status, body) VALUES ('p-after-close', 's-1', 'lin@example.com', 'pending', '{}')",
+      [],
+    ) {
+      Ok(_) => Ok(())
+      Err(e) => Err(e.message)
+    }
+  }, sql_err).is_ok(), "writer commit after close")
+
+  let e1 = sql_db::ext_gen_bump_counts()
+  debug_assert(reader.external_unchanged(fk, gen), "reader external stamp stays unchanged after close and tracked commit")
+  debug_assert(e1.mismatch_wave_dms == e0.mismatch_wave_dms, "mismatch_wave_dms must stay 0")
+
+  writer.close()
+  reader.close()
+  seed.close()
+  fst_cleanup(dir, path)
+}

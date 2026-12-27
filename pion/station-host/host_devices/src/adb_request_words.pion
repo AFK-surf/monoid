@@ -1,6 +1,6 @@
 import "base_codec"
 import "host_upkeep"
-import "sqlite_ffi"
+import "sql_db"
 import "station_ops"
 
 // What a phone request asks in its chat (adb/grants.ts `#post`): its title (whose phone, why), in a platform thread with
@@ -32,16 +32,17 @@ fn default_adb_words() -> host_upkeep::Words {
 }
 
 // Who started the chat (`starterOf`): its phone is "yours" to them.
-fn session_starter(db : sqlite_ffi::Db, session : String) -> String {
-  match db.prepare("SELECT COALESCE(created_by, '') FROM sessions WHERE key = ?1") {
-    Ok(st) => {
-      let _ = st.bind_text(1, session)
-      let out = if st.step() == sqlite_ffi::SQLITE_ROW { st.column_text(0) } else { "" }
-      let _ = st.finalize()
-      out
-    }
-    Err(_) => ""
-  }
+fn session_starter(db : sql_db::Db, session : String) -> String {
+  let mut out = ""
+  let _ = db.each_row_while(
+    "SELECT COALESCE(created_by, '') FROM sessions WHERE key = ?1",
+    [base_codec::json_str(session)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      out = row.str(0)
+      false
+    },
+  )
+  out
 }
 
 // A still.fail chat (`chat`, a former own name) as against a platform's thread (`slack:…`, `feishu:…`, …).

@@ -1,5 +1,6 @@
+import "base_codec"
 import "host_runtime"
-import "sqlite_ffi"
+import "sql_db"
 
 // Which queued changes a rig must have before it is sent anything that needs a grant.
 let RIG_ENDS_SQL : String = "kind IN ('revoke', 'release')"
@@ -43,27 +44,29 @@ fn rig_change_done(store : DevicesStore, ws : String, rig : String, n : Int64, e
 // Clears the rig's mark once no end of a grant is queued for it; a queue that cannot be read keeps it.
 fn rig_unsent_look(store : DevicesStore, ws : String, rig : String) -> Unit {
   if !store.rig_unsent.waits(ws, rig) { return }
-  match store.db.prepare("SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND " + RIG_ENDS_SQL + " LIMIT 1") {
-    Ok(s) => {
-      let _ = s.bind_text(1, ws)
-      let _ = s.bind_text(2, rig)
-      if s.step() == sqlite_ffi::SQLITE_DONE { store.rig_unsent.clear(ws, rig) }
-      s.finalize()
-    }
-    Err(_) => ()
+  let mut has_end = false
+  if store.db.each_row_while(
+    "SELECT 1 FROM rig_outbox WHERE ws = ?1 AND rig = ?2 AND " + RIG_ENDS_SQL + " LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_str(rig)],
+    fn(_row : sql_db::RowCursor) -> Bool {
+      has_end = true
+      false
+    },
+  ).is_ok() && !has_end {
+    store.rig_unsent.clear(ws, rig)
   }
 }
 
 // Marks the rigs an earlier process, or the one handing over, left an end of a grant queued for.
 fn rig_unsent_load(store : DevicesStore) -> Unit {
   ensure_rig_outbox_schema(store.db)
-  match store.db.prepare("SELECT DISTINCT ws, rig FROM rig_outbox WHERE " + RIG_ENDS_SQL) {
-    Ok(s) => {
-      while s.step() == sqlite_ffi::SQLITE_ROW { store.rig_unsent.mark(s.column_text(0), s.column_text(1)) }
-      s.finalize()
-    }
-    Err(_) => ()
-  }
+  let _ = store.db.each_row(
+    "SELECT DISTINCT ws, rig FROM rig_outbox WHERE " + RIG_ENDS_SQL,
+    [],
+    fn(row : sql_db::RowCursor) -> Unit {
+      store.rig_unsent.mark(row.str(0), row.str(1))
+    },
+  )
 }
 
 pub fn DevicesService::rig_unsent(self : DevicesService) -> host_runtime::RigUnsent { self.rig_unsent }

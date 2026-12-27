@@ -2,7 +2,7 @@
 // Every DB helper returns `Result` (checking `stmt.step()` rc == `SQLITE_DONE` / `SQLITE_ROW` and reading
 // `db.errmsg()` before `stmt.finalize()`) so transient `SQLITE_BUSY` / I/O errors are never lost or masked.
 import "base_codec"
-import "sqlite_ffi"
+import "sql_db"
 
 let RIG_CLOUD_REVOKE_EXPIRY_SECS : Int64 = 30L * 86400L + 3600L
 let RIG_CLOUD_REVOKE_ACK_TIMEOUT_MS : Int64 = 15000L
@@ -72,7 +72,17 @@ fn rig_cloud_revoke_min_wait(best : Option[Int64], rem : Int64) -> Option[Int64]
   }
 }
 
-fn ensure_rig_cloud_revokes_schema(db : sqlite_ffi::Db) -> Result[Unit, String] {
+fn ensure_rig_cloud_revokes_schema(db : sql_db::Db) -> Result[Unit, String] {
+  let ready = match db.has_schemas([
+    ("table", "rig_cloud_revokes"),
+    ("index", "rig_cloud_revokes_order"),
+  ]) {
+    Ok(xs) => xs.length() == 2 && xs[0] && xs[1]
+    Err(_) => false
+  }
+  if ready {
+    return Ok(())
+  }
   match db.exec(RIG_CLOUD_REVOKES_DDL) {
     Ok(_) => Ok(())
     Err(e) => Err(sql_err(e))
@@ -80,109 +90,81 @@ fn ensure_rig_cloud_revokes_schema(db : sqlite_ffi::Db) -> Result[Unit, String] 
 }
 
 fn rig_cloud_revoke_insert_row(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   ws : String,
   rig : String,
   req_id : String,
   frame_json : String,
 ) -> Result[Unit, String] {
   ensure_rig_cloud_revokes_schema(db)?
-  let stmt = match db.prepare("INSERT OR REPLACE INTO rig_cloud_revokes (ws, rig, request, body) VALUES (?1, ?2, ?3, ?4)") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  match db.run(
+    "INSERT OR REPLACE INTO rig_cloud_revokes (ws, rig, request, body) VALUES (?1, ?2, ?3, ?4)",
+    [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(req_id), base_codec::json_str(frame_json)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, ws)
-  let _ = stmt.bind_text(2, rig)
-  let _ = stmt.bind_text(3, req_id)
-  let _ = stmt.bind_text(4, frame_json)
-  let rc = stmt.step()
-  let out : Result[Unit, String] = if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(db.errmsg()) }
-  stmt.finalize()
-  out
 }
 
 fn rig_cloud_revoke_delete_row(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   ws : String,
   rig : String,
   req_id : String,
 ) -> Result[Unit, String] {
   ensure_rig_cloud_revokes_schema(db)?
-  let stmt = match db.prepare("DELETE FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  match db.run(
+    "DELETE FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3",
+    [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(req_id)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, ws)
-  let _ = stmt.bind_text(2, rig)
-  let _ = stmt.bind_text(3, req_id)
-  let rc = stmt.step()
-  let out : Result[Unit, String] = if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(db.errmsg()) }
-  stmt.finalize()
-  out
 }
 
-fn rig_cloud_revoke_delete_by_n(db : sqlite_ffi::Db, n : Int64) -> Result[Unit, String] {
+fn rig_cloud_revoke_delete_by_n(db : sql_db::Db, n : Int64) -> Result[Unit, String] {
   ensure_rig_cloud_revokes_schema(db)?
-  let stmt = match db.prepare("DELETE FROM rig_cloud_revokes WHERE n = ?1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  match db.run(
+    "DELETE FROM rig_cloud_revokes WHERE n = ?1",
+    [sql_db::int64_to_json(n)],
+  ) {
+    Ok(_) => Ok(())
+    Err(e) => Err(sql_err(e))
   }
-  let _ = stmt.bind_int64(1, n)
-  let rc = stmt.step()
-  let out : Result[Unit, String] = if rc == sqlite_ffi::SQLITE_DONE { Ok(()) } else { Err(db.errmsg()) }
-  stmt.finalize()
-  out
 }
 
-fn rig_cloud_revoke_load_all(db : sqlite_ffi::Db) -> Result[Array[(Int64, String, String, String, String)], String] {
+fn rig_cloud_revoke_load_all(db : sql_db::Db) -> Result[Array[(Int64, String, String, String, String)], String] {
   ensure_rig_cloud_revokes_schema(db)?
-  let stmt = match db.prepare("SELECT n, ws, rig, request, body FROM rig_cloud_revokes ORDER BY n ASC") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
-  }
   let rows : Array[(Int64, String, String, String, String)] = []
-  let mut rc = stmt.step()
-  while rc == sqlite_ffi::SQLITE_ROW {
-    rows.push((
-      stmt.column_int64(0),
-      stmt.column_text(1),
-      stmt.column_text(2),
-      stmt.column_text(3),
-      stmt.column_text(4),
-    ))
-    rc = stmt.step()
+  match db.each_row(
+    "SELECT n, ws, rig, request, body FROM rig_cloud_revokes ORDER BY n ASC",
+    [],
+    fn(row : sql_db::RowCursor) -> Unit {
+      rows.push((row.raw_i64(0), row.str(1), row.str(2), row.str(3), row.str(4)))
+    },
+  ) {
+    Ok(_) => Ok(rows)
+    Err(e) => Err(sql_err(e))
   }
-  let out : Result[Array[(Int64, String, String, String, String)], String] = if rc == sqlite_ffi::SQLITE_DONE {
-    Ok(rows)
-  } else {
-    Err(db.errmsg())
-  }
-  stmt.finalize()
-  out
 }
 
 fn rig_cloud_revoke_load_one(
-  db : sqlite_ffi::Db,
+  db : sql_db::Db,
   ws : String,
   rig : String,
   req_id : String,
 ) -> Result[Option[String], String] {
   ensure_rig_cloud_revokes_schema(db)?
-  let stmt = match db.prepare("SELECT body FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3 LIMIT 1") {
-    Ok(s) => s
-    Err(e) => return Err(sql_err(e))
+  let mut out : Option[String] = None
+  match db.each_row_while(
+    "SELECT body FROM rig_cloud_revokes WHERE ws = ?1 AND rig = ?2 AND request = ?3 LIMIT 1",
+    [base_codec::json_str(ws), base_codec::json_str(rig), base_codec::json_str(req_id)],
+    fn(row : sql_db::RowCursor) -> Bool {
+      out = Some(row.str(0))
+      false
+    },
+  ) {
+    Ok(_) => Ok(out)
+    Err(e) => Err(sql_err(e))
   }
-  let _ = stmt.bind_text(1, ws)
-  let _ = stmt.bind_text(2, rig)
-  let _ = stmt.bind_text(3, req_id)
-  let rc = stmt.step()
-  let out : Result[Option[String], String] = if rc == sqlite_ffi::SQLITE_ROW {
-    Ok(Some(stmt.column_text(0)))
-  } else if rc == sqlite_ffi::SQLITE_DONE {
-    Ok(None)
-  } else {
-    Err(db.errmsg())
-  }
-  stmt.finalize()
-  out
 }
