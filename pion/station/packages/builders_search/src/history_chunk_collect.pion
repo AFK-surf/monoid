@@ -30,19 +30,24 @@ fn close_all_files(w : World, files : Array[fs::File]) -> Unit {
   }
 }
 
-fn compile_collect_prefilter(standard_parse_line : Bool, words : Array[String]) -> (Array[AsciiCiPattern], Array[Int]) {
+fn compile_collect_prefilter(
+  standard_parse_line : Bool,
+  words : Array[String],
+) -> (Array[AsciiCiPattern], Array[Int], Array[Int]) {
   let eligible_pats : Array[AsciiCiPattern] = []
   let eligible_flags : Array[Int] = []
+  let chunk_word_flags : Array[Int] = []
   if standard_parse_line {
     for wi in 0..<words.length() {
       if word_allows_collect_raw_prefilter(words[wi]) {
         let pat = compile_ascii_ci_pattern(words[wi])
         eligible_pats.push(pat)
         eligible_flags.push(word_prefilter_flags(pat))
+        chunk_word_flags.push(word_prefilter_flags_of_bytes(pat.needle))
       }
     }
   }
-  (eligible_pats, eligible_flags)
+  (eligible_pats, eligible_flags, chunk_word_flags)
 }
 
 struct LineCollectResult {
@@ -372,11 +377,14 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
     metas_all.push(cmetas)
   }
 
-  // Entry 1 guard: when candidate chunks exceed 25% of total bytes (e.g. a false-positive `Maybe`
-  // on a non-raw-prefilterable numeric/date/identifier word), defer to fast BMH Pass-1 instead of
-  // JSON-parsing the whole transcript.
+  let (eligible_pats, eligible_flags, chunk_word_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
+
+  // Entry 1 guard: defer to fast BMH Pass-1 when unprefilterable candidate chunks exceed 25% of
+  // total bytes (any non-raw-prefilterable query word, or chunks whose flags conflict with any
+  // eligible word so whole-chunk raw-byte BMH cannot pre-screen every term).
   if !already_counted {
-    let mut cand_bytes = 0L
+    let all_words_prefilterable = eligible_pats.length() == self.words.length() && eligible_pats.length() > 0
+    let mut unprefilterable_cand_bytes = 0L
     let mut total_bytes = 0L
     for pi in 0..<paths.length() {
       total_bytes = total_bytes + places[pi].stamp.size
@@ -385,12 +393,26 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
         let cmetas = metas_all[pi]
         for ci in 0..<cmetas.length() {
           if cand.has_bit(ci) {
-            cand_bytes = cand_bytes + cmetas[ci].byte_len
+            let cm = cmetas[ci]
+            if !all_words_prefilterable {
+              unprefilterable_cand_bytes = unprefilterable_cand_bytes + cm.byte_len
+            } else {
+              let mut can_prefilter_chunk = true
+              for wi in 0..<eligible_pats.length() {
+                if chunk_flag_conflicts(cm.flags, chunk_word_flags[wi]) {
+                  can_prefilter_chunk = false
+                  break
+                }
+              }
+              if !can_prefilter_chunk {
+                unprefilterable_cand_bytes = unprefilterable_cand_bytes + cm.byte_len
+              }
+            }
           }
         }
       }
     }
-    if total_bytes > 0L && cand_bytes * 4L > total_bytes {
+    if total_bytes > 0L && unprefilterable_cand_bytes * 4L > total_bytes {
       close_all_files(w, fds)
       restore_counters()
       self.dc_defer = self.dc_defer + 1
@@ -401,7 +423,6 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
   // 4. Reverse chunk collection across ALL paths with immediate early-stop once `rev_hits.length() == room`.
   let col_t0 = (driver.now_us)()
   let other0 = self.init_us + self.enum_us + self.open_read_us + self.match_us + self.vis_us
-  let (eligible_pats, eligible_flags) = compile_collect_prefilter(driver.standard_parse_line, self.words)
   let fast_stack : Array[Int] = []
   let out : Array[Entry] = []
   let rev_hits : Array[HistStep] = []
@@ -461,40 +482,50 @@ fn HistoriesStepper::try_direct_reverse_collect_with(
               restore_counters()
               return note_fb_other()
             }
-            let state = match block_filter_parse_read_state(tbl, m.chunks, cm.rs_count, cm.rs_off) {
-              Some(st) => st
-              None => {
-                let _ = block_filter_spoiled(w, paths[pi].0, m)
+            self.collect_bytes = self.collect_bytes + rlen.to_int64()
+            let mut skip_chunk = false
+            for wi in 0..<eligible_pats.length() {
+              if !chunk_flag_conflicts(cm.flags, chunk_word_flags[wi]) &&
+              !contains_ascii_ci_bmh_bytes(buf, 0, rlen, eligible_pats[wi]) {
+                skip_chunk = true
+                break
+              }
+            }
+            if !skip_chunk {
+              let state = match block_filter_parse_read_state(tbl, m.chunks, cm.rs_count, cm.rs_off) {
+                Some(st) => st
+                None => {
+                  let _ = block_filter_spoiled(w, paths[pi].0, m)
+                  close_all_files(w, fds)
+                  restore_counters()
+                  return note_fb_other()
+                }
+              }
+              let chunk_text = buf.take_imm().to_string()
+              let entry_idx = [base_idx + cm.entry_idx_start.to_int()]
+              let chunk_hits : Array[HistStep] = []
+              let lr = self.collect_text_lines_with(
+                driver, rt, chunk_text, state, entry_idx, eligible_pats, eligible_flags, fast_stack, out, is_cancelled,
+                fn(item : HistStep) -> Unit { chunk_hits.push(item) },
+              )
+              if lr.stop_reason == 1 {
+                close_all_files(w, fds)
+                self.add_collect_net_us(driver, col_t0, other0)
+                return note_handled(Some(self.partial_result_with(driver, key)))
+              }
+              if lr.stop_reason == 2 {
                 close_all_files(w, fds)
                 restore_counters()
                 return note_fb_other()
               }
-            }
-            let chunk_text = buf.take_imm().to_string()
-            self.collect_bytes = self.collect_bytes + rlen.to_int64()
-            let entry_idx = [base_idx + cm.entry_idx_start.to_int()]
-            let chunk_hits : Array[HistStep] = []
-            let lr = self.collect_text_lines_with(
-              driver, rt, chunk_text, state, entry_idx, eligible_pats, eligible_flags, fast_stack, out, is_cancelled,
-              fn(item : HistStep) -> Unit { chunk_hits.push(item) },
-            )
-            if lr.stop_reason == 1 {
-              close_all_files(w, fds)
-              self.add_collect_net_us(driver, col_t0, other0)
-              return note_handled(Some(self.partial_result_with(driver, key)))
-            }
-            if lr.stop_reason == 2 {
-              close_all_files(w, fds)
-              restore_counters()
-              return note_fb_other()
-            }
-            let mut hi = chunk_hits.length() - 1
-            while hi >= 0 && rev_hits.length() < room {
-              rev_hits.push(chunk_hits[hi])
-              hi = hi - 1
-            }
-            if rev_hits.length() >= room {
-              break
+              let mut hi = chunk_hits.length() - 1
+              while hi >= 0 && rev_hits.length() < room {
+                rev_hits.push(chunk_hits[hi])
+                hi = hi - 1
+              }
+              if rev_hits.length() >= room {
+                break
+              }
             }
           }
         }
