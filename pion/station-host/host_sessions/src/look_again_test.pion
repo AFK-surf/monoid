@@ -21,6 +21,9 @@ let LA_PLACES : String = "{\"station\":\"station-b\",\"workspace\":\"W1\"}"
 
 fn la_places(owner : TurnOwner, text : String) -> Unit { debug_assert(station_sys::write_file_atomic(owner.data + "/mesh/cloud.json", text.to_bytes(), 384), "cloud.json") }
 
+// Whether a turn was begun with s1's message ("add this too" has those letters too).
+fn la_gives_hi(sent : String) -> Bool { sent.contains("\\nhi\\n") }
+
 test "look again: one the store cut short is made again, each time later and a minute apart at most, till one goes through" (w : World) {
   bpr_run(w, "look-again", ["s1"], fn(s, engine, db, base, told) {
     let clock = ActorClock::new(1700000000000L, 0L)
@@ -315,7 +318,7 @@ test "look again: only what is said since a chat was put in line takes it past t
         lg_again(w, s, engine, db, owner, clock, how)
       } else { debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": looked at") }
       let sent = bpr_launched(told)
-      debug_assert(sent.length() == 1 && ow_gives_hi(sent[0]) && sent[0].contains("add this too"), how + ": both go: " + sent.join("|"))
+      debug_assert(sent.length() == 1 && la_gives_hi(sent[0]) && sent[0].contains("add this too"), how + ": both go: " + sent.join("|"))
       debug_assert(cap_admitted(db, "s1") == (if hour { "" } else { BPR_PROFILE }), how + ": let past the cap: " + cap_admitted(db, "s1"))
       owner.active["s1"].input.release(w)
     })
@@ -388,7 +391,14 @@ test "look again: what a start, a new account or a person left to be judged with
     away("letters")
     debug_assert(look(s) == 0 && !owner.failed_input.contains("s1"), "not read: not to go")
     back("letters")
-    debug_assert(look(s) == 0 && owner.failed_input.get("s1") == Some(inbox()[0].newest()), "nothing was: held for that turn's own try")
+    let held = fn(s : Scope) -> Bool { look(s) == 0 && owner.failed_input.get("s1") == Some(inbox()[0].newest()) }
+    debug_assert(held(s), "nothing was: held for that turn's own try")
+    // (nor was that as it was to be held at once, its wait taken up: with the next look)
+    clear_failed_input(owner, "s1")
+    away("letters")
+    hold_now(db, owner, "s1")
+    back("letters")
+    debug_assert(!owner.failed_input.contains("s1") && held(s), "not read: neither held nor to go before it is")
     // (in line by itself meanwhile, for an account with allowance left)
     clear_failed_input(owner, "s1")
     owner.failover.restored_retry_waits.set("s1", 20L)
@@ -452,31 +462,25 @@ test "look again: a retry cancelled though the store did not take the words for 
   })
 }
 
-test "look again: a locked store is waited for once by what a look puts back, by what a start closes and by what compactions left to say, for however many chats" (w : World) {
+test "look again: a locked store is waited for once by what a look puts back for however many chats, and never by what is held as their waits are taken up" (w : World) {
   bpr_run(w, "look-locked-once", ["s1", "s2", "s3"], fn(_s, _engine, db, base, _told) {
     let owner = br_clock_owner(base, ActorClock::new(1700000000000L, 0L))
-    // (each has a message put aside and one said since, a turn left open, and a compaction the store does not say is over)
-    for i in 1..=3 {
-      let whose = [base_codec::json_int(i), base_codec::json_str("s" + i.to_string())]
+    let keys = ["s1", "s2", "s3"]
+    // (each waits for its allowance, with a message put aside and one said since)
+    for i in 0..<keys.length() {
+      let whose = [base_codec::json_int(i + 1), base_codec::json_str(keys[i])]
       jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(?1,2,'message','2.1','person','lin@example.com','more',30)", [whose[0]])
       jno_must_run(db, "INSERT INTO deliveries(thread,n,session,delivered_at) VALUES(?1,1,?2,-20),(?1,2,?2,NULL)", whose)
-      jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('open-'||?1,?1,'input',40)", [whose[1]])
-      jno_must_run(db, "UPDATE sessions SET context_before=100 WHERE key=?1", [whose[1]])
-      owner.failover.look_again.compacted.set("s" + i.to_string(), true)
     }
-    for write in ["UPDATE ON deliveries", "UPDATE ON turns", "UPDATE ON sessions"] {
-      let refused : Array[String] = []
-      let apart : Map[String, Bool] = Map::new()
-      jno_must_run(db, "CREATE TRIGGER la_locked BEFORE " + write + " BEGIN SELECT RAISE(ABORT,'database is locked'); END", [])
-      db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, failed : Option[String]) -> Unit { if failed is Some(_) { refused.push(sql) } }))
-      match write {
-        "UPDATE ON deliveries" => debug_assert(pending_batches(db, owner.notices, apart~) is Ok(_) && apart.length() == 3, "what was said since is not given alone in any")
-        "UPDATE ON turns" => close_all_orphan_turns(db, owner)
-        _ => compactions_over(db, owner)
-      }
-      db.set_timing_hook(None)
-      jno_must_run(db, "DROP TRIGGER la_locked", [])
-      debug_assert(refused.length() == 1, write + ": waited for " + refused.length().to_string() + " times: " + refused.join("|"))
-    }
+    let refused : Array[String] = []
+    let apart : Map[String, Bool] = Map::new()
+    jno_must_run(db, "CREATE TRIGGER la_locked BEFORE UPDATE ON deliveries BEGIN SELECT RAISE(ABORT,'database is locked'); END", [])
+    db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, failed : Option[String]) -> Unit { if failed is Some(_) { refused.push(sql) } }))
+    debug_assert(pending_batches(db, owner.notices, apart~) is Ok(_) && apart.length() == keys.length(), "what was said since is not given alone in any")
+    debug_assert(refused.length() == 1, "put back: waited for " + refused.length().to_string() + " times: " + refused.join("|"))
+    for key in keys { hold_now(db, owner, key) }
+    debug_assert(refused.length() == 1 && !owner.failed_input.contains("s1"), "held: waited for " + refused.length().to_string() + " times: " + refused.join("|"))
+    db.set_timing_hook(None)
+    jno_must_run(db, "DROP TRIGGER la_locked", [])
   })
 }

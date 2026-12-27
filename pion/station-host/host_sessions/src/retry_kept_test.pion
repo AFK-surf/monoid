@@ -468,7 +468,7 @@ test "retry kept: a try that comes due while the store cannot be read is made on
       jno_must_run(db, "ALTER TABLE " + unread + " RENAME TO unread_away", [])
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       jno_must_run(db, "ALTER TABLE unread_away RENAME TO " + unread, [])
-      let comes = fn() -> Bool { bpr_launched(told).length() == 0 && (rn_own_try(owner) || owner.failover.look_again.waits is Some(_)) }
+      let comes = fn() -> Bool { bpr_launched(told).length() == 0 && rn_own_try(owner) }
       debug_assert(comes(), at + ": to come again")
       fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
       debug_assert(comes(), at + ": after a while")

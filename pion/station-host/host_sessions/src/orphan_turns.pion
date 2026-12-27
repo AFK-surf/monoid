@@ -62,13 +62,8 @@ fn close_all_orphan_turns(db : sql_db::Db, owner : TurnOwner) -> Unit {
       for i in from..<to { let _ = close_orphans_in(t, owner, keys[i])? }
       Ok(())
     })
-    match done {
-      Ok(_) => ()
-      // (locked by another writer: so it is for each of them)
-      Err(err) if sql_db::is_busy(err) => return
-      // (one the store refuses holds back none of the others)
-      Err(_) => { for i in from..<to { let _ = close_orphan_turns(db, owner, keys[i]) } }
-    }
+    // (one the store refuses holds back none of the others)
+    if done.is_err() { for i in from..<to { let _ = close_orphan_turns(db, owner, keys[i]) } }
     from = to
   }
 }

@@ -1,15 +1,8 @@
 // A look at the inbox that the store cut short, or one that left a chat's message there for a write or a read that failed.
 // What asked for it (room on an account, a login come, a wait that is over) is used up as it is made, and nothing else may
 // come for what it left, of that chat or of those after it. So it is made again, whole, till one went through.
-//
-// One thing more is owed with it: what the chats wait for, where the store was not read as that was taken up (a start, the
-// station back in its workspace, the end of a turn, a compaction or a move: `waits_on`). Nothing else here would ever make
-// such a wait's try, its chat saying for ever that it goes on by itself. It is taken up again before the next look, till it
-// was read. Until then no look gives what was said before that wait began (`hold_left`, retry_now.pion).
 
-import "base_codec"
 import "sql_db"
-import "station_store"
 
 // timer: backoff.
 let LOOK_AGAIN_FIRST_MS : Int64 = 1000L
@@ -30,19 +23,10 @@ struct LookAgain {
   // Whether the statements made now are heard for it (`hear_failed`), and how long they waited for another's write.
   mut hears : Bool
   mut locked_ms : Int64
-  // The waits owed with it (`waits_on`): what the process before said of those not armed here yet, when each is due (monotonic)
-  // and its seconds. None: all were read.
-  mut waits : Option[Map[String, (Int64, Int64)]]
-  // The same it said of the turns it left under way (`restore_mid_turn_waits`), and since when (monotonic).
-  mut mid_waits : Option[(Map[String, (String, Int64, Int64, Int64)], Int64)]
-  // Whether a turn it left open may not be closed yet: one hides what its chat waits for.
-  mut orphans : Bool
-  // The chats whose compaction is over, till the store is known to say so: one under way hides that too.
-  compacted : Map[String, Bool]
 }
 
 fn LookAgain::new() -> LookAgain {
-  LookAgain::{ due_mono_ms: -1L, wait_ms: LOOK_AGAIN_FIRST_MS, cut: false, apart: false, hears: false, locked_ms: 0L, waits: None, mid_waits: None, orphans: false, compacted: Map::new() }
+  LookAgain::{ due_mono_ms: -1L, wait_ms: LOOK_AGAIN_FIRST_MS, cut: false, apart: false, hears: false, locked_ms: 0L }
 }
 
 // How long until then: -1 with none owed.
@@ -82,21 +66,8 @@ fn heard_out(owner : TurnOwner, db : sql_db::Db) -> Unit {
   owner.failover.look_again.hears = false
 }
 
-// Runs `go`, what fails of it on `db` heard. Whether something did.
-fn failed_in(owner : TurnOwner, db : sql_db::Db, go : () -> Unit) -> Bool {
-  let again = owner.failover.look_again
-  let before = again.cut
-  again.cut = false
-  let hears = hear_failed(owner, db)
-  go()
-  if hears { heard_out(owner, db) }
-  let failed = again.cut
-  again.cut = before || failed
-  failed
-}
-
 // A look, made on `db`, at every inbox there is (`whole`) or at some. None is owed any more after one that left nothing for a
-// write or a read that failed, with every wait read.
+// write or a read that failed.
 fn look_on(s : Scope, owner : TurnOwner, db : sql_db::Db, whole : Bool, look : (Scope) -> Result[Unit, String]) -> Result[Unit, String] {
   let again = owner.failover.look_again
   let apart = again.apart
@@ -106,94 +77,12 @@ fn look_on(s : Scope, owner : TurnOwner, db : sql_db::Db, whole : Bool, look : (
   let given = look(s)
   if given is Err(_) { look_failed(owner) }
   if hears { heard_out(owner, db) }
-  if !again.cut && again.waits is None {
+  if !again.cut {
     again.due_mono_ms = -1L
     // (what this one asked for again may fail as before: that is looked at no sooner for its going through)
     if whole && !apart { again.wait_ms = LOOK_AGAIN_FIRST_MS }
   }
   given
-}
-
-// Takes up what chats wait for from the store (`go`), those among them `handed` over by the process before: how long each has
-// left, and its seconds (`mid`: of the turns it left under way). Not read whole, all are owed.
-fn waits_on(owner : TurnOwner, db : sql_db::Db, handed : Map[String, (Int64, Int64)], now_mono_ms : Int64, go : () -> Unit, mid~ : Option[(Map[String, (String, Int64, Int64, Int64)], Int64)] = None) -> Unit {
-  if !failed_in(owner, db, go) { return }
-  let again = owner.failover.look_again
-  let left = again.waits.unwrap_or(Map::new())
-  for key in handed.keys() { if !goes_on_here(owner, key) { left.set(key, (now_mono_ms + handed[key].0, handed[key].1)) } }
-  again.waits = Some(left)
-  if mid is Some(_) { again.mid_waits = mid }
-}
-
-// What the chats wait for taken up again, as a start takes it up: each to the time it had. What waits in the inbox for one is
-// held with it first, so what is given next is what came meanwhile alone.
-fn waits_taken_up(w : World, db : sql_db::Db, owner : TurnOwner, now_mono_ms : Int64) -> Unit {
-  let again = owner.failover.look_again
-  let handed : Map[String, (Int64, Int64)] = Map::new()
-  if let Some(left) = again.waits {
-    for key in left.keys() { if !goes_on_here(owner, key) { handed.set(key, (left[key].0 - now_mono_ms, left[key].1)) } }
-  }
-  let mid = again.mid_waits
-  again.waits = None
-  again.mid_waits = None
-  let armed : Map[String, Bool] = Map::new()
-  for key in owner.waiting.keys() { armed.set(key, true) }
-  waits_on(owner, db, handed, now_mono_ms, mid~, fn() -> Unit {
-    // (a locked store is not waited for: it is asked again)
-    let _ = station_store::try_now_db(db, fn() -> Result[Unit, sql_db::SqlError] {
-      if again.orphans { again.orphans = failed_in(owner, db, fn() -> Unit { close_all_orphan_turns(db, owner) }) }
-      compactions_over(db, owner)
-      Ok(())
-    })
-    restore_waiting_timers(db, owner, handed, owner.wall_ms(w), now_mono_ms, owed=Some(owner.failover.owed))
-    if let Some((said, since)) = mid { restore_mid_turn_waits(db, owner, said, since) }
-    for key in owner.waiting.keys() { if !armed.contains(key) { hold_for_wait(Some(w), db, owner, key) } }
-  })
-}
-
-// What `key` waits for, in the store only now, taken up: to the time it has since its turn ended, and what waits in the inbox
-// for it held.
-fn take_wait_of(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
-  waits_on(owner, db, Map::new(), now_mono_ms, fn() -> Unit {
-    restore_wait_of(db, owner, key, now_wall_ms, now_mono_ms)
-    hold_for_wait(w_opt, db, owner, key)
-  })
-}
-
-// What waits in the inbox for `key`, held for its wait, armed just now. Not read, that wait does not stand either; nor where
-// the station is out of its chat's workspace: it is taken up as it is back there.
-fn hold_for_wait(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
-  let mut out = false
-  let unread = failed_in(owner, db, fn() -> Unit {
-    match (w_opt, db.first("SELECT ws FROM sessions WHERE key=?1", [base_codec::json_str(key)])) {
-      (Some(w), Ok(Some(row))) => out = out_of_workspace(w, owner.data, optional(text_column(row, "ws")))
-      _ => ()
-    }
-    if !out { hold_now(db, owner, key) }
-  })
-  if out || unread { let _ = owner.waiting.remove(key) }
-}
-
-// The chats whose compaction is over, said so in the store where it did not take that as it ended. What runs in one since
-// says it of itself.
-fn compactions_over(db : sql_db::Db, owner : TurnOwner) -> Unit {
-  let over = owner.failover.look_again.compacted
-  for key in over.keys() {
-    let k = [base_codec::json_str(key)]
-    let said = if owner.active.contains(key) || has_suspended_turn(owner, key) { Ok(0) } else {
-      // (read first: mostly it does say so)
-      match db.first("SELECT 1 FROM sessions WHERE key=?1 AND (running<>0 OR context_before IS NOT NULL)", k) {
-        Ok(Some(_)) => db.run("UPDATE sessions SET running=0,context_before=NULL WHERE key=?1", k)
-        Ok(None) => Ok(0)
-        Err(err) => Err(err)
-      }
-    }
-    match said {
-      Ok(n) => { let _ = over.remove(key); if n > 0 { told_session(owner, key) } }
-      // (locked by another writer: so it is for each of them)
-      Err(err) => if sql_db::is_busy(err) { return }
-    }
-  }
 }
 
 // The look under way leaves a message waiting there though nothing else keeps it.

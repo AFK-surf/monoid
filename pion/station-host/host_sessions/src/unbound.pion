@@ -121,6 +121,6 @@ fn handle_in_workspace_again(w : World, s : Scope, engine : SessionEngine, db : 
   }
   let report = jobs.relaunch(clock_now_ms(w), Some(fn(id : String) -> Result[Option[(String, Option[Int], Option[Int64])], String] { station_store::lookup_job_status(db, id) }), live=true)
   for id in report.adopted { schedule.adopted.add(id) }
-  waits_taken_up(w, db, owner, owner.mono_ms())
+  waits_back(w, db, owner)
   match deliver_pending(w, s, engine, db, owner) { Err(e) => io_eprintln(w, e); _ => () }
 }

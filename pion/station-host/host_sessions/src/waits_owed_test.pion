@@ -1,16 +1,9 @@
 import "base_codec"
 import "sql_db"
 
-// What the chats wait for is taken up from the store. Where it did not say that as it was asked, or did not take the end of the
-// turn that says it, that is owed (look_again.pion, owed_ends.pion): each chat waits on to the same time and goes on once, and
-// what it holds for that is given no sooner, though it be let go of meanwhile.
-
-// While `go` runs the store says nothing of `table`.
-fn ow_unread(s : Scope, db : sql_db::Db, table : String, go : (Scope) -> Unit) -> Unit {
-  jno_must_run(db, "ALTER TABLE " + table + " RENAME TO ow_away", [])
-  go(s)
-  jno_must_run(db, "ALTER TABLE ow_away RENAME TO " + table, [])
-}
+// What a chat waits for is said by the end of its last turn. Where the store did not take that end it is owed (owed_ends.pion):
+// the chat waits on to the same time and goes on once, and what it holds for that is given no sooner, though it be let go of
+// meanwhile.
 
 // While `go` runs the store takes none of `writes`, each as a trigger has it ("INSERT ON turns"), for `why`.
 fn ow_untaken(s : Scope, db : sql_db::Db, writes : Array[String], go : (Scope) -> Unit, why~ : String = "disk full") -> Unit {
@@ -70,233 +63,6 @@ fn ow_round(w : World, s : Scope, engine : SessionEngine, db : sql_db::Db, owner
   settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
   fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
   for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-}
-
-// Whether a turn was begun with s1's message ("add this too" has those letters too).
-fn ow_gives_hi(sent : String) -> Bool { sent.contains("\\nhi\\n") }
-
-test "waits owed: a start that did not read what its chats wait for gives them nothing till it did, and each waits on to the same time" (w : World) {
-  // ("held", "full", "hidden", "unread": s1's message waits for the station's own try; of a model at its capacity it is that
-  // message that is not read, and a turn left open that the store does not close hides that s1 waits; "unread": nor is that
-  // message read with the next look. "handed": its agent's wait, longer as the process before said. `more`: something was said
-  // since, which goes at once, with what was held)
-  for what in ["network", "agent", "handed", "held", "full", "hidden", "unread"] { for more in [false, true] {
-    if more && (what == "handed" || what == "unread") { continue }
-    bpr_run(w, "owed-start-" + what + "-" + more.to_string(), ["s1"], fn(s, engine, db, base, told) {
-      let clock = ActorClock::new(1700000000000L, 0L)
-      let first = ow_owner(base, engine, clock)
-      let at = what + (if more { ", more said" } else { "" })
-      let holds = what != "network" && what != "agent" && what != "handed"
-      if holds { rn_hold(w, s, engine, db, first, if what == "full" { "overloaded" } else { "network" }) } else { rk_waits(db, first, if what == "handed" { "agent" } else { what }); ow_now(db, clock) }
-      if what == "hidden" { jno_must_run(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('open','s1','input',40)", []) }
-      let due = ow_left(first, clock) + (if what == "handed" { 5000L } else { 0L })
-      clock.advance(10000L)
-      let owner = ow_next(first, engine, clock)
-      let from = ClaimedHandover::none(owner.data + "/run")
-      if what == "handed" { from.waiting.set("s1", (due - 10000L, 30L)) }
-      let start = fn(_s : Scope) -> Unit { restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed)) }
-      if what == "hidden" { ow_untaken(s, db, ow_ends(), start) } else { ow_unread(s, db, if what == "full" { "letter_deliveries" } else { "turns" }, start) }
-      owner.failover.catch_up.begin(owner.mono_ms())
-      if more { rk_said_since(db, clock) }
-      br_ready(owner)
-      debug_assert(ow_left(owner, clock) == -1L && deliver_pending(w, s, engine, db, owner).is_ok(), at + ": not read")
-      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-      let sent = bpr_launched(told)
-      debug_assert(sent.length() == (if more { 1 } else { 0 }) && (!more || (sent[0].contains("add this too") && ow_gives_hi(sent[0]) == holds)), at + ": given before it was read: " + sent.join("|"))
-      let started = clock.now_mono()
-      if what == "unread" {
-        ow_unread(s, db, "letter_deliveries", fn(s : Scope) -> Unit { la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS) })
-        debug_assert(ow_left(owner, clock) == -1L && bpr_launched(told).length() == 0, at + ": what it holds is not read: it does not stand yet")
-        clock.advance(LOOK_AGAIN_FIRST_MS)
-      }
-      la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
-      debug_assert(owner.failover.look_again.waits is None && bpr_launched(told).length() == 0, at + ": read, nothing given for that")
-      if more {
-        debug_assert(ow_left(owner, clock) == -1L, at + ": waits no more")
-        owner.active["s1"].input.release(w)
-      } else {
-        debug_assert(ow_left(owner, clock) == due - 10000L - (clock.now_mono() - started) && owner.failed_input.contains("s1") == holds, at + ": waits for " + ow_left(owner, clock).to_string() + " of " + due.to_string())
-        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok() && bpr_launched(told).length() == 0, at + ": till then")
-        ow_round(w, s, engine, db, owner, clock, ow_left(owner, clock))
-        if holds { br_received(w, db, owner, told) } else { rk_begun(w, owner, told, at) }
-      }
-    })
-  } }
-}
-
-test "waits owed: a try that is due is made though what the chats wait for is not all read yet" (w : World) {
-  // (`handed`: the process before said how long it has)
-  for why in ["overloaded", "borrow"] { for handed in [false, true] {
-    bpr_run(w, "owed-due-" + why + "-" + handed.to_string(), ["s1"], fn(s, engine, db, base, told) {
-      let clock = ActorClock::new(1700000000000L, 0L)
-      let first = ow_owner(base, engine, clock)
-      let at = why + (if handed { ", handed over" } else { "" })
-      rn_hold(w, s, engine, db, first, why)
-      let owner = ow_next(first, engine, clock)
-      let from = ClaimedHandover::none(owner.data + "/run")
-      if handed { from.waiting.set("s1", (30000L, 30L)) }
-      jno_must_run(db, "ALTER TABLE session_recover_wait_meta RENAME COLUMN complete TO complete_away", [])
-      restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
-      let due = ow_left(owner, clock)
-      debug_assert(owner.failover.look_again.waits is Some(_) && due > 0L, at + ": it waits, and not all was read")
-      // (the actor comes back only as it says itself)
-      let until = clock.now_mono() + due
-      let mut rounds = 0
-      while clock.now_mono() < until {
-        rounds += 1
-        let left = waiting_delay_ms(owner, clock.now_mono())
-        debug_assert(left >= 0L && rounds < 20 && bpr_launched(told).length() == 0, at + ": before it is due, round " + rounds.to_string() + ", the next in " + left.to_string())
-        clock.advance(left)
-        fire_due_waiting(w, s, engine, db, owner, clock.now_mono())
-      }
-      debug_assert(clock.now_mono() == until && owner.failover.look_again.waits is Some(_), at + ": due now, and not all read still")
-      for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-      // (one its lender did not serve looks again for that by its timer)
-      if why == "borrow" { ow_round(w, s, engine, db, owner, clock, 500L) }
-      lg_given(w, db, owner, told, at)
-      jno_must_run(db, "ALTER TABLE session_recover_wait_meta RENAME COLUMN complete_away TO complete", [])
-    })
-  } }
-}
-
-test "waits owed: what a turn just over waits for, or a chat come here, not read then, is taken up with the next look to its own time" (w : World) {
-  // ("since": nor was what s1 waited for before that turn, as this process began)
-  for how in ["over", "since", "came"] {
-    bpr_run(w, "owed-over-" + how, ["s1"], fn(s, engine, db, base, told) {
-      let clock = ActorClock::new(1700000000000L, 0L)
-      let first = ow_owner(base, engine, clock)
-      let owner = ow_next(first, engine, clock)
-      if how != "over" { rk_waits(db, first, "agent"); ow_now(db, clock) }
-      if how == "since" {
-        let from = ClaimedHandover::none(owner.data + "/run")
-        from.waiting.set("s1", (25000L, 30L))
-        ow_unread(s, db, "turns", fn(_s : Scope) -> Unit {
-          restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
-        })
-        rk_said_since(db, clock)
-        br_ready(owner)
-        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), how + ": looked at")
-        for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-        debug_assert(bpr_launched(told).length() == 1 && handle_turn_written(db, owner, "s1", owner.active["s1"].turn, owner.wall_ms(w)).is_ok(), how + ": at work")
-      }
-      if how == "came" {
-        ow_unread(s, db, "turns", fn(s : Scope) -> Unit { handle_moved_keys(w, s, engine, db, owner.data, owner, rk_remote(w, engine, db, owner), None, None, "s1", fn(_e) { false }) })
-      } else {
-        let turn = if how == "over" { ow_at_work(w, s, engine, db, owner, clock, told) } else { owner.active["s1"].turn }
-        jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)])
-        ow_unread(s, db, "handed_over", fn(s : Scope) -> Unit { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) })
-        debug_assert(ow_ended(db, turn) == "completed/waiting/", how + ": ended " + ow_ended(db, turn))
-      }
-      debug_assert(!owner.active.contains("s1") && ow_left(owner, clock) == -1L, how + ": not read")
-      la_later(w, s, engine, db, owner, clock, waiting_delay_ms(owner, clock.now_mono()))
-      debug_assert(ow_left(owner, clock) == (if how == "came" { 30000L } else { 60000L }) - LOOK_AGAIN_FIRST_MS && bpr_launched(told).length() == 0, how + ": waits for " + ow_left(owner, clock).to_string())
-    })
-  }
-}
-
-test "waits owed: a press on a chat whose wait the start did not read is taken, and what it gives is held no more for that wait once read" (w : World) {
-  bpr_run(w, "owed-pressed", ["s1"], fn(s, engine, db, base, told) {
-    let clock = ActorClock::new(1700000000000L, 0L)
-    let first = ow_owner(base, engine, clock)
-    rn_hold(w, s, engine, db, first, "network")
-    clock.advance(10000L)
-    let owner = ow_next(first, engine, clock)
-    ow_unread(s, db, "turns", fn(_s : Scope) -> Unit {
-      restore_handed(db, owner, ClaimedHandover::none(owner.data + "/run"), clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
-    })
-    br_ready(owner)
-    // (no turn begins with it at once: the store takes none)
-    rn_store_full(db)
-    let said = rn_press(w, s, engine, db, owner, rn_notice(db))
-    for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-    rn_store_mended(db)
-    debug_assert(said == "" && owner.failover.look_again.waits is Some(_) && bpr_launched(told).length() == 0, "taken, not begun: " + said)
-    la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
-    for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-    debug_assert(owner.failover.look_again.waits is None, "read")
-    lg_given(w, db, owner, told, "with the next look")
-  })
-}
-
-test "waits owed: a turn taken up waits as long as the process before said it has left, or as it says since, though the store said nothing for a while" (w : World) {
-  // (`anew`: its agent says that it waits, before what it said earlier was read)
-  for anew in [false, true] {
-    bpr_run(w, "owed-mid-turn-" + anew.to_string(), ["s1"], fn(s, engine, db, base, _told) {
-      let clock = ActorClock::new(1700000000000L, 0L)
-      let owner = ow_owner(base, engine, clock)
-      jno_must_run(db, "UPDATE turns SET ended_at=NULL,outcome=NULL,detail=NULL,declared='waiting',wait_seconds=900,state_seq=1 WHERE id='t-s1'", [])
-      jno_must_run(db, "UPDATE sessions SET running=1 WHERE key='s1'", [])
-      let run = hr_mk_running("t-s1", 1L, None, opening=false)
-      owner.active.set("s1", run)
-      let from = ClaimedHandover::none(owner.data + "/run")
-      from.mid_waiting.set("s1", ("t-s1", 700000L, 900L, 1L))
-      let left = fn() -> Int64 { mid_turn_wait_left(owner, "s1", "t-s1", clock.now_mono()).unwrap_or(-1L) }
-      ow_unread(s, db, "turns", fn(s : Scope) -> Unit {
-        restore_handed(db, owner, from, clock.now_wall(), clock.now_mono(), owed=Some(engine.owed))
-        la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
-      })
-      debug_assert(left() == -1L, "not read, twice")
-      if anew {
-        jno_must_run(db, "UPDATE turns SET wait_seconds=60,state_seq=2 WHERE id='t-s1'", [])
-        arm_mid_turn_wait(owner, "s1", "t-s1", 60L, clock.now_mono(), decl_seq=2L)
-      }
-      la_later(w, s, engine, db, owner, clock, 2L * LOOK_AGAIN_FIRST_MS)
-      let due = if anew { 60000L } else { 700000L - LOOK_AGAIN_FIRST_MS }
-      debug_assert(left() == due - 2L * LOOK_AGAIN_FIRST_MS && ow_ended(db, "t-s1") == "open", (if anew { "said anew: " } else { "" }) + "waits for " + left().to_string())
-      run.input.release(w)
-    })
-  }
-}
-
-test "waits owed: a chat whose compaction's end the store did not take is idle once it does, and waits on to the same time" (w : World) {
-  let ends = ["UPDATE OF context_before ON sessions WHEN NEW.context_before IS NULL", "UPDATE OF running ON sessions WHEN NEW.running=0", "INSERT ON entries WHEN NEW.author_kind='station'"]
-  // (one of its writes refused; all of them locked by another writer, which is waited for once. `more`: a turn began since with
-  // what was said, and stays under way)
-  for c in [([ends[0]], "disk full", false), ([ends[0]], "disk full", true), ([ends[1]], "disk full", false), (ends, "database is locked", false)] {
-    let (writes, why, more) = c
-    bpr_run(w, "owed-compacted", ["s1"], fn(s, engine, db, base, told) {
-      let clock = ActorClock::new(1700000000000L, 0L)
-      let owner = ow_owner(base, engine, clock)
-      let at = writes.join(", ") + ": " + why + (if more { ", more said" } else { "" })
-      let said = if writes.length() == 1 { "Context compacted" } else { "" }
-      rk_waits(db, owner, "network")
-      ow_now(db, clock)
-      br_ready(owner)
-      jno_must_run(db, "UPDATE sessions SET runtime_session_id='rs-1' WHERE key='s1'", [])
-      debug_assert(compact_chat(w, s, engine, db, owner, "s1").is_ok() && ow_left(owner, clock) == -1L, at + ": at work on it")
-      jno_must_run(db, "UPDATE sessions SET context_before=100 WHERE key='s1'", [])
-      // (what the end itself asks of the store, before what its chat waits for is)
-      let refused : Map[String, Bool] = Map::new()
-      db.set_timing_hook(Some(fn(_op : String, sql : String, _ms : Int64, _rows : Int, failed : Option[String]) -> Unit { if failed is Some(_) { refused.set(sql, true) } }))
-      ow_untaken(s, db, writes, fn(s : Scope) -> Unit { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) }, why~)
-      db.set_timing_hook(None)
-      let _ = bpr_launched(told)
-      debug_assert(refused.length() == 1, at + ": asked " + refused.length().to_string() + " times")
-      if more {
-        rk_said_since(db, clock)
-        br_ready(owner)
-        debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
-        for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
-        debug_assert(bpr_launched(told).length() == 1, at + ": at work")
-      }
-      // (how long each write of what it says of the chat would wait for another's)
-      debug_assert(db.set_busy_timeout_ms(5000).is_ok(), at)
-      jno_must_run(db, "CREATE TABLE ow_waited(ms)", [])
-      jno_must_run(db, "CREATE TRIGGER ow_waits AFTER UPDATE OF running,context_before ON sessions BEGIN INSERT INTO ow_waited SELECT timeout FROM pragma_busy_timeout; END", [])
-      let heard : Array[String] = []
-      owner.told = Some(fn(rows : Array[base_codec::Json]) -> Unit { for r in rows { heard.push(field(r, "type") + ":" + field(r, "key")) } })
-      la_later(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
-      owner.told = None
-      let row = ma_row(db, "SELECT running,context_before IS NULL AS over,(SELECT COALESCE(GROUP_CONCAT(ms),'') FROM ow_waited) AS waited FROM sessions WHERE key='s1'")
-      if more {
-        debug_assert(int_column(row, "running") == 1L && text_column(row, "waited") == "" && owner.active.contains("s1"), at + ": under way still, as the store says")
-        owner.active["s1"].input.release(w)
-        return
-      }
-      debug_assert(int_column(row, "running") == 0L && int_column(row, "over") == 1L && text_column(row, "waited") == "0" && heard.contains("session:s1"), at + ": over, said once with no wait (" + text_column(row, "waited") + "), and told: " + heard.join("|"))
-      debug_assert(ow_left(owner, clock) == 30000L - LOOK_AGAIN_FIRST_MS && bpr_said(db, 1L).join("|") == said, at + ": waits for " + ow_left(owner, clock).to_string() + ", said: " + bpr_said(db, 1L).join("|"))
-    })
-  }
 }
 
 test "waits owed: a turn whose end the store takes late waits as it said it would, or for its account's allowance" (w : World) {
@@ -365,20 +131,25 @@ test "waits owed: an end handed on, and not taken as the next process starts eit
 }
 
 test "waits owed: a wait let go of before the store took the end of its turn is over with that end, and nobody is told or woken" (w : World) {
-  // ("agent": as its agent said; "network": for the station's own try, with s1's message held. "thread": stopped in its thread,
-  // as a Monoid Hub gives it)
-  for what in ["agent", "network"] { for how in ["stopped", "thread", "cleared"] {
+  // ("agent": as its agent said; "network", "limit": for the station's own try, or its account's allowance, with s1's message
+  // held. "thread": stopped in its thread, as a Monoid Hub gives it)
+  for what in ["agent", "network", "limit"] { for how in ["stopped", "thread", "cleared"] {
     bpr_run(w, "owed-gone-" + what + "-" + how, ["s1"], fn(s, engine, db, base, told) {
       let clock = ActorClock::new(1700000000000L, 0L)
       let owner = ow_owner(base, engine, clock)
       let at = what + ", " + how
       let heard : Array[String] = []
       owner.opener = Some(fn(turn : String, _ : String, state : String, _ : String) -> Unit { heard.push(turn + ":" + state) })
-      let turn = if what == "agent" { ow_at_work(w, s, engine, db, owner, clock, told) } else { "t-s1" }
+      jno_must_run(db, "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,link,created_at,led) VALUES('','s1','','lead','s1','Led chat','',500,1)", [])
+      let turn = if what == "network" { "t-s1" } else { ow_at_work(w, s, engine, db, owner, clock, told) }
       if what == "agent" { jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)]) }
       ow_untaken(s, db, ow_ends(), fn(s : Scope) -> Unit {
-        if what == "agent" { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) } else { rn_hold(w, s, engine, db, owner, "network") }
-        debug_assert(owner.waiting.contains("s1") && engine.owed.by.contains("s1"), at + ": it waits, its turn's end owed")
+        match what {
+          "agent" => ow_over(w, s, engine, db, owner, None, TurnFailKind::Other)
+          "limit" => ow_over(w, s, engine, db, owner, Some("You've hit your usage limit."), TurnFailKind::RateLimit)
+          _ => rn_hold(w, s, engine, db, owner, "network")
+        }
+        debug_assert(owner.waiting.contains("s1") == (what != "limit") && engine.owed.ends_waiting("s1"), at + ": it waits, its turn's end owed")
         match how {
           "stopped" => debug_assert(stop_session_at(db, owner, "s1", waiting_jobs(owner.data), owner.wall_ms(w), fn() { Ok(()) }).is_ok(), at + ": taken")
           "thread" => {
@@ -393,7 +164,7 @@ test "waits owed: a wait let go of before the store took the end of its turn is 
       settle_owed_ends(Some(w), engine, db, owner, clock.now_mono())
       debug_assert(ow_ended(db, turn) == "aborted//other: stopped while waiting" && ow_left(owner, clock) == -1L, at + ": ended " + ow_ended(db, turn))
       // (a message held for that try goes into the new context)
-      let given = what == "network" && how == "cleared"
+      let given = what != "agent" && how == "cleared"
       ow_round(w, s, engine, db, owner, clock, LOOK_AGAIN_FIRST_MS)
       debug_assert(deliver_pending(w, s, engine, db, owner).is_ok(), at + ": looked at")
       for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
@@ -402,6 +173,35 @@ test "waits owed: a wait let go of before the store took the end of its turn is 
         debug_assert(bpr_launched(told).length() == 0 && !has_pending_delivery(db, "s1"), at + ": woken")
       }
       debug_assert(heard.length() == 0, at + ": its leader is told " + heard.join("|"))
+      debug_assert(text_column(ma_row(db, "SELECT COALESCE(owed,'') AS owed FROM opened_chats"), "owed") == "", at + ": or is to be")
+    })
+  } }
+}
+
+test "waits owed: a turn that is over though the store did not take its end is not one cut off as the station is back in its workspace" (w : World) {
+  // (`more`: and what was said meanwhile is given then, that end written with its turn)
+  for how in ["one", "every"] { for more in [false, true] {
+    bpr_run(w, "owed-back-" + how + "-" + more.to_string(), ["s1"], fn(s, engine, db, base, told) {
+      let clock = ActorClock::new(1700000000000L, 0L)
+      let owner = ow_owner(base, engine, clock)
+      let turn = ow_at_work(w, s, engine, db, owner, clock, told)
+      jno_must_run(db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE id=?1", [base_codec::json_str(turn)])
+      ow_untaken(s, db, ow_ends(), fn(s : Scope) -> Unit { ow_over(w, s, engine, db, owner, None, TurnFailKind::Other) })
+      rk_leaves(w, db, owner, how)
+      if more { rk_said_since(db, clock) }
+      br_ready(owner)
+      rk_back(w, s, engine, db, owner, how)
+      if more {
+        for _ in 0..<2 { lg_lent(w, s, engine, db, owner) }
+        let sent = bpr_launched(told)
+        debug_assert(sent.length() == 1 && sent[0].contains("add this too") && ow_ended(db, turn) == "completed/waiting/", how + ": given " + sent.length().to_string() + " " + sent.join("|") + ", ended " + ow_ended(db, turn))
+        owner.active["s1"].input.release(w)
+      } else {
+        debug_assert(bpr_launched(told).length() == 0 && ow_ended(db, turn) == "open", how + ": taken up again, or ended " + ow_ended(db, turn))
+        ow_round(w, s, engine, db, owner, clock, OWED_END_FIRST_MS)
+        debug_assert(ow_ended(db, turn) == "completed/waiting/" && ow_left(owner, clock) == 60000L - OWED_END_FIRST_MS, how + ": ended " + ow_ended(db, turn) + ", waits for " + ow_left(owner, clock).to_string())
+        debug_assert(bpr_launched(told).length() == 0, how + ": not before that")
+      }
     })
   } }
 }

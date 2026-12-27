@@ -727,6 +727,7 @@ fn handoff_recover_chat_out_record(
 }
 
 /// Actor finalization for a recovered native chat (`kind == "chat"`): marks `handed:<ws>`, deliveries, and emits `moved` event.
+/// False where the chat is here again, or on its way: nothing of it is changed.
 fn handoff_finalize_recovered_chat_in_actor(
   db : sql_db::Db,
   owner : TurnOwner,
@@ -734,18 +735,18 @@ fn handoff_finalize_recovered_chat_in_actor(
   home_ws : String,
   sk : String,
   now_ms : Int64,
-) -> Unit {
+) -> Bool {
   let hrow = match db.first("SELECT station, ws, thread, there FROM handed_over WHERE session=?1 LIMIT 1", [base_codec::json_str(sk)]) {
     Ok(Some(r)) => r
-    _ => return
+    Ok(None) => return false
+    Err(_) => return true
   }
   let to = text_column(hrow, "station")
   let ws_col = text_column(hrow, "ws")
   let eff_ws = if ws_col != "" { ws_col } else { home_ws }
   let thread_a = int_column(hrow, "thread")
   let thread_b = int_column(hrow, "there")
-  // (one on its way back goes on here)
-  if eff_ws != "" && handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms) is Ok(false) { return }
+  if eff_ws != "" && handoff_chat_finalize_source_db(db, sk, eff_ws, now_ms) is Ok(false) { return false }
   detach_warm_for_retry(owner, sk)
   abandon_session_retries(owner, sk)
   wait_let_go(owner, sk)
@@ -753,4 +754,5 @@ fn handoff_finalize_recovered_chat_in_actor(
     Some(r) => handoff_chat_emit_moved_event(r, sk, to, thread_a, thread_b, eff_ws, home_ws)
     None => ()
   }
+  true
 }

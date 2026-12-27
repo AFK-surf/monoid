@@ -911,16 +911,12 @@ fn restore_silent_retry_state(owner : TurnOwner, handed : ClaimedHandover) -> Un
 }
 
 fn restore_handed(db : sql_db::Db, owner : TurnOwner, handed : ClaimedHandover, now : Int64, now_mono : Int64, owed~ : Option[OwedEnds] = None, db_stop~ : Option[Int64] = None) -> Unit {
+  till_stopped(db, db_stop, fn() -> Unit { close_all_orphan_turns(db, owner) })
   restore_silent_retry_state(owner, handed)
-  let again = owner.failover.look_again
-  waits_on(owner, db, handed.waiting, now_mono, mid=Some((handed.mid_waiting, now_mono)), fn() -> Unit {
-    again.orphans = failed_in(owner, db, fn() -> Unit { till_stopped(db, db_stop, fn() -> Unit { close_all_orphan_turns(db, owner) }) })
-    restore_waiting_timers(db, owner, handed.waiting, now, now_mono, owed~)
-    restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
-    take_up_notices(db, owner, handed.notices, now)
-    // (what is held for one of them not read, none stands: each is taken up with what it holds, chat by chat)
-    if failed_in(owner, db, fn() -> Unit { overload_inputs_taken(db, owner) }) { owner.waiting.clear() }
-  })
+  restore_waiting_timers(db, owner, handed.waiting, now, now_mono, owed~)
+  restore_mid_turn_waits(db, owner, handed.mid_waiting, now_mono)
+  take_up_notices(db, owner, handed.notices, now)
+  overload_inputs_taken(db, owner)
   for k in handed.tools_restarts.keys() { owner.failover.tools.restarts.set(k, handed.tools_restarts[k]) }
   for k in handed.tools_retry_ms.keys() {
     let left_ms = handed.tools_retry_ms[k]
