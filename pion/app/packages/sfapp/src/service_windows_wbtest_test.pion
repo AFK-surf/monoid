@@ -10,8 +10,9 @@ import "ui"
 // A web service is shown by one window beside the app's own at a time, whichever way it was opened there: its chat's
 // tab or its page in a window of its own, or beside its chat in the chat's own. Every way to it brings that window to
 // the front and leaves the app's as it is. What the chat's own window shows beside the chat is let go of, and kept a
-// while, as that is closed. (The desk is menu_bar_wbtest_test.pion's; what is asked of the service, and what its page
-// shows, window_search_wbtest_test.pion's.)
+// while, as that is closed. What is asked of a chat in a window of its own is seen in the window it opens in, no other
+// brought over it. (The desk is menu_bar_wbtest_test.pion's; what is asked of the service, and what its page shows,
+// window_search_wbtest_test.pion's.)
 
 ///|
 /// The web service the chat s-c1 runs: its page.
@@ -448,4 +449,84 @@ test "a chat's web service opened beside the chat in the chat's own window as th
     d.service_beside(wid, tab="jobs") |> ignore
     if service_stands() != (true, false) { panic("\{how}, behind another tab: open \{service_stands().0}, kept \{service_stands().1}") }
   }
+}
+
+///|
+/// What of the chat s-c1 a link opens in the app's window, beside that chat or over it: a name, the link, and whether it
+/// is there.
+fn chat_details() -> Array[(String, sfbase::LinkTarget, (MenuDesk) -> Bool)] {
+  let link = sfbase::LinkTarget::{ ..sfbase::link_target(codec::Json::Null), workspace: "ws1", station: "st1" }
+  let history = fn(d : MenuDesk) { chat_on_top("s-c1") && sfdesk::side_now(d.src, cw_chat).1 == "s-c1" }
+  [
+    ("its web service", sfbase::LinkTarget::{ ..link, opens: "item", session: "s-c1", service: "j-web" }, fn(_) { sfbase::tab_full_is("ws1/st1", "s-c1", web_service_tab) }),
+    ("an agent's history, by its item", sfbase::LinkTarget::{ ..link, opens: "item", session: "s-c1", history: "s-c1" }, history),
+    ("an agent's history", sfbase::LinkTarget::{ ..link, opens: "chat", chat: "s-c1", history: "s-c1" }, history),
+  ]
+}
+
+///|
+test "a link to a web service or an agent's history of a chat in a window of its own, pressed there, in another chat's window, in the app's, on another chat or in another workspace, or outside the app: seen in the app's window, that one in front, no other brought over it" {
+  for what in chat_details() {
+    for away in [false, true] {
+      for from in ["the chat's own window", "another chat's window", "the app's window", "none, outside the app"] {
+        let at = "\{what.0}, the app's window in another workspace \{away}, pressed in \{from}"
+        let d = menu_desk()
+        let other = d.window(sfbase::chat_ref("ws1/st1", "s-c3"))
+        let own = d.window(cw_chat)
+        d.front(0)
+        d.t.in_window(0, fn() {
+          if away {
+            sfbase::pick_workspace(d.src, d.other_workspace())
+            sfbase::nav_home()
+          } else {
+            sfbase::open_page(.Chat(sfbase::chat_ref("ws1/st1", "s-c2")))
+          }
+        })
+        d.t.run_for(ui::move_most_ms)
+        if d.there(0, fn() { chat_on_top("s-c1") }) { panic("\{at}: that chat there before") }
+        let wid = match from {
+          "the chat's own window" => own
+          "another chat's window" => other
+          _ => 0
+        }
+        d.fronted.clear()
+        d.t.in_window(wid, fn() { if !sfbase::open_target(d.src, what.1, wid == 0 && from.contains("outside"), None) { panic("\{at}: the link opens nothing") } })
+        d.t.run_for(ui::move_most_ms)
+        if !(what.2)(d) || collections::arr_any(d.fronted, fn(w) { w != 0 }) || (wid != 0 && d.fronted.is_empty()) { panic("\{at}: there \{(what.2)(d)}, to the front [\{d.came()}], the app's window at [\{d.stands(0)}]") }
+      }
+    }
+  }
+}
+
+///|
+test "a chat in a window of its own, its web service and a task of it found by ⌘K in the app's window: the service there, in front still, no other window brought over it; the task beside the chat in its own window, that one alone to the front, a picture open over it put down, the app's as it was; while that one asks something, that one alone to the front, nothing opened there" {
+  let task = core_bus::TypedFoundItem::{ ..service_found(), kind: "job", open: Some(core_bus::TypedFoundOpen::{ to: "task", station: "ws1/st1", chat: Some("s-c1"), job: Some("j-ci"), root: None, path: None, how: None }) }
+  // (the made-up core says that chat's tasks)
+  let d = menu_desk(mode="chat-subchats-jobs")
+  let own = d.window(cw_chat)
+  let found = fn(it : core_bus::TypedFoundItem) {
+    d.fronted.clear()
+    d.t.in_window(0, fn() { sfbase::open_found(it, src=d.src) })
+    d.t.run_for(ui::move_most_ms)
+  }
+  let beside = fn() { cw_button_at(d.t, own, sf::t("web-pages.chat.closePanel")) is Some(_) }
+  d.front(0)
+  d.t.in_window(0, fn() { sfbase::open_page(.Chat(sfbase::chat_ref("ws1/st1", "s-c2"))) })
+  d.t.run_for(ui::move_most_ms)
+  let stood = d.stands(0)
+  let tabs = sfdesk::side_now(d.src, cw_chat)
+  let as_it_was = fn() { chat_on_top("s-c2") && d.stands(0) == stood && sfdesk::side_now(d.src, cw_chat) == tabs }
+  for what in what_asks() {
+    (what.1)(d, own)
+    found(task)
+    if d.fronted.is_empty() || collections::arr_any(d.fronted, fn(w) { w != own }) || !(what.2)(d, own) || beside() || !as_it_was() { panic("\{what.0} there: to the front [\{d.came()}], asked still \{(what.2)(d, own)}, 任务 beside the chat \{beside()}, the app's window at [\{d.stands(0)}]") }
+    d.answered(own)
+  }
+  // (the picture that was being marked there is open still)
+  if !d.there(own, sfbase::preview_open) { panic("no picture open there") }
+  found(task)
+  if d.fronted != [own] || !beside() || !cw_finds(d.t, own, "第 3 步通过：单元测试全部通过") || d.there(own, sfbase::preview_open) || !as_it_was() { panic("the task: to the front [\{d.came()}], 任务 beside the chat \{beside()}, what it said there \{cw_finds(d.t, own, "第 3 步通过：单元测试全部通过")}, a picture over it \{d.there(own, sfbase::preview_open)}, the app's window at [\{d.stands(0)}], its chat's tabs [\{sfdesk::side_now(d.src, cw_chat).0.join(" ")}]") }
+  d.front(0)
+  found(service_found())
+  if !d.fronted.is_empty() || !sfbase::tab_full_is("ws1/st1", "s-c1", web_service_tab) { panic("the service: to the front [\{d.came()}], over the app's window \{sfbase::tab_full_is("ws1/st1", "s-c1", web_service_tab)}") }
 }

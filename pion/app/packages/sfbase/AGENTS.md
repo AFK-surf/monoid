@@ -89,4 +89,5 @@
   page, its chat's tab, beside its chat in the chat's own window): what leads to it asks for that window
   (`service_window_front`, `window_front`, `tab_window_front`) before it changes anything of the app's. What a chat's own
   window has beside the chat is let go of as its tab, the panel or the window closes, never as what else showed it goes
-  (`window_side_has`).
+  (`window_side_has`). What of that chat opens in the app's window (a link's service or history) never brings the chat's
+  own over it (`chat_left_there`); what opens beside the chat opens there (`in_chat_window`).

@@ -206,7 +206,8 @@ pub fn open_found_chat(src : Source, ch : FoundChat) -> Unit {
 /// Opens what was found where the core says it opens (SearchItem.open: search-open.ts `openOf`): a service its chat and
 /// its page over it, a task or anything else in a chat that chat; a station its page; a member the workspace's people; a
 /// file its place in its station's files (a text read, a video or a song played, else its folder shown). Nothing where
-/// it opens nowhere.
+/// it opens nowhere. Of a chat in a window of its own, a task is shown beside it there, a service in the app's window,
+/// that one left where it is.
 pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
   let o = match it.open {
     Some(o) => o
@@ -230,17 +231,18 @@ pub fn open_found(it : core_bus::TypedFoundItem, src? : Source) -> Unit {
     _ =>
     match chat {
       Some(r) => {
-        // (a web service a window beside the app's shows already: that one, no chat opened here for it)
-        if o.to == "service" && o.job is Some(job) && service_window_front(o.station, job) { return }
-        open_page(.Chat(r))
         match o.job {
-          Some(job) if o.to == "service" => open_page(.Service(o.station, job))
-          Some(job) if job != "" =>
-          match src {
-            Some(s) => (shell.v.open_job)(s, r, job)
-            Option::None => ()
+          Some(job) if o.to == "service" => {
+            // (a window beside the app's shows it already: that one, no chat opened here for it)
+            if service_window_front(o.station, job) { return }
+            if !window_has_chat(r.station, r.session) { open_page(.Chat(r)) }
+            open_page(.Service(o.station, job))
           }
-          _ => ()
+          Some(job) if job != "" && src is Some(s) => {
+            open_page(.Chat(r))
+            in_chat_window(r, fn() { (shell.v.open_job)(s, r, job) })
+          }
+          _ => open_page(.Chat(r))
         }
       }
       Option::None => ()
