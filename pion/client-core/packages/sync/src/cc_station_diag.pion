@@ -126,7 +126,11 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
           None => false
         })
         if !anew && seen.net_only && !off_net {
-          self.station_links.set(st, StationLinkSeen::{ ..seen, net_only: false })
+          let next = StationLinkSeen::{ ..seen, net_only: false }
+          self.station_links.set(st, next)
+          if views::link_down(next.state, next.last, next.cause) {
+            self.clear_host_silent(st)
+          }
         }
         let seen = if !anew && seen.net_only && !off_net { StationLinkSeen::{ ..seen, net_only: false } } else { seen }
         if !anew && seen.state != "offline" && !(seen.state == "connecting" && seen.last == Some("offline")) {
@@ -154,6 +158,9 @@ pub fn ClientCore::recause_station_links(self : ClientCore) -> Unit {
         }
         let updated = StationLinkSeen::{ ..seen, cause: next_cause, late, net_only: seen.net_only && next_cause == Some("network") }
         self.station_links.set(st, updated)
+        if views::link_down(updated.state, updated.last, updated.cause) {
+          self.clear_host_silent(st)
+        }
         self.push_subs_where(fn(t : protocol::Topic) -> Bool {
           t.name == "stationDiag" && topic_text(t, "station") == st
         })
@@ -346,6 +353,9 @@ pub fn ClientCore::note_station_link(self : ClientCore, st : String, state : Con
   let was_down = match was { Some(w) => views::link_down(w.state, w.last, w.cause); None => !self.link_up(st) }
   let had_up = self.any_station_link_up()
   self.station_links.set(st, seen)
+  if now_down {
+    self.clear_host_silent(st)
+  }
   self.note_station_down(st, was, seen, state)
   // (the cloud's socket down, the first station reached or the last let go: whether the device is on the network moved,
   // so why the others are down too)
