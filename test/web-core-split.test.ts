@@ -12,7 +12,7 @@ import { warmAfterView } from "../web/src/app/warm-core.ts";
 import { CoreDownloadError, CoreWasmError, instantiateSplitWasm } from "../web/src/core/core-split.ts";
 import { loadHotWasm, loadWasmPart } from "../web/src/core/split-fetch.ts";
 import { hasPionJSPI, type JSPI } from "../web/src/core/pion-host.ts";
-import { appFile, appWasmName, coreWasmName } from "../web/src/core/wasm-assets.ts";
+import { appFile, appWasmName, CORE_RELOAD, coreWasmName } from "../web/src/core/wasm-assets.ts";
 
 // Binaryen 134's ABI in miniature. run(x) calls the host once, then calls table[0].
 // The cold module imports that table and replaces the placeholder with x => x + 1.
@@ -114,7 +114,7 @@ test("only a complete split package and JSPI select the hot core on loopback", t
   assert.equal(appFile("core.cold.wasm", "v1"), "/mbui/core.cold.wasm?b=v1&h=" + "c".repeat(64));
 });
 
-test("the page selects both hashed parts only with JSPI and never preloads a second Wasm", t => {
+test("the page preloads only the selected Wasm and skips a hot part that may need a reload", async t => {
   const hashes: Record<string, string> = { "stillfail_web.wasm": "a".repeat(64) };
   Object.assign(globalThis, { __APP_WASM_HASHES__: hashes, __APP_VERSION__: "v1", __WASM_SPLIT__: "local", location: new URL("http://localhost") });
   t.after(() => {
@@ -126,12 +126,36 @@ test("the page selects both hashed parts only with JSPI and never preloads a sec
   hashes["stillfail_web.cold.wasm"] = "c".repeat(64);
   assert.equal(appFile(appWasmName(false)), "/mbui/stillfail_web.wasm?b=v1&h=" + hashes["stillfail_web.wasm"]);
   assert.equal(appFile(appWasmName(true)), "/mbui/stillfail_web.hot.wasm?b=v1&h=" + hashes["stillfail_web.hot.wasm"]);
-  const hints: string[] = [];
-  preloadApp({
-    createElement() { return {}; },
-    head: { appendChild(link: { href: string }) { hints.push(link.href); } },
-  } as unknown as Document);
-  assert.deepEqual(hints.filter(s => s.includes(".wasm?")), hasPionJSPI() ? [] : [appFile("stillfail_web.wasm")]);
+  const original = Object.getOwnPropertyDescriptor(globalThis, "caches");
+  const wasm = WebAssembly;
+  t.after(() => {
+    if (original) Object.defineProperty(globalThis, "caches", original);
+    else Reflect.deleteProperty(globalThis, "caches");
+    Object.assign(globalThis, { WebAssembly: wasm });
+  });
+  async function hints(match?: () => Promise<Response | undefined>) {
+    const links: HTMLLinkElement[] = [];
+    const calls: unknown[][] = [];
+    Object.defineProperty(globalThis, "caches", { configurable: true,
+      value: match && { match(...args: unknown[]) { calls.push(args); return match(); } },
+    });
+    preloadApp({
+      createElement() { return {}; },
+      head: { appendChild(link: HTMLLinkElement) { links.push(link); } },
+    } as unknown as Document);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.ok(links.some(link => link.href === appFile("host.js")));
+    if (match) assert.deepEqual(calls, [["http://localhost/mbui/stillfail_web.hot.wasm", { cacheName: CORE_RELOAD }]]);
+    return links.filter(link => link.as === "fetch");
+  }
+  const hint = { rel: "preload", as: "fetch", crossOrigin: "anonymous" };
+  Object.assign(globalThis, { WebAssembly: Object.create(wasm, { Suspending: { value: undefined } }) });
+  assert.deepEqual(await hints(), [{ ...hint, href: appFile("stillfail_web.wasm") }]);
+  Object.assign(globalThis, { WebAssembly: Object.create(wasm, { Suspending: { value() {} }, promising: { value() {} } }) });
+  assert.deepEqual(await hints(), []);
+  assert.deepEqual(await hints(async () => new Response(null)), []);
+  assert.deepEqual(await hints(async () => { throw Error("storage denied"); }), []);
+  assert.deepEqual(await hints(async () => undefined), [{ ...hint, href: appFile("stillfail_web.hot.wasm") }]);
 });
 
 test("a suspended page keeps input and its borrowed strings in order, then redraws once", { skip: !hasPionJSPI() }, async () => {
@@ -218,16 +242,24 @@ test("the worker trusts matching bytes across builds even if they cannot be cach
   await assert.rejects(load(cold, "no-store", 404), CoreWasmError);
 });
 
-test("only a rejected part bypasses both caches on the next load, until it verifies", async t => {
+function reloadMarkers(t: TestContext) {
   const globals = globalThis as Record<string, unknown>;
   const original = Object.getOwnPropertyDescriptor(globals, "caches");
   const failed = new Set<string>();
   const markers = {
     match: (key: string) => failed.has(key) ? new Response(null) : undefined,
-    open: () => ({ put: (key: string) => failed.add(key), delete: (key: string) => failed.delete(key) }),
+    open: (name: string) => {
+      assert.equal(name, CORE_RELOAD);
+      return { put: (key: string) => failed.add(key), delete: (key: string) => failed.delete(key) };
+    },
   };
   Object.defineProperty(globals, "caches", { value: markers, configurable: true });
   t.after(() => { if (original) Object.defineProperty(globals, "caches", original); else delete globals.caches; });
+  return failed;
+}
+
+test("only a rejected part bypasses both caches on the next load, until it verifies", async t => {
+  const failed = reloadMarkers(t);
   const modes: (RequestCache | undefined)[] = [];
   const load = (part: string, body: number[] | Uint8Array) => loadWasmPart(part, {
     fetch: async (_, init) => {
@@ -242,6 +274,95 @@ test("only a rejected part bypasses both caches on the next load, until it verif
   await load(url, cold);
   assert.deepEqual(modes, [undefined, undefined, "reload", "reload", undefined]);
   assert.equal(failed.size, 0);
+});
+
+const wasmHeaders = { "Content-Type": "Application/Wasm; charset=binary" };
+
+test("the compiler starts before the last byte and the digest covers the whole stream", async t => {
+  const compile = t.mock.method(WebAssembly, "compileStreaming");
+  const hash = t.mock.method(crypto.subtle, "digest");
+  const body = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = body.writable.getWriter();
+  const load = loadWasmPart(url, { stallMs: 0, fetch: async () => new Response(body.readable, { headers: wasmHeaders }) });
+  await writer.write(cold.slice(0, 8));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(compile.mock.callCount(), 1);
+  assert.equal(hash.mock.callCount(), 0);
+  await writer.write(cold.slice(8));
+  await writer.close();
+  assert.ok(await load instanceof WebAssembly.Module);
+  assert.equal(hash.mock.callCount(), 1);
+});
+
+for (const failure of ["mismatch", "rejection"]) {
+  test(`a digest ${failure} discards an already compiled part`, async t => {
+    const failed = reloadMarkers(t);
+    const stream = WebAssembly.compileStreaming;
+    const compiled = Promise.withResolvers<void>();
+    t.mock.method(WebAssembly, "compileStreaming", async (response: Response) => {
+      const module = await stream(response);
+      compiled.resolve();
+      return module;
+    });
+    t.mock.method(crypto.subtle, "digest", async () => {
+      await compiled.promise;
+      if (failure === "rejection") throw Error("digest failed");
+      return new ArrayBuffer(32);
+    });
+    const fetch = t.mock.fn(async () => new Response(cold, { headers: wasmHeaders }));
+    await assert.rejects(loadWasmPart(url, { fetch }, { delays: [0, 0] }),
+      error => error instanceof CoreWasmError && error.kind === "digest");
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.deepEqual([...failed], ["https://app.example/mbui/core.cold.wasm"]);
+  });
+}
+
+test("a failed streaming compile reports compile only after the digest matches", async t => {
+  const failed = reloadMarkers(t);
+  const bad = Uint8Array.of(1);
+  const hash = createHash("sha256").update(bad).digest("hex");
+  for (const kind of ["digest", "compile"]) {
+    failed.clear();
+    const part = kind === "digest" ? url : url.replace(/h=.*/, "h=" + hash);
+    const fetch = t.mock.fn(async () => new Response(bad, { headers: wasmHeaders }));
+    await assert.rejects(loadWasmPart(part, { fetch }, { delays: [0, 0] }),
+      error => error instanceof CoreWasmError && error.kind === kind);
+    assert.equal(fetch.mock.callCount(), 1);
+    assert.deepEqual([...failed], ["https://app.example/mbui/core.cold.wasm"]);
+  }
+});
+
+test("an interrupted stream retries the download and leaves no reload marker", async t => {
+  const failed = reloadMarkers(t);
+  const urls: string[] = [];
+  const fetch: typeof globalThis.fetch = async input => {
+    urls.push(String(input));
+    const broken = new ReadableStream({ start(controller) { controller.error(new TypeError("offline")); } });
+    return new Response(urls.length === 2 ? cold : broken, { headers: wasmHeaders });
+  };
+  assert.ok(await loadWasmPart(url, { fetch }, { delays: [0, 0] }) instanceof WebAssembly.Module);
+  assert.deepEqual(urls, [url, url + "&r=1"]);
+  await assert.rejects(loadWasmPart(url, { fetch }, { delays: [0] }), CoreDownloadError);
+  assert.equal(failed.size, 0);
+});
+
+test("the buffer fallback verifies before compilation", async t => {
+  const streaming = Object.getOwnPropertyDescriptor(WebAssembly, "compileStreaming")!;
+  const stream = t.mock.method(WebAssembly, "compileStreaming");
+  const compile = t.mock.method(WebAssembly, "compile");
+  const load = (body: Uint8Array<ArrayBuffer> | null) => loadWasmPart(url, {
+    fetch: async () => new Response(body, { headers: { "Content-Type": body ? "application/octet-stream" : "application/wasm" } }),
+  });
+  await assert.rejects(load(new Uint8Array(magic)), CoreWasmError);
+  await assert.rejects(load(null), CoreWasmError);
+  assert.equal(compile.mock.callCount(), 0);
+  assert.ok(await load(cold) instanceof WebAssembly.Module);
+  assert.equal(compile.mock.callCount(), 1);
+  assert.equal(stream.mock.callCount(), 0);
+  t.after(() => { Object.defineProperty(WebAssembly, "compileStreaming", streaming); });
+  Reflect.deleteProperty(WebAssembly, "compileStreaming");
+  assert.ok(await loadWasmPart(url, { fetch: async () => new Response(cold, { headers: wasmHeaders }) }) instanceof WebAssembly.Module);
+  assert.equal(compile.mock.callCount(), 2);
 });
 
 for (const phase of ["demand", "overlap", "idle"]) {

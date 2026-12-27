@@ -4,7 +4,7 @@
 // page again, as an app on the home screen has no reload of its own.
 import { productOf } from "../../../client/i18n/brand.ts";
 import { bootText, hasWasmJspi, langFor, type Lang } from "./gpu.ts";
-import { appFile, appWasmHash, appWasmName, coreWasmName } from "../core/wasm-assets.ts";
+import { appFile, appWasmHash, appWasmName, coreWasmName, needsWasmReload } from "../core/wasm-assets.ts";
 export { appFile, appWasmHash };
 
 export const bootApp = () => appWasmName(hasWasmJspi());
@@ -530,8 +530,11 @@ export function preloadApp(doc = document): void {
     doc.head.appendChild(link);
   }
   try {
-    // Split downloads own the request, including a cache bypass after a failed digest.
-    if (bootApp() === "stillfail_web.wasm") hint("stillfail_web.wasm", "fetch");
+    const app = bootApp();
+    if (app === "stillfail_web.wasm") hint(app, "fetch");
+    else void needsWasmReload(location.origin + "/mbui/" + app).then(reload => {
+      if (!reload) hint(app, "fetch");
+    }).catch(() => { /* The browser can refuse resource hints. */ });
     hint("host.js", "script");
     hint("app.js", "script");
     hint("stillfail_web.mjs");
