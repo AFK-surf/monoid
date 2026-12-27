@@ -387,7 +387,8 @@ fn debug_said_by(v : view::View, pg : ScreenPage) -> Unit {
     // (why one was not done goes from what is still there to be read as it is done after all, saying nothing)
     let there = sfbase::app.toast.untracked()
     let words = all()
-    if words != "" && collections::arr_any(ours, fn(o) { o.words != "" }) || was != words && there.n == toast.v && there.words != "" {
+    let new = collections::arr_any(lately.v, fn(l) { collections::arr_any(ours, fn(o) { physical_equal(l.0, o) }) })
+    if new || was != words && there.n == toast.v && there.words != "" {
       sfbase::toast_here(words)
       toast.v = sfbase::app.toast.untracked().n
     }

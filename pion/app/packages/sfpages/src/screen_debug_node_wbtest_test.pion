@@ -1516,6 +1516,17 @@ test "外观 or 文字大小 that could not be set, set after all while why is s
     says(words, words + " said since, not set and set in one go")
     if rs_said(toasts).0 != 0 { panic(words + " said since, not set and set in one go: again") }
   }
+  // (so too with why another was not there still)
+  asks("textSize", "small", "字号没改成")
+  let toasts = sfbase::app.toast.untracked().n
+  signals::batch(fn() {
+    d.tell("appearance", "外观没改成")
+    d.tell("appearance", "")
+  })
+  r.t.run_for(sf::later_ms)
+  says("字号没改成", "外观 not set and set in one go")
+  if rs_said(toasts).0 != 0 { panic("外观 not set and set in one go: why 字号 was not said again") }
+  asks("textSize", "small", "")
   asks("appearance", "light", "没有回应")
   asks("textSize", "small", "别的")
   d.tell("screen.openUrl", "没有回应")
@@ -1623,6 +1634,42 @@ test "录屏 ended, that answered with its page left: its movie downloaded all t
     let had = (r.told("screen.recordStop").length(), r.told("download.start").length(), r.told("screen.settings").length() - asked, sfbase::app.toast.untracked().n - toasts)
     sfbase::workspace_owner_set("ws-1", "")
     if had != (1, movies, 0, 0) { panic("\{tag}: ended \{had.0} times, \{had.1} movies downloaded, the device asked \{had.2} times, \{had.3} toasts") }
+    screen_done(r.t)
+  }
+}
+
+///|
+test "a device's page still there for who has signed in since: nothing asked of the device by its tools, by 调试's rows, for its apps, how it is set or its log, and 重启 App for the app it was for; a picture asked for before that not copied, nor what came of it said" {
+  for mine in [true, false] {
+    let (r, ways) = rs_rig(390.0, 844.0, 2)
+    let (s, d) = (r.sess(), r.ui().logs)
+    let asks : Array[(String, () -> Unit)] = [
+      ("screen.screenshot", fn() { debug_shot(s, d) }),
+      ("screen.relaunch", fn() { debug_relaunch(s, d, rs_app("Other")) }),
+      ("screen.openUrl", fn() { debug_act(s, d, "screen.openUrl", [("url", settings::str("https://example.com"))], "") }),
+      ("screen.setSetting", fn() { debug_setting_chosen(s, d, "appearance", "dark") }),
+      ("screen.recordStart", fn() { debug_record(s, d, true) }),
+      ("screen.apps", fn() { debug_apps_ask(s, d) }),
+      ("screen.settings", fn() { debug_settings_ask(s, d) }),
+      ("screen.logs", fn() { debug_logs_ask(s, d, fn() { () }) }),
+    ]
+    d.last_app.set(Some(rs_app("Demo")))
+    debug_shot(s, d)
+    let shot = r.held.length() - 1
+    let before = collections::arr_map(asks, fn(ask) { r.told(ask.0).length() })
+    if !mine { sfbase::workspace_owner_set("ws-1", "acct-b") }
+    for ask in asks { (ask.1)() }
+    let asked : Array[String] = []
+    for i, ask in asks {
+      for _ in 0..<(r.told(ask.0).length() - before[i]) { asked.push(ask.0) }
+    }
+    let toasts = sfbase::app.toast.untracked().n
+    rs_answer(r, ways, rs_yes(parts=[("png", settings::str("iVBORw0KGgo="))]), nth=shot)
+    let app = match d.last_app.untracked() { Some(a) => a.name, None => "" }
+    let had = (app, r.t.clipboard_png() is Some(_), rs_said(toasts).0)
+    sfbase::workspace_owner_set("ws-1", "")
+    let all = if mine { collections::arr_map(asks, fn(ask) { ask.0 }) } else { [] }
+    if asked != all || had != (if mine { ("Other", true, 1) } else { ("Demo", false, 0) }) { panic("still signed in \{mine}: asked \{asked.join(" ")}; 重启 App for \{had.0}; copied \{had.1}; \{had.2} toasts") }
     screen_done(r.t)
   }
 }
