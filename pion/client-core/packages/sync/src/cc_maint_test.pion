@@ -1103,18 +1103,20 @@ test "chat.find quiet window lets other tasks run and returns the exact delay" {
   mt_must(core.maint_names()[0] == "chat.find", "rollup queued behind the search index")
   let _ = core.maint_turn(now, Some(q), true)
   mt_must(core.maint_last_step_name() == "usage.rollup", "rollup ran first")
-  mt_must(core.maint_turn(now, Some(q), true) == Some(1287L), "wake at two seconds")
+  mt_must(core.maint_turn(now, Some(q), true) == Some(store::MAINT_IDLE_MS - 713L), "wake at thirty seconds")
   mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "index still pending")
   s.dispose()
 }
 
-test "chat.find quiet window ends at exactly two seconds" {
+test "chat.find quiet window ends at exactly thirty seconds" {
   let rt = effect::Runtime::new()
   let s = sqlite_shell::SqliteShell::new(rt)
   let core = mt_find_core(rt, s)
   let q = maint_quiet_of(rt.now(), false, false)
-  mt_must(core.maint_turn(rt.now() + 1999L, Some(q), false) == Some(1L), "one millisecond left")
-  let _ = core.maint_turn(rt.now() + 2000L, Some(q), false)
+  mt_must(core.maint_turn(rt.now() + 2500L, Some(q), false) == Some(store::MAINT_IDLE_MS - 2500L), "deferred past 2.5s")
+  mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "still pending at 2.5s")
+  mt_must(core.maint_turn(rt.now() + store::MAINT_IDLE_MS - 1L, Some(q), false) == Some(1L), "one millisecond left")
+  let _ = core.maint_turn(rt.now() + store::MAINT_IDLE_MS, Some(q), false)
   mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ready")
   s.dispose()
 }
@@ -1146,11 +1148,11 @@ test "chat.find quiet window starts again after each request" {
   let mut since = rt.now()
   for _ in 0..<5 {
     let q = maint_quiet_of(since, false, false)
-    mt_must(core.maint_turn(since + 900L, Some(q), true) == Some(1100L), "wait from the latest request")
+    mt_must(core.maint_turn(since + 900L, Some(q), true) == Some(store::MAINT_IDLE_MS - 900L), "wait from the latest request")
     mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "still pending")
     since += 900L
   }
-  let _ = core.maint_turn(since + 2000L, Some(maint_quiet_of(since, false, false)), true)
+  let _ = core.maint_turn(since + store::MAINT_IDLE_MS, Some(maint_quiet_of(since, false, false)), true)
   mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "ready after the last request")
   s.dispose()
 }
@@ -1204,16 +1206,32 @@ test "room.trim yields to rollup and chat.find until exactly thirty quiet second
   mt_must(core.maint_names()[0] == "room.trim", "trim first in line")
   let _ = core.maint_turn(now, q, false)
   mt_must(core.maint_last_step_name() == "usage.rollup", "rollup ran immediately")
-  mt_must(core.maint_turn(now + 713L, q, false) == Some(1287L), "wake for the index first")
-  let _ = core.maint_turn(now + 2000L, q, false)
-  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left(), "index ran at two seconds")
-  mt_must(core.maint_turn(now + 2000L, q, false) == Some(store::MAINT_IDLE_MS - 2000L), "remaining quiet time")
+  mt_must(core.maint_turn(now + 713L, q, false) == Some(store::MAINT_IDLE_MS - 713L), "wake at thirty seconds")
+  mt_must(core.maint_turn(now + 2500L, q, false) == Some(store::MAINT_IDLE_MS - 2500L), "index still deferred at 2.5s")
+  mt_must(core.maint_last_step_name() == "" && core.chat_find_left(), "index waited for thirty seconds")
   mt_must(core.maint_turn(due - 1L, q, false) == Some(1L), "one millisecond left")
   mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 0 && psf_asked(s, start, "PRAGMA wal_checkpoint(", "") == 0, "no early vacuum or checkpoint")
   let dirty_before = core.db.wal_dirty_writes()
   mt_must(dirty_before > 0L, "dirty writes before trim")
   let _ = core.maint_turn(due, q, false)
-  mt_trim_done(core, s, path, start, 1, dirty_before)
+  mt_must(core.maint_last_step_name() == "room.trim", "trim ran at thirty seconds")
+  let trim_told = core.maint.told[core.maint.told.length() - 1]
+  mt_must(trim_told.task == "room.trim" && trim_told.outcome == "done" && trim_told.steps == 1, "trim finished")
+  mt_must(psf_asked(s, start, "PRAGMA incremental_vacuum", "") == 1 && psf_asked(s, start, "PRAGMA wal_checkpoint(", "") == 0, "no checkpoint during room.trim")
+  mt_must(store::freelist_pages(core.db) == 0L && psd_bytes(path + "-wal") > 0L, "free pages reclaimed, WAL left for quiet checkpoint")
+  let _ = core.maint_turn(due, q, false)
+  mt_must(core.maint_last_step_name() == "chat.find" && !core.chat_find_left() && core.maint_pending() == 0, "index ran after trim at thirty seconds")
+  let ck_start = s.ran.length()
+  mt_must(core.wal_checkpoint_turn(core.maint.asked + WAL_CKPT_TRICKLE_IDLE_MS, true, false) is None, "quiet passive checkpoint completes")
+  mt_must(psf_asked(s, ck_start, "PRAGMA wal_checkpoint(PASSIVE)", "") == 1 && psf_asked(s, ck_start, "PRAGMA wal_checkpoint(TRUNCATE)", "") == 0, "quiet checkpoint is PASSIVE only")
+  mt_must(core.db.wal_dirty_writes() == 0L, "quiet passive checkpoint clears dirty writes")
+  core.stop()
+  s.dispose()
+  for suffix in ["", "-wal", "-shm", "-journal"] {
+    let file = path + suffix
+    let _ = unsafe { unlink(file.as_cstr()) }
+    let _ = file.length()
+  }
 }
 
 test "room.trim runs immediately while hidden or without foreground tracking" {
