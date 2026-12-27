@@ -188,7 +188,7 @@ const handleFrame = (type, _stream, payload) => {
         readyWritten = true;
         mkdirSync(store, { recursive: true });
         writeFileSync(logFile + ".ready", "ready");
-        sendFrame(T.stdout, 0, Buffer.from("READY\n"));
+        sendFrame(T.stdout, 0, Buffer.from("READY\\n"));
       }
       return;
     }
