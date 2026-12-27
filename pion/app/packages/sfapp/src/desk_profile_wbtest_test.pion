@@ -16,10 +16,9 @@ import "utf16"
 // over the whole app and the settings' fixture (a profile's own page: src/sfpages accounts_wbtest.mbt).
 
 ///|
-test "wide: the profile list's rows say an account's name, its plan and its allowance; the plan leaves before the name is cut" {
-  // (its plan right after its name, 8 apart, on its line; the plan the first to leave where the sidebar has not the room
-  // for both, the name never cut short for it: the user, 2026-11-14 and 2026-11-17 「侧栏加回套餐，窄了先收起」; where
-  // it can be used and who uses it are the account's page's)
+test "wide: the profile list's rows say an account's name, its plan and its allowance; long names truncate before dropping the plan" {
+  // (its plan right after its name, 8 apart, on its line; long account names cut short so the plan stays visible at
+  // sidebar widths; where it can be used and who uses it are the account's page's)
   let t = wide_tester([], mode="settings", w=1440.0)
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
@@ -45,18 +44,23 @@ test "wide: the profile list's rows say an account's name, its plan and its allo
 }
 
 ///|
-test "wide: an account's plan leaves the sidebar's row before its name is cut short" {
-  // (a name as long as an account's email in a sidebar with not the room for it and its plan: the plan goes, the name
-  // keeps what room there is)
+test "wide: a long account name truncates in the sidebar so its plan stays visible" {
+  // (a name as long as an account's email in the sidebar cuts short with an ellipsis while keeping its plan tag visible)
   let t = wide_tester([], mode="settings", w=1440.0, before=fn(_) {
     settings::fixture_page("settings-profiles-long-name") |> ignore
   })
   sfbase::app.nav.replace(.Place("profiles"))
   t.draw()
-  // (a run's words as they are, cut short or not: by where they start)
   let side = collections::arr_filter(t.text_runs(), fn(r) { r.x0 < 300.0 })
-  if !(collections::arr_iter(side).all(fn(r) { r.text != "Ultra" })) { panic("assertion failed at desk_profile_wbtest.mbt:44: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
-  if !(collections::arr_iter(side).any(fn(r) { r.text.starts_with("someone.with") })) { panic("assertion failed at desk_profile_wbtest.mbt:45: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  let names = collections::arr_filter(side, fn(r) { r.text.starts_with("someone.with") })
+  let plans = collections::arr_filter(side, fn(r) { r.text == "Ultra" })
+  if !(names.length() == 1 && names[0].text.ends_with("…")) { panic("assertion failed at desk_profile_wbtest.mbt:44: expected truncated long name: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  if !(plans.length() == 1) { panic("assertion failed at desk_profile_wbtest.mbt:45: expected Ultra plan visible: \{repr_array(collections::arr_map(collections::arr_map(side, fn(r) { r.text }), fn(x) { utf16::debug_quote(x) }))}") }
+  let (name, plan) = (names[0], plans[0])
+  if !(plan.x0 > name.x1 && plan.x0 - name.x1 < 12.0) { panic("assertion failed at desk_profile_wbtest.mbt:46: name \{invar_dbg_text_run(name)}, plan \{invar_dbg_text_run(plan)}") }
+  if !(plan.top < name.bottom && plan.bottom > name.top) { panic("assertion failed at desk_profile_wbtest.mbt:47: on the name's line: \{invar_dbg_text_run(name)}, \{invar_dbg_text_run(plan)}") }
+  let faults = collections::arr_filter(t.audit(), fn(f) { f.contains("Ultra") || f.contains("someone.with") })
+  if !(faults.is_empty()) { panic("assertion failed at desk_profile_wbtest.mbt:48: \{repr_array(collections::arr_map(faults, fn(x) { utf16::debug_quote(x) }))}") }
 }
 
 ///|

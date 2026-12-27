@@ -81,7 +81,8 @@ fn pair_begin(core : Core, here : Here, flow : Adding) -> Unit {
   flow.error.set("")
   flow.own_step.set(false)
   let gen = flow.serial.untracked()
-  (core.call)("station.pair", obj([("workspace", str(here.workspace)), ("holder", str(holder)), ("tasks", if flow.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+  let ask_tasks = (flow.tasks.untracked() && !flow.full_capped.untracked()) || signals::untracked(fn() { manager_of(core, here) == Some(false) })
+  (core.call)("station.pair", obj([("workspace", str(here.workspace)), ("holder", str(holder)), ("tasks", if ask_tasks { codec::Json::True } else { codec::Json::False })]), fn(r) {
     if flow.serial.untracked() != gen { return }
     match r {
       Ok(_) => ()
@@ -128,6 +129,24 @@ fn pair_steps_node(v : view::View, core : Core, here : Here, flow : Adding, clos
   v.reacts(fn() { pair_stage(core, here) }, fn(stage) {
     if stage == "" && had.v && signals::untracked(active) { signals::untracked(begin_pair) }
     had.v = stage != "" && signals::untracked(active)
+  }) |> ignore
+  v.reacts(fn() {
+    if !active() { return (false, false) }
+    match pair_now(core, here) {
+      Some(p) => (true, p.full_capped == Some(true))
+      Option::None => (false, false)
+    }
+  }, fn(st) {
+    if !st.0 { return }
+    if st.1 {
+      flow.full_capped.set(true)
+      flow.tasks.set(true)
+    } else if flow.full_capped.untracked() {
+      flow.full_capped.set(false)
+      if signals::untracked(fn() { manager_of(core, here) == Some(true) }) {
+        flow.tasks.set(false)
+      }
+    }
   }) |> ignore
   v.owns(fn() {
     flow.serial.set(flow.serial.untracked() + 1)
@@ -397,27 +416,32 @@ fn pair_fact_line() -> ui::Style {
 /// What it is for, on one line: its managers' to say (a member's only runs tasks); what that means under it.
 fn pair_use_node(b : view::View, core : Core, here : Here, flow : Adding) -> Unit {
   if signals::untracked(fn() { manager_of(core, here) != Some(true) }) { return }
-  b.box(fn(r) {
-    sf::style_node(r, fn() { pair_use_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
-    sf::words_node(r, fn() { tr("android-settings.station.pairUse") }, fn() { pair_name_look }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
-    r.box(fn(w) {
-      sf::style_node(w, fn() { pair_use_room() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
-      w.shrink(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
-      w.box(fn(slot) {
-        sf::segmented_node(slot, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if flow.tasks.get() { 1 } else { 0 } }, fn(i) {
-          sf::panel_reshaped_node(b)
-          flow.error.set("")
-          flow.own_step.set(false)
-          flow.tasks.set(i == 1)
+  b.pick(fn() { flow.full_capped.get() }, fn(r, capped) {
+    if capped {
+      sf::style_node(r, fn() { pair_fact_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      sf::words_node(r, fn() { tr("android-settings.station.pairUse") }, fn() { pair_fact_name }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+      sf::words_node(r, fn() { tr("android-settings.station.modeTasks") }, fn() { pair_fact_words }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+    } else {
+      sf::style_node(r, fn() { pair_use_line() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+      sf::words_node(r, fn() { tr("android-settings.station.pairUse") }, fn() { pair_name_look }, loc="src/sfapp/settings/station_pair.pion@stillfail").shrink(.Is(0.0), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+      r.box(fn(w) {
+        sf::style_node(w, fn() { pair_use_room() }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+        w.shrink(.Is(1.0), loc="src/sfapp/settings/station_pair.pion@stillfail").min_width(.Is(Some(0.0)), loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+        w.box(fn(slot) {
+          sf::segmented_node(slot, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if flow.tasks.get() { 1 } else { 0 } }, fn(i) {
+            sf::panel_reshaped_node(b)
+            flow.error.set("")
+            flow.own_step.set(false)
+            flow.tasks.set(i == 1)
+          }, loc="src/sfapp/settings/station_pair.pion@stillfail")
         }, loc="src/sfapp/settings/station_pair.pion@stillfail")
+        |> ignore
       }, loc="src/sfapp/settings/station_pair.pion@stillfail")
       |> ignore
-    }, loc="src/sfapp/settings/station_pair.pion@stillfail")
-    |> ignore
+    }
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")
-  |> ignore
-  b.show(fn() { flow.tasks.get() }, fn(n) {
-    sf::words_node(n, fn() { tr("android-settings.station.wayTasksNote") }, fn() { step_note_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
+  b.show(fn() { flow.tasks.get() || flow.full_capped.get() }, fn(n) {
+    sf::words_node(n, fn() { tr(if flow.full_capped.get() { "android-settings.station.pairFullCappedNote" } else { "android-settings.station.wayTasksNote" }) }, fn() { step_note_words }, loc="src/sfapp/settings/station_pair.pion@stillfail") |> ignore
   }, loc="src/sfapp/settings/station_pair.pion@stillfail")
 }
 
@@ -453,7 +477,7 @@ fn pair_act_node(p : view::View, core : Core, here : Here, flow : Adding) -> Uni
       flow.error.set("")
       flow.own_step.set(false)
       let gen = flow.serial.untracked()
-      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(flow.pair_name.untracked())), ("tasks", if flow.tasks.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
+      (core.call)("station.pairConfirm", obj([("workspace", str(here.workspace)), ("name", str(flow.pair_name.untracked())), ("tasks", if flow.tasks.untracked() || flow.full_capped.untracked() { codec::Json::True } else { codec::Json::False })]), fn(r) {
         if flow.serial.untracked() != gen { return }
         match r {
           Ok(_) => ()

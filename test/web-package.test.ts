@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { brotliCompressSync } from "node:zlib";
+import { brotliCompressSync, constants } from "node:zlib";
 
 test("the static job must use the checked-in split mode", async () => {
   const { betaSplit } = await import("../web/build-assets.ts");
@@ -14,14 +14,64 @@ test("the static job must use the checked-in split mode", async () => {
   for (const bad of ["", "true", mode, mode === "on\n" ? "off" : "on"]) assert.throws(() => betaSplit(bad), /wasm-split-beta/);
 });
 
+test("the Web job hands off only the four split files and static verifies all six hashes before installing", async t => {
+  const { installSplit, packSplit } = await import("../web/split-artifact.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-split-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bundle = join(dir, "bundle"), profile = join(dir, "profile"), stage = join(dir, "stage");
+  const originals = ["core.wasm", "stillfail_web.wasm"];
+  const parts = ["core.cold.wasm", "core.hot.wasm", "stillfail_web.cold.wasm", "stillfail_web.hot.wasm"];
+  mkdirSync(bundle);
+  mkdirSync(profile);
+  for (const name of originals) writeFileSync(join(bundle, name), name);
+  for (const name of [...parts, "core.prof", "keep.txt", "instrumented.wasm"]) writeFileSync(join(profile, name), name);
+  const files = Object.fromEntries([...originals, ...parts].map(name => [name, {
+    bytes: name.length, sha256: createHash("sha256").update(name).digest("hex"),
+  }]));
+  const replay = Object.fromEntries(["login", "migrate", "list", "list-slow", "chat"].map(name => [name, { held: true }]));
+  const report = (data: unknown) => writeFileSync(join(profile, "profile.json"), JSON.stringify(data));
+  report({ files, replay: { ...replay, chat: {} } });
+  assert.throws(() => packSplit(bundle, profile, stage), /Incomplete/);
+  for (const name of [...originals, ...parts]) {
+    for (const mismatch of [{ bytes: 0 }, { sha256: "another build" }]) {
+      report({ files: { ...files, [name]: { ...files[name], ...mismatch } }, replay });
+      assert.throws(() => packSplit(bundle, profile, stage), /differs/);
+    }
+  }
+  report({ files, replay });
+  const hashes = packSplit(bundle, profile, stage);
+  assert.deepEqual(readdirSync(stage).sort(), parts);
+  assert.deepEqual(readdirSync(bundle).sort(), originals);
+  assert.deepEqual(JSON.parse(hashes), Object.fromEntries([...originals, ...parts].map(name => [name, createHash("sha256").update(name).digest("hex")])));
+  assert.throws(() => installSplit(bundle, stage, undefined), /differ/);
+  for (const name of [...originals, ...parts]) {
+    const file = join(parts.includes(name) ? stage : bundle, name);
+    writeFileSync(file, "another build");
+    assert.throws(() => installSplit(bundle, stage, hashes), /differ/);
+    writeFileSync(file, name);
+    assert.deepEqual(readdirSync(bundle).sort(), originals);
+  }
+  const extra = join(stage, "profile.json");
+  writeFileSync(extra, "{}");
+  assert.throws(() => installSplit(bundle, stage, hashes), /differ/);
+  rmSync(extra);
+  rmSync(join(stage, "core.hot.wasm"));
+  assert.throws(() => installSplit(bundle, stage, hashes), /differ/);
+  writeFileSync(join(stage, "core.hot.wasm"), "core.hot.wasm");
+  installSplit(bundle, stage, hashes);
+  assert.deepEqual(readdirSync(bundle).sort(), [...originals, ...parts].sort());
+  assert.throws(() => installSplit(bundle, stage, hashes), /already contains/);
+});
+
 for (const beta of [false, true]) test(`the deployed app verifies ${beta ? "six" : "two"} Wasm files and their Brotli copies`, async t => {
   const { appPackage, buildJson, checkWebWasm } = await import("../web/build-assets.ts");
+  const mode = beta ? "beta" : "off";
   const dir = mkdtempSync(join(tmpdir(), "web-release-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const app = join(dir, "mbui");
   const revision = "b".repeat(40);
   const check = () => checkWebWasm(dir, beta, revision);
-  const manifest = () => writeFileSync(join(dir, "build.json"), buildJson("0.1.42", revision, appPackage(app), beta));
+  const manifest = () => writeFileSync(join(dir, "build.json"), buildJson("0.1.42", revision, appPackage(app), mode));
   mkdirSync(app);
   for (const file of ["pdf-worker.wasm", "sqlite3.wasm", "core-words-en.txt"]) writeFileSync(join(app, file), file);
   const names = ["core", "stillfail_web"].flatMap(stem => (beta ? ["", ".hot", ".cold"] : [""]).map(part => stem + part + ".wasm"));
@@ -42,7 +92,7 @@ for (const beta of [false, true]) test(`the deployed app verifies ${beta ? "six"
     writeFileSync(br, brotliCompressSync(name));
     const stale = appPackage(app)!;
     stale.wasmHashes[name] = "0".repeat(64);
-    writeFileSync(join(dir, "build.json"), buildJson("0.1.42", revision, stale, beta));
+    writeFileSync(join(dir, "build.json"), buildJson("0.1.42", revision, stale, mode));
     assert.throws(check, /mismatched/);
     manifest();
     rmSync(join(app, name));
@@ -51,12 +101,68 @@ for (const beta of [false, true]) test(`the deployed app verifies ${beta ? "six"
   }
   manifest();
   check();
-  if (!beta) {
+  if (beta) {
+    assert.throws(() => checkWebWasm(dir, undefined), /split mode/);
+    const hot = Buffer.alloc(8_000_001);
+    writeFileSync(join(app, "core.hot.wasm"), hot);
+    writeFileSync(join(app, "core.hot.wasm.br"), brotliCompressSync(hot, { params: { [constants.BROTLI_PARAM_QUALITY]: 0 } }));
+    manifest();
+    assert.throws(check, /core.hot.wasm.*8000000/);
+  } else {
+    checkWebWasm(dir, undefined);
     writeFileSync(join(app, "core.cold.wasm.br"), "stale");
     assert.throws(check, /Unexpected core.cold/);
     for (const part of ["hot", "cold"]) writeFileSync(join(app, `core.${part}.wasm`), part);
     manifest();
     assert.throws(check, /Unexpected Wasm hashes/);
+  }
+});
+
+test("each Wasm budget accepts its limit and rejects missing, invalid and oversized measurements", async () => {
+  const { checkWebBudget } = await import("../web/build-assets.ts");
+  const raw = {
+    "core.wasm": 25_165_824, "core.hot.wasm": 8_000_000, "core.cold.wasm": 25_165_824,
+    "stillfail_web.wasm": 25_165_824, "stillfail_web.hot.wasm": 11_700_000, "stillfail_web.cold.wasm": 25_165_824,
+  };
+  const invalid = [undefined, NaN, -1, Infinity, "1"];
+  checkWebBudget(raw, 0);
+  checkWebBudget(raw, 4_900_000);
+  for (const [name, limit] of Object.entries(raw)) {
+    const missing: Record<string, number> = { ...raw };
+    delete missing[name];
+    assert.throws(() => checkWebBudget(missing, 4_900_000), new RegExp(name));
+    for (const size of [...invalid, 0, limit + 1]) {
+      assert.throws(() => checkWebBudget({ ...raw, [name]: size as number }, 4_900_000), new RegExp(name));
+    }
+  }
+  for (const total of [...invalid, 4_900_001]) {
+    assert.throws(() => checkWebBudget(raw, total as number), /Brotli.*4900000/);
+  }
+});
+
+test("split-test accepts one or two complete pairs only outside the release job", async t => {
+  const { appPackage, buildJson, checkWebWasm } = await import("../web/build-assets.ts");
+  const dir = mkdtempSync(join(tmpdir(), "web-split-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const app = join(dir, "mbui");
+  mkdirSync(app);
+  const put = (name: string) => {
+    writeFileSync(join(app, name), name);
+    writeFileSync(join(app, name + ".br"), brotliCompressSync(name));
+  };
+  put("core.wasm");
+  put("stillfail_web.wasm");
+  for (const stem of ["core", "stillfail_web"]) {
+    put(stem + ".hot.wasm");
+    assert.throws(() => appPackage(app), /both parts/);
+    put(stem + ".cold.wasm");
+    writeFileSync(join(dir, "build.json"), buildJson("0.1.42", null, appPackage(app), "local"));
+    checkWebWasm(dir, undefined);
+    for (const beta of [false, true]) assert.throws(() => checkWebWasm(dir, beta), /split mode/);
+    const br = join(app, stem + ".cold.wasm.br");
+    writeFileSync(br, brotliCompressSync("wrong"));
+    assert.throws(() => checkWebWasm(dir, undefined), /Mismatched/);
+    put(stem + ".cold.wasm");
   }
 });
 

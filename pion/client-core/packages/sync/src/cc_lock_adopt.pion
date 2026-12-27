@@ -59,24 +59,27 @@ fn ClientCore::adopt_stations(self : ClientCore, ws : String, old_genesis : Stri
   out
 }
 
-/// The held lock a root's adoption replaces: a head confirmed by a station (not the cloud's alone) of a lock not off.
+/// The held lock a root's adoption replaces: any active lock (including `cloud_only`, so blocked replacements have an exit).
 fn ClientCore::adopt_was(self : ClientCore, ws : String) -> Option[(String, String)] {
   let st = match self.held_lock_state(ws) {
     Some(s) => s
     None => return None
   }
-  if st.disabled || !is_hex64(st.genesis) || !is_hex64(st.head) || self.lock_cloud_only_marked(ws) {
+  if st.disabled || !is_hex64(st.genesis) || !is_hex64(st.head) {
     return None
   }
   Some((st.genesis, st.head))
 }
 
 /// `replacedGenesis` (`replacedWorkspaceLock`): the one other 64-hex genesis the stations reached last said, where none
-/// said the root held; advisory only.
+/// said the root held; advisory only. Locally self-signed `cloud_only` roots stay quiet so the owner's disable control stays visible.
 pub fn ClientCore::replaced_genesis(self : ClientCore, ws : String) -> Option[String] {
   let (old, _) = match self.adopt_was(ws) {
     Some(x) => x
     None => return None
+  }
+  if self.lock_cloud_only_marked(ws) && self.is_genesis_signed_here(ws, old) {
+    return None
   }
   let p = self.lock_read_part(ws)
   if p.heads.length() == 0 {
@@ -93,7 +96,7 @@ pub fn ClientCore::replaced_genesis(self : ClientCore, ws : String) -> Option[St
         if h.genesis == old {
           return None
         }
-        if !is_hex64(h.genesis) {
+        if !is_hex64(h.genesis) || self.is_retired_genesis(ws, h.genesis) {
           continue
         }
         match candidate {
@@ -321,6 +324,10 @@ fn ClientCore::adopt_cloud_k(self : ClientCore, ws : String, expected : String, 
 fn ClientCore::adopt_new_root_k(self : ClientCore, ws : String, expected : String, k : (Result[base_codec::Json, protocol::CoreError]) -> Unit) -> Unit {
   if !is_hex64(expected) {
     k(Err(invalid_params("expectedGenesis must be a 64-character lowercase hex hash")))
+    return
+  }
+  if self.is_retired_genesis(ws, expected) {
+    k(Err(self.adopt_conflict()))
     return
   }
   let (old_genesis, old_hash) = match self.adopt_was(ws) {
@@ -555,6 +562,10 @@ fn ClientCore::adopt_root_asked(self : ClientCore, hello : base_codec::Json, me 
     Some((g, _)) => if g != genesis { return None }
     None => return None
   }
+  // Only station-confirmed devices may vouch for a root replacement; requester-side adopt stays open for cloud_only.
+  if self.lock_cloud_only_marked(ws) {
+    return None
+  }
   let st = match self.held_lock_state(ws) {
     Some(s) => s
     None => return None
@@ -752,7 +763,7 @@ fn ClientCore::adopt_commit_k(
 ) -> Unit {
   let ws = ad.ws
   let sub = self.membership.effective_sub()
-  if target.genesis != ad.expected || !is_hex64(target.hash) || target.seq < 0 {
+  if target.genesis != ad.expected || !is_hex64(target.hash) || target.seq < 0 || self.is_retired_genesis(ws, ad.expected) {
     k(Err(self.adopt_mismatch()))
     return
   }
@@ -898,7 +909,7 @@ fn ClientCore::adopt_commit_k(
         // (the old lock and the new swapped in one write of the chain, from exactly the head held, with the person logs
         // and bodies it goes by (none: none kept): where it cannot be written, the old one stays held as it was, its safe
         // mode with it; what the device saw kept, `cur.seen`)
-        match self.apply_lock_chain_for_workspace(ws, best, ad.expected, from_station=true, swap_from=Some((ad.old_genesis, ad.old_hash)), kept=Some(kept)) {
+        match self.apply_lock_chain_for_workspace(ws, best, ad.expected, from_station=true, swap_from=Some((ad.old_genesis, ad.old_hash)), kept=Some(kept), retire_old=true) {
           Ok(_) => ()
           Err(e) => {
             k(Err(lock_err("lock_refused", e)))

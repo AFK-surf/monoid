@@ -1226,29 +1226,31 @@ fn ClientCore::pc_account_list(self : ClientCore, roster : PcRoster, members : A
 }
 
 /// How the workspace's kept accounts stand: whole (`fresh`), behind what was written (`stale`), or never made whole
-/// (`notReady`); made whole in the turns after where they are not.
-fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) -> String {
+/// (`notReady`), and whether the kept view is mid-regroup (`PC_VIEW_PART`, written only for incremental multi-turn
+/// makings so kept-table reads fall back rather than mixing old accounts with new profiles); made whole in the turns
+/// after where they are not.
+fn ClientCore::pc_standing_part(self : ClientCore, ws : String, roster : PcRoster) -> (String, Bool) {
   self.pc_sync_losses()
   // (past a downgrade's boundary, until each of its stations is confirmed again: what is kept is of stations read
   // before it, never checked station by station as it is read, so it is said of nothing, and nothing is made of it
   // meanwhile)
   if !self.pc_confirmed(ws, roster) {
-    return "notReady"
+    return ("notReady", false)
   }
   self.pc_flush_moved(ws)
   let view = match store::pc_view_of(self.db, ws) {
     sql::SqlResult::Ok(v) => v
-    sql::SqlResult::Err(_) => return "notReady"
+    sql::SqlResult::Err(_) => return ("notReady", false)
   }
-  let state = match view {
-    None => "notReady"
+  let (state, part) = match view {
+    None => ("notReady", false)
     Some((_, sig)) =>
     if sig != roster.sig {
-      "stale"
+      ("stale", sig.ends_with(PC_VIEW_PART))
     } else {
       match store::pc_dirty_any(self.db, ws) {
-        sql::SqlResult::Ok(false) => "fresh"
-        _ => "stale"
+        sql::SqlResult::Ok(false) => ("fresh", false)
+        _ => ("stale", false)
       }
     }
   }
@@ -1258,7 +1260,13 @@ fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) ->
   if state != "fresh" {
     self.pc_settle_soon(ws)
   }
-  state
+  (state, part)
+}
+
+/// How the workspace's kept accounts stand: whole (`fresh`), behind what was written (`stale`), or never made whole
+/// (`notReady`); made whole in the turns after where they are not.
+fn ClientCore::pc_standing(self : ClientCore, ws : String, roster : PcRoster) -> String {
+  self.pc_standing_part(ws, roster).0
 }
 
 /// Whether what is kept of the workspace's accounts may be read and made now: no downgrade's boundary waits on keys of

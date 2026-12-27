@@ -304,6 +304,10 @@ fn ClientCore::keep_moved_given(self : ClientCore, f : MovedReadFence, logs : Ar
   if next_logs.is_none() && next_bodies.is_none() {
     return Ok(false)
   }
+  match self.lock_writes.reads.get(ws) {
+    Some(p_u) => { p_u.moved_return_unproven = None }
+    None => ()
+  }
   let now_secs = self.rt.now().to_double() / 1000.0
   let (tx_auth_epoch, made_opt) = self.moved_tx_auth_epoch_if_changes(ws, next_logs, next_bodies, now_secs)
   let wrote = sql::Burst::new(self.db).in_tx(fn(b : sql::Burst) -> sql::SqlResult[Unit] {

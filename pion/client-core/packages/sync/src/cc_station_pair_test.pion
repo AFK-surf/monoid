@@ -349,3 +349,102 @@ test "station pairing: with safe mode off too the person says yes, to one that o
 fn sp_pairing_tasks(core : ClientCore) -> Bool {
   match sp_pairing(core) { Some(p) => p.tasks; None => false }
 }
+
+fn SpWorld::refuses_with(self : SpWorld, what : String, code : String, message : String) -> String {
+  while self.at < self.cloud.asked.length() {
+    let i = self.at
+    self.at = i + 1
+    if self.cloud.asked[i].contains(what) {
+      self.cloud.answer(self.rt, i, Err(protocol::CoreError::{ code, message }))
+      return self.cloud.asked[i]
+    }
+  }
+  panic("the cloud was not asked " + what + ": " + self.cloud.asked.join(" | "))
+}
+
+test "station pairing: when full stations are capped and rigs have room, falls back to tasks-only, reuses across windows, and blocks switching back to full" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-full-capped", lw_seed(249), st)
+  let locks = LwCloud::new(rt)
+  locks.wire(core)
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(9))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p-rig" }
+
+  // 1. Opening with tasks=false hits too_many_stations, then retries rig=true and succeeds with full_capped=true.
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"holder\":\"win-a\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let first = w.refuses_with("/pairings ", "too_many_stations", "full limit")
+  rg_must(first.contains("\"rig\":false"), "first try asked for full station: " + first)
+  let second = w.answer("/pairings ", "{\"id\":\"p-rig\",\"slot\":\"K7\",\"install\":\"curl -fsSL https://c/i | sh -s {code}\",\"installWindows\":\"irm https://c/ps {code}\",\"installDocker\":\"docker run x {code}\"}")
+  rg_must(second.contains("\"rig\":true"), "fallback retried with rig=true: " + second)
+
+  let ok1 = rg_at(rg_frame(core, 1), "ok")
+  let code = rg_str(ok1, "code")
+  rg_must(code.starts_with("K7") && present::cj_true(ok1, "tasks") && present::cj_true(ok1, "fullCapped"), "reply reports tasks + fullCapped")
+  let shown = match sp_pairing(core) { Some(p) => p; None => panic("no pairing") }
+  rg_must(shown.stage == "waiting" && shown.tasks && shown.full_capped == Some(true), "topic shows waiting + tasks + full_capped")
+
+  // 2. A second window asking with tasks=false reuses the existing full_capped pairing without ending it.
+  let _ = lw_call(core, 2, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"holder\":\"win-b\"}")
+  let _ = rt.run_ready()
+  let ok2 = rg_at(rg_frame(core, 2), "ok")
+  rg_must(rg_str(ok2, "code") == code && present::cj_true(ok2, "tasks") && present::cj_true(ok2, "fullCapped"), "second window reuses code, tasks, fullCapped")
+  rg_must(!sp_asked(w, "DELETE "), "reusing did not end original pairing")
+
+  // 3. Machine proves code -> asking stage; pairConfirm with tasks=false is rejected with too_many_stations.
+  rg_must(w.comes(None), "the app proves the code")
+  w.proves()
+  rg_must(sp_stage(w) == "asking", "asking stage")
+  let _ = w.answer("\"t\":\"wait\"", "{\"sent\":true}")
+  let denied = lw_call(core, 3, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\",\"tasks\":false}")
+  match denied {
+    Some(raw) => rg_must(rg_str(rg_at(rg_json(raw), "error"), "code") == "too_many_stations", "must refuse tasks=false with too_many_stations: " + raw)
+    None => panic("pairConfirm(tasks=false) must fail immediately when full_capped")
+  }
+  rg_must(sp_pairing_tasks(core) && sp_stage(w) == "asking", "stays tasks=true and asking after rejection")
+
+  // 4. pairConfirm with tasks=true proceeds to rig enrollment (/rigs/enrollments).
+  rg_must(lw_call(core, 4, "station.pairConfirm", "{\"workspace\":\"" + LW_WS + "\",\"tasks\":true}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  rg_unreached(st, "GET /lock/person")
+  while locks.waiting() > 0 { locks.reply(200, base_codec::json_obj([("entries", base_codec::json_arr([]))])) }
+  let minted = w.answer("/rigs/enrollments ", "{\"token\":\"rig-tok\",\"install\":\"i\",\"command\":\"c\"}")
+  rg_must(minted.contains("/rigs/enrollments "), "used rig enrollment endpoint: " + minted)
+}
+
+test "station pairing: when both full stations and rigs are capped, fails with too_many_stations" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-both-capped", lw_seed(250), st)
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(10))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p-none" }
+
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let _ = w.refuses_with("/pairings ", "too_many_stations", "full limit")
+  let _ = w.refuses_with("/pairings ", "too_many_rigs", "rig limit")
+  let _ = rt.run_ready()
+  rg_must(sp_stage(w) == "failed" && sp_pair_str(core, fn(p) { p.error }) == "full limit", "fails with original full-limit error")
+  rg_must(rg_str(rg_at(rg_frame(core, 1), "error"), "code") == "too_many_stations", "reply preserves too_many_stations")
+}
+
+test "station pairing: here=true never falls back to rig when full stations are capped" {
+  let rt = effect::Runtime::new()
+  let st = LwStation::new(rt)
+  let (core, _, _) = rg_core(rt, "sp-here-capped", lw_seed(251), st)
+  core.set_lock_ask_person(fn(_ : String, k : (Result[Unit, String]) -> Unit) -> Unit { k(Ok(())) })
+  let cloud = ro_cloud(core)
+  core.set_pair_random(sp_random(11))
+  let w = SpWorld::{ rt, core, cloud, n: 0, at: 0, conn: 0, key: Bytes::new(64), pairing: "p-here" }
+
+  rg_must(lw_call(core, 1, "station.pair", "{\"workspace\":\"" + LW_WS + "\",\"here\":true,\"name\":\"Studio\"}").is_none(), "answered later")
+  let _ = rt.run_ready()
+  let first = w.refuses_with("/pairings ", "too_many_stations", "full limit")
+  rg_must(first.contains("\"rig\":false"), "asked for full station")
+  let _ = rt.run_ready()
+  rg_must(w.cloud.asked.length() == 1, "here=true must not retry rig=true")
+  rg_must(rg_str(rg_at(rg_frame(core, 1), "error"), "code") == "too_many_stations", "here=true fails with too_many_stations")
+}

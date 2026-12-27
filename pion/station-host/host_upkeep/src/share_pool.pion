@@ -112,6 +112,7 @@ pub let POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS : Int64 = 60000L
 
 struct PoolLoginEgressOverride {
   proxy_url : String
+  timezone : Option[String]
   prev_config_url : String
   mut done : Bool
   mut finished_at_ms : Int64
@@ -121,8 +122,15 @@ let POOL_EGRESS_LIVE : Mutex[Map[String, String]] = Mutex::new(Map::new())
 // Temporary per-profile `proxy_url` override active during fresh-login / re-login (takes priority over stale `account_egress`).
 let POOL_LOGIN_EGRESS_OVERRIDE : Mutex[Map[String, Map[String, PoolLoginEgressOverride]]] = Mutex::new(Map::new())
 
-pub fn pool_login_egress_override_set(data : String, profile_id : String, proxy_url : String) -> Unit {
+pub fn pool_login_egress_override_set(data : String, profile_id : String, proxy_url : String, timezone~ : Option[String] = None) -> Unit {
   if data == "" || profile_id == "" || !pool_is_proxy_url(proxy_url) { return }
+  let tz_opt : Option[String] = match timezone {
+    Some(raw) => {
+      let trimmed = raw.trim()
+      if pool_is_timezone(trimmed) { Some(trimmed) } else { None }
+    }
+    None => None
+  }
   let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })
   let pool_opt : Option[base_codec::Json] = match live {
     Some(raw) => match base_codec::json_parse(raw) { Ok(j) => Some(j); Err(_) => None }
@@ -141,7 +149,7 @@ pub fn pool_login_egress_override_set(data : String, profile_id : String, proxy_
         m
       }
     }
-    inner.set(profile_id, PoolLoginEgressOverride::{ proxy_url, prev_config_url, done: false, finished_at_ms: -1L })
+    inner.set(profile_id, PoolLoginEgressOverride::{ proxy_url, timezone: tz_opt, prev_config_url, done: false, finished_at_ms: -1L })
   })
 }
 
@@ -180,7 +188,7 @@ pub fn pool_login_egress_override_clear_all(data : String) -> Unit {
   POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) { let _ = outer.remove(data) })
 }
 
-fn pool_login_egress_override_get(data : String, key : String, now_ms : Int64) -> Option[String] {
+fn pool_login_egress_override_entry(data : String, key : String, now_ms : Int64) -> Option[(String, Option[String])] {
   if data == "" || key == "" { return None }
   POOL_LOGIN_EGRESS_OVERRIDE.with_lock(fn(outer) {
     match outer.get(data) {
@@ -191,7 +199,7 @@ fn pool_login_egress_override_get(data : String, key : String, now_ms : Int64) -
             if inner.length() == 0 { let _ = outer.remove(data) }
             None
           } else {
-            Some(entry.proxy_url)
+            Some((entry.proxy_url, entry.timezone))
           }
         }
         None => None
@@ -199,6 +207,13 @@ fn pool_login_egress_override_get(data : String, key : String, now_ms : Int64) -
       None => None
     }
   })
+}
+
+fn pool_login_egress_override_get(data : String, key : String, now_ms : Int64) -> Option[String] {
+  match pool_login_egress_override_entry(data, key, now_ms) {
+    Some((u, _)) => Some(u)
+    None => None
+  }
 }
 
 fn pool_login_egress_override_prune_synced(data : String, account_egress : base_codec::Json, now_ms~ : Int64 = -1L) -> Unit {
@@ -215,7 +230,15 @@ fn pool_login_egress_override_prune_synced(data : String, account_egress : base_
             Some(Obj(_)) => jstr(jget(account_egress, pid), "proxy_url")
             _ => ""
           }
-          if current_url == entry.proxy_url || (current_url != "" && current_url != entry.prev_config_url) || ts - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
+          let current_tz : Option[String] = match base_codec::json_get(account_egress, pid) {
+            Some(Obj(_)) => {
+              let raw = jstr(jget(account_egress, pid), "timezone").trim()
+              if pool_is_timezone(raw) { Some(raw) } else { None }
+            }
+            _ => None
+          }
+          let independent_rotation = current_url != "" && current_url != entry.prev_config_url && current_url != entry.proxy_url
+          if (current_url == entry.proxy_url && current_tz == entry.timezone) || independent_rotation || ts - entry.finished_at_ms >= POOL_LOGIN_EGRESS_OVERRIDE_TTL_MS {
             drop.push(pid)
           }
         }
@@ -582,7 +605,9 @@ pub fn pool_egress_launch_socket_for(
 }
 
 /// Resolves the optional IANA `timezone` configured in `account_egress` for a profile.
-/// Returns `None` while a temporary login egress override is active, or when unset/invalid/unreadable.
+/// While a temporary login egress override is active, returns that override's `timezone`
+/// (`Some(tz)` when set, or `None` to suppress stale `account_egress` timezone); otherwise
+/// resolves from `account_egress`, returning `None` when unset/invalid/unreadable.
 pub fn pool_egress_timezone_for(
   w : Option[World],
   data : String,
@@ -596,8 +621,9 @@ pub fn pool_egress_timezone_for(
   if profile_id != "" { keys.push(profile_id) }
   if share_id != "" && share_id != profile_id { keys.push(share_id) }
   for k in keys {
-    if pool_login_egress_override_get(data, k, now).is_some() {
-      return None
+    match pool_login_egress_override_entry(data, k, now) {
+      Some((_, tz)) => return tz
+      None => ()
     }
   }
   let live : Option[String] = POOL_EGRESS_LIVE.with_lock(fn(m) { m.get(data) })

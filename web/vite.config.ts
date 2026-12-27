@@ -51,7 +51,7 @@ export default defineConfig(({ command, mode }) => {
         apply: "build",
         generateBundle() {
           if (!consoleBuild && build) {
-            this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app, split === "beta") });
+            this.emitFile({ type: "asset", fileName: "build.json", source: buildJson(build, revision, app, split) });
           }
         },
       },

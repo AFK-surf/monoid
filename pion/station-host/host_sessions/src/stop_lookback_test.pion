@@ -72,6 +72,8 @@ test "stop look back: a turn its stop ended goes on, one that failed of itself s
   slb_must(rig.told("term").starts_with("aborted ") && rig.told("term").ends_with(" station.notice.resumedRestart"), rig.told("term"))
   let lines = match rig.db.first("SELECT COUNT(*) n FROM entries WHERE thread=1 AND kind='message'", []) { Ok(Some(r)) => int_column(r, "n"); _ => -1L }
   slb_must(lines == 1L, "one line in its chat")
+  // (their turns began)
+  for key in ["marked", "older", "term"] { slb_must(crash_wait_over(rig.db, key).is_ok(), key + " begun") }
   slb_must(rig.next(2005L, runs=["15 1"]) == "", "nothing is looked at twice")
   rig.close()
 }

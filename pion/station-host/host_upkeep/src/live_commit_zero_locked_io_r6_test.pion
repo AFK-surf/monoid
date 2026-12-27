@@ -543,13 +543,21 @@ test "zlio r9: deferred-delete retained log deleted after unlocked HEAD is never
     let locked = catalog_write_locks_held() > 0
     if locked && method == "HEAD" { locked_head += 1 }
     if !locked && !failed_drain && clm_is_delete(method, url) {
+      // Return HTTP 200 with matching `<Deleted>` entries without removing `log_path` to model S3 eventual consistency.
       failed_drain = true
-      return Ok(station_replica::S3HttpResponse::{ status: 503, headers: Map::new(), body: "drain-503".to_bytes() })
+      let resp_xml = StringBuilder::new()
+      resp_xml.write_string("<DeleteResult>")
+      for deleted in station_replica::extract_all_xml_tags(body.to_string(), "Key") {
+        resp_xml.write_string("<Deleted><Key>" + station_replica::escape_xml(deleted) + "</Key></Deleted>")
+      }
+      resp_xml.write_string("</DeleteResult>")
+      return Ok(station_replica::S3HttpResponse::{ status: 200, headers: Map::new(), body: resp_xml.to_string().to_bytes() })
     }
     let resp = base_send(method, url, h, body)
     if !locked && !side_deleted && method == "HEAD" && key == log_path {
-      // Unlocked HEAD saw b2 log present; side unrelated x: commit deletes previous (L) before lock.
+      // Unlocked HEAD saw b2 log present; another station (empty confirmation cache) commits and deletes it before lock.
       side_deleted = true
+      cdr_clear_confirmed_cache()
       let side = open_at(make_level(base_send))
       live_ok(side.set("x:" + crypto::sha256_hex("r9-side-x".to_bytes()).slice(0, 32), Some(crypto::sha256_hex("v".to_bytes()))))
       live_ok(side.commit([], clock[0]))
@@ -562,6 +570,7 @@ test "zlio r9: deferred-delete retained log deleted after unlocked HEAD is never
   let level_25h = make_level(race_send)
   let done = live_publish(level_25h, rig.root, h2, fn() { Ok(open_at(level_25h)) }, fn(_) { Ok(Map::new()) },
     fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, retained_logs=Some(retained))
+  debug_assert(failed_drain && !side_deleted, "direct previous rejection drops b2 before unlocked HEAD")
   debug_assert(done == Ok(0), "publish succeeded without pointing to deleted log")
   let final_cat = open_at(make_level(base_send))
   let final_view = live_ok(LiveView::new(make_level(base_send).client, "w1", ORIGIN, final_cat))
@@ -575,4 +584,68 @@ test "zlio r9: deferred-delete retained log deleted after unlocked HEAD is never
   debug_assert(locked_head == 0, "expected 0 locked HEADs, got " + locked_head.to_string())
   debug_assert(catalog_write_locks_held() == 0, "no lock leaked")
   rig.close()
+
+  // Concurrent retirement AFTER unlocked HEAD (b2 is NOT in catalog.previous before HEAD).
+  let rig2 = W8hRig::new("w9k-25h-log-after-head")
+  let base2 = rig2.bucket.send(rig2.target.bucket)
+  let clock2 : Array[Int64] = [t0]
+  let make_lvl2 = fn(send_fn : (String, String, Map[String, String], Bytes) -> Result[station_replica::S3HttpResponse, String]) -> S3Level {
+    let client = station_replica::S3Client::new(rig2.target, fn() { clock2[0] }, send_fn)
+    let raw_key = live_ok(ca_key_bytes(rig2.target))
+    S3Level::{
+      client: client, key: raw_key,
+      base: station_replica::s3_known_base(rig2.target.prefix, raw_key, "w1", ORIGIN),
+      stop: host_runtime::CancelToken::new(), sink: None,
+    }
+  }
+  let open2 = fn(lvl : S3Level) -> Catalog {
+    let access = live_ok(catalog_access(rig2.db, rig2.target, "w1", ORIGIN, ORIGIN, [], w8h_backup_fn(rig2.target)))
+    live_ok(Catalog::open(lvl.client, "w1", ORIGIN, Some(access)))
+  }
+  let plain2 = make_lvl2(base2)
+  let c_b1 = rig2.write_batch(0L, 1L, "r9b-b1", 128)
+  let c_b2 = rig2.write_batch(1L, 2L, "r9b-b2", 128)
+  let c_b3 = rig2.write_batch(2L, 3L, "r9b-b3", 128)
+  debug_assert(live_ok(live_publish(plain2, rig2.root, test_head(1L, [c_b1], Map::new()), fn() { Ok(open2(plain2)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {})) == 0, "seed h1 subcase b")
+  let ret2 : Map[String, LiveStagedLog] = Map::new()
+  let h2b = test_head(2L, [c_b1, c_b2, c_b3], Map::new())
+  let step2 = live_publish(plain2, rig2.root, h2b, fn() { Ok(open2(plain2)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, step_ms=0L, step_staged=1L,
+    retained_logs=Some(ret2), has_newer_head=fn() { true })
+  debug_assert(step2 == Err(LIVE_STEP_YIELDED), "step2 yielded with retained b2 log")
+  let lp2 = match ret2.get(GEN + "\n" + c_b2) { Some(l) => l.path; None => panic("missing ret2 b2") }
+  clock2[0] = t0 + 90000000L
+  debug_assert(!open2(make_lvl2(base2)).previous.contains(lp2), "b2 log must NOT be in previous before HEAD")
+  let sweep_seq2 = catalog_sweep_seq(rig2.target, "w1", ORIGIN)
+  let fired = [false]
+  let locked_head2 = [0]
+  let t2 = rig2.target
+  let send2 = fn(method : String, url : String, h : Map[String, String], body : Bytes) -> Result[station_replica::S3HttpResponse, String] {
+    let key = dcu_url_key(t2.bucket, url)
+    let locked = catalog_write_locks_held() > 0
+    if locked && method == "HEAD" { locked_head2[0] += 1 }
+    let resp = base2(method, url, h, body)
+    if !locked && !fired[0] && method == "HEAD" && key == lp2 {
+      fired[0] = true
+      let side = open2(make_lvl2(base2))
+      live_ok(side.retire(lp2))
+      live_ok(side.commit([], clock2[0]))
+      debug_assert(!rig2.bucket.objects_in(t2.bucket).contains(lp2), "concurrent retire deleted b2 log after HEAD")
+      debug_assert(catalog_sweep_seq(t2, "w1", ORIGIN) == sweep_seq2, "sweep_seq unchanged")
+    }
+    resp
+  }
+  let lvl2 = make_lvl2(send2)
+  let done2 = live_publish(lvl2, rig2.root, h2b, fn() { Ok(open2(lvl2)) }, fn(_) { Ok(Map::new()) },
+    fn(_) {}, false, fn(_) {}, None, "", fn(_) {}, retained_logs=Some(ret2))
+  debug_assert(fired[0] && done2 == Ok(0), "HEAD race fired and publish succeeded without pointing to deleted log")
+  let fcat2 = open2(make_lvl2(base2))
+  let fview2 = live_ok(LiveView::new(make_lvl2(base2).client, "w1", ORIGIN, fcat2))
+  let hf2 = live_ok(fview2.all_heads())[GEN]
+  let objs2 = rig2.bucket.objects_in(t2.bucket)
+  for b in hf2.logs.keys() { debug_assert(objs2.contains(hf2.logs[b]), "subcase b final head references existing log") }
+  debug_assert(hf2.logs[c_b2] != lp2, "subcase b final head points to re-uploaded b2 log")
+  debug_assert(locked_head2[0] == 0 && catalog_write_locks_held() == 0, "subcase b 0 locked HEADs and no lock leaked")
+  rig2.close()
 }

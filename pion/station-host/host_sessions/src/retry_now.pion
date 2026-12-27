@@ -163,6 +163,8 @@ fn own_try_over(owner : TurnOwner, key : String) -> Unit {
 // wake it no more: it is looked at anew.
 fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
   let _ = owner.failover.turn_ends.kept_waits.remove(key)
+  // (nothing goes on by itself here any more, whatever the store says yet: own_start.pion)
+  let _ = owner.failover.looked_after.remove(key)
   // (nor does it wait once the end of its turn is written, where that is owed yet)
   let _ = owner.failover.owed.wait_stopped(key)
   own_try_over(owner, key)
@@ -173,15 +175,12 @@ fn wait_let_go(owner : TurnOwner, key : String) -> Unit {
 
 // That `key` waits ended in the store. What is `held` for it is put aside there, so no mark here holds it any more. A move of
 // it that is not settled yet is called off: the station it goes to was told that it waits, and would go on with it.
-fn wait_stopped(db : sql_db::Db, owner : TurnOwner, key : String, held~ : Bool) -> Result[Bool, sql_db::SqlError] {
-  let stopped = stop_wait_in_db(db, key, held=if held { Some(owner) } else { None })?
-  if !stopped { return Ok(false) }
+fn wait_stopped(owner : TurnOwner, key : String, held~ : Bool) -> Unit {
   cancel_in_flight_handoff(owner, key)
   if held {
     clear_failed_input(owner, key)
     let _ = owner.failover.held_said.remove(key)
   }
-  Ok(true)
 }
 
 // Whether `last` waits for the station's own try, or for its allowance to try it then.
@@ -232,7 +231,7 @@ fn give_due(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, owner : Tu
 
 // Whether a turn of `key` is under way, or one is to begin by itself.
 fn goes_on_here(owner : TurnOwner, key : String) -> Bool {
-  owner.active.contains(key) || owner.waiting.contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some()
+  owner.active.contains(key) || owner.waiting.contains(key) || owner.retries.borrow_queue_contains(BorrowQueueKind::Redeliver, key) || owner.failover.cap_queue.get(key).is_some() || resume_kept(owner, key)
 }
 
 // What `key` waits for, taken up from the store as a start does (`restore_waiting_timers`), to the same deadline: it came
@@ -240,10 +239,11 @@ fn goes_on_here(owner : TurnOwner, key : String) -> Bool {
 // on its way here still, nor for one at work.
 fn restore_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms : Int64, now_mono_ms : Int64) -> Unit {
   match db.first("SELECT s.key, t.outcome, t.detail, t.declared, t.wait_seconds, t.ended_at, t.wait_watch FROM sessions s JOIN turns t ON t.id=(SELECT id FROM turns WHERE session_key=s.key AND " + STANDS_SQL + " ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.key=?1 AND s.running=0 AND " + INBOX_SESSION_LIVE + " AND t.ended_at IS NOT NULL AND (t.declared='waiting' OR (t.outcome='failed' AND t.detail LIKE 'rate_limit:%'))", [base_codec::json_str(key)]) {
-    Ok(Some(row)) => { restore_wait_row(owner, row, now_wall_ms, now_mono_ms); net_waits_taken(db, owner, only=Some(key)) }
-    // (for room on its account, maybe: there already, nobody would tell of it)
-    _ => { restore_cap_waits(db, owner, Map::new(), now_mono_ms, only=Some(key)); if owner.failover.cap_queue.is_queued(key) { owner.inbox_changed = true } }
+    Ok(Some(row)) => restore_wait_row(owner, row, now_wall_ms, now_mono_ms)
+    // (for room on its account, maybe: there already, nobody would tell of it. Or cut off, and not gone on with yet)
+    _ => if !cap_place_back(db, owner, key, now_wall_ms, now_mono_ms) { goes_on_later(db, owner, key) }
   }
+  net_waits_taken(db, owner, only=Some(key))
 }
 
 // The station's own try of a turn that waits, armed again where nothing will make it: it was let go of and no turn began,
@@ -251,17 +251,10 @@ fn restore_wait_of(db : sql_db::Db, owner : TurnOwner, key : String, now_wall_ms
 // Gemini Team account's limit (`team_holds_input`): it is due again as that is over.
 fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
   if goes_on_here(owner, key) { return }
-  // timer: backoff.
-  let secs = sessions_actors::retry_after(0).to_int64()
-  let due = owner.mono_ms() + secs * 1000L
-  // (not read now: read again as that try is due)
-  if own_try_since(db, key) is Ok(None) {
-    // (queued at its full account, as its chat was told: its place there)
-    if cap_pause_in_db(db, key) is Ok(Some(_)) { restore_cap_waits(db, owner, Map::new(), due, only=Some(key)) }
-    return
-  }
   match standing_turn(db, key) {
-    Ok(Some(last)) => {
+    Ok(Some(last)) if waits_own_try(last) => {
+      // timer: backoff.
+      let secs = sessions_actors::retry_after(0).to_int64()
       // (one let go of is its model's to bring forward again)
       if is_net_wait(last) && owner.retries.entry_or_new(key).net_wait is None { owner.retries.set_net_wait(key, Some(net_runtime(db, owner, key))) }
       match team_hold_left(owner, key, owner.mono_ms()) {
@@ -269,6 +262,8 @@ fn keep_own_try(db : sql_db::Db, owner : TurnOwner, key : String) -> Unit {
         None => put_wait_off(db, owner, key, last, secs * 1000L, secs, owner.wall_ms_opt(None), owner.mono_ms())
       }
     }
-    _ => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: due, seconds: secs })
+    // (queued at its full account, as its chat was told: its place there)
+    Ok(_) => goes_on_later(db, owner, key)
+    Err(_) => wait_not_read(owner, key, owner.mono_ms())
   }
 }

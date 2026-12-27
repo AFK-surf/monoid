@@ -1,12 +1,13 @@
 // What a making of the workspace's kept accounts tells the pages that read them, once it is committed
 // (`cc_pc_accounts.pion` `pc_settle`).
 
-/// The pages of workspace `ws`'s accounts told after a making committed (`more`: stations are left to make in later
-/// turns). The list whole (`profiles` with no window) already sent under the authorization and vault generations now
-/// is not made again between makings: till the last it is made of every station's part as it was, the same list. The
-/// last reads it as the topic reads it (what is kept, now whole) and tells it as a change of what was sent, or nothing,
-/// never sent whole again. Every other page, and a list whole not sent yet, refused, waiting or sent under other
-/// generations, is made again and sent whole, as before (`push_subs_changed_where`).
-fn ClientCore::pc_settled_tell(self : ClientCore, ws : String, more : Bool) -> Unit {
-  self.push_subs_changed_where(fn(tp) { topic_scope(self, tp) == ws }, names=Some(["profileDetail", "profileModels", "profilePlaces", "profiles", "chatGpus"]), hold=more)
+/// The pages of workspace `ws`'s accounts told after a making committed (`more`: stations or regroup slices are left
+/// in later turns; `part`: the kept view is in `PC_VIEW_PART`). The list whole (`profiles` with no window) already
+/// sent under the authorization and vault generations now is not made again between makings, and while `more && part`
+/// holds, windowed `profiles`, `profileDetail`, and `profilePlaces` that already hold a current-generation value are
+/// held too so intermediate `PC_VIEW_PART` slices do not push fallback scans. The last slice reads them as the topic
+/// reads them (what is kept, now whole) and pushes changes or final values. Every other page, and any subscription not
+/// yet holding a current-generation value, is made again and sent whole (`push_subs_changed_where`).
+fn ClientCore::pc_settled_tell(self : ClientCore, ws : String, more : Bool, part : Bool = false) -> Unit {
+  self.push_subs_changed_where(fn(tp) { topic_scope(self, tp) == ws }, names=Some(["profileDetail", "profileModels", "profilePlaces", "profiles", "chatGpus"]), hold=more, hold_part=(more && part))
 }

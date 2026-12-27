@@ -339,7 +339,7 @@ fn Reader::answer_in(
     "outflowUsage" => readops_usage::outflow_usage(db, self.state, self.data, ask)
     "timeline" => readops_local::timeline(db, self.state, self.data, ask)
     "transcriptState" => readops_local::transcript_state(db, self.state, self.data, args)
-    "tailRead" => readops_local::tail_read(self.state, args)
+    "tailRead" => readops_local::tail_read(self.state, args, data=Some(self.data))
     "sessionPlace" => readops_core::session_place(db, self.state, self.data, ask)
     "internalCardEditPage" => readops_core::card_edit_page(db, args)
     "internalCardMessagePage" => readops_core::card_message_page(db, args)

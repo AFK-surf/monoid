@@ -1227,7 +1227,9 @@ pub fn project_safe_mode(
           confirm_text = secure_fault_confirm_text(lang, sf)
           fault_title_text = Some(secure_fault_title(lang))
         }
-        None => if locked && !confirmed && !waiting_for_settings {
+        None => if locked && waiting_for_settings {
+          state_text = Some(i18n::tr(lang, "core-misc.lock.waitingSettings"))
+        } else if locked && !confirmed && !waiting_for_settings {
           // A moved workspace may no longer name the old device once its person is bound to a newer lock.
           // First let it leave that old lock before it asks the devices on the newer one.
           if inp.personal_standing == "replaced" && (!inp.personal_unbound || (is_app && ef.moved && !(dev_opt is Some(d) && d.sub == inp.viewer_sub))) {

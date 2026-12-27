@@ -96,10 +96,11 @@ pub fn pool_is_ip_literal(s : String) -> Bool {
   pl_is_ipv4(s)
 }
 
-/// Validates an IANA timezone identifier (`^[A-Za-z0-9_+./-]{1,64}$`, no control chars or whitespace).
+/// Validates an IANA timezone identifier (`^[A-Za-z0-9_+./-]{1,64}$`, no `..`, leading `/` or `.`, or trailing `/`).
 pub fn pool_is_timezone(s : String) -> Bool {
   let n = s.length()
   if n < 1 || n > 64 { return false }
+  if s.starts_with("/") || s.starts_with(".") || s.ends_with("/") || s.contains("..") { return false }
   for i in 0..<n {
     let c = s.code_unit_at(i)
     let ok = (c >= 65 && c <= 90) || (c >= 97 && c <= 122) || (c >= 48 && c <= 57) || c == 95 || c == 43 || c == 46 || c == 47 || c == 45

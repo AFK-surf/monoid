@@ -786,7 +786,7 @@ test "review R14 quoted wording after manual clear" (w : World) {
   let owner = wt_test_owner(scratch("r14-clear"))
   let key = "chat:c1"
   debug_assert(db.run("INSERT INTO runtime_sessions(session_key,id,profile,at,runtime) VALUES('chat:c1','r1',NULL,1,'claude')", []).is_ok(), "ran in one")
-  context_cleared(db, owner, key, false)
+  context_cleared(owner, key, false)
   let row = aas_first_row(db, "SELECT * FROM sessions WHERE key='chat:c1'", [])
   let (_, _, _, actual) = build_turn_prompt(db, owner, row, key, user_line("What does this log mean? This is a new conversation: your earlier one in this session is no longer used."), false)
   db.close()

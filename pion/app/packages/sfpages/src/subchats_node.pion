@@ -1,4 +1,6 @@
 import "collections"
+import "dmath"
+import "motion"
 import "sf"
 import "sfbase"
 import "signals"
@@ -766,9 +768,47 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
       if sf::comma_look_now() && !made_archived { base.then(ui::style(radius=.Exact(sf::comma_float_corner))) } else { base }
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     b.box(fn(inner) {
-      // (the title, station and agents with tips take the pointer themselves: lit by any of what the row holds)
-      sf::hover_ground_node(inner, by=b, lit=Some(fn() { sf::lit_in_node(b) }))
-      subchat_row_body_node(inner, item, .Side, found=found, here?=here, tips?=tips, in_place?=in_place, now?=now, pressed=fn() { b.pressed() })
+      // (the title, station and agents with tips take the pointer themselves: lit by any of what the row holds; share the
+      // live 140ms hover wash between row and expansion bar, and paint opaque row ground under Glass while expanded)
+      let tip_open = signals::signal(false, same=fn(a, b) { a == b })
+      b.cursor(.By(fn() { Some(b.tree.pressed_shape()) }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+      let active = fn() { b.opener_active() || sf::lit_in_node(b) }
+      let fade = motion::hover_fade(inner, active, duration_ms=sf::dur_ms, instant_off=fn() { ui::pointing() is .Finger }, loc="src/sfpages/subchats_node.pion@stillfail")
+      let wash = fn() -> Int64 {
+        let p = fade()
+        if p <= 0.0 {
+          0L
+        } else {
+          let c = ui::tree_theme().color(.Hover)
+          if p >= 1.0 || c == 0L {
+            c
+          } else {
+            let a = dmath::round_half_up(((c & 0xFFL).to_double() * p)).to_int64()
+            (c & 0xFFFFFF00L) | a
+          }
+        }
+      }
+      let solid_ground = fn() { sf::over(sf::panel_ground(), wash()) }
+      inner.ground_over(.By(fn() {
+        signals::untracked(active) |> ignore
+        if !sf::comma_look_now() && tip_open.get() { 0L } else { wash() }
+      }), loc="src/sfpages/subchats_node.pion@stillfail") |> ignore
+      let in_place_radius = fn() { if made_archived { sf::side_compact_corner() } else { sf::side_item_corner() } }
+      subchat_row_body_node(
+        inner,
+        item,
+        .Side,
+        found=found,
+        here?=here,
+        tips?=tips,
+        in_place?=in_place,
+        in_place_ground=solid_ground,
+        in_place_radius=in_place_radius,
+        ground=fn() { if !sf::comma_look_now() && tip_open.get() { solid_ground() } else { 0L } },
+        on_open=fn(on) { tip_open.set(on) },
+        now?=now,
+        pressed=fn() { b.pressed() },
+      )
     }, loc="src/sfpages/subchats_node.pion@stillfail")
     |> ignore
   }, loc="src/sfpages/subchats_node.pion@stillfail")
@@ -785,7 +825,7 @@ fn subchat_row_node(row : view::View, item : () -> Option[sfbase::OpenedChat], f
 /// row unless it was archived as it was made (nothing under its title but what a search matched). Tips in the panel's
 /// tip layer, else the window's: its title, cut short, whole in one as a mouse rests on it, gone as what holds the row
 /// is pressed (`pressed`, none: the title itself).
-pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String, tips? : sf::TipLayer, in_place? : Bool, now? : () -> Double, pressed? : () -> Bool) -> Unit {
+pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::OpenedChat], at : sf::ListAt, found? : () -> String, here? : String, tips? : sf::TipLayer, in_place? : Bool, in_place_ground? : () -> Int64, in_place_radius? : () -> Double, ground? : () -> Int64, on_open? : (Bool) -> Unit, now? : () -> Double, pressed? : () -> Bool) -> Unit {
   let found = match found { Some(v) => v, None => fn() { "" } }
   let here = match here { Some(v) => v, None => "" }
   let in_place = match in_place { Some(x) => x, None => false }
@@ -837,7 +877,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
   let t = fn() { sf::theme() }
   // (archived as it is made: it stays so, its row made again under another group's head as that changes)
   let made_archived = signals::untracked(fn() { o().archived })
-  sf::list_row_node(row, at, high=!made_archived, one_line=made_archived, corner?=if at != .Whole && !made_archived {
+  sf::list_row_node(row, at, ground?=ground, high=!made_archived, one_line=made_archived, corner?=if at != .Whole && !made_archived {
     Some(fn(k : view::View) { row_agents_node(k, tips, agents) })
   } else {
     Option::None
@@ -860,7 +900,7 @@ pub fn subchat_row_body_node(row : view::View, item : () -> Option[sfbase::Opene
       // (as chat_row_node's title: whole in a tip, the pointer over it the row's)
       if signals::untracked(sf::pointer_rests) {
         if in_place {
-          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, pressed?=pressed) |> ignore
+          sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, in_place=true, text_style=title_style, in_place_ground?=in_place_ground, in_place_radius?=in_place_radius, in_place_cover_to=row, on_open?=on_open, pressed?=pressed) |> ignore
         } else {
           sf::tip_node(tips, words, fn() { o().chat.title }, within=true, repeats=true, pressed?=pressed) |> ignore
         }

@@ -303,6 +303,7 @@ fn execute_connect_call(
   stop : Option[host_runtime::CancelToken] = None,
   feishu_ticket : Option[FeishuThreadTicket] = None,
   feishu_base : String = "",
+  slack_answered~ : Option[SlackAnswered] = None,
 ) -> Result[host_mesh::PeerAnswer, String] {
   if workspace == "" || peer == "" || here == "" {
     return Err("that connect does not run on this station")
@@ -524,15 +525,33 @@ fn execute_connect_call(
       let said = if args.length() > 2 { field_or_str(args[2]) } else { "" }
       let card = if args.length() > 3 { args[3] } else { base_codec::json_null() }
       let end_why = if args.length() > 4 { field(args[4], "why") } else { "" }
+      let end_by = if args.length() > 4 { field(args[4], "by") } else { "" }
       let end_by_ts = if args.length() > 4 { field(args[4], "byTs") } else { "" }
       match (w_opt, entry.kind) {
         (Some(w), "slack") => {
-          let blocks = station_connects::slack_markdown_blocks(if said != "" { said } else { "…" })
-          let _ = host_connects::slack_edit_message(w, data, local, workspace, home_str, field(thread, "channel"), ts, if said != "" { said } else { "…" }, blocks=Some(base_codec::json_arr(blocks)), stop=stop)?
-          Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
+          let done = host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None)
+          let answered = if ts == "" { None } else { slack_answered }
+          match answered {
+            Some(a) if !a.claim(ts) => return Ok(done)
+            _ => ()
+          }
+          let text = if said != "" { said } else { "…" }
+          let blocks = if end_why == "" {
+            station_connects::slack_markdown_blocks(text)
+          } else {
+            let name = if end_why == "message" && end_by != "" { slack_card_user_name(w, data, local, workspace, home_str, end_by, stop=stop) } else { "" }
+            slack_ended_blocks(said, field(card, "type"), end_why, name, host_upkeep::config_lang(w, data))
+          }
+          let fallback = if end_why == "" { text } else { slack_cut(text, 3000) }
+          match host_connects::slack_edit_message(w, data, local, workspace, home_str, field(thread, "channel"), ts, fallback, blocks=Some(base_codec::json_arr(blocks)), stop=stop) {
+            Ok(_) => Ok(done)
+            Err(e) => {
+              match answered { Some(a) => a.drop(ts); None => () }
+              Err(e)
+            }
+          }
         }
         (Some(w), "feishu") => {
-          let end_by = if args.length() > 4 { field(args[4], "by") } else { "" }
           host_connects::feishu_card_ended(w, data, local, workspace, home_str, ts, said, card, end_why, end_by_ts=end_by_ts, end_by=end_by)?
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
@@ -547,8 +566,7 @@ fn execute_connect_call(
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
         (Some(w), "telegram") => {
-          let by = if args.length() > 4 { field(args[4], "by") } else { "" }
-          telegram_peer_card_ended(w, peer_stop(stop), data, local, field(thread, "channel"), field(thread, "threadTs"), ts, said, card, end_why, by, end_by_ts)?
+          telegram_peer_card_ended(w, peer_stop(stop), data, local, field(thread, "channel"), field(thread, "threadTs"), ts, said, card, end_why, end_by, end_by_ts)?
           Ok(host_mesh::PeerAnswer::of(base_codec::json_obj([("result", base_codec::json_null())]), None))
         }
         (None, "slack") | (None, "feishu") | (None, "group") | (None, "telegram") => Err("world unavailable")
@@ -920,6 +938,7 @@ struct PeerConnectCall {
   stop : host_runtime::CancelToken
   uploads : Mutex[Map[String, ConnectUploadRecord]]
   stands : Mutex[Map[String, String]]
+  slack_answered : SlackAnswered
   groups : host_connects::GroupBridge
 }
 
@@ -933,7 +952,7 @@ fn PeerConnectCall::run(self : PeerConnectCall, w : World) -> Unit {
     Ok(v) => v
     Err(e) => { cancel_feishu_work(self.feishu_ticket); self.ask.discard_spool(); self.ask.answer(Err(e)); return }
   }
-  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket)
+  let res = execute_connect_call(Some(w), self.data, self.here, self.home, self.ask.peer, self.ask.workspace, self.ask.raw, self.ask.spool, self.uploads, request, groups=Some(self.groups), stands=Some(self.stands), stop=Some(self.stop), feishu_ticket=self.feishu_ticket, slack_answered=Some(self.slack_answered))
   cancel_feishu_work(self.feishu_ticket)
   if field(request, "op") != "upload" || res.is_err() { self.ask.discard_spool() }
   self.ask.answer(res)
@@ -966,7 +985,7 @@ fn Remoting::connect_call(self : Remoting, w : World, owner : TurnOwner, connect
   }
   let here = field(self.cloud_state(), "station")
   let ticket = peer_work_ticket(here, request)
-  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, uploads: self.connect_uploads, stands: self.connect_stands, groups: owner.group_bridge })
+  let job = PeerConnectCall(PeerConnectCall::{ feishu_ticket: ticket, ask: req, data: self.data, here: here, home: home_workspace(w, self.data), stop: owner.stop, uploads: self.connect_uploads, stands: self.connect_stands, slack_answered: self.slack_answered, groups: owner.group_bridge })
   if !connect_pool.submit(job) {
     cancel_feishu_work(ticket)
     req.discard_spool()

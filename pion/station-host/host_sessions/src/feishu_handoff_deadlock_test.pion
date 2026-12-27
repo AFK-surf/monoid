@@ -188,6 +188,7 @@ test "feishu_handoff_deadlock: missing profile switches to capped healthy backup
   debug_assert(handled, "handle_open_failure_failover must rescue missing profile onto capped healthy backup")
   debug_assert(started_count == 0, "must NOT bypass concurrency cap by calling on_start directly")
   debug_assert(owner.failover.cap_queue.is_queued("s-unpinned"), "rescued session must be queued in cap_queue")
+  debug_assert(match standing_pause(db, "s-unpinned") { Ok(Some(p)) => text_column(p, "kind") == "resume"; _ => false } && owner.failover.cap_queue.queued["s-unpinned"].queued_auto.is_some(), "with nothing said to it, it goes on by itself there, over a restart too")
   let prof_after = match db.first("SELECT profile FROM sessions WHERE key='s-unpinned'", []) { Ok(Some(r)) => text_column(r, "profile"); _ => "" }
   debug_assert(prof_after == "cc-full", "session profile must be switched to cc-full, got " + prof_after)
   let turn_outcome = match db.first("SELECT outcome FROM turns WHERE id='turn-u'", []) { Ok(Some(r)) => text_column(r, "outcome"); _ => "" }

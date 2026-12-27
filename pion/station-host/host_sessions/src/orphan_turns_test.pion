@@ -196,6 +196,7 @@ test "orphan_turns: a wait whose open turn cannot be closed is tried again" (w :
   station_sys::set_world(w)
   let data = scratch("orphan-retry")
   let db = wt_setup_db(data)
+  wt_in_workspace(data)
   let owner = wt_test_owner(data)
   let engine = r2_test_engine(data, owner.events)
   ot_session(db, "s", 0L)
@@ -230,6 +231,9 @@ test "orphan_turns: a wait on background work is over as its process goes" (w : 
   debug_assert(due() == 1800000L, "nothing ran in its background: its process is only let go")
   slot.holding_background = true
   debug_assert(due() == 7000L)
+  jno_must_run(db, "INSERT INTO turns(id,session_key,kind,outcome,detail,started_at,ended_at) VALUES('cap:s','s','message','failed','other: session_cap',3000,3000)", [])
+  debug_assert(due() == 7000L, "nor does it wait on behind a pause at its account's cap")
+  jno_must_run(db, "DELETE FROM turns WHERE id='cap:s'", [])
   jno_must_run(db, "UPDATE turns SET declared=NULL,outcome='failed' WHERE id='t'", [])
   debug_assert(due() == 1800000L, "a wait for an account's limit is not on that work")
   jno_must_run(db, "UPDATE turns SET declared='waiting',outcome='completed' WHERE id='t'", [])

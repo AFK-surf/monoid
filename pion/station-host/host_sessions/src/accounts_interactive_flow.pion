@@ -123,6 +123,7 @@ fn ProfileLogins::launch_interactive_login_with(
   words : Option[host_upkeep::Words] = None,
   colab_urls : Option[ColabUrls] = None,
   egress_proxy_url~ : Option[String] = None,
+  egress_timezone~ : Option[String] = None,
 ) -> host_http::Reply {
   let kind = match interactive_kind_of(provider, runtime) {
     Some(k) => k
@@ -196,6 +197,13 @@ fn ProfileLogins::launch_interactive_login_with(
     words: words.unwrap_or(host_upkeep::Words::{ lang: station_ops::Lang::En, product: station_ops::stillfail_product() }),
     plan: "",
   }
+  let norm_tz : Option[String] = match egress_timezone {
+    Some(raw) => {
+      let trimmed = raw.trim()
+      if host_upkeep::pool_is_timezone(trimmed) { Some(trimmed) } else { None }
+    }
+    None => None
+  }
   let st = InteractiveLoginState::{
     kind,
     provider,
@@ -212,10 +220,12 @@ fn ProfileLogins::launch_interactive_login_with(
     in_flight,
     words,
     egress_proxy_url,
+    egress_timezone: norm_tz,
   }
   self.pending.set(id, p)
   self.interactive.set(id, st)
   match egress_proxy_url { Some(u) => self.login_egress_proxy_url.set(id, u); None => () }
+  match norm_tz { Some(tz) => self.login_egress_timezone.set(id, tz); None => () }
   self.sync_update_hold()
   match kind {
     Cursor | Colab => ()
@@ -360,11 +370,12 @@ fn ProfileLogins::on_interactive_finished(
       p.error = None
       let notify_share = match st.kind { Copilot | Cursor => true; Console | Kimi | KimiGlobal | Colab => false }
       let proxy_opt = st.egress_proxy_url
+      let tz_opt = st.egress_timezone
       let _ = self.interactive.remove(id)
       self.clear_login_egress(id)
       match settled {
         Created(pid) => {
-          match proxy_opt { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, pid, u); None => () }
+          match proxy_opt { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, pid, u, timezone=tz_opt); None => () }
           p.created = Some(pid)
           self.close_page(p, self.data + "/homes/" + pid)
           (true, Some((pid, notify_share)))

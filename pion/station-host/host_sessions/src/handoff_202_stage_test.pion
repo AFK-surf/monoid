@@ -92,7 +92,7 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
     None => panic("read-lane stage must stay activating after Fence 2 202")
   }
   // Failed activation keeps activating stage so composer stays locked during recovery retry.
-  srt_waits(owner, "chat:m202")
+  srt_waits(db, owner, "chat:m202")
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", false, None, 11L)
   debug_assert(srt_waits_left(owner, "chat:m202") == 4, "failed activation keeps what its chat waits by")
   match read_handoff_stage_for(dir, "chat:m202") {
@@ -109,14 +109,14 @@ test "handoff 202: MemberHandoff replies 202 and keeps activating stage until Ac
   jno_must_run(db, "DELETE FROM handed_over WHERE session='chat:m202'", [])
   jno_must_run(db, "UPDATE sessions SET ws='ws-1' WHERE key='chat:m202'", [])
   owner.failover.handoff_in_flight.set("chat:m202", 12L)
-  srt_waits(owner, "chat:m202")
+  srt_waits(db, owner, "chat:m202")
   owner.inbox_changed = false
   handle_native_chat_activate_done(w, db, owner, remoting, dir, "chat:m202", "ws-1", "ws-1", "maple", tid_m, 91L, "", true, None, 12L)
   debug_assert(srt_waits_left(owner, "chat:m202") == 4 && owner.inbox_changed, "here again: what its chat waits by stays, and what came while it was held for that is looked at")
   // (nor where the hand-over that took it away is found only later, as it is taken up again: it keeps what it was given here.
   // Gone, it keeps nothing)
   for gone in [false, true] {
-    srt_waits(owner, "chat:m202")
+    srt_waits(db, owner, "chat:m202")
     debug_assert(owner.notices.push(db, "chat:m202", "a job ended", 10L) is Ok(true), "told")
     if gone {
       jno_must_run(db, "INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:m202','maple','ws-1',?1,91,1)", [sql_db::int64_to_json(tid_m)])

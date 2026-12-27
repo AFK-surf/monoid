@@ -704,7 +704,7 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
   let base4 = rig4.bucket.send("kept")
   let c4 = esu_cloud_with_hooks(rig4, fn(method, url, headers, body) {
     let key = dcu_url_key("kept", url)
-    if catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
+    if !c4_injected && catalog_write_locks_held() == 0 && method == "PUT" && w8b_is_idx_enc(key) {
       c4_pw_n += 1
       c4_pw_root = key
       return base4(method, url, headers, body)
@@ -723,7 +723,9 @@ test "rhp: delete_batch and compact steady-state hit pw_root and contended fallb
   }, fn() {})
   live_ok(c4.compact(rig4.db, rig4.now_ref[0], false, workspace="ws"))
   ca_round_must(c4_injected, "compact contended injected: pw_n=" + c4_pw_n.to_string() + " target=" + c_pw_total.to_string())
-  ca_round_must(c4_locked_idx >= 1, "compact contended must rewrite C1 under lock, got " + c4_locked_idx.to_string())
+  // With sweep active and a stale prelist after concurrent commit, compact retries unlocked on
+  // prelist_miss, cleans up attempt 0's unadopted pw_root, and commits with 0 locked /idx/ PUTs.
+  ca_round_must(c4_locked_idx == 0, "compact contended must retry unlocked with 0 locked /idx/ PUTs, got " + c4_locked_idx.to_string())
   ca_round_must(!rig4.bucket.objects.contains(c4_pw_root), "compact unadopted pw_root leaked")
   let vc4 = live_ok(rig4.cloud().catalog(rig4.db, t4, "ws", CA_ORIGIN))
   ca_round_must(live_ok(vc4.get(c4_race_k)) == Some(c4_race_v), "compact concurrent write survived")

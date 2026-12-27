@@ -112,7 +112,7 @@ fn connect_pending_starts(db : sql_db::Db, owner : TurnOwner) -> (Int, Map[Strin
         continue
       }
       let rt = text_column(row, "runtime")
-      if rt != "claude" && rt != "codex" && !is_acp_runtime(rt) && !is_bridge_wire_runtime(rt) {
+      if !runs_runtime(rt) {
         seen.set(key, true)
         continue
       }

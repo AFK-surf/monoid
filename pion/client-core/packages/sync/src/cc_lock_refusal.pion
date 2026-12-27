@@ -108,6 +108,7 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
   let is_station_wait = proto_str(raw, "code") == Some("lock_station") || base_codec::json_get(raw, "why").is_some()
   let out_changed = if is_station_wait { false } else { self.lock_heard_out(ws, raw) }
   let p = self.lock_read_part(ws)
+  self.ensure_lock_obs_snapshot(ws)
   let mut head_changed = false
   if !is_station_wait {
     match adopt_refusal_head(raw) {
@@ -148,6 +149,9 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
   if changed {
     self.pair_lock_moved(ws)
     self.pair_changed()
+    if self.lock_obs_delta_changed(ws) {
+      self.tell_lock_view_changed(ws)
+    }
     if reopened_before != self.lock_reopened(ws) {
       self.vault_touched(ws)
     }
@@ -156,8 +160,9 @@ fn ClientCore::note_lock_station_refusal(self : ClientCore, ws : String, id : St
 }
 
 /// A read can clear only an observation that predates it, even when another station has already reopened the lock.
-fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : Option[String], at : Int64) -> Unit {
+fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : Option[String], at : Int64, emit_lock_updated : Bool = true) -> Unit {
   let p = self.lock_read_part(ws)
+  self.ensure_lock_obs_snapshot(ws)
   let reopened_before = self.lock_reopened(ws)
   let stations = match id {
     Some(s) => [s]
@@ -173,6 +178,9 @@ fn ClientCore::clear_lock_station_refusals(self : ClientCore, ws : String, id : 
   if changed {
     self.pair_lock_moved(ws)
     self.pair_changed()
+    if emit_lock_updated && self.lock_obs_delta_changed(ws) {
+      self.tell_lock_view_changed(ws)
+    }
     if reopened_before != self.lock_reopened(ws) {
       self.vault_touched(ws)
     }
@@ -217,8 +225,17 @@ fn ClientCore::lock_left_first(self : ClientCore, ws : String) -> Bool {
 }
 
 fn ClientCore::lock_station_waiting(self : ClientCore, ws : String) -> Bool {
-  match self.lock_writes.reads.get(ws) {
-    Some(p) => {
+  let p = match self.lock_writes.reads.get(ws) {
+    Some(x) => x
+    None => return false
+  }
+  let eff_opt = self.held_effective_lock(ws)
+  let protected = match eff_opt {
+    Some(e) if e.on != "waiting" => Some(e.state.stations)
+    _ => None
+  }
+  match protected {
+    None => {
       for id in p.refusals.keys() {
         let s = match p.refusals.get(id) { Some(x) => x; None => continue }
         if s.waiting {
@@ -227,7 +244,44 @@ fn ClientCore::lock_station_waiting(self : ClientCore, ws : String) -> Bool {
       }
       false
     }
-    None => false
+    Some(stations) => {
+      let mut any_waiting = false
+      for id in p.refusals.keys() {
+        if !stations.contains(id) {
+          continue
+        }
+        let s = match p.refusals.get(id) { Some(x) => x; None => continue }
+        if s.waiting {
+          any_waiting = true
+          break
+        }
+      }
+      if !any_waiting {
+        return false
+      }
+      match self.held_genesis_of(ws) {
+        Some(g) => {
+          for id in stations.keys() {
+            if p.unreachable.contains(id) {
+              continue
+            }
+            let is_waiting = match p.refusals.get(id) {
+              Some(s) => s.waiting
+              None => false
+            }
+            if is_waiting {
+              continue
+            }
+            match p.heads.get(id) {
+              Some(Some(h)) if h.genesis == g => return false
+              _ => ()
+            }
+          }
+        }
+        None => ()
+      }
+      true
+    }
   }
 }
 

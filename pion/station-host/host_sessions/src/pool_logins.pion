@@ -337,6 +337,14 @@ fn ProfileLogins::pool_snapshot(self : ProfileLogins, e : PoolLoginEntry) -> bas
       let mut state = p.state
       let mut profile = e.profile
       let mut error : Option[String] = if p.state == "failed" { Some(pool_failed_words(p)) } else if pool_login_waiting(p.state) { e.code_error } else { None }
+      let interactive_committing = match self.interactive.get(e.key) {
+        Some(st) => st.gate.is_committed()
+        None => false
+      }
+      if p.state == "failed" && interactive_committing {
+        state = "verifying"
+        error = None
+      }
       if e.fresh && p.state == "done" {
         match (p.create_error, p.created) {
           (Some(_), _) => {
@@ -579,8 +587,8 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     let runtime = field(p, "runtime")
     if !host_upkeep::pool_login_runtime(runtime) { return Err(pool_refused(409, "only claude, codex, agy, vibe, copilot subscriptions are signed in for the pool", None)) }
     if ask.runtime != "" && ask.runtime != runtime { return Err(pool_refused(409, "profile " + ask.profile_id + " is not a " + ask.runtime + " subscription", None)) }
-    match ask.egress_proxy_url { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, ask.profile_id, u); None => () }
-    let r = self.login_profile(ask.profile_id, words, egress_proxy_url=ask.egress_proxy_url)
+    match ask.egress_proxy_url { Some(u) => host_upkeep::pool_login_egress_override_set(self.data, ask.profile_id, u, timezone=ask.egress_timezone); None => () }
+    let r = self.login_profile(ask.profile_id, words, egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone)
     // (a sign-in of the profile writing what it signed in with keeps its place: busy, never replaced)
     if r.status == 409 && pool_error_of(r) == LOGIN_COMMITTING {
       if ask.egress_proxy_url.is_some() { host_upkeep::pool_login_egress_override_clear(self.data, ask.profile_id) }
@@ -597,7 +605,7 @@ fn ProfileDoor::pool_begin(self : ProfileDoor, words : host_upkeep::Words, q : h
     let _ = logins.pool_snapshot(entry)
   } else {
     let body = if ask.enterprise { base_codec::json_obj([("access", base_codec::json_str("agy-enterprise"))]) } else { base_codec::json_obj([("runtime", base_codec::json_str(ask.runtime))]) }
-    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words), egress_proxy_url=ask.egress_proxy_url)
+    let r = logins.start_login(base_codec::json_stringify(body), words=Some(words), egress_proxy_url=ask.egress_proxy_url, egress_timezone=ask.egress_timezone)
     if r.status != 200 { return Err(pool_refused(r.status, host_upkeep::POOL_WORD_NOT_STARTED, None)) }
     let key = match base_codec::json_parse(r.body) { Ok(j) => field(j, "id"); Err(_) => "" }
     let (run, started, expires) = match logins.pending.get(key) { Some(x) => (x.event_id, x.started_at, x.expires_at); None => (-1L, host_shim::wall_ms(), host_shim::wall_ms()) }

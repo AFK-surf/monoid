@@ -338,7 +338,7 @@ fn cls_run_unfinished_rollout_notify(w : World, initial_n : Int, target_n : Int)
   let client = builders_core::ShellClient::new()
   let rstate = readops_core::ReaderState::new(client, transcript_path_sep())
   let disk_len = match readops_local::session_transcript_length(db, rstate, dir, drained[0].0) {
-    Some(n) => n
+    Some(r) => r.n
     None => panic("expected real on-disk codex rollout length")
   }
   debug_assert(disk_len == target_n.to_int64(), "real on-disk codex rollout length mismatch: expected " + target_n.to_string() + ", got " + disk_len.to_string())

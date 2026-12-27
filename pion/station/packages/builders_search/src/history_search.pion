@@ -18,12 +18,12 @@ let MENTION_OVERLAP : Int = 1024
 
 let MAX_STDIN_DRAIN : Int = 64
 
-struct HistStep {
-  index : Int
-  entry : String
-  tool : Option[String]
-  at : Option[Double]
-  text_units : Array[Int]
+pub struct HistStep {
+  pub index : Int
+  pub entry : String
+  pub tool : Option[String]
+  pub at : Option[Double]
+  pub text_units : Array[Int]
 }
 
 struct FilesWalkState {

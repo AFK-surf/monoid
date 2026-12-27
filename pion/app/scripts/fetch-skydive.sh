@@ -113,7 +113,7 @@ if [ -z "$ARCHIVE" ]; then
   fi
   validate_base_url || exit 1
   ARCHIVE="$TMP/$ASSET"
-  curl -fsSL "$BASE_URL/$ASSET" -o "$ARCHIVE"
+  curl -fsSL --retry 4 --retry-max-time 30 --retry-connrefused --connect-timeout 15 --max-time 60 "$BASE_URL/$ASSET" -o "$ARCHIVE"
 fi
 
 verify_sha256 "$ARCHIVE" || exit 1

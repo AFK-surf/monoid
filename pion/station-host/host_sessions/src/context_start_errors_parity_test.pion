@@ -55,7 +55,7 @@ test "parity(context): recheck_cold_context_in_tx triggers auto-afresh above USD
     Ok(cleared) => debug_assert(cleared, "cold context above USD threshold must auto-afresh")
     Err(e) => panic(e.message)
   }
-  context_cleared(db, owner, "s-ctx", true)
+  context_cleared(owner, "s-ctx", true)
   match db.first("SELECT runtime_session_id FROM sessions WHERE key='s-ctx'", []) {
     Ok(Some(r)) => debug_assert(text_column(r, "runtime_session_id") == "", "runtime_session_id cleared")
     _ => panic("missing session")
@@ -142,7 +142,7 @@ test "parity(context): recheck_compactions_context_in_tx triggers auto-afresh on
     Ok(cleared) => debug_assert(cleared, "compactions >= limit must auto-afresh")
     Err(e) => panic(e.message)
   }
-  context_cleared(db, owner, "s-cmp", true)
+  context_cleared(owner, "s-cmp", true)
   match db.first("SELECT runtime_session_id, compactions FROM sessions WHERE key='s-cmp'", []) {
     Ok(Some(r)) => {
       debug_assert(text_column(r, "runtime_session_id") == "", "runtime_session_id cleared")

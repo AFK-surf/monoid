@@ -1,0 +1,465 @@
+// Pure-Pion unit tests for `history_sidecar.pion` (zero C FFI calls so bare `pionc test` passes):
+// canonical `ReadState` codec, fast IEEE CRC32 anchor equivalence and rolling windows,
+// block packing boundaries (32 searchable entries, 256 KiB raw byte cap, noise skipping,
+// oversized >4 MiB single line `unindexed = 1`, >16384 gram overflow `unindexed = 1`),
+// `meta_crc` / XOR hash determinism, and `sealed_max_chunk` boundary math.
+
+import "js_json"
+
+fn hsc_expect(cond : Bool, msg : String) -> Unit {
+  if !cond {
+    panic("history_sidecar_test: " + msg)
+  }
+}
+
+fn hsc_mock_parse(
+  runtime : String,
+  record : js_json::JValue,
+  state : ReadState,
+  out : Array[Entry],
+) -> Result[Unit, String] {
+  let ty = match jv_get(Some(record), "type") {
+    Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+    _ => ""
+  }
+  if ty == "noise" {
+    return Ok(())
+  }
+  if ty == "meta_entry" {
+    // Emits a non-searchable entry (`user`) so `cur_idx` advances while producing 0 `history_text`.
+    out.push(Entry::{
+      at: None,
+      kind: "user",
+      text: "ignored user text",
+      text_units: None,
+      tool: None,
+      ok: None,
+      call_id: None,
+      subagent: false,
+      said: None,
+      in_script: false,
+    })
+    return Ok(())
+  }
+  if ty == "call" {
+    let cid = match jv_get(Some(record), "call_id") {
+      Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+      _ => ""
+    }
+    if runtime == "codex" && cid != "" {
+      state.set_count(cid, 3)
+    }
+    let txt = match jv_get(Some(record), "text") {
+      Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+      _ => ""
+    }
+    out.push(Entry::{
+      at: None,
+      kind: "tool_call",
+      text: txt,
+      text_units: None,
+      tool: Some("exec"),
+      ok: None,
+      call_id: if cid != "" { Some(cid) } else { None },
+      subagent: false,
+      said: None,
+      in_script: false,
+    })
+    return Ok(())
+  }
+  if ty == "exec_multi" {
+    let cid = match jv_get(Some(record), "call_id") {
+      Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+      _ => ""
+    }
+    if runtime == "codex" && cid != "" {
+      state.set_count(cid, 2)
+    }
+    out.push(Entry::{
+      at: None, kind: "tool_call", text: "tools.a({})\ntools.b({})", text_units: None,
+      tool: Some("exec"), ok: None, call_id: if cid != "" { Some(cid) } else { None },
+      subagent: false, said: None, in_script: false,
+    })
+    out.push(Entry::{
+      at: None, kind: "tool_call", text: "{}", text_units: None,
+      tool: Some("a"), ok: None, call_id: None,
+      subagent: false, said: None, in_script: true,
+    })
+    out.push(Entry::{
+      at: None, kind: "tool_call", text: "{}", text_units: None,
+      tool: Some("b"), ok: None, call_id: None,
+      subagent: false, said: None, in_script: true,
+    })
+    return Ok(())
+  }
+  if ty == "assistant" {
+    let txt = match jv_get(Some(record), "text") {
+      Some(js_json::JValue::Str(s)) => js_json::sanitize_str(s)
+      _ => ""
+    }
+    out.push(Entry::{
+      at: None,
+      kind: "assistant",
+      text: txt,
+      text_units: None,
+      tool: None,
+      ok: None,
+      call_id: None,
+      subagent: false,
+      said: None,
+      in_script: false,
+    })
+    return Ok(())
+  }
+  Ok(())
+}
+
+fn hsc_crc32_ref(b : Bytes, off : Int, len : Int) -> Int64 {
+  let mut c = 0xFFFFFFFFL
+  for i in off..<(off + len) {
+    c = crc32_update_byte(c, (b[i].to_int() & 0xFF).to_int64())
+  }
+  (c ^ 0xFFFFFFFFL) & 0xFFFFFFFFL
+}
+
+fn hsc_repeat_ascii(unit : String, n : Int) -> String {
+  let sb = StringBuilder::new()
+  for _ in 0..<n {
+    sb.write_string(unit)
+  }
+  sb.to_string()
+}
+
+test "history_sidecar: ReadState canonical codec round-trip and validation" {
+  let empty = ReadState::new()
+  hsc_expect(match encode_read_state_bounded(empty) { Ok(s) => s == ""; Err(_) => false }, "empty encodes to empty string")
+  let dec_empty = match decode_read_state("") { Ok(s) => s; Err(e) => panic(e) }
+  hsc_expect(dec_empty.pairs().length() == 0, "empty decodes cleanly")
+
+  let s1 = ReadState::new()
+  s1.set_count("z_call", 7)
+  s1.set_count("a_call", 2)
+  s1.set_count("m\"call\\x", 0)
+  let e1 = match encode_read_state_bounded(s1) { Ok(s) => s; Err(e) => panic(e) }
+
+  let s2 = ReadState::new()
+  s2.set_count("a_call", 2)
+  s2.set_count("m\"call\\x", 0)
+  s2.set_count("z_call", 7)
+  let e2 = match encode_read_state_bounded(s2) { Ok(s) => s; Err(e) => panic(e) }
+  hsc_expect(e1 == e2, "ReadState encoding must be canonical regardless of insertion order")
+
+  let dec = match decode_read_state(e1) { Ok(s) => s; Err(e) => panic(e) }
+  let ps = dec.pairs()
+  hsc_expect(ps.length() == 3, "decoded 3 pairs")
+  hsc_expect(ps[0].0 == "a_call" && ps[0].1 == 2, "pair 0 matches")
+  hsc_expect(ps[1].0 == "m\"call\\x" && ps[1].1 == 0, "pair 1 escaped key matches")
+  hsc_expect(ps[2].0 == "z_call" && ps[2].1 == 7, "pair 2 matches")
+
+  hsc_expect(decode_read_state("not-json").is_err(), "rejects invalid JSON")
+  hsc_expect(decode_read_state("{}").is_err(), "rejects non-array")
+  hsc_expect(decode_read_state("[[\"a\",-1]]").is_err(), "rejects negative count")
+  hsc_expect(decode_read_state("[[\"a\",1.5]]").is_err(), "rejects fractional count")
+  hsc_expect(decode_read_state("[[\"a\"]]").is_err(), "rejects short tuple")
+  hsc_expect(decode_read_state("[[\"b\",1],[\"a\",2]]").is_err(), "rejects unsorted keys")
+  hsc_expect(decode_read_state("[[\"a\",1],[\"a\",2]]").is_err(), "rejects duplicate keys")
+  hsc_expect(decode_read_state("[[\"a\",999999999999]]").is_err(), "rejects out-of-range count")
+
+  // Bounded ReadState caps: >256 keys and >16384 bytes
+  let too_many = ReadState::new()
+  for i in 0..<257 {
+    too_many.set_count("k_" + i.to_string(), i)
+  }
+  match encode_read_state_bounded(too_many) {
+    Err("read_state_too_large") => ()
+    _ => panic("expected read_state_too_large for 257 keys")
+  }
+  let raw_many_sb = StringBuilder::new()
+  raw_many_sb.write_string("[")
+  for i in 0..<257 {
+    if i > 0 { raw_many_sb.write_string(",") }
+    raw_many_sb.write_string("[\"k" + i.to_string() + "\",1]")
+  }
+  raw_many_sb.write_string("]")
+  match decode_read_state(raw_many_sb.to_string()) {
+    Err("read_state_too_large") => ()
+    _ => panic("decode must reject >256 keys")
+  }
+  let too_big = ReadState::new()
+  too_big.set_count(hsc_repeat_ascii("z", 16400), 1)
+  match encode_read_state_bounded(too_big) {
+    Err("read_state_too_large") => ()
+    _ => panic("expected read_state_too_large for >16384 bytes")
+  }
+  match decode_read_state("[[\"" + hsc_repeat_ascii("z", 16400) + "\",1]]") {
+    Err("read_state_too_large") => ()
+    _ => panic("decode must reject >16384 bytes")
+  }
+}
+
+test "history_sidecar: fast slicing-by-8 CRC32 and RollingAnchor match reference" {
+  let sizes = [0, 1, 7, 8, 9, 15, 16, 31, 64, 4095, 4096, 4097, 9000]
+  for sz in sizes {
+    let buf = Bytes::new(sz)
+    for i in 0..<sz {
+      buf[i] = ((i * 37 + 13) & 0xFF) as Byte
+    }
+    let fast = crc32_bytes_range(buf, 0, sz)
+    let ref_c = hsc_crc32_ref(buf, 0, sz)
+    hsc_expect(fast == ref_c, "crc32 mismatch at size " + sz.to_string())
+  }
+  // Sub-slice check
+  let big = Bytes::new(100)
+  for i in 0..<100 { big[i] = ((i * 19 + 5) & 0xFF) as Byte }
+  hsc_expect(crc32_bytes_range(big, 13, 47) == hsc_crc32_ref(big, 13, 47), "sub-slice crc32")
+
+  // RollingAnchor fed across small and large chunks (wrapping the 4 KiB circular ring buffer)
+  let total = 10000
+  let whole = Bytes::new(total)
+  for i in 0..<total { whole[i] = ((i * 29 + 3) & 0xFF) as Byte }
+  let ra = RollingAnchor::new()
+  let mut pos = 0
+  let steps = [100, 1000, 3500, 500, 4500, 400]
+  for st in steps {
+    ra.feed(whole, pos, st)
+    pos = pos + st
+  }
+  let (hc, tc, pc) = ra.crcs()
+  hsc_expect(hc == hsc_crc32_ref(whole, 0, HISTORY_ANCHOR_BYTES), "rolling head crc")
+  hsc_expect(tc == hsc_crc32_ref(whole, total - HISTORY_ANCHOR_BYTES, HISTORY_ANCHOR_BYTES), "rolling tail crc")
+  hsc_expect(pc == hsc_crc32_ref(whole, 0, total), "rolling prefix crc")
+  hsc_expect(ra.total_len == total.to_int64(), "rolling total len")
+
+  // Ring buffer exact boundary wrap-around test (crossing 4096 multiple times with odd lengths)
+  let ra_wrap = RollingAnchor::new()
+  let mut wpos = 0
+  let wsteps = [13, 4096, 1, 2048, 3000, 17, 811, 14]
+  for st in wsteps {
+    ra_wrap.feed(whole, wpos, st)
+    wpos = wpos + st
+  }
+  let (whc, wtc, wpc) = ra_wrap.crcs()
+  hsc_expect(whc == hsc_crc32_ref(whole, 0, HISTORY_ANCHOR_BYTES), "wrap head crc")
+  hsc_expect(wtc == hsc_crc32_ref(whole, wpos - HISTORY_ANCHOR_BYTES, HISTORY_ANCHOR_BYTES), "wrap tail crc")
+  hsc_expect(wpc == hsc_crc32_ref(whole, 0, wpos), "wrap prefix crc")
+
+  // Continuing from prefix anchor + prefix_crc after append matches full buffer
+  let extra = 250
+  let grown = Bytes::new(total + extra)
+  whole.blit_to(grown, 0, 0, total)
+  for i in 0..<extra { grown[total + i] = ((i * 53 + 7) & 0xFF) as Byte }
+  let hb = Bytes::new(HISTORY_ANCHOR_BYTES)
+  let tb = Bytes::new(HISTORY_ANCHOR_BYTES)
+  whole.blit_to(hb, 0, 0, HISTORY_ANCHOR_BYTES)
+  whole.blit_to(tb, total - HISTORY_ANCHOR_BYTES, 0, HISTORY_ANCHOR_BYTES)
+  let ra2 = RollingAnchor::with_prefix(hb, tb, total.to_int64(), pc)
+  ra2.feed(grown, total, extra)
+  let (hc2, tc2, pc2) = ra2.crcs()
+  hsc_expect(hc2 == hsc_crc32_ref(grown, 0, HISTORY_ANCHOR_BYTES), "appended head crc")
+  hsc_expect(tc2 == hsc_crc32_ref(grown, total + extra - HISTORY_ANCHOR_BYTES, HISTORY_ANCHOR_BYTES), "appended tail crc")
+  hsc_expect(pc2 == hsc_crc32_ref(grown, 0, total + extra), "appended prefix crc")
+}
+
+test "history_sidecar: sealed chunk limit, meta_crc, and XOR hash determinism" {
+  hsc_expect(history_sealed_limit_for_next_bid(1L) == -1L, "empty")
+  hsc_expect(history_sealed_limit_for_next_bid(2L) == -1L, "bid 1 in chunk 0")
+  hsc_expect(history_sealed_limit_for_next_bid(4096L) == -1L, "bid 4095 still chunk 0")
+  hsc_expect(history_sealed_limit_for_next_bid(4097L) == 0L, "bid 4096 seals chunk 0")
+  hsc_expect(history_sealed_limit_for_next_bid(8192L) == 0L, "bid 8191 still chunk 1")
+  hsc_expect(history_sealed_limit_for_next_bid(8193L) == 1L, "bid 8192 seals chunk 1")
+
+  let m0 = history_empty_meta()
+  let c0 = compute_history_meta_crc(m0)
+  let m1 = HistorySidecarMeta::{ ..m0, ready: true }
+  let c1 = compute_history_meta_crc(m1)
+  hsc_expect(c0 != c1, "meta_crc changes on ready flip")
+  let m2 = HistorySidecarMeta::{ ..m0, blocks_xor: 123L }
+  hsc_expect(compute_history_meta_crc(m2) != c0, "meta_crc changes on xor change")
+  let m3 = HistorySidecarMeta::{ ..m0, commit_gen: 1L }
+  hsc_expect(compute_history_meta_crc(m3) != c0, "meta_crc changes on commit_gen change")
+  let m4 = HistorySidecarMeta::{ ..m0, parser_tag: "other_v2" }
+  hsc_expect(compute_history_meta_crc(m4) != c0, "meta_crc changes on parser_tag change")
+
+  let r1 = HistorySidecarFileRec::{
+    fid: 1L, path: "/a/b.jsonl", runtime: "claude", is_zst: false, dev: 7L, ino: 42L,
+    indexed_size: 100L, observed_size: 105L, mtime_ms: 10L, mtime_nsec: 2, ctime_ms: 11L, ctime_nsec: 3,
+    head_crc: 99L, tail_crc: 88L, prefix_crc: 77L, total_entries: 5L,
+    end_read_state: "", trust_level: 0, status: 0, commit_gen: 1L, updated_at: 1000L,
+  }
+  let r2 = HistorySidecarFileRec::{ ..r1, total_entries: 6L }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r2), "file hash covers total_entries")
+  let r3 = HistorySidecarFileRec::{ ..r1, end_read_state: "[[\"c\",1]]" }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r3), "file hash covers end_read_state")
+  let r4 = HistorySidecarFileRec::{ ..r1, prefix_crc: 78L }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r4), "file hash covers prefix_crc")
+  let r5 = HistorySidecarFileRec::{ ..r1, commit_gen: 2L }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r5), "file hash covers commit_gen")
+  let r6 = HistorySidecarFileRec::{ ..r1, dev: 8L }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r6), "file hash covers dev")
+  let r7 = HistorySidecarFileRec::{ ..r1, observed_size: 106L }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r7), "file hash covers observed_size")
+  let r8 = HistorySidecarFileRec::{ ..r1, trust_level: 1 }
+  hsc_expect(history_file_hash64(r1) != history_file_hash64(r8), "file hash covers trust_level")
+
+  let snap_ok = HistorySidecarMetaSnapshot::{
+    meta_crc: "0", parser_tag: HISTORY_PARSER_TAG, commit_gen: 1L, ready: true,
+    next_fid: 2L, next_bid: 8193L, sealed_max_chunk: 0L,
+    files_count: 1L, blocks_count: 4096L, staged_blocks_count: 0L, postings_count: 0L, active_postings_count: 0L,
+  }
+  hsc_expect(!history_sidecar_needs_compaction(snap_ok), "exactly 50% dead not yet compacting")
+  let snap_staged = HistorySidecarMetaSnapshot::{ ..snap_ok, staged_blocks_count: 1L }
+  hsc_expect(history_sidecar_needs_compaction(snap_staged), "live + staged deficit past 8192 bids needs compaction")
+  let snap_dead = HistorySidecarMetaSnapshot::{ ..snap_ok, blocks_count: 4095L }
+  hsc_expect(history_sidecar_needs_compaction(snap_dead), ">50% dead past 8192 bids needs compaction")
+
+  // `encode_pairs_bounded` rejects oversized key bytes before calling `json_stringify`.
+  let huge_pairs = [(hsc_repeat_ascii("k", HISTORY_MAX_READ_STATE_BYTES + 1), 1)]
+  match encode_pairs_bounded(huge_pairs) {
+    Err("read_state_too_large") => ()
+    _ => panic("encode_pairs_bounded must reject oversized key bytes")
+  }
+
+  // DDL normalization collapses whitespace and lowercases SQL.
+  hsc_expect(history_norm_ddl("CREATE TABLE  META ( Key TEXT )") == "create table meta ( key text )", "history_norm_ddl")
+  hsc_expect(history_expected_ddl_for("table", "meta").is_some(), "expected ddl for meta")
+  hsc_expect(history_expected_ddl_for("table", "notes").is_none(), "no expected ddl for notes")
+  hsc_expect(history_expected_ddl_for("index", "blocks_unindexed").is_some(), "expected ddl for blocks_unindexed")
+
+  let b1 = HistoryBlockSpan::{
+    bid: 1L, fid: 1L, byte_off: 0L, byte_len: 50L, start_entry: 0L, entry_count: 2L, read_state: "", unindexed: false,
+  }
+  let b2 = HistoryBlockSpan::{ ..b1, unindexed: true }
+  hsc_expect(history_block_hash64(b1) != history_block_hash64(b2), "block hash covers unindexed")
+  hsc_expect(history_active_posting_hash64(0x616263, 1L) != history_active_posting_hash64(0x616263, 2L), "ap hash varies by bid")
+  hsc_expect(history_active_posting_hash64(0x616263, 1L) != history_active_posting_hash64(0x616264, 1L), "ap hash varies by gram")
+}
+
+test "history_sidecar: packer splits on 32 entries, 256 KiB raw cap, and skips pure noise" {
+  let p = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off = 0L
+  let feed = fn(s : String) -> Unit {
+    let line = s + "\n"
+    let b = line.to_bytes()
+    match p.feed_line(off, b, b.length() - 1, b.length()) {
+      Ok(()) => ()
+      Err(e) => panic("feed_line: " + e)
+    }
+    off = off + b.length().to_int64()
+  }
+
+  // Leading pure noise and non-searchable entry advance cur_idx without opening a block
+  feed("{\"type\":\"noise\",\"payload\":\"skip\"}")
+  feed("{\"type\":\"meta_entry\"}")
+  hsc_expect(!p.open && p.cur_idx == 1L && p.staged_blocks.length() == 0, "leading noise must not open a block")
+
+  // Emit 33 searchable entries: first 32 close block 0; 33rd opens block 1
+  feed("{\"type\":\"call\",\"call_id\":\"c1\",\"text\":\"alpha\"}")
+  for i in 1..<33 {
+    feed("{\"type\":\"assistant\",\"text\":\"item_" + i.to_string() + "\"}")
+  }
+  hsc_expect(p.staged_blocks.length() == 1, "32 searchable entries flush block 0")
+  let blk0 = p.staged_blocks[0]
+  hsc_expect(blk0.start_entry == 1L && blk0.entry_count == 32L, "block 0 entry range")
+  hsc_expect(blk0.read_state == "", "block 0 starts with empty ReadState")
+  hsc_expect(!blk0.unindexed && blk0.grams.length() > 0, "block 0 indexed")
+
+  // Trailing noise after 33rd entry must not extend blk1 byte_len
+  let end_before_noise = p.blk_end
+  feed("{\"type\":\"meta_entry\"}")
+  feed("{\"type\":\"noise\"}")
+  p.flush_open()
+  hsc_expect(p.staged_blocks.length() == 2, "flushed block 1")
+  let blk1 = p.staged_blocks[1]
+  hsc_expect(blk1.start_entry == 33L, "block 1 starts after 1 meta + 32 searchable entries")
+  hsc_expect(blk1.read_state == "[[\"c1\",3]]", "block 1 captures ReadState set during block 0")
+  hsc_expect(blk1.byte_off + blk1.byte_len == end_before_noise, "trailing noise excluded from block span")
+  hsc_expect(p.cur_idx == 35L, "total entries include trailing meta_entry")
+
+  // 256 KiB raw byte cap split
+  let p2 = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off2 = 0L
+  let big_txt = hsc_repeat_ascii("a", 150000)
+  for i in 0..<2 {
+    let line = "{\"type\":\"assistant\",\"text\":\"" + big_txt + i.to_string() + "\"}\n"
+    let b = line.to_bytes()
+    match p2.feed_line(off2, b, b.length() - 1, b.length()) {
+      Ok(()) => ()
+      Err(e) => panic("big feed: " + e)
+    }
+    off2 = off2 + b.length().to_int64()
+  }
+  p2.flush_open()
+  hsc_expect(p2.staged_blocks.length() == 2, "two 150 KiB lines split across two blocks at 256 KiB cap")
+  hsc_expect(!p2.staged_blocks[0].unindexed && !p2.staged_blocks[1].unindexed, "under 4 MiB stays indexed")
+
+  // `31 + 3 > 32` split preserves pre-line ReadState on block 1 and exact entry_count == 31 on block 0.
+  let p3 = HistoryBlockPacker::new("codex", hsc_mock_parse, 0L, ReadState::new(), false)
+  let mut off3 = 0L
+  let feed3 = fn(s : String) -> Unit {
+    let line = s + "\n"
+    let b = line.to_bytes()
+    match p3.feed_line(off3, b, b.length() - 1, b.length()) {
+      Ok(()) => ()
+      Err(e) => panic("feed3: " + e)
+    }
+    off3 = off3 + b.length().to_int64()
+  }
+  feed3("{\"type\":\"call\",\"call_id\":\"pre_call\",\"text\":\"first\"}")
+  for i in 1..<31 {
+    feed3("{\"type\":\"assistant\",\"text\":\"f_" + i.to_string() + "\"}")
+  }
+  feed3("{\"type\":\"exec_multi\",\"call_id\":\"split_call\"}")
+  p3.flush_open()
+  hsc_expect(p3.staged_blocks.length() == 2, "31+3 splits into 2 blocks")
+  hsc_expect(p3.staged_blocks[0].start_entry == 0L && p3.staged_blocks[0].entry_count == 31L, "blk0 has exact entry_count=31")
+  hsc_expect(p3.staged_blocks[1].start_entry == 31L && p3.staged_blocks[1].entry_count == 3L, "blk1 starts at 31 with entry_count=3")
+  hsc_expect(p3.staged_blocks[1].read_state == "[[\"pre_call\",3]]", "blk1 records pre-line ReadState (not split_call)")
+}
+
+test "history_sidecar: packer marks >4 MiB line and >16384 gram overflow as unindexed" {
+  // >16384 unique 3-grams in one block
+  let p = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
+  let sb = StringBuilder::new()
+  // Generate 17000 distinct 3-letter tokens separated by spaces
+  let mut generated = 0
+  let alpha = "abcdefghijklmnopqrstuvwxyz"
+  let mut i = 0
+  while i < 26 && generated < 17000 {
+    let mut j = 0
+    while j < 26 && generated < 17000 {
+      let mut k = 0
+      while k < 26 && generated < 17000 {
+        sb.write_byte(alpha.code_unit_at(i) as Byte)
+        sb.write_byte(alpha.code_unit_at(j) as Byte)
+        sb.write_byte(alpha.code_unit_at(k) as Byte)
+        sb.write_byte(0x20 as Byte)
+        generated = generated + 1
+        k = k + 1
+      }
+      j = j + 1
+    }
+    i = i + 1
+  }
+  let line = "{\"type\":\"assistant\",\"text\":\"" + sb.to_string() + "\"}\n"
+  let lb = line.to_bytes()
+  match p.feed_line(0L, lb, lb.length() - 1, lb.length()) {
+    Ok(()) => ()
+    Err(e) => panic("gram overflow feed: " + e)
+  }
+  p.flush_open()
+  hsc_expect(p.staged_blocks.length() == 1, "one overflow block")
+  hsc_expect(p.staged_blocks[0].unindexed && p.staged_blocks[0].grams.length() == 0, "gram overflow sets unindexed=1 with 0 grams")
+
+  // >4 MiB single line
+  let p_huge = HistoryBlockPacker::new("claude", hsc_mock_parse, 0L, ReadState::new(), false)
+  let huge_txt = hsc_repeat_ascii("x", 4300000)
+  let hline = "{\"type\":\"assistant\",\"text\":\"" + huge_txt + "\"}\n"
+  let hb = hline.to_bytes()
+  hsc_expect(hb.length().to_int64() > HISTORY_MAX_SINGLE_LINE_BYTES, "line exceeds 4 MiB")
+  match p_huge.feed_line(0L, hb, hb.length() - 1, hb.length()) {
+    Ok(()) => ()
+    Err(e) => panic("huge line feed: " + e)
+  }
+  hsc_expect(p_huge.staged_blocks.length() == 1, "huge line occupies its own block")
+  hsc_expect(p_huge.staged_blocks[0].unindexed && p_huge.staged_blocks[0].grams.length() == 0, ">4 MiB single line sets unindexed=1")
+}

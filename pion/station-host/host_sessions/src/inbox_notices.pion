@@ -99,6 +99,8 @@ fn InboxNotices::clear(self : InboxNotices, key : String) -> Unit {
   let _ = self.pending.remove(key)
 }
 
+fn InboxNotices::waits_for(self : InboxNotices, key : String) -> Bool { self.pending.get(key) is Some(notes) && notes.length() > 0 }
+
 fn InboxNotices::holds(self : InboxNotices, key : String, owed : String) -> Bool {
   for note in self.pending.get(key).unwrap_or([]) { if note.owes is Some(o) && o.id() == owed { return true } }
   false

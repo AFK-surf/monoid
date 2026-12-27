@@ -2,6 +2,7 @@ import "codec"
 import "collections"
 import "sf"
 import "sfbase"
+import "sfpages"
 import "signals"
 import "ui"
 import "view"
@@ -293,8 +294,8 @@ test "archive sidebar keeps hover ground over title text and expands truncated t
     panic("long archive row lost hover ground over title text: bg=\{long_bg_alpha} title=\{long_title_alpha}")
   }
   let tip = t.get(.Tooltip, label=long_title).rect
-  if (tip.0 - (wl.1 - ui::Space::px(.S1_5))).abs() > 0.5 || (tip.1 - (wl.2 - ui::Space::px(.S1))).abs() > 0.5 {
-    panic("archive tip origin (\{tip.0}, \{tip.1}) != expected (\{wl.1 - ui::Space::px(.S1_5)}, \{wl.2 - ui::Space::px(.S1)})")
+  if (tip.0 - (wl.1 - ui::Space::px(.S0_5))).abs() > 0.5 || (tip.1 - (wl.2 - ui::Space::px(.S1))).abs() > 0.5 {
+    panic("archive tip origin (\{tip.0}, \{tip.1}) != expected (\{wl.1 - ui::Space::px(.S0_5)}, \{wl.2 - ui::Space::px(.S1)})")
   }
   if tip.0 + tip.2 <= 280.0 + 10.0 {
     panic("archive tip did not extend past 280pt sidebar: right=\{tip.0 + tip.2}")
@@ -304,4 +305,308 @@ test "archive sidebar keeps hover ground over title text and expands truncated t
   }
   t.dispose()
   wide_reset()
+}
+
+///|
+test "archive sidebar expansion bar composites against passed panel ground across Side, Tape, and custom drawer ground" {
+  let long_title = "已归档超长对话标题用于验证侧栏、中屏Tape和折叠浮出面板的悬停展开条底色一致"
+  let custom_bg = 0x224466FFL
+  let cases : Array[(String, Double, sf::ListAt, Option[() -> Int64])] = [
+    ("side", 280.0, .Side, Option::None),
+    ("tape-720", 280.0, .Side, Some(fn() { sf::theme().p.bg })),
+    ("drawer-custom", 280.0, .Side, Some(fn() { custom_bg })),
+  ]
+  for c in cases {
+    sfbase::reset()
+    sf::presenters_reset()
+    sf::set_words(sfbase::fill)
+    sf::set_comma_look(true)
+    sf::set_dark(Some(false))
+    wide_reset()
+    let src = sfbase::made_source(topic=fn(name, _params) {
+      guard name == "archive" else { return Option::None }
+      let items = [side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String("a-long")), ("session", codec::Json::String("a-long")), ("thread", codec::Json::Null), ("title", codec::Json::String(long_title)), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)])]
+      Some(side_obj([
+        ("days", codec::Json::Array([side_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+        ("errors", codec::Json::Array([])),
+        ("wait", side_obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+        ("total", codec::Json::Number(1.0, Option::None)),
+        ("more", codec::Json::False),
+        ("projects", codec::Json::Array([])),
+        ("unclassified", codec::Json::False),
+        ("tags", codec::Json::Array([])),
+      ]))
+    })
+    let t = ui::Tester::new(fn(c2) { sf::begin(c2) |> ignore }, w=720.0, h=480.0, dark=false, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfdesk/archive_filter_side_wbtest_test.pion@stillfail")
+    ui::set_view_app(fn(root) {
+      ui::set_tree_theme(sf::ui_theme_now)
+      let pane = root.box(fn(v) { v.width(.Is(Some(c.1))).height(.Is(Some(480.0))) |> ignore })
+      let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+      let tips = sf::TipLayer::new(fn() { Some(popup) })
+      archive_pane_node(pane, src, fn() { "ws" }, fn() { 0.0 }, fn() { 0.0 }, c.2, tips, fn() { 0 }, ground?=c.3)
+    })
+    t.draw()
+    t.run_for(ui::move_most_ms)
+    let mut w_long : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+    for w in t.words() {
+      if w.0.starts_with("已归档超长") { w_long = Some(w) }
+    }
+    let wl = match w_long { Some(w) => w, Option::None => panic("\{c.0}: missing long archive row title") }
+    t.move_to(wl.1 + 12.0, wl.2 + wl.4 / 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    let tip = t.get(.Tooltip, label=long_title).rect
+    let base_ground = match c.3 {
+      Some(g) => g()
+      Option::None => sf::theme().p.sidebar
+    }
+    let want_rgb = (sf::over(base_ground, sf::theme().p.hover) >> 8) & 0xFFFFFFL
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut saw_tip = false
+    for d in tree.drawn() {
+      if (d.x - tip.0).abs() < 1.0 && (d.y - tip.1).abs() < 1.0 && (d.w - tip.2).abs() < 1.0 && (d.h - tip.3).abs() < 1.0 && d.ground != 0L {
+        saw_tip = true
+        let got_rgb = (d.ground >> 8) & 0xFFFFFFL
+        if got_rgb != want_rgb {
+          panic("\{c.0}: archive tip rgb=\{got_rgb} != expected \{want_rgb}")
+        }
+      }
+    }
+    if !saw_tip {
+      panic("\{c.0}: missing archive tip surface")
+    }
+    t.dispose()
+    wide_reset()
+  }
+  sf::set_comma_look(false)
+}
+
+///|
+fn archive_tip_src(long_title : String) -> sfbase::Source {
+  sfbase::made_source(topic=fn(name, _params) {
+    match name {
+      "workspaces" =>
+      Some(codec::Json::Array([
+        side_obj([
+          ("account", side_obj([("email", codec::Json::String("lin@example.com"))])),
+          ("loaded", codec::Json::True),
+          ("invitations", codec::Json::Array([])),
+          ("workspaces", codec::Json::Array([
+            side_obj([
+              ("id", codec::Json::String("ws")),
+              ("name", codec::Json::String("TestWS")),
+              ("role", codec::Json::String("owner")),
+            ]),
+          ])),
+        ]),
+      ]))
+      "prefs" =>
+      Some(side_obj([
+        ("workspace", codec::Json::String("ws")),
+      ]))
+      "archive" => {
+        let items = [
+          side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String("a-first")), ("session", codec::Json::String("a-first")), ("thread", codec::Json::Null), ("title", codec::Json::String("第一条默认选中")), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:01")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
+          side_obj([("station", codec::Json::String("ws/st")), ("id", codec::Json::String("a-long")), ("session", codec::Json::String("a-long")), ("thread", codec::Json::Null), ("title", codec::Json::String(long_title)), ("last", codec::Json::String("")), ("at", codec::Json::Number(0.0, Option::None)), ("clock", codec::Json::String("10:00")), ("how", codec::Json::String("手动归档")), ("deletable", codec::Json::True)]),
+        ]
+        Some(side_obj([
+          ("days", codec::Json::Array([side_obj([("label", codec::Json::String("今天")), ("items", codec::Json::Array(items))])])),
+          ("errors", codec::Json::Array([])),
+          ("wait", side_obj([("reading", codec::Json::False), ("failing", codec::Json::Array([])), ("empty", codec::Json::False)])),
+          ("total", codec::Json::Number(2.0, Option::None)),
+          ("more", codec::Json::False),
+          ("projects", codec::Json::Array([])),
+          ("unclassified", codec::Json::False),
+          ("tags", codec::Json::Array([])),
+        ]))
+      }
+      _ => Option::None
+    }
+  })
+}
+
+///|
+test "real 720pt Tape lists_side_node archive expansion composites p.bg hover" {
+  let long_title = "已归档超长对话标题用于验证真实720pt中屏Tape模式下lists_side_node透传p.bg底色"
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(true)
+  sf::set_dark(Some(false))
+  wide_reset()
+  wide.tape.set(true)
+  wide.side_place = "archive"
+  let src = archive_tip_src(long_title)
+  sfbase::app.picked.set("ws")
+  let t = ui::Tester::new(fn(c2) { sf::begin(c2) |> ignore }, w=720.0, h=480.0, dark=false, platform=0, env=[("STILLFAIL_LOOK", "comma")], loc="src/sfdesk/archive_filter_side_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(true)
+    ui::set_tree_theme(sf::ui_theme_now)
+    wide.tape.set(true)
+    sfbase::app.picked.set("ws")
+    sfbase::open_page(sfbase::Page::Archived)
+    wide.side_place = "archive"
+    let side = root.box(fn(v) { v.width(.Is(Some(280.0))).height(.Is(Some(480.0))) |> ignore })
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    let at = fn() {
+      SideAt::{
+        box: (0.0, 0.0, 280.0, 480.0),
+        laid_w: 280.0,
+        rail_w: 0.0,
+        block: (0.0, 0.0, 720.0, 480.0),
+        ground: sf::theme().p.bg,
+        shadow: (0.0, 0.0, 0L),
+        links: Option::None,
+        round: 0.0,
+        edge: (0.0, 0L),
+        shown: true,
+        brand: 0.0,
+        band: 0.0,
+        list_brand: 0.0,
+        list_band: 0.0,
+        bar: false,
+        tape: true,
+        glass: 0.0,
+        seen: 1.0,
+      }
+    }
+    lists_side_node(side, src, tips, at, fn() { false })
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let mut w_long : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+  for w in t.words() {
+    if w.0.starts_with("已归档超长") { w_long = Some(w) }
+  }
+  let wl = match w_long {
+    Some(w) => w
+    Option::None => {
+      let seen : Array[String] = []
+      for w in t.words() { seen.push(w.0) }
+      panic("tape-720 lists_side_node: missing long archive row title (ws=\{sfbase::workspace_in_view(src).0.is_some()} mode=\{sfbase::first_page_waits.get()} place=\{side_place()} tape=\{wide.tape.get()} words=\{seen.join("|")})")
+    }
+  }
+  t.move_to(wl.1 + 12.0, wl.2 + wl.4 / 2.0)
+  t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+  let tip = t.get(.Tooltip, label=long_title).rect
+  let want_bg_rgb = (sf::over(sf::theme().p.bg, sf::theme().p.hover) >> 8) & 0xFFFFFFL
+  let wrong_sidebar_rgb = (sf::over(sf::theme().p.sidebar, sf::theme().p.hover) >> 8) & 0xFFFFFFL
+  let tree = collections::opt_unwrap(ui::view_tree())
+  let mut saw_tip = false
+  for d in tree.drawn() {
+    if (d.x - tip.0).abs() < 1.0 && (d.y - tip.1).abs() < 1.0 && (d.w - tip.2).abs() < 1.0 && (d.h - tip.3).abs() < 1.0 && d.ground != 0L {
+      saw_tip = true
+      let got_rgb = (d.ground >> 8) & 0xFFFFFFL
+      if got_rgb != want_bg_rgb {
+        panic("tape-720 lists_side_node: got=\{got_rgb} want_bg=\{want_bg_rgb} wrong_sidebar=\{wrong_sidebar_rgb} p_bg=\{sf::theme().p.bg} p_sidebar=\{sf::theme().p.sidebar} p_hover=\{sf::theme().p.hover} comma=\{sf::comma_look_now()} tape=\{wide.tape.get()}")
+      }
+    }
+  }
+  if !saw_tip {
+    panic("tape-720 lists_side_node: missing archive tip surface")
+  }
+  t.dispose()
+  wide_reset()
+  sf::set_comma_look(false)
+}
+
+///|
+test "Glass floating drawer keeps whole row opaque with tip ground during hover for chat_row_node and archive_side_node" {
+  let chat_title = "普通对话超长标题用于验证Glass折叠浮出抽屉展开期间整行实色与展开条一致"
+  let arch_title = "归档对话超长标题用于验证Glass折叠浮出抽屉展开期间整行实色与展开条一致"
+  sfbase::reset()
+  sf::presenters_reset()
+  sf::set_words(sfbase::fill)
+  sf::set_comma_look(false)
+  sf::set_dark(Some(false))
+  wide_reset()
+  let src = archive_tip_src(arch_title)
+  let t = ui::Tester::new(fn(c2) { sf::begin(c2) |> ignore }, w=800.0, h=600.0, dark=false, platform=0, loc="src/sfdesk/archive_filter_side_wbtest_test.pion@stillfail")
+  ui::set_view_app(fn(root) {
+    sf::set_comma_look(false)
+    ui::set_tree_theme(sf::ui_theme_now)
+    // Contrasting background behind the translucent glass drawer.
+    root.ground(.Is(0xFF2244FFL)) |> ignore
+    let popup = root.box(fn(v) { v.over(.Is(true)) |> ignore })
+    let tips = sf::TipLayer::new(fn() { Some(popup) })
+    root.box(fn(drawer) {
+      drawer.width(.Is(Some(280.0))).height(.Is(Some(600.0))).ground(.By(drawer_glass_ground)) |> ignore
+      drawer.box(fn(chat_slot) {
+        chat_slot.width(.Is(Some(280.0))) |> ignore
+        let item = fn() {
+          sfbase::ChatItem::{ ..sfpages::sample_chat(0), title: chat_title, tone: "done", state_text: Some("Done"), state_lead: "done" }
+        }
+        sfpages::chat_row_node(chat_slot, src, tips, item, "agents", fn() { false }, .Side, fn() { 0 }, list_ground=drawer_glass_ground) |> ignore
+      }) |> ignore
+      drawer.box(fn(arch_slot) {
+        arch_slot.width(.Is(Some(280.0))).height(.Is(Some(360.0))) |> ignore
+        archive_pane_node(arch_slot, src, fn() { "ws" }, fn() { 0.0 }, fn() { 0.0 }, .Side, tips, fn() { 0 }, ground=drawer_glass_ground)
+      }) |> ignore
+    }) |> ignore
+  })
+  t.draw()
+  t.run_for(ui::move_most_ms)
+  let check_row = fn(kind : String, label : String, prefix : String, check_mark : Bool) {
+    let mut w_found : Option[(String, Double, Double, Double, Double, Double)] = Option::None
+    for w in t.words() {
+      if w.0.starts_with(prefix) { w_found = Some(w) }
+    }
+    let wf = match w_found { Some(w) => w, Option::None => panic("glass drawer \{kind}: missing word \{prefix}") }
+    let row_rect = match t.query(.Link, label=label) {
+      Some(l) => l.rect
+      Option::None => t.get(.Button, label=label).rect
+    }
+    // Check left status mark exists before title when requested.
+    if check_mark {
+      let mut has_mark = false
+      for a in t.drawn_instances() {
+        if a[1] >= row_rect.1 - 1.0 && a[1] + a[3] <= row_rect.1 + row_rect.3 + 1.0 && a[0] >= row_rect.0 - 1.0 && a[0] + a[2] <= wf.1 + 1.0 && a[2] >= 2.0 && a[2] <= 24.0 && a[11] > 0.01 {
+          has_mark = true
+        }
+      }
+      if !has_mark {
+        panic("glass drawer \{kind}: missing left status mark before title")
+      }
+    }
+    t.move_to(wf.1 + 12.0, wf.2 + wf.4 / 2.0)
+    t.run_for(sf::tip_delay_ms + ui::move_most_ms)
+    let tip = t.get(.Tooltip, label=label).rect
+    let tree = collections::opt_unwrap(ui::view_tree())
+    let mut tip_rgba : Int64 = 0L
+    for d in tree.drawn() {
+      if (d.x - tip.0).abs() < 1.0 && (d.y - tip.1).abs() < 1.0 && (d.w - tip.2).abs() < 1.0 && (d.h - tip.3).abs() < 1.0 && d.ground != 0L {
+        tip_rgba = d.ground
+      }
+    }
+    if (tip_rgba & 0xFFL) != 255L {
+      panic("glass drawer \{kind}: tip ground alpha != 255 (rgba=\{tip_rgba})")
+    }
+    let mut row_rgba : Int64 = 0L
+    for d in tree.drawn() {
+      if (d.x - row_rect.0).abs() < 1.0 && (d.y - row_rect.1).abs() < 1.0 && (d.w - row_rect.2).abs() < 1.0 && (d.h - row_rect.3).abs() < 1.0 && d.ground != 0L {
+        row_rgba = d.ground
+      }
+    }
+    if (row_rgba & 0xFFL) != 255L || ((row_rgba >> 8) & 0xFFFFFFL) != ((tip_rgba >> 8) & 0xFFFFFFL) {
+      panic("glass drawer \{kind}: hovered row rgba=\{row_rgba} != opaque tip rgba=\{tip_rgba}")
+    }
+    // Move away and confirm row restores non-opaque/0 alpha.
+    t.move_to(700.0, 500.0)
+    t.run_for(sf::dur_ms + ui::move_most_ms)
+    let mut after_rgba : Int64 = 0L
+    let tree2 = collections::opt_unwrap(ui::view_tree())
+    for d in tree2.drawn() {
+      if (d.x - row_rect.0).abs() < 1.0 && (d.y - row_rect.1).abs() < 1.0 && (d.w - row_rect.2).abs() < 1.0 && (d.h - row_rect.3).abs() < 1.0 && d.ground != 0L {
+        after_rgba = d.ground
+      }
+    }
+    if (after_rgba & 0xFFL) == 255L {
+      panic("glass drawer \{kind}: row stayed opaque after pointer left (rgba=\{after_rgba})")
+    }
+  }
+  check_row("chat_row_node", chat_title, "普通对话超长", true)
+  check_row("archive_side_node", arch_title, "归档对话超长", false)
+  t.dispose()
+  wide_reset()
+  sf::set_comma_look(false)
 }

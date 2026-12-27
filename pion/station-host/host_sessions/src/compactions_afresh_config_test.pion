@@ -62,10 +62,13 @@ test "compactions afresh: none takes the default of 0 (off), a config.json that 
   cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1004.0) is Ok(false), "7 under 8: not cleared")
   cac_check(af_row(db, key).0 == "rs-1", "7: its runtime session kept")
 
-  // set to 8: the 8th clears it, read back
+  // set to 8: the 8th clears it, read back, and what its chat waits for stands: the turn it is cleared for may not begin
   cac_at(db, key, 8)
+  cac_check(db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,wait_seconds,thread) VALUES('t-wait','chat:c1','message',900,901,'completed','waiting',600,5)").is_ok(), "waits")
+  owner.waiting.set(key, WaitingTimer::{ due_mono_ms: 600000L, seconds: 600L })
   cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, key), key, 1005.0) is Ok(true), "8: cleared")
   cac_check(af_row(db, key) == ("", 1L), "8: cleared to read back")
+  cac_check(owner.waiting.contains(key) && is_waiting_in_db(db, key) is Ok(true), "8: its wait stands")
   cac_check(af_said(db, key).contains("station.notice.afreshCompactions"), "said why: " + af_said(db, key))
   engine.close()
 }

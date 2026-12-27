@@ -191,7 +191,7 @@ test "catch up: chats queued for an account keep their places from step to step"
     for i in [5, 3, 2] { cu_waits(r, i, 1, "hi") }
     for i in 1..=4 {
       cu_wait_over(r, i)
-      keep_auto(r.owner, "c" + i.to_string(), "cc-ok", WaitingWake(ma_row(r.db, "SELECT * FROM turns WHERE id='w" + i.to_string() + "'"), 30L))
+      keep_auto(r.db, r.owner, "c" + i.to_string(), "cc-ok", WaitingWake(ma_row(r.db, "SELECT * FROM turns WHERE id='w" + i.to_string() + "'"), 30L))
     }
     r.owner.failover.catch_up.begin(r.owner.mono_ms())
     let begun : Array[String] = []

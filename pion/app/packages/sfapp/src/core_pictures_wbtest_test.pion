@@ -361,3 +361,114 @@ test "pictures by their address beyond 256: the least lately shown let go of, im
   if !(ui::has_image(first)) { panic("assertion failed at core_pictures_wbtest.mbt:336: expected true") }
   stop()
 }
+
+///|
+test "CorePictures trim_idle evicts unwatched avatars, keeps watched ones, leaves failed/in-flight alone, and refetches" {
+  fresh_app()
+  let asked : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let kept_calls : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let pending_ask : collections::OrderedMap[String, Array[(Option[Bytes]) -> Unit]] = collections::ordered_map_new()
+  let pending_kept : collections::OrderedMap[String, Array[(Option[Bytes]) -> Unit]] = collections::ordered_map_new()
+  let push_cb = fn(m : collections::OrderedMap[String, Array[(Option[Bytes]) -> Unit]], url : String, cb : (Option[Bytes]) -> Unit) {
+    let arr = match collections::ordered_map_get_mapkey(m, url) {
+      Some(a) => a
+      Option::None => {
+        let a : Array[(Option[Bytes]) -> Unit] = []
+        m.set(url, a)
+        a
+      }
+    }
+    arr.push(cb)
+  }
+  let pics = core_pictures_waited(fn(url, done) {
+    asked.set(url, collections::ordered_map_get_mapkey(asked, url).unwrap_or(0) + 1)
+    if url.contains("fail") {
+      done(Option::None)
+    } else if url.contains("race") {
+      push_cb(pending_ask, url, done)
+    } else {
+      done(Some(utf16::encode_utf8(url)))
+    }
+  }, fn(url, done) {
+    kept_calls.set(url, collections::ordered_map_get_mapkey(kept_calls, url).unwrap_or(0) + 1)
+    push_cb(pending_kept, url, done)
+  })
+  let idle_url = "https://pictures.example/idle.jpg"
+  let watched_url = "https://pictures.example/watched.jpg"
+  let fail_url = "https://pictures.example/fail.jpg"
+  let inflight_url = "https://pictures.example/inflight.jpg"
+  let idle_key = (pics.shown)(idle_url, 1)
+  let watched_key = (pics.shown)(watched_url, 1)
+  if !(ui::has_image(idle_key) && ui::has_image(watched_key)) { panic("both loaded") }
+  let held_sig = signals::computed(fn(_) { (pics.shown)(watched_url, 1) }, loc="src/sfapp/core_pictures_wbtest_test.pion:380@stillfail")
+  let stop = signals::effect(fn() { held_sig.get() |> ignore }, loc="src/sfapp/core_pictures_wbtest_test.pion:381@stillfail")
+  if !((pics.shown)(fail_url, 1) == "") { panic("failed url empty") }
+  if !((pics.waits)(inflight_url)) { panic("inflight kept waits") }
+  (pics.trim_idle)()
+  if ui::has_image(idle_key) { panic("unwatched avatar evicted") }
+  if !(ui::has_image(watched_key)) { panic("watched avatar kept") }
+  // Failed URL does not re-ask on same page stint after trim_idle
+  if !((pics.shown)(fail_url, 1) == "") { panic("failed url still empty") }
+  if !(collections::ordered_map_get_mapkey(asked, fail_url) == Some(1)) { panic("failed url backoff preserved") }
+  // In-flight kept request is undisturbed and still waits until answered
+  if !((pics.waits)(inflight_url)) { panic("inflight kept still waits") }
+  if !(collections::ordered_map_get_mapkey(kept_calls, inflight_url) == Some(1)) { panic("inflight kept not re-requested") }
+  (collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_kept, inflight_url))[0])(Some(utf16::encode_utf8(inflight_url)))
+  let inflight_key = (pics.shown)(inflight_url, 1)
+  if !(inflight_key.starts_with("mem:picture/") && ui::has_image(inflight_key)) { panic("inflight kept finished") }
+  // Evicted URL refetches from core when requested again
+  let idle_again = (pics.shown)(idle_url, 1)
+  if !(idle_again == idle_key) { panic("idle key restored") }
+  if !(collections::ordered_map_get_mapkey(asked, idle_url) == Some(2)) { panic("idle re-asked") }
+  if !(ui::has_image(idle_key)) { panic("idle image restored") }
+  if !(collections::ordered_map_get_mapkey(asked, watched_url) == Some(1)) { panic("watched never re-asked") }
+  // Concurrent race order 1: waits + shown -> ask finishes first while kept stays in flight
+  let race1 = "https://pictures.example/race1.jpg"
+  if !((pics.waits)(race1)) { panic("race1 kept started") }
+  if !((pics.shown)(race1, 1) == "") { panic("race1 ask started") }
+  let r1_ask = collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_ask, race1))[0]
+  let r1_kept = collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_kept, race1))[0]
+  r1_ask(Some(utf16::encode_utf8(race1)))
+  let r1_key = (pics.shown)(race1, 1)
+  if !(ui::has_image(r1_key)) { panic("race1 loaded by ask") }
+  (pics.trim_idle)()
+  if !(ui::has_image(r1_key)) { panic("race1 skipped while kept still in flight") }
+  if !(collections::ordered_map_get_mapkey(kept_calls, race1) == Some(1)) { panic("race1 kept not duplicated") }
+  r1_kept(Option::None)
+  (pics.trim_idle)()
+  if ui::has_image(r1_key) { panic("race1 evicted once kept settled") }
+  // Concurrent race order 2: shown + waits -> kept finishes first while ask stays in flight
+  let race2 = "https://pictures.example/race2.jpg"
+  if !((pics.shown)(race2, 1) == "") { panic("race2 ask started") }
+  if !((pics.waits)(race2)) { panic("race2 kept started") }
+  let r2_ask = collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_ask, race2))[0]
+  let r2_kept = collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_kept, race2))[0]
+  r2_kept(Some(utf16::encode_utf8(race2)))
+  let r2_key = (pics.shown)(race2, 1)
+  if !(ui::has_image(r2_key)) { panic("race2 loaded by kept") }
+  (pics.trim_idle)()
+  if !(ui::has_image(r2_key)) { panic("race2 skipped while ask still in flight") }
+  if !(collections::ordered_map_get_mapkey(asked, race2) == Some(1)) { panic("race2 ask not duplicated") }
+  r2_ask(Option::None)
+  if !(ui::has_image(r2_key) && (pics.shown)(race2, 1) == r2_key) { panic("late ask(None) must not wipe kept image or mark failed") }
+  (pics.trim_idle)()
+  if ui::has_image(r2_key) { panic("race2 evicted once ask settled") }
+  // Concurrent race order 3: ask(None) fails first, then kept(Some) succeeds, then trim_idle evicts -> waits must re-ask kept
+  let race3 = "https://pictures.example/race3.jpg"
+  if !((pics.shown)(race3, 1) == "") { panic("race3 ask started") }
+  if !((pics.waits)(race3)) { panic("race3 kept started") }
+  let r3_ask = collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_ask, race3))[0]
+  let r3_kept = collections::opt_unwrap(collections::ordered_map_get_mapkey(pending_kept, race3))[0]
+  r3_ask(Option::None)
+  r3_kept(Some(utf16::encode_utf8(race3)))
+  let r3_key = (pics.shown)(race3, 1)
+  if !(ui::has_image(r3_key)) { panic("race3 loaded by kept after ask(None)") }
+  (pics.trim_idle)()
+  if ui::has_image(r3_key) { panic("race3 evicted once both settled") }
+  if !((pics.waits)(race3)) { panic("race3 waits must re-ask kept instead of trusting stale failed") }
+  if !(collections::ordered_map_get_mapkey(kept_calls, race3) == Some(2)) { panic("race3 kept re-asked") }
+  stop()
+  // Once unwatched, trim_idle evicts both idle and previously-watched
+  (pics.trim_idle)()
+  if ui::has_image(idle_key) || ui::has_image(watched_key) { panic("all unwatched evicted") }
+}

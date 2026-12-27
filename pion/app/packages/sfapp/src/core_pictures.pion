@@ -27,6 +27,7 @@ pub fn core_pictures(ask : (String, (Option[Bytes]) -> Unit) -> Unit) -> (String
 pub struct CorePictures {
   pub shown : (String, Int) -> String
   pub waits : (String) -> Bool
+  pub trim_idle : () -> Unit
 }
 
 ///|
@@ -64,6 +65,9 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
   let bytes_of : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   let tick = signals::ref_new(0)
   let total = signals::ref_new(0)
+  let req_seq = signals::ref_new(0)
+  let ask_req : collections::OrderedMap[String, Int] = collections::ordered_map_new()
+  let kept_req : collections::OrderedMap[String, Int] = collections::ordered_map_new()
   // each address's answers so far, followed by all that read it (a node of the window's tree shown by it, read again as
   // its answer comes, whoever asked: an old view reads it every frame it is built)
   let answers : collections::OrderedMap[String, signals::Signal[Int]] = collections::ordered_map_new()
@@ -83,9 +87,29 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
     tick.v += 1
     used.set(url, tick.v)
   }
+  // Whether cached URL `u` may be evicted: never `keep_url`, watched signals, or URLs with in-flight requests.
+  let can_evict = fn(u : String, keep_url : String) -> Bool {
+    u != keep_url &&
+    !(collections::ordered_map_get_mapkey(answers, u) is Some(s) && s.watched()) &&
+    !collections::ordered_map_contains_mapkey(ask_req, u) &&
+    !collections::ordered_map_contains_mapkey(kept_req, u)
+  }
+  let evict = fn(u : String) {
+    match collections::ordered_map_get_mapkey(keys, u) {
+      Some(key) if key != "" => ui::forget_image(key)
+      _ => ()
+    }
+    keys.remove(u)
+    held.remove(u)
+    answers.remove(u)
+    used.remove(u)
+    total.v -= collections::ordered_map_get_mapkey(bytes_of, u).unwrap_or(0)
+    bytes_of.remove(u)
+  }
   // (the one at `url` here, `n` bytes: the least lately shown let go of beyond what is kept)
   let came = fn(url : String, n : Int) {
     put_up.remove(url)
+    failed.remove(url)
     total.v += n - collections::ordered_map_get_mapkey(bytes_of, url).unwrap_or(0)
     bytes_of.set(url, n)
     touch(url)
@@ -94,23 +118,14 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
       let mut when = 0
       { let it = collections::ordered_map_iter_lazy(bytes_of); while true { match (it.next)() { Some((u, _)) => {
         let t = collections::ordered_map_get_mapkey(used, u).unwrap_or(0)
-        guard u != url && !(collections::ordered_map_get_mapkey(answers, u) is Some(s) && s.watched()) else { continue }
+        guard can_evict(u, url) else { continue }
         if oldest == "" || t < when {
           oldest = u
           when = t
         }
       }, None => break } } }
       guard oldest != "" else { break }
-      match collections::ordered_map_get_mapkey(keys, oldest) {
-        Some(key) if key != "" => ui::forget_image(key)
-        _ => ()
-      }
-      keys.remove(oldest)
-      held.remove(oldest)
-      answers.remove(oldest)
-      used.remove(oldest)
-      total.v -= collections::ordered_map_get_mapkey(bytes_of, oldest).unwrap_or(0)
-      bytes_of.remove(oldest)
+      evict(oldest)
     }
   }
   let shown = fn(url : String, page : Int) -> String {
@@ -146,7 +161,12 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
           let s = answered(url)
           s.set(s.untracked() + 1)
         }
+        req_seq.v += 1
+        let tok = req_seq.v
+        ask_req.set(url, tok)
         ask(url, fn(bytes) {
+          guard collections::ordered_map_get_mapkey(ask_req, url) == Some(tok) else { return }
+          ask_req.remove(url)
           match bytes {
             Some(b) if b.length() > 0 => {
               let key = key_of(url)
@@ -155,8 +175,10 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
               came(url, b.length())
             }
             _ => {
-              keys.remove(url)
-              failed.set(url, true)
+              if collections::ordered_map_get_mapkey(keys, url) == Some("") {
+                keys.remove(url)
+                failed.set(url, true)
+              }
             }
           }
           // (told to all that read it: at once where it came later, else as the asking ends)
@@ -198,7 +220,12 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
         _ => {
           held.set(url, true)
           let asking = signals::ref_new(true)
+          req_seq.v += 1
+          let tok = req_seq.v
+          kept_req.set(url, tok)
           kept(url, fn(bytes) {
+            guard collections::ordered_map_get_mapkey(kept_req, url) == Some(tok) else { return }
+            kept_req.remove(url)
             match bytes {
               Some(b) if b.length() > 0 => {
                 held.remove(url)
@@ -226,6 +253,14 @@ pub fn core_pictures_waited(ask : (String, (Option[Bytes]) -> Unit) -> Unit, kep
             (_, Some(true)) => true
             _ => false
           }
+        }
+      }
+    },
+    trim_idle: fn() {
+      let urls = collections::ordered_map_keys_iter(bytes_of).to_array()
+      for u in urls {
+        if can_evict(u, "") {
+          evict(u)
         }
       }
     },

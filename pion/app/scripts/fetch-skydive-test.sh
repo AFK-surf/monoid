@@ -213,7 +213,8 @@ assert run_extract(solo_tar, "SkydiveHost", bad_arg_dst, "SkydiveHost").returnco
 PY
 
 # 6. Anonymous download from SKYDIVE_RELEASE_BASE_URL: rejects plain HTTP by default,
-# fetches anonymously when SKYDIVE_ALLOW_HTTP_LOCAL=1, still enforces SHA-256, and fails on 404.
+# fetches anonymously when SKYDIVE_ALLOW_HTTP_LOCAL=1, still enforces SHA-256,
+# retries transient HTTP 503 before verifying SHA-256, and fails on 404 without retrying.
 if SKYDIVE_RELEASE_BASE_URL="http://127.0.0.1:9/skydive" bash "$FETCH" darwin-arm64 "$TMP/bad-dest" >"$TMP/err4" 2>&1; then
   echo "FAIL: expected non-HTTPS SKYDIVE_RELEASE_BASE_URL to be refused" >&2
   exit 1
@@ -248,6 +249,65 @@ try:
 finally:
     srv.shutdown()
     srv.server_close()
+
+lock = threading.Lock()
+counts = {}
+tampered_archive = os.path.join(serve_dir, "skydive-v0.2.4-darwin-arm64.tar.gz")
+with open(tampered_archive, "rb") as f:
+    tampered_bytes = f.read()
+
+class RetryHandler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, format, *args):
+        pass
+
+    def do_GET(self):
+        with lock:
+            counts[self.path] = counts.get(self.path, 0) + 1
+            n = counts[self.path]
+        if self.path == "/skydive-v0.2.4-darwin-arm64.tar.gz":
+            if n <= 2:
+                self.send_response(503)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(tampered_bytes)))
+            self.end_headers()
+            self.wfile.write(tampered_bytes)
+            return
+        self.send_response(404)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+retry_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), RetryHandler)
+retry_port = retry_srv.server_address[1]
+retry_th = threading.Thread(target=retry_srv.serve_forever, daemon=True)
+retry_th.start()
+try:
+    env = dict(os.environ)
+    env["SKYDIVE_RELEASE_BASE_URL"] = f"http://127.0.0.1:{retry_port}"
+    env["SKYDIVE_ALLOW_HTTP_LOCAL"] = "1"
+    for k in ("SKYDIVE_RELEASE_TOKEN", "SKYDIVE_TOKEN", "PION_TOKEN", "GH_TOKEN"):
+        env.pop(k, None)
+    dst = os.path.join(tmp, "http-retry-dest")
+
+    # a) 503 twice then 200 (tampered archive): retries to 3rd attempt and fails SHA-256 check.
+    r3 = subprocess.run(["bash", fetch_sh, "darwin-arm64", dst], env=env, capture_output=True, text=True)
+    assert r3.returncode != 0, "tampered download after 503 retries must fail closed"
+    assert "SHA-256 mismatch" in r3.stderr, f"unexpected stderr: {r3.stderr}"
+    assert counts.get("/skydive-v0.2.4-darwin-arm64.tar.gz") == 3, (
+        f"expected exactly 3 requests for 503->503->200, got {counts}"
+    )
+
+    # b) 404 missing asset: fails immediately without retrying.
+    r4 = subprocess.run(["bash", fetch_sh, "linux-x64", dst], env=env, capture_output=True, text=True)
+    assert r4.returncode != 0, "missing 404 asset must fail closed"
+    assert counts.get("/skydive-v0.2.4-linux-x64.tar.gz") == 1, (
+        f"expected exactly 1 request for 404, got {counts}"
+    )
+finally:
+    retry_srv.shutdown()
+    retry_srv.server_close()
 PY
 
 echo "PASS: fetch-skydive-test.sh"

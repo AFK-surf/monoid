@@ -373,7 +373,7 @@ struct LoginStart {
 // stopped, `drain_waiting_login_starts`; a handover settles it as any open not yet written to), and gone on with as
 // the login is read (`resume_login_starts`). Never a turn started outside `active`.
 fn wait_login_start(e : SessionEngine, owner : TurnOwner, st : LoginStart) -> Result[Unit,String] {
-  wait_login_start_with(owner, st, fn() -> Result[Unit,String] { let _ = e.store("setRunning",[base_codec::json_str(st.key),base_codec::json_bool(true)])?; Ok(()) })
+  wait_login_start_with(owner, st, fn() -> Result[Unit,String] { marks_running(e, st.key, st.compact) })
 }
 
 // `wait_login_start`, its session marked running by `set_running`.

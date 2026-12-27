@@ -23,6 +23,7 @@ struct Adding {
   workspace : String
   known : Array[String]
   tasks : signals::Signal[Bool]
+  full_capped : signals::Signal[Bool]
   made : signals::Signal[Option[(String, String, String, String)]]
   run_tab : signals::Signal[String]
   error : signals::Signal[String]
@@ -48,6 +49,7 @@ struct Adding {
 fn adding_new(
   known : Array[String],
   tasks? : Bool,
+  full_capped? : Bool,
   workspace? : String,
   manual? : Bool,
   ways? : Bool,
@@ -59,6 +61,7 @@ fn adding_new(
     workspace: workspace.unwrap_or(""),
     known: known,
     tasks: signals::signal(tasks.unwrap_or(false), same=fn(a, b) { a == b }),
+    full_capped: signals::signal(full_capped.unwrap_or(false), same=fn(a, b) { a == b }),
     made: signals::signal(made),
     run_tab: signals::signal("", same=fn(a, b) { a == b }),
     error: signals::signal("", same=fn(a, b) { a == b }),
@@ -269,7 +272,7 @@ fn manual_station_body(v : view::View, core : Core, here : Here, manager : Bool,
       |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     sf::fold_part_node(n, fn() { flow.tasks.get() }, fn(p) {
-      sf::words_node(p, fn() { tr("web-pages.rigs.add.lead") }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::words_node(p, fn() { tr(if flow.full_capped.get() { "android-settings.station.pairFullCappedNote" } else { "web-pages.rigs.add.lead" }) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
@@ -277,7 +280,7 @@ fn manual_station_body(v : view::View, core : Core, here : Here, manager : Bool,
   v.box(fn(s) {
     sf::style_node(s, fn() { sf::panel_words_in_node(s).then(full_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     if manager {
-      s.show(fn() { flow.made.get() is Option::None }, fn(m) {
+      s.show(fn() { flow.made.get() is Option::None && !flow.full_capped.get() }, fn(m) {
         sf::style_node(m, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
         add_choice_node(m, fn() { [tr("android-settings.station.modeFull"), tr("android-settings.station.modeTasks")] }, fn() { if flow.tasks.get() { 1 } else { 0 } }, fn(i) {
           if flow.error.untracked() != "" || flow.own_step.untracked() {
@@ -310,9 +313,9 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, fl
     sf::style_node(n, fn() { sf::panel_card_out_node(n) }, loc="src/sfapp/settings/station_add.pion@stillfail")
     second_device_node(n, core, fn() { here.sub }, close=close)
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
-  v.show(fn() { flow.tasks.get() && !pair_met(core, here) }, fn(n) {
+  v.show(fn() { (flow.tasks.get() || flow.full_capped.get()) && !pair_met(core, here) }, fn(n) {
     sf::style_node(n, fn() { sf::panel_words_in_node(n).then(add_kind_room()) }, loc="src/sfapp/settings/station_add.pion@stillfail")
-    sf::words_node(n, fn() { tr("web-pages.rigs.add.lead") }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+    sf::words_node(n, fn() { tr(if flow.full_capped.get() { "android-settings.station.pairFullCappedNote" } else { "web-pages.rigs.add.lead" }) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
   }, loc="src/sfapp/settings/station_add.pion@stillfail")
   v.box(fn(s) {
@@ -341,7 +344,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, fl
     r.show(now.offered, fn(l) {
       add_way_node(l, "android-settings.station.wayExisting", "", fn() {
         pair_active.set(false)
-        let jflow = adding_new(flow.known, tasks=flow.tasks.untracked(), workspace=here.workspace)
+        let jflow = adding_new(flow.known, tasks=flow.tasks.untracked(), full_capped=flow.full_capped.untracked(), workspace=here.workspace)
         let jnow = adding_now(jflow, core, here)
         let fence = fn() { jflow.serial.set(jflow.serial.untracked() + 1) }
         sf::panel_go_nodes(
@@ -362,7 +365,7 @@ fn add_station_body(v : view::View, core : Core, here : Here, manager : Bool, fl
     r.box(fn(l) {
       add_way_node(l, "android-settings.station.otherWays", "android-settings.station.otherWaysNote", fn() {
         pair_active.set(false)
-        let mflow = adding_new(flow.known, tasks=flow.tasks.untracked(), workspace=here.workspace, manual=true)
+        let mflow = adding_new(flow.known, tasks=flow.tasks.untracked(), full_capped=flow.full_capped.untracked(), workspace=here.workspace, manual=true)
         let fence = fn() { mflow.serial.set(mflow.serial.untracked() + 1) }
         sf::panel_go_nodes(
           tr("android-settings.station.add"),
@@ -1197,6 +1200,7 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
   let here_name = here_workspace_name(here)
   let has_chosen = fn() { join_chosen(flow, core, here, rows()).0 is Some(_) }
   let chosen_can_full = fn() {
+    if flow.full_capped.get() { return false }
     match join_chosen(flow, core, here, rows()).0 {
       Some(s) => joinable_can_full(s)
       Option::None => false
@@ -1206,7 +1210,7 @@ fn join_existing_node(v : view::View, core : Core, here : Here, manager : Bool, 
   sf::sheet_column_node(v, fn(col) {
     col.box(fn(l) {
       sf::style_node(l, fn() { add_kind_room() }, loc="src/sfapp/settings/station_add.pion@stillfail")
-      sf::words_node(l, fn() { tr(if !manager { "web-pages.settings.stations.existingLeadTasks" } else { "web-pages.settings.stations.existingLead" }) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
+      sf::words_node(l, fn() { tr(if !manager { "web-pages.settings.stations.existingLeadTasks" } else if flow.full_capped.get() { "android-settings.station.pairFullCappedNote" } else { "web-pages.settings.stations.existingLead" }) }, fn() { add_note_words }, loc="src/sfapp/settings/station_add.pion@stillfail")
       |> ignore
     }, loc="src/sfapp/settings/station_add.pion@stillfail")
     |> ignore
@@ -1353,7 +1357,7 @@ fn join_station(flow : Adding, core : Core, here : Here, manager : Bool, chosen 
   flow.own_step.set(false)
   let gen = flow.serial.untracked()
   let station = s.station
-  let mode = if !manager || !joinable_can_full(s) || flow.tasks.untracked() { "tasks" } else { "full" }
+  let mode = if !manager || flow.full_capped.untracked() || !joinable_can_full(s) || flow.tasks.untracked() { "tasks" } else { "full" }
   (core.call)("station.join", obj([("station", str(station)), ("workspace", str(here.workspace)), ("mode", str(mode))]), fn(r) {
     if flow.serial.untracked() != gen { return }
     match r {

@@ -80,7 +80,7 @@ test "owed given: a wait that is over and a queued wake stay till the note is ma
   debug_assert(turns() == 1L, "no turn begun, though the store would take one")
   let _ = owner.waiting.remove(WS_KEY)
   owe_locked(db, fn() -> Unit {
-    keep_auto(owner, WS_KEY, "cc1", WaitingWake(row("SELECT * FROM turns WHERE id='t'"), 30L))
+    keep_auto(db, owner, WS_KEY, "cc1", WaitingWake(row("SELECT * FROM turns WHERE id='t'"), 30L))
     look(4000L)
     debug_assert(tried.length() == 0 && owner.failover.cap_queue.is_queued(WS_KEY), "in its place")
   })

@@ -172,6 +172,8 @@ pub struct Lists {
   pub participants : Map[String, Array[base_codec::Json]]
   pub watches : Map[String, base_codec::Json]
   pub lengths : Map[String, base_codec::Json]
+  /// When the record was last written anew, of the few sessions whose was.
+  pub anew : Map[String, base_codec::Json]
   pub usages : Map[String, base_codec::Json]
   pub station_auto : Map[String, Bool]
 }
@@ -367,22 +369,29 @@ fn participants_of(
   Ok(out)
 }
 
-/// store.ts `transcriptLengths` and `sessionUsages` of some sessions; none where the store keeps none.
+/// store.ts `transcriptLengths` (and when each was last written anew) and `sessionUsages` of some sessions; none where the
+/// store keeps none.
 fn lengths_and_usages(
   db : sql_db::Db,
   keys : Array[String],
-) -> (Map[String, base_codec::Json], Map[String, base_codec::Json]) {
+) -> (Map[String, base_codec::Json], Map[String, base_codec::Json], Map[String, base_codec::Json]) {
   let lengths : Map[String, base_codec::Json] = Map::new()
+  let anew : Map[String, base_codec::Json] = Map::new()
   let usages : Map[String, base_codec::Json] = Map::new()
   if keys.length() == 0 {
-    return (lengths, usages)
+    return (lengths, anew, usages)
   }
   let list = [readops_core::key_set_json(keys)]
   match db.all(TRANSCRIPT_LENGTHS_OF_SQL, list) {
     Ok(rows) => {
       for i in 0..<rows.length() {
         let r = rows[i]
-        lengths.set(readops_core::js_text(readops_core::field(r, "session")), readops_core::field(r, "n"))
+        let session = readops_core::js_text(readops_core::field(r, "session"))
+        lengths.set(session, readops_core::field(r, "n"))
+        match readops_core::field(r, "anew") {
+          base_codec::Json::Num(at, _) if at > 0.0 => anew.set(session, readops_core::field(r, "anew"))
+          _ => ()
+        }
       }
     }
     Err(_) => ()
@@ -422,7 +431,7 @@ fn lengths_and_usages(
     }
     None => ()
   }
-  (lengths, usages)
+  (lengths, anew, usages)
 }
 
 fn station_auto_bare(s : String) -> String {
@@ -513,7 +522,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     Ok(w) => w
     Err(e) => return Err(e)
   }
-  let (lengths, usages) = lengths_and_usages(db, keys)
+  let (lengths, anew, usages) = lengths_and_usages(db, keys)
   let station_auto = station_autos_of(db, keys)
   Ok(Lists::{
     stats: stats,
@@ -521,6 +530,7 @@ pub fn lists_of(db : sql_db::Db, keys : Array[String]) -> Result[Lists, readops_
     participants: participants,
     watches: watches,
     lengths: lengths,
+    anew: anew,
     usages: usages,
     station_auto: station_auto,
   })
@@ -621,6 +631,10 @@ fn summary_with_row(
   }
   match l.lengths.get(key) {
     Some(n) => readops_chats::obj_set(v, "transcriptLength", n)
+    None => ()
+  }
+  match l.anew.get(key) {
+    Some(at) => readops_chats::obj_set(v, "transcriptAnew", at)
     None => ()
   }
   match l.usages.get(key) {

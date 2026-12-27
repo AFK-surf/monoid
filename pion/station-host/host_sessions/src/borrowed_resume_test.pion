@@ -178,7 +178,7 @@ test "borrowed_resume: follow-up title waits on the borrowed profile" (w : World
   let _ = owner.active.remove("s")
   debug_assert(finish_with(None, engine, db, "s", "t", None, 100L).is_ok(), "finish first")
   let row = ma_row(db, "SELECT * FROM sessions WHERE key='s'")
-  r2_seed_turn(db, "s", "next", "copy", "title", 101L)
+  debug_assert(engine.start_turn_for(101L, "next", base_codec::json_str("s"), "title", base_codec::json_obj([("profile", base_codec::json_str("copy"))])).is_ok(), "the title's turn")
   let prompts : Array[String] = []
   let result = start_title_with(None, None, engine, db, owner, "s", row, "next", "CHAT/s", 7L, "1.2", 101L, on_start=Some(followup_start(owner, prompts)))
   debug_assert(result.is_ok() && prompts.length() == 0 && owner.failover.pending_borrowed_failover.contains("s"), "suspend title")

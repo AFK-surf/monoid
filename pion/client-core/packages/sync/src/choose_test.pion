@@ -361,6 +361,13 @@ test "newChat: a preset binds the page: its model and stations, a model asked fo
   let _ = rt.run_ready()
   let body = st1.body_of("POST", "/sessions")
   ch_must(body.contains("\"presetCopy\":{\"id\":\"pr1\"") && body.contains("\"model\":{\"model\":\"gpt-6-astra\",\"runtime\":\"codex\"}") && body.contains("\"stations\":[\"st1\"]") && !body.contains("elsewhere"), "the preset's copy: " + body)
+  // Drain the create refresh before testing the preset record's own dependency.
+  let _ = core.choose_touched_refresh()
+  let _ = ch_ok(core, 7, "newChat.pick", "{\"scope\":\"" + CH_WS + "\",\"preset\":\"\",\"presetStation\":\"\"}")
+  let refreshes = core.choose_touched_refresh()
+  ch_must(refreshes.length() == 1 && refreshes[0].0 == "newChat", "clearing a preset refreshes only its newChat subscriptions")
+  let cleared = ch_new_chat(core, 8)
+  ch_must(ch_s(cleared, "preset") == "" && ch_s(cleared, "presetName") == "" && ch_s(cleared, "presetModel") == "false" && ch_s(cleared, "presetStations") == "false", "cleared: " + base_codec::json_stringify(cleared))
 }
 
 test "pick: the panel of a new chat's control: drafted, saved, kept; starred, forgotten; the device's terminal mode" {
