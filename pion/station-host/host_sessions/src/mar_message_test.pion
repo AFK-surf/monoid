@@ -1,0 +1,124 @@
+import "host_runtime"
+import "station_jobs"
+import "station_sys"
+
+// MAR as its turn waits for a command and a message comes: it ends that wait by itself, the command going on in the
+// background, and what it then asks its model has every message given to it by then (its `decide`, alike since 0.1.14).
+// `background_tools` ends the wait too. A message given while the model answers is in what it is asked next.
+struct MarAtWork {
+  profile : String
+  refuses : Bool
+  mut said : String
+  mut seq : Int
+  mut waits : Bool
+  // The messages no request to the model had yet, and those each request brought it.
+  mut unread : Array[String]
+  asked : Array[String]
+  // The newest input it was given, and the newest its model read.
+  mut given : String
+  mut read : String
+}
+
+fn MarAtWork::new(profile : String, refuses~ : Bool = false) -> MarAtWork {
+  MarAtWork::{ profile, refuses, said: "", seq: 0, waits: false, unread: [], asked: [], given: "", read: "" }
+}
+
+fn MarAtWork::tell(self : MarAtWork, event : String, more : String) -> Unit {
+  self.seq += 1
+  self.said = self.said + "{\"session_id\":\"01M9MM82A0MM7RNDKB8F4FM54C\",\"host_turn_id\":\"t\",\"event\":\"" + event + "\",\"seq\":" + self.seq.to_string() + more + "}\n"
+}
+
+fn MarAtWork::ask_model(self : MarAtWork) -> Unit {
+  self.waits = false
+  self.asked.push(self.unread.join(" + "))
+  self.unread = []
+  self.read = self.given
+  self.tell("live", ",\"live\":{\"kind\":\"phase\",\"phase\":\"requesting\"}")
+}
+
+fn MarAtWork::hear(self : MarAtWork, raw : String) -> Unit {
+  let ask = mar_json(raw)
+  let params = prop(ask, "params")
+  let answer = fn(body : String) -> Unit { self.said = self.said + "{\"id\":\"" + field(ask, "id") + "\"," + body + "}\n" }
+  match field(ask, "method") {
+    "open" | "status" => {
+      let turn = if self.given == "" { "" } else { ",\"active_turn\":{\"host_turn_id\":\"t\"}" }
+      answer("\"result\":{\"session_id\":\"01M9MM82A0MM7RNDKB8F4FM54C\",\"protocol_version\":1,\"config_revision\":1,\"last_event_seq\":" + self.seq.to_string() + ",\"binding\":{\"workspace\":\"/test\",\"profile_id\":\"" + self.profile + "\"},\"last_consumed_input_id\":\"" + self.read + "\",\"last_input_receipt\":{\"input_id\":\"" + self.given + "\"}" + turn + "}")
+    }
+    // (its model asks for a command at once)
+    "prompt" => {
+      self.given = field(params, "input_id")
+      self.read = self.given
+      self.waits = true
+      answer("\"result\":{\"accepted\":true}")
+      self.tell("turn_started", "")
+    }
+    "steer" if self.refuses => answer("\"error\":{\"code\":-1}")
+    "steer" => {
+      self.given = field(params, "input_id")
+      self.unread.push(field(params, "text"))
+      answer("\"result\":{\"accepted\":true}")
+      if self.waits { self.ask_model() }
+    }
+    "background_tools" => {
+      answer("\"result\":{}")
+      if self.waits { self.ask_model() }
+    }
+    // (nothing here stops the command, or the turn)
+    other => panic(other)
+  }
+}
+
+fn MarAtWork::io(self : MarAtWork) -> AgentIo {
+  AgentIo::{
+    pid: 1, consumed: fn(_ : Int64) -> Unit { () },
+    write: fn(raw : String) -> Result[Unit, String] { self.hear(raw); Ok(()) },
+    read: fn() -> Result[AgentOutput, String] {
+      // (all of it heard: the model's answer ends, and with nothing more to read the turn)
+      if self.said == "" { if self.unread.length() > 0 { self.ask_model() } else { self.tell("turn_ended", ",\"outcome\":\"completed\"") } }
+      let out = self.said.to_bytes()
+      self.said = ""
+      Ok(Out(out))
+    },
+  }
+}
+
+// A turn on `mar` whose messages `said` come while its first command runs: how it ended, and what the station told of them.
+fn MarAtWork::turn(self : MarAtWork, w : World, data : String, said : Array[String]) -> (Result[Unit, String], String) {
+  let stop = host_runtime::CancelToken::new()
+  let (input, _, _) = rdl_make_input(data, "chat:m", "t", "x", "", "", "", false, stop)
+  for i in 0..<said.length() { debug_assert(input.inbox.send("seq:" + (i + 1).to_string() + "\n" + rdl_prompt_json(said[i]))) }
+  let agent = match mar_agent(w, self.io(), false, "1", "", input, self.profile, "/test", stop) { Ok(a) => a; Err(e) => panic(e) }
+  let setup = "{\"execution\":{\"profile_id\":\"" + self.profile + "\",\"model\":\"x\",\"protocol\":\"test\"}}"
+  let ended = (agent.turn)(WarmTurn::{ input, mar: Some(setup), warm_only: false, prompt: rdl_prompt_json("hello") }, [])
+  (ended, wo_receipts(input))
+}
+
+let MAR_SWITCHED : String = "{\"profiles\":[{\"id\":\"on\"},{\"id\":\"off\",\"backgroundOnMessage\":false}]}"
+
+test "MAR's model has a message in the first request after it came, once, and the command it waited for goes on" (w : World) {
+  let dir = mf_dir(w, MAR_SWITCHED)
+  for profile in ["on", "off"] {
+    for item in [
+      (["one"], "one", "1 wrote as 2, 1 read"),
+      (["one", "two", "three"], "one | two + three", "1 wrote as 2, 1 read, 2 wrote as 3, 3 wrote as 4, 3 read"),
+    ] {
+      let (said, asked, told) = item
+      let mar = MarAtWork::new(profile)
+      let (ended, receipts) = mar.turn(w, dir, said)
+      debug_assert(ended.is_ok() && mar.asked.join(" | ") == asked, profile + ": " + mar.asked.join(" | "))
+      debug_assert(receipts == told, profile + ": " + receipts)
+    }
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}
+
+test "MAR goes on waiting for a command where it refuses the message" (w : World) {
+  let dir = mf_dir(w, MAR_SWITCHED)
+  for profile in ["on", "off"] {
+    let mar = MarAtWork::new(profile, refuses=true)
+    let (ended, receipts) = mar.turn(w, dir, ["one"])
+    debug_assert(ended is Err(_) && mar.waits && mar.asked.length() == 0 && receipts == "", profile + ": " + receipts)
+  }
+  let _ = (station_jobs::sys_fs().remove_dir_all)(dir)
+}

@@ -32,7 +32,6 @@ struct MarLink {
   mut read : Int64
   mut lease : d::CredentialLease
   mut settings : String
-  background : () -> Bool
   // Names the next line written to its runner (written_marks.pion).
   mark : (String) -> Unit
 }
@@ -154,9 +153,8 @@ fn MarLink::exchange(self : MarLink, t : WarmTurn, stop : host_runtime::CancelTo
             if check == "" { check = self.rpc("status",b::json_obj([]))? }
             continue
           }
-          if (self.background)() {
-            let _ = self.rpc("background_tools",b::json_obj([("host_turn_id",b::json_str(self.parser.host))]))?
-          }
+          // (alone: MAR ends its turn's wait for a command as a message comes, and the command goes on in the background.
+          // Asked for that first, `background_tools`, it went on with its model before it had the message)
           let (next, line) = unpack_steer(raw)
           seq = next
           pending = self.send_input("steer",bridge_prompt_text(line)?,mark=steer_mark(raw))?
@@ -257,8 +255,7 @@ fn mar_agent(w : World, io : AgentIo, taken : Bool, runner : String, snap : Stri
   let parser = parse_mar::Session::new(state.get("turn"),state.get("live"))
   parser.id = p.session
   let link = MarLink::{p,parser,profile,cwd,revision:json_int64_field(saved,"config_revision"),last:0L,read:0L,
-    lease:d::external_credential_lease(profile),settings:field(saved,"settings"),
-    background: fn() -> Bool { message_first(w,first.data,profile) },mark}
+    lease:d::external_credential_lease(profile),settings:field(saved,"settings"),mark}
   let expired = fn() -> Bool { d::credential_lease_expired(link.lease,clock_now_ms(w),0L) }
   Ok(WarmAgent::{ idle: None, bg: None,
     turn: fn(t : WarmTurn, fk : Array[TurnFailKind]) -> Result[Unit,String] { link.exchange(t,stop,fk) },

@@ -98,11 +98,6 @@ pub fn overview_fields_sql(db : sql::Sql) -> String {
   if has_overview_fields(db) { OVERVIEW_FIELDS_SQL } else { "s.json" }
 }
 
-/// Materialize just the requested station once before json_each reads the cut.
-fn field_row(alias : String, keys : Array[String], predicate : String) -> String {
-  "(SELECT s.address,s.kind,s.made," + field_sql("s", keys) + " AS json FROM station s WHERE s.address=" + predicate + " LIMIT 1 OFFSET 0) AS " + alias
-}
-
 /// Keep each original text for the cold split proof. SQL NULL means deletion, the string "null" a JSON null.
 let FIELD_TEXTS_SQL : String = "(SELECT CASE WHEN count(*)>0 THEN json_group_array(json_array(field,present,json)) END FROM station_overview_field WHERE address=s.address AND s.kind='overview')"
 

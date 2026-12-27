@@ -9,6 +9,11 @@
 #   gh pr checks' pages, gh run list), every 30 s from every session on a machine sharing one token, spent REST's 5000
 #   an hour in twenty minutes for every tool of theirs. Where GraphQL fails, or a commit has more check runs or suites
 #   than one query reads, that look is made as before by REST.
+# - When pending and `gh event listen` is available (gh >= 2.105 on github.com; set CI_WAIT_EVENTS=0 to disable), the
+#   waiter subscribes to check_suite.status.changed and head.changed over SSE, reads once after attach (no replay), reads
+#   on each event or reconnect (coalescing bursts), and reconciles every CI_WAIT_FALLBACK_EVERY s (300 by default).
+#   If event streams are unavailable (older gh, 403, non-github.com, attach failure, or 422 after cleaning closed/merged
+#   PR subscriptions), it falls back to GraphQL polling.
 # - Checks are judged by the buckets of `gh pr checks` (pass/fail/pending/skipping/cancel), not by grepping text (a
 #   repository or link with "fail" in it matches every line).
 # - Done means this commit's workflow runs appeared and all completed. Runs of one push are created together: one that
@@ -47,9 +52,41 @@ secs=$((10#$secs))
 case "$every" in *.*[1-9]*) secs=$((secs + 1)) ;; esac
 [ "$secs" -ge 1 ] || secs=1
 most=${CI_WAIT_UNREAD:-20}
+ev_mode=${CI_WAIT_EVENTS:-auto}
+ev_every=${CI_WAIT_FALLBACK_EVERY:-300}
+ev_secs=${ev_every%%.*}
+case "$ev_secs" in '' | *[!0-9]*) ev_secs=300 ;; esac
+ev_secs=$((10#$ev_secs))
+[ "$ev_secs" -ge 1 ] || ev_secs=300
+ev_start_timeout=${CI_WAIT_EVENT_START_TIMEOUT:-30}
+case "$ev_start_timeout" in '' | *[!0-9]*) ev_start_timeout=30 ;; esac
+ev_start_timeout=$((10#$ev_start_timeout))
+[ "$ev_start_timeout" -ge 1 ] || ev_start_timeout=30
+ev_types='com.github.pull_request.check_suite.status.changed.v1,com.github.pull_request.head.changed.v1'
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ci-wait.XXXXXX") || exit 2
-trap 'rm -rf "$tmp"' EXIT
-trap 'exit 143' TERM
+ev_active=0
+ev_pid=""
+ev_fd_open=0
+ev_cleaned=0
+ev_remote_ok=1
+ev_fifo=""
+ev_err_log=""
+ev_stop() {
+  if [ "$ev_fd_open" = 1 ]; then
+    exec 3<&- 2>/dev/null || true
+    ev_fd_open=0
+  fi
+  if [ -n "$ev_pid" ] && [[ "$ev_pid" =~ ^[0-9]+$ ]] && [ "$ev_pid" -gt 0 ]; then
+    kill "$ev_pid" 2>/dev/null || true
+    wait "$ev_pid" 2>/dev/null || true
+  fi
+  ev_pid=""
+  ev_active=0
+}
+trap 'ev_stop; rm -rf "$tmp"' EXIT
+trap 'ev_stop; exit 143' TERM
+trap 'ev_stop; exit 130' INT
+trap 'ev_stop; exit 129' HUP
 
 # ---- GitHub's quota (the same in run-wait.sh) ----
 now() { date +%s; }
@@ -179,6 +216,8 @@ pace() {
     level=$f
     if [ "$f" = 3 ]; then
       echo "GitHub's GraphQL quota is low ($r left until $(utc "$reset")): the next look after that"
+    elif [ "$ev_active" = 1 ]; then
+      echo "GitHub's GraphQL quota is low ($r left until $(utc "$reset")): fallback check every $(ev_gap) s"
     else
       echo "GitHub's GraphQL quota is low ($r left until $(utc "$reset")): looking every $(gap) s"
     fi
@@ -197,16 +236,225 @@ gap() {
       echo "$g" ;;
   esac
 }
+# Seconds until the next reconciliation look while event mode is active.
+ev_gap() {
+  case "$level" in
+    0) echo "$ev_secs" ;;
+    1) echo $((ev_secs * 2)) ;;
+    *) echo $((ev_secs * 4)) ;;
+  esac
+}
+
+# ---- GitHub event stream (the same helpers in mq-wait.sh) ----
+ev_host_ok() {
+  local h=${GH_HOST:-github.com}
+  [ "$ev_remote_ok" = 1 ] || return 1
+  h=$(printf '%s' "$h" | tr '[:upper:]' '[:lower:]')
+  [ "$h" = github.com ]
+}
+ev_enabled() {
+  case "$ev_mode" in
+    0 | false | FALSE | off | OFF | no | NO) return 1 ;;
+  esac
+  ev_host_ok || return 1
+  valid_repo "$repo" || return 1
+  gh event listen --help >/dev/null 2>&1
+}
+_ev_err_line() {
+  local line="" first=""
+  [ -r "$ev_err_log" ] || { printf 'unknown error'; return 0; }
+  while IFS= read -r line || [ -n "$line" ]; do
+    line=${line//$'\r'/}
+    case "$line" in
+      "" | "To free a slot,"* | "To keep listening,"*) continue ;;
+      *) first=$line; break ;;
+    esac
+  done < "$ev_err_log"
+  [ -n "$first" ] || first='unknown error'
+  printf '%s' "${first:0:160}"
+}
+_ev_flush_sub_chunk() {
+  local chunk_q=$1 chunk_map=$2 resp del_ids id
+  [ -n "$chunk_q" ] || return 0
+  resp=$(ask -f query="query { $chunk_q }")
+  [ -n "$resp" ] || return 0
+  del_ids=$(jq -r --arg map "$chunk_map" '
+    ($map | split("\n") | map(select(. != "") | split("\t") | {(.[0]): .[1]}) | add // {}) as $m
+    | (.data // {} | to_entries[]?)
+    | select(.value != null and (.value.pullRequest.state == "CLOSED" or .value.pullRequest.state == "MERGED"))
+    | $m[.key] // empty' <<< "$resp" 2>/dev/null) || return 0
+  while IFS= read -r id; do
+    [ -n "$id" ] || continue
+    if gh event subscription delete "$id" >/dev/null 2>&1; then
+      _ev_deleted=$((_ev_deleted + 1))
+    fi
+  done <<< "$del_ids"
+}
+# When the account hits its 100-subscription cap (HTTP 422), delete only CLOSED/MERGED PR subscriptions so active
+# listeners on OPEN PRs are never stopped.
+cleanup_closed_subs() {
+  local raw rows chunk_q="" chunk_map="" chunk_n=0 id owner name num alias
+  _ev_deleted=0
+  raw=$(gh event subscription list --limit 200 --json id,resourceUrl 2>/dev/null) || return 1
+  rows=$(jq -sr '
+    select(length == 1 and (.[0] | type) == "array") | .[0][]
+    | select((.id | type) == "string" and (.resourceUrl | type) == "string")
+    | (.id | select(test("^[A-Za-z0-9_-]+$"))) as $id
+    | (.resourceUrl | capture("^https://github\\.com/(?<o>[A-Za-z0-9_.-]+)/(?<r>[A-Za-z0-9_.-]+)/pull/(?<n>[0-9]+)/?$"))
+    | "\($id)\t\(.o)\t\(.r)\t\(.n)"' <<< "$raw" 2>/dev/null) || return 1
+  [ -n "$rows" ] || return 1
+  while IFS=$'\t' read -r id owner name num; do
+    [ -n "$id" ] || continue
+    valid_repo "$owner/$name" || continue
+    alias="p$chunk_n"
+    chunk_q+=" $alias: repository(owner: \"$owner\", name: \"$name\") { pullRequest(number: $num) { state } }"
+    chunk_map+="$alias"$'\t'"$id"$'\n'
+    chunk_n=$((chunk_n + 1))
+    if [ "$chunk_n" -ge 50 ]; then
+      _ev_flush_sub_chunk "$chunk_q" "$chunk_map"
+      chunk_q=""
+      chunk_map=""
+      chunk_n=0
+    fi
+  done <<< "$rows"
+  _ev_flush_sub_chunk "$chunk_q" "$chunk_map"
+  [ "$_ev_deleted" -gt 0 ] || return 1
+  echo "Freed $_ev_deleted closed/merged PR event subscription(s); retrying event listener"
+}
+ev_spawn() {
+  ev_stop
+  ev_fifo="$tmp/ev.fifo"
+  ev_err_log="$tmp/ev.err"
+  rm -f "$ev_fifo"
+  : > "$ev_err_log"
+  mkfifo "$ev_fifo" || return 1
+  # Keep FD 3 pure O_RDONLY in the parent and pass O_WRONLY FD 4 only to the child so EOF arrives immediately when
+  # writers exit, while closing FD 3 first in ev_stop unblocks any writer stalled on a full pipe.
+  exec 3<>"$ev_fifo" && exec 4>"$ev_fifo" && exec 3<"$ev_fifo" || { exec 3<&- 4>&- 2>/dev/null || true; return 1; }
+  ev_fd_open=1
+  (
+    exec 3<&- 4>&-
+    _c=""
+    trap 'for _p in ${_c:-$(jobs -p 2>/dev/null)}; do if [[ "$_p" =~ ^[0-9]+$ ]] && [ "$_p" -gt 0 ]; then kill "$_p" 2>/dev/null || true; wait "$_p" 2>/dev/null || true; fi; done; exit 143' TERM INT HUP
+    gh event listen --follow --resource "https://github.com/$repo/pull/$pr" --event "$ev_types" &
+    _c=$!
+    _rc=0
+    wait "$_c" || _rc=$?
+    printf '\n__EV_EXIT__\t%s\n' "$_rc"
+  ) >&4 2>&1 &
+  ev_pid=$!
+  exec 4>&-
+}
+ev_start() {
+  local dl rem _line _ev_rc _msg
+  ev_enabled || return 1
+  while :; do
+    ev_spawn || { ev_stop; return 1; }
+    dl=$((SECONDS + ev_start_timeout))
+    while :; do
+      rem=$((dl - SECONDS))
+      if [ "$rem" -le 0 ]; then
+        ev_stop
+        echo "Event stream did not attach in ${ev_start_timeout} s: falling back to polling"
+        return 1
+      fi
+      if IFS= read -r -t "$rem" -u 3 _line; then
+        _line=${_line//$'\r'/}
+        case "$_line" in
+          "Listening for events"*)
+            ev_active=1
+            ev_cleaned=0
+            return 0 ;;
+          "__EV_EXIT__"$'\t'*)
+            _ev_rc=${_line#__EV_EXIT__$'\t'}
+            ev_stop
+            if [ "$ev_cleaned" = 0 ] && grep -Eqi 'subscription limit|HTTP 422' "$ev_err_log" 2>/dev/null; then
+              ev_cleaned=1
+              if cleanup_closed_subs; then
+                break
+              fi
+            fi
+            _msg=$(_ev_err_line)
+            echo "Event stream unavailable (exit ${_ev_rc}: ${_msg}): falling back to polling"
+            return 1 ;;
+          "" | "{"* | "Changes made "*) ;;
+          *) printf '%s\n' "$_line" >> "$ev_err_log" ;;
+        esac
+      else
+        if [ -z "$ev_pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+          ev_stop
+          echo "Event stream stopped before attaching: falling back to polling"
+          return 1
+        fi
+      fi
+    done
+  done
+}
+# Wait up to $1 seconds for an event, a reconnect, or listener exit; coalesce a brief burst into one read.
+ev_wait() {
+  local max_w=$1 dl rem _line _ev_rc _i _d0 _drain
+  [ "$ev_active" = 1 ] || return 2
+  [ "$max_w" -ge 1 ] || max_w=1
+  dl=$((SECONDS + max_w))
+  while :; do
+    rem=$((dl - SECONDS))
+    [ "$rem" -gt 0 ] || return 1
+    # If the listener already exited, do a brief read so any queued event or exit sentinel is drained first.
+    if [ -z "$ev_pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+      rem=1
+    fi
+    if IFS= read -r -t "$rem" -u 3 _line; then
+      _line=${_line//$'\r'/}
+      case "$_line" in
+        "Listening for events"* | "{"*)
+          _d0=$SECONDS
+          _i=0
+          while [ "$_i" -lt 64 ] && [ $((SECONDS - _d0)) -lt 3 ]; do
+            if IFS= read -r -t 1 -u 3 _drain; then
+              _drain=${_drain//$'\r'/}
+              _i=$((_i + 1))
+              case "$_drain" in
+                "__EV_EXIT__"$'\t'*)
+                  _ev_rc=${_drain#__EV_EXIT__$'\t'}
+                  ev_stop
+                  echo "Event stream stopped (exit ${_ev_rc}): falling back to polling"
+                  return 2 ;;
+              esac
+            else
+              break
+            fi
+          done
+          return 0 ;;
+        "__EV_EXIT__"$'\t'*)
+          _ev_rc=${_line#__EV_EXIT__$'\t'}
+          ev_stop
+          echo "Event stream stopped (exit ${_ev_rc}): falling back to polling"
+          return 2 ;;
+      esac
+    else
+      if [ -z "$ev_pid" ] || ! kill -0 "$ev_pid" 2>/dev/null; then
+        ev_stop
+        echo "Event stream stopped unexpectedly: falling back to polling"
+        return 2
+      fi
+    fi
+  done
+}
 
 # The repository: the current directory's, else gh's; a limit gh met is waited out, any other failure is 2 as before.
 if [ -z "$repo" ]; then
-  repo=$(git remote get-url origin 2>/dev/null | sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
-  while [ -z "$repo" ]; do
-    repo=$(gh repo view --json nameWithOwner -q .nameWithOwner 2> "$tmp/rest.err") && break
-    w=$(rest_limited user) || { cat "$tmp/rest.err" >&2; exit 2; }
-    wait_out $w
-  done
-  waiting=
+  origin_url=$(git remote get-url origin 2>/dev/null || true)
+  repo=$(printf '%s\n' "$origin_url" | sed -nE 's#.*github\.com[:/]([^/]+/[^/]+)$#\1#p' | sed 's/\.git$//')
+  if [ -z "$repo" ]; then
+    [ -z "$origin_url" ] || ev_remote_ok=0
+    while [ -z "$repo" ]; do
+      repo=$(gh repo view --json nameWithOwner -q .nameWithOwner 2> "$tmp/rest.err") && break
+      w=$(rest_limited user) || { cat "$tmp/rest.err" >&2; exit 2; }
+      wait_out $w
+    done
+    waiting=
+    valid_repo "$repo" || { echo "not owner/name: ${repo:0:40}" >&2; exit 2; }
+  fi
 fi
 
 # A look, as one JSON: {sha, cross, more, checks: [{name, bucket, link, id}], runs: [{name, status, conclusion, url}]},
@@ -393,18 +641,7 @@ notes() {
       | "\($id)\t\((if ($m | length) > 600 then $m[:600] + " …" else $m end) | gsub("\n"; "\n      "))"' 2>/dev/null
 }
 
-read_look || exit 2
-read_at=$SECONDS
-sha=$_l_sha
-echo "PR #$pr $repo at $sha"
-
-# A PR from a fork has no run at all until the repository approves it: waiting would last until a timeout.
-if [ "$_l_cross" = true ] && [ "$_l_runs_len" = 0 ]; then
-  echo "This PR comes from a fork and its commit has no run yet: approve its runs (gh api -X POST repos/$repo/actions/runs/<id>/approve) or as the project does, then run this again"
-  exit 4
-fi
-
-while :; do
+check_ci_state() {
   if [ -n "$_l_sha" ] && [ "$_l_sha" != "$sha" ]; then
     echo "The PR got a new commit $_l_sha (was $sha): run this again"
     exit 3
@@ -433,15 +670,65 @@ while :; do
     echo "All passed: $_l_summary"
     exit 0
   fi
-  # (a look that fails is tried again at the next, as before, but not for ever: a token gone or GitHub down would leave
-  # whoever waits on this waiting with no word)
-  unread=0
-  until sleep "$(gap)"; read_look; do
+}
+
+read_look || exit 2
+read_at=$SECONDS
+sha=$_l_sha
+echo "PR #$pr $repo at $sha"
+
+# A PR from a fork has no run at all until the repository approves it: waiting would last until a timeout.
+if [ "$_l_cross" = true ] && [ "$_l_runs_len" = 0 ]; then
+  echo "This PR comes from a fork and its commit has no run yet: approve its runs (gh api -X POST repos/$repo/actions/runs/<id>/approve) or as the project does, then run this again"
+  exit 4
+fi
+
+check_ci_state
+
+retry_unread() {
+  local unread=0
+  while ! read_look; do
     unread=$((unread + 1))
     if [ "$unread" -ge "$most" ]; then
       echo "GitHub could not be read for $unread looks in a row ($((SECONDS - read_at)) s since the last one read): see that gh auth status is signed in and the repository is there, then run this again" >&2
       exit 2
     fi
+    sleep "$(gap)"
   done
   read_at=$SECONDS
+}
+
+# Only open a subscription once we know the PR is still pending and quota is not reserved; re-read immediately after
+# attach because events before "Listening for events" are not replayed.
+if [ "$level" -lt 3 ] && ev_start; then
+  echo "Listening for PR #$pr events (fallback check every $(ev_gap) s)"
+  retry_unread
+  check_ci_state
+fi
+
+while :; do
+  if [ "$ev_active" = 1 ]; then
+    if [ "$level" -ge 3 ]; then
+      # Pause the listener during low-quota sleep so stale events do not pile up while waiting for reset.
+      ev_stop
+      sleep "$(gap)"
+      retry_unread
+      check_ci_state
+      if [ "$level" -lt 3 ] && ev_start; then
+        echo "Listening for PR #$pr events (fallback check every $(ev_gap) s)"
+        retry_unread
+        check_ci_state
+      fi
+      continue
+    fi
+    ev_wait "$(ev_gap)" || true
+    retry_unread
+    check_ci_state
+    continue
+  fi
+  sleep "$(gap)"
+  # (a look that fails is tried again at the next, as before, but not for ever: a token gone or GitHub down would leave
+  # whoever waits on this waiting with no word)
+  retry_unread
+  check_ci_state
 done

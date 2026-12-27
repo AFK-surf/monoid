@@ -1671,6 +1671,7 @@ fn ov_told(writer : Db, writes : Array[(String, Option[OpenedViewTouch])]) -> Op
 fn ov_touch_eq(a : OpenedViewTouch, b : OpenedViewTouch) -> Bool {
   match (a, b) {
     (OpenedViewTouch::All, OpenedViewTouch::All) => true
+    (OpenedViewTouch::AllOpened, OpenedViewTouch::AllOpened) => true
     (OpenedViewTouch::Child(c1, w1), OpenedViewTouch::Child(c2, w2)) => c1 == c2 && w1 == w2
     (OpenedViewTouch::Link(p1, c1, w1), OpenedViewTouch::Link(p2, c2, w2)) => p1 == p2 && c1 == c2 && w1 == w2
     (OpenedViewTouch::Session(k1, w1), OpenedViewTouch::Session(k2, w2)) => k1 == k2 && w1 == w2
@@ -2873,10 +2874,19 @@ test "page_count and page_size PRAGMAs are whitelisted from conn_has_untrusted_t
   // Db::page_count()/Db::page_size() is asserted in host_upkeep/src/search_p0_test.pion.
   for safe_sql in ["PRAGMA schema_version", "PRAGMA data_version", "PRAGMA page_count", "PRAGMA page_size"] {
     expect(!pragma_taints_untrusted_temp(safe_sql), "safe pragma: " + safe_sql)
+    let db = Db::mock_for_test(23L)
+    db.brief = true
+    expect(!db.note_snapshot_sql(safe_sql, true) && !db.conn_has_untrusted_temp && db.brief, "note_snapshot_sql keeps brief clean for " + safe_sql)
   }
   for tainted_sql in ["PRAGMA cache_size = 100", "PRAGMA user_version", "PRAGMA page_count = 1", "PRAGMA page_size = 4096"] {
     expect(pragma_taints_untrusted_temp(tainted_sql), "tainted pragma: " + tainted_sql)
+    let db = Db::mock_for_test(24L)
+    db.brief = true
+    expect(!db.note_snapshot_sql(tainted_sql, true) && db.conn_has_untrusted_temp && !db.brief, "note_snapshot_sql taints brief for " + tainted_sql)
   }
+  let multi = Db::mock_for_test(25L)
+  multi.brief = true
+  expect(!multi.note_snapshot_sql("PRAGMA data_version; SELECT 1", true) && multi.conn_has_untrusted_temp && !multi.brief, "note_snapshot_sql taints multi-statement pragma")
 }
 
 test "transaction note syntax and strict query-only probe classification" {
@@ -3094,6 +3104,7 @@ test "file_stamp LRU keeps a hot entry whose seq bumped at full capacity" {
           in_flight: 0,
           wave_has_pre: false,
           wave_pre: file_stamp_zero(),
+          wave_pre_cause: MWAVE_CAUSE_NONE,
           wave_expected_steps: 0,
           wave_dirty: false,
           wave_dirty_reason: EXT_REASON_NONE,
@@ -3149,6 +3160,7 @@ test "file_stamp_finish_wave allows fresh WAL salt only once after pure truncate
     in_flight: 1,
     wave_has_pre: true,
     wave_pre: pre,
+    wave_pre_cause: MWAVE_CAUSE_NONE,
     wave_expected_steps: 1,
     wave_dirty: false,
     wave_dirty_reason: EXT_REASON_NONE,
@@ -3186,6 +3198,7 @@ test "file_stamp_decide covers Unchanged, InFlight non-mutation, missing stamp, 
     in_flight: 0,
     wave_has_pre: false,
     wave_pre: file_stamp_zero(),
+    wave_pre_cause: MWAVE_CAUSE_NONE,
     wave_expected_steps: 0,
     wave_dirty: false,
     wave_dirty_reason: EXT_REASON_NONE,
@@ -3314,6 +3327,7 @@ test "file_stamp_finish_wave refuses B2 rescue on SQLITE_IOERR and counts failed
     in_flight: 1,
     wave_has_pre: true,
     wave_pre: pre,
+    wave_pre_cause: MWAVE_CAUSE_NONE,
     wave_expected_steps: 0,
     wave_dirty: true,
     wave_dirty_reason: EXT_REASON_UNTRACKED,
@@ -3360,6 +3374,7 @@ test "file_stamp_finish_wave always rereads on overlap so stale observed cannot 
     in_flight: 1,
     wave_has_pre: true,
     wave_pre: s0,
+    wave_pre_cause: MWAVE_CAUSE_NONE,
     wave_expected_steps: 1,
     wave_dirty: false,
     wave_dirty_reason: EXT_REASON_NONE,
@@ -3392,6 +3407,7 @@ test "file_stamp_finish_wave B2 rescues only zero-step tracked deterministic fai
     in_flight: 1,
     wave_has_pre: true,
     wave_pre: pre,
+    wave_pre_cause: MWAVE_CAUSE_NONE,
     wave_expected_steps: 0,
     wave_dirty: true,
     wave_dirty_reason: EXT_REASON_FAILED,
@@ -3437,6 +3453,7 @@ test "file_stamp_forget_path is idempotent when no stamp or in-flight wave remai
         in_flight: 0,
         wave_has_pre: false,
         wave_pre: file_stamp_zero(),
+        wave_pre_cause: MWAVE_CAUSE_NONE,
         wave_expected_steps: 0,
         wave_dirty: false,
         wave_dirty_reason: EXT_REASON_NONE,
@@ -3482,6 +3499,7 @@ test "file_open_conns_begin_close and end_close bracket closing_conns and dirty 
         in_flight: 1,
         wave_has_pre: true,
         wave_pre: pre,
+        wave_pre_cause: MWAVE_CAUSE_NONE,
         wave_expected_steps: 1,
         wave_dirty: false,
         wave_dirty_reason: EXT_REASON_NONE,
@@ -3519,7 +3537,7 @@ test "file_open_conns_begin_close and end_close bracket closing_conns and dirty 
   FILE_STAMPS.with_lock(fn(m : Map[String, FileStampState]) -> Unit {
     let st = m[key]
     expect(st.closing_conns == 1, "begin_close increments closing_conns")
-    expect(st.wave_dirty, "begin_close dirties in-flight wave")
+    expect(st.wave_dirty && st.wave_pre_cause == MWAVE_CAUSE_DMS, "begin_close dirties in-flight wave with DMS cause")
     expect(st.wal_dms_lost && st.verify_pre_on_next_wave && !st.post_truncate_salt_fresh, "begin_close sets dms_lost and verify and clears fresh")
     let (keep, _, _) = file_stamp_finish_wave(st, 1, st.wave_dirty, st.wave_dirty_reason, false, false, Some(after), fn() -> Option[FileStamp] { Some(after) })
     expect(!keep, "in-flight wave dirtied by begin_close must not keep ext_gen")
@@ -3543,4 +3561,85 @@ test "file_open_conns_begin_close and end_close bracket closing_conns and dirty 
   })
   let _ = file_open_conns_begin_close(key)
   clear_file_stamp_cache()
+}
+
+test "opened_view_write_touches excludes owed-only updates and matches real column changes" {
+  let kept = "(CASE WHEN json_valid(owed) THEN owed ELSE '[]' END)"
+  let its_own = " WHERE child_station=?1 AND child=?2 AND json_valid(owed)"
+  let owe_sql = "UPDATE opened_chats SET owed=json_insert(CASE WHEN json_array_length" + kept + ">=?5 THEN" +
+  " json_set(json_remove(owed,'$[0]'),'$[0].more',COALESCE(json_extract(owed,'$[0].more'),0)+COALESCE(json_extract(owed,'$[1].more'),0)+1)" +
+  " ELSE " + kept + " END,'$[#]',json_set(json(?3),'$.parent',parent))" +
+  " WHERE child_station=?1 AND child=?2 AND (led IS NULL OR led!=0)" +
+  " AND parent=COALESCE(json_extract(?3,'$.parent'),parent)" +
+  " AND NOT EXISTS (SELECT 1 FROM json_each" + kept + " j WHERE json_extract(j.value,'$.id')=?4)"
+  let strike_sql = "UPDATE opened_chats SET owed=(SELECT NULLIF(json_group_array(json(j.value)),'[]') FROM json_each(owed) j WHERE json_extract(j.value,'$.id')!=?3)" +
+  " WHERE child_station=?1 AND child=?2 AND json_valid(owed)"
+  let given_sql = "UPDATE opened_chats SET owed=(SELECT json_group_array(json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN json_set(j.value,'$.given',json(?4),'$.tries',COALESCE(json_extract(j.value,'$.tries'),0)+1) ELSE j.value END)) FROM json_each(owed) j)" + its_own
+  let unread_sql = "UPDATE opened_chats SET owed=(SELECT json_group_array(json(CASE WHEN json_extract(j.value,'$.id')=?3 THEN json_set(json_remove(j.value,'$.given'),'$.again',1) ELSE j.value END)) FROM json_each(owed) j)" + its_own
+  let back_kept = "(SELECT value,CAST(key AS REAL) AS k FROM json_each" + kept + " UNION ALL SELECT json(?4)," +
+  "COALESCE((SELECT MIN(key)-0.5 FROM json_each" + kept + " j WHERE json_extract(j.value,'$.at')>json_extract(?4,'$.at')),1e9))"
+  let back_sql = "UPDATE opened_chats SET owed=(SELECT json_group_array(json(value)) FROM (SELECT value FROM " + back_kept + " ORDER BY k))" +
+  " WHERE child_station=?1 AND child=?2 AND parent=?3 AND (led IS NULL OR led!=0) AND json_array_length" + kept + "<?6" +
+  " AND NOT EXISTS (SELECT 1 FROM json_each" + kept + " j WHERE json_extract(j.value,'$.id')=?5)"
+  let clear_sql = "UPDATE opened_chats SET owed=NULL WHERE child_station=?1 AND child=?2 AND owed IS NOT NULL"
+  let gone_sql = "UPDATE opened_chats SET owed=NULL WHERE parent_station='' AND parent=?1 AND owed IS NOT NULL"
+  for sql in [owe_sql, strike_sql, given_sql, unread_sql, back_sql, clear_sql, gone_sql] {
+    expect(update_set_columns(sql) == Some(["owed"]), "owed-only columns parsed: " + sql)
+    expect(!opened_view_write_touches("opened_chats", sql), "owed-only update ignored: " + sql)
+  }
+  for sql in [
+    "UPDATE opened_chats SET state='all_done' WHERE child='c1'",
+    "UPDATE opened_chats SET led=0 WHERE child='c1'",
+    "UPDATE opened_chats SET title='renamed' WHERE child='c1'",
+    "UPDATE opened_chats SET owed=NULL, state='all_done' WHERE child='c1'",
+    "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,created_at) VALUES('','c1','','p1','k1',1)",
+    "DELETE FROM opened_chats WHERE child='c1'",
+  ] {
+    expect(opened_view_write_touches("opened_chats", sql), "non-owed opened_chats write tracked: " + sql)
+  }
+}
+
+test "OpenedViewTouch::AllOpened preserves sessions domain and skips redundant child slots" {
+  let c0 = opened_view_told_seq()
+  tell_opened_view([OpenedViewTouch::Session("s1", false), OpenedViewTouch::AllOpened], true)
+  expect(opened_view_touched_since(c0).is_none(), "AllOpened invalidates full opened view")
+  expect(opened_view_sessions_touched_since(c0) == Some((["s1"], false)), "AllOpened keeps session touch")
+
+  let c1 = opened_view_told_seq()
+  tell_opened_view([OpenedViewTouch::AllOpened, OpenedViewTouch::SessionInserted("s2")], true)
+  expect(opened_view_touched_since(c1).is_none(), "AllOpened before insert still invalidates opened view")
+  expect(opened_view_sessions_touched_since(c1) == Some((["s2"], true)), "AllOpened does not break loop")
+
+  let writer = Db::mock_for_test(91L)
+  let c2 = opened_view_told_seq()
+  writer.opened_view_touch = None
+  writer.note_table_write("DELETE FROM opened_chats WHERE child='c1'", false)
+  expect(writer.pending_opened_view_all_opened && !writer.pending_opened_view_all, "untagged opened_chats sets AllOpened only")
+  for i in 0..<(OPENED_VIEW_TOUCHES_MOST + 10) {
+    writer.opened_view_touch = Some(OpenedViewTouch::Child("c" + i.to_string(), true))
+    writer.note_table_write("UPDATE opened_chats SET state='running' WHERE child='c1'", false)
+    writer.opened_view_touch = None
+  }
+  expect(writer.pending_opened_view_touches.length() == 0 && !writer.pending_opened_view_all, "redundant child touches skip 64-slot cap")
+  writer.opened_view_touch = Some(OpenedViewTouch::Session("s3", false))
+  writer.note_table_write("UPDATE sessions SET title='x' WHERE key='s3'", false)
+  writer.opened_view_touch = None
+  writer.publish_shared_writes()
+  expect(opened_view_touched_since(c2).is_none(), "mixed untagged opened_chats invalidates opened view")
+  expect(opened_view_sessions_touched_since(c2) == Some((["s3"], false)), "mixed untagged opened_chats preserves session touch")
+  expect(!writer.pending_opened_view_all_opened, "publish clears pending_opened_view_all_opened")
+}
+
+test "mWave sub-causes conserve mismatch_wave total" {
+  let e0 = ext_gen_bump_counts()
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_DMS)
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_PRE)
+  record_ext_gen_bump(EXT_REASON_NONE, mismatch_src=EXT_MISMATCH_WAVE, wave_cause=MWAVE_CAUSE_NONE)
+  let e1 = ext_gen_bump_counts()
+  let dm = e1.mismatch_wave - e0.mismatch_wave
+  let dd = e1.mismatch_wave_dms - e0.mismatch_wave_dms
+  let dp = e1.mismatch_wave_pre - e0.mismatch_wave_pre
+  let ds = e1.mismatch_wave_step - e0.mismatch_wave_step
+  expect(dd == 1 && dp == 1 && ds == 1 && dm == 3, "each mWave sub-cause incremented once")
+  expect(e1.mismatch_wave == e1.mismatch_wave_dms + e1.mismatch_wave_pre + e1.mismatch_wave_step, "mWave sum invariant")
 }

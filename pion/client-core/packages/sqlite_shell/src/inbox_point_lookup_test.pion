@@ -1,0 +1,120 @@
+// Primary-key point lookup (`INBOX_ITEMS_BY_KEYS` / `inbox_items_read_two_keys`) on real SQLite:
+// verifies the query plan uses the primary key with no table scan, filters strictly by `(ws, sub, kind, key)`,
+// propagates corrupt JSON as Err, and does not consume `preload_workspace_prefs`'s inbox preload.
+
+import "base_codec"
+import "effect"
+import "sql"
+import "store"
+
+fn ipl_ok[T](res : sql::SqlResult[T], what : String) -> T {
+  match res {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("inbox point lookup: " + what + ": " + e.message)
+  }
+}
+
+fn ipl_must(cond : Bool, msg : String) -> Unit {
+  if !cond { panic("inbox point lookup: " + msg) }
+}
+
+fn ipl_count(s : SqliteShell, from : Int, stmt : String) -> Int {
+  let mut n = 0
+  for i in from..<s.ran.length() {
+    if s.ran[i] == stmt { n += 1 }
+  }
+  n
+}
+
+fn ipl_steps_of(s : SqliteShell, from : Int, stmt : String) -> Int64 {
+  let mut total = 0L
+  for i in from..<s.ran.length() {
+    if s.ran[i] == stmt { total += s.ran_steps[i] }
+  }
+  total
+}
+
+fn ipl_plan(db : sql::Sql, stmt : String, params : Array[base_codec::Json]) -> String {
+  let rows = ipl_ok(db.all("EXPLAIN QUERY PLAN " + stmt, params~), "explain")
+  let parts : Array[String] = []
+  for r in rows { parts.push(sql::col_text(r, 3)) }
+  parts.join(" / ")
+}
+
+test "inbox_items_read_two_keys: missing table returns empty without creating inbox_item" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  let db = ipl_ok(store::open_account_db(s.sh, "ipl-missing"), "open").db
+  let rows = ipl_ok(store::inbox_items_read_two_keys(db, "ws", "u1", "dismissed", "fail:k1", "k1"), "missing")
+  ipl_must(rows.length() == 0, "expected empty on missing table")
+  let tables = ipl_ok(db.all("SELECT name FROM sqlite_master WHERE type='table' AND name='inbox_item'", params=[]), "tables")
+  ipl_must(tables.length() == 0, "must not create inbox_item table on read")
+  s.dispose()
+}
+
+test "inbox_items_read_two_keys: uses primary key plan and scales flat at 1012 rows" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  let db = ipl_ok(store::open_account_db(s.sh, "ipl-scale"), "open").db
+  ipl_ok(db.exec(store::INBOX_ITEM_DDL), "ddl")
+  ipl_ok(db.exec("BEGIN"), "begin")
+  for i in 0..<1010 {
+    ipl_ok(db.run(
+      "INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u1', 'dismissed', ?, '{\"at\":1000}')",
+      params=[base_codec::json_str("fail:ws/st/hist-" + i.to_string() + "@1000")],
+    ), "seed")
+  }
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u1', 'dismissed', 'fail:target', '{\"at\":2000,\"deleted\":true}')", params=[]), "canon")
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u1', 'dismissed', 'target', '{\"at\":1500}')", params=[]), "legacy")
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u2', 'dismissed', 'fail:other', '{\"at\":1}')", params=[]), "other-sub")
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws2', 'u1', 'dismissed', 'fail:target', '{\"at\":1}')", params=[]), "other-ws")
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u1', 'kept', 'target', '{\"at\":1}')", params=[]), "other-kind")
+  ipl_ok(db.exec("COMMIT"), "commit")
+  let plan = ipl_plan(db, store::INBOX_ITEMS_BY_KEYS, [
+    base_codec::json_str("ws"), base_codec::json_str("u1"), base_codec::json_str("dismissed"),
+    base_codec::json_str("fail:target"), base_codec::json_str("target"),
+  ])
+  ipl_must(
+    plan.contains("SEARCH inbox_item USING") &&
+    (plan.contains("sqlite_autoindex_inbox_item_1") || plan.contains("PRIMARY KEY")) &&
+    plan.contains("(ws=? AND sub=? AND kind=? AND key=?)") &&
+    !plan.contains("SCAN"),
+    "unexpected plan: " + plan,
+  )
+  // Verify k1 != k2 returns exact two rows; k1 == k2 deduplicates to one.
+  let from_pt = s.ran.length()
+  let got = ipl_ok(store::inbox_items_read_two_keys(db, "ws", "u1", "dismissed", "fail:target", "target"), "point")
+  let pt_steps = ipl_steps_of(s, from_pt, store::INBOX_ITEMS_BY_KEYS)
+  ipl_must(got.length() == 2, "expected 2 rows, got " + got.length().to_string())
+  let dup = ipl_ok(store::inbox_items_read_two_keys(db, "ws", "u1", "dismissed", "fail:target", "fail:target"), "dup")
+  ipl_must(dup.length() == 1 && dup[0].0 == "fail:target", "expected deduplicated canonical row")
+  // Compare VM steps against full workspace scan.
+  let from_full = s.ran.length()
+  let all_rows = ipl_ok(store::inbox_items_read(db, "ws"), "full")
+  let full_steps = ipl_steps_of(s, from_full, store::INBOX_ITEMS_OF_WS)
+  ipl_must(all_rows.length() == 1014, "expected 1014 ws rows, got " + all_rows.length().to_string())
+  ipl_must(pt_steps > 0L && full_steps >= pt_steps * 10L, "expected >=10x fewer VM steps: point=" + pt_steps.to_string() + " full=" + full_steps.to_string())
+  // Verify corrupt JSON propagates Err.
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u1', 'dismissed', 'fail:bad', '{not-json')", params=[]), "bad")
+  match store::inbox_items_read_two_keys(db, "ws", "u1", "dismissed", "fail:bad", "bad") {
+    sql::SqlResult::Err(_) => ()
+    sql::SqlResult::Ok(_) => panic("inbox point lookup: expected Err on corrupt JSON")
+  }
+  s.dispose()
+}
+
+test "inbox_items_read_two_keys: does not consume inbox preload" {
+  let rt = effect::Runtime::new()
+  let s = SqliteShell::new(rt)
+  let db = ipl_ok(store::open_account_db(s.sh, "ipl-preload"), "open").db
+  ipl_ok(db.exec(store::INBOX_ITEM_DDL), "ddl")
+  ipl_ok(db.run("INSERT INTO inbox_item(ws, sub, kind, key, json) VALUES ('ws', 'u1', 'dismissed', 'fail:k1', '{\"at\":1000}')", params=[]), "seed")
+  ipl_must(ipl_ok(store::inbox_items_made(db), "made"), "made true")
+  ipl_ok(store::preload_workspace_prefs(db, "ws", [store::INBOX_FORMER_PREF]), "preload")
+  let pt = ipl_ok(store::inbox_items_read_two_keys(db, "ws", "u1", "dismissed", "fail:k1", "k1"), "point")
+  ipl_must(pt.length() == 1 && pt[0].0 == "fail:k1", "point lookup returned row")
+  let from = s.ran.length()
+  let rows = ipl_ok(store::inbox_items_read(db, "ws"), "read after point")
+  ipl_must(rows.length() == 1 && ipl_count(s, from, store::INBOX_ITEMS_OF_WS) == 0, "preload must remain intact for inbox_items_read")
+  s.dispose()
+}

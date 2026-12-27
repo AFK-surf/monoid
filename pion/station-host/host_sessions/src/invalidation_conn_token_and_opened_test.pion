@@ -1,0 +1,372 @@
+// Regression tests verifying read caches preserve connection health via `conn_token()`
+// (no handle exposure or spurious `mWave`), `opened_chats.owed` updates leave opened-view
+// and search-corpus caches untouched, untagged `opened_chats` writes emit `AllOpened`
+// without invalidating `search_chats_cache`, `set_session_runtime` refreshes a single session,
+// and `mWave` sub-cause counters (`mWaveDms` / `mWavePre` / `mWaveStep`) match telemetry JSON.
+import "base_codec"
+import "builders_core"
+import "builders_index"
+import "job_runs"
+import "readops_chats"
+import "readops_core"
+import "readops_usage"
+import "sql_db"
+import "sqlite_ffi"
+import "station_store"
+import "station_sys"
+
+fn icm_check(ok : Bool, msg : String) -> Unit {
+  if !ok { panic("icm: " + msg) }
+}
+
+fn icm_warm_opened_and_search(db : sql_db::Db, now_ms : Int64) -> Unit {
+  let _ = readops_chats::openers_of_ordered_at(db, Some(["s-1", "s-2"]), now_ms)
+  let _ = readops_chats::openers_opened_ordered_at(db, Some(["s-1", "s-2"]), now_ms)
+  match readops_chats::search_chat_list_at(db, scc_args([("query", base_codec::json_str("deploy"))]), now_ms) {
+    Ok(_) => ()
+    Err(e) => panic("icm warm search: " + readops_core::read_error_message(e))
+  }
+}
+
+fn icm_search_query_counts(db : sql_db::Db, args : base_codec::Json, now_ms : Int64) -> (Int, Int, Int, String) {
+  let mut full_scans = 0
+  let mut thread_refreshes = 0
+  let mut session_refreshes = 0
+  db.set_query_observer(Some(fn(sql : String, _p : Array[base_codec::Json], _rows : Int, _vm : Int) -> Unit {
+    if sql.contains("FROM threads t") && sql.contains("LEFT JOIN thread_state") {
+      full_scans += 1
+    } else if sql.contains("JOIN threads t ON t.id = CAST(j.value AS INTEGER)") && sql.contains("LEFT JOIN thread_state") {
+      thread_refreshes += 1
+    } else if sql.contains("JOIN sessions s ON s.key = j.value") {
+      session_refreshes += 1
+    }
+  }))
+  let got = match readops_chats::search_chat_list_at(db, args, now_ms) {
+    Ok(v) => sql_db::stringify_json(v)
+    Err(e) => panic("icm search: " + readops_core::read_error_message(e))
+  }
+  db.set_query_observer(None)
+  (full_scans, thread_refreshes, session_refreshes, got)
+}
+
+fn icm_opened_json(db : sql_db::Db, parent : String, now_ms : Int64) -> String {
+  match readops_chats::openers_opened_ordered_at(db, Some([parent]), now_ms) {
+    Ok((_, opened)) => {
+      let entries : Array[(String, base_codec::Json)] = []
+      for p in opened { entries.push((p.0, base_codec::json_arr(p.1))) }
+      sql_db::stringify_json(base_codec::json_obj(entries))
+    }
+    Err(e) => panic("icm opened: " + readops_core::read_error_message(e))
+  }
+}
+
+fn icm_exercise_eight_caches(db : sql_db::Db, dir : String, now_ms : Int64, label : String) -> Unit {
+  let _ = readops_chats::answers_since_at(db, sql_db::int64_to_json(0L), [sql_db::int64_to_json(101L)], now_ms)
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": answers_cache clean")
+
+  let _ = readops_chats::openers_of_ordered_at(db, Some(["s-1", "s-2"]), now_ms)
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": opened_view_cache clean")
+
+  let client = builders_core::ShellClient::new()
+  let ws_a_ask = base_codec::json_obj([
+    ("args", base_codec::json_obj([
+      ("ws", base_codec::json_obj([("workspace", base_codec::json_str("ws-a")), ("home", base_codec::json_bool(false))])),
+      ("words", base_codec::json_obj([("untitled", base_codec::json_str("Untitled")), ("directMessage", base_codec::json_str("DM"))])),
+      ("pages", base_codec::json_obj([("origin", base_codec::json_str("https://still.fail")), ("workspace", base_codec::json_str("ws-a")), ("station", base_codec::json_str("st"))])),
+      ("since", base_codec::json_int(0)),
+    ])),
+  ])
+  let (oh0, om0, _) = readops_usage::outflow_threads_cache_counts()
+  match readops_usage::outflow_chats_json_cached(db, client, dir, "/", ws_a_ask, "aux", now_ms) {
+    Ok(_) => ()
+    Err(e) => panic(label + ": outflow_chats_cache: " + readops_core::read_error_message(e))
+  }
+  let (oh1, om1, _) = readops_usage::outflow_threads_cache_counts()
+  icm_check((oh1 - oh0) + (om1 - om0) > 0, label + ": outflow_chats_cache exercised cache path")
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": outflow_chats_cache clean")
+
+  match owned_live_project_and_tag_counts_at(db, "ws-home", "ws-a", now_ms) {
+    Ok(_) => ()
+    Err(e) => panic(label + ": projects_live_cache: " + e.message)
+  }
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": projects_live_cache clean")
+
+  let chats_cache = Mutex::new(ChatsCache::new())
+  let _ = chats_answer(chats_cache, db, dir, "icm-chats-key", now_ms, fn() -> Result[(String, Bool), String] { Ok(("{\"chats\":[]}", false)) })
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": comma_chats_cache clean")
+
+  let usage_cache = Mutex::new(UsageCache::new())
+  let usage_args = base_codec::json_obj([("from", sql_db::int64_to_json(1000L)), ("to", sql_db::int64_to_json(5000L))])
+  let _ = usage_answer(usage_cache, db, dir, "ws-a", true, usage_args, fn() -> Result[(String, Bool), String] { Ok(("{\"from\":1000,\"to\":5000,\"tz\":0}", false)) })
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": comma_usage_cache clean")
+
+  icm_check(exclusive_paths(db, "s-1"), label + ": exclusive_paths returned true")
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": exclusive_paths clean")
+
+  let sched_cache = ScheduleDueCache::new()
+  match schedule_next_due_cached(db, sched_cache, now_ms) {
+    Ok(_) => ()
+    Err(e) => panic(label + ": job_schedules: " + e.message)
+  }
+  icm_check(!db.is_handle_exposed() && !db.has_untrusted_temp(), label + ": job_schedules clean")
+}
+
+test "eight read caches keep handle unexposed and avoid spurious mWave on close" (w : World) {
+  station_sys::set_world(w)
+  for use_brief in [true, false] {
+    let label = if use_brief { "attach_brief" } else { "attach" }
+    let (path, writer) = scc_db(w, "icm-eight-" + label)
+    let dir = path.slice(0, path.length() - "/stillfail.db".length())
+    match writer.set_journal_wal() { Ok(_) => (); Err(e) => panic(label + " wal: " + e.message) }
+    scc_ok(writer.run("UPDATE sessions SET title='Seeded Alpha' WHERE key='s-1'", []), label + " seed write")
+    // Install outflow index and give each seeded session a distinct real workspace dir so
+    // outflow_chats_cache and exclusive_paths execute their `conn_token()` cache paths.
+    match builders_index::outflow_install(writer) {
+      Ok(_) => ()
+      Err(_) => panic(label + " outflow_install")
+    }
+    while true {
+      match builders_index::outflow_step(writer, "Wws-a", limit=64) {
+        Ok(true) => break
+        Ok(false) => ()
+        Err(_) => panic(label + " outflow_step")
+      }
+    }
+    for sk in ["s-1", "s-2", "s-3", "s-4"] {
+      let ws_dir = dir + "/ws-" + sk
+      icm_check(station_sys::mkdir_p(ws_dir), label + " mkdir " + ws_dir)
+      scc_ok(writer.run("UPDATE sessions SET workspace=?1 WHERE key=?2", [base_codec::json_str(ws_dir), base_codec::json_str(sk)]), label + " workspace " + sk)
+    }
+    // Warm search corpus on writer so ext_changed delta is checked after reader closes.
+    match readops_chats::search_chat_list_at(writer, scc_args([("query", base_codec::json_str("seeded"))]), SCC_NOW) {
+      Ok(_) => ()
+      Err(e) => panic(label + " warm search: " + readops_core::read_error_message(e))
+    }
+    let tok = match writer.external_write_token() { Some(t) => t; None => panic(label + ": expected file token") }
+    let reader = if use_brief {
+      match sql_db::Db::attach_brief(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(label + " attach_brief: " + e.message) }
+    } else {
+      match sql_db::Db::attach(path, wait_ms=5000) { Ok(d) => d; Err(e) => panic(label + " attach: " + e.message) }
+    }
+    icm_exercise_eight_caches(reader, dir, SCC_NOW, label)
+    reader.close()
+    let e0 = sql_db::ext_gen_bump_counts()
+    let se0 = readops_chats::search_chats_rebuild_counts().ext_changed
+    scc_ok(writer.run("UPDATE sessions SET title='After Reader Close' WHERE key='s-1'", []), label + " post-close write")
+    // Re-query past the 15s recheck window so searchCorpus checks external_unchanged for real.
+    let after_search = match readops_chats::search_chat_list_at(writer, scc_args([("query", base_codec::json_str("after reader close"))]), SCC_NOW + 16000L) {
+      Ok(v) => sql_db::stringify_json(v)
+      Err(e) => panic(label + " post-close search: " + readops_core::read_error_message(e))
+    }
+    icm_check(after_search.contains("After Reader Close"), label + ": post-close search hit updated title: " + after_search)
+    let e1 = sql_db::ext_gen_bump_counts()
+    let se1 = readops_chats::search_chats_rebuild_counts().ext_changed
+    icm_check(e1.mismatch_wave == e0.mismatch_wave, label + ": mismatch_wave unchanged")
+    icm_check(e1.mismatch_wave_dms == e0.mismatch_wave_dms, label + ": mismatch_wave_dms unchanged")
+    icm_check(writer.external_unchanged(tok.0, tok.1), label + ": ext_gen unchanged after reader close + write")
+    icm_check(se1 == se0, label + ": searchCorpus.ext unchanged")
+    writer.close()
+    occ_rm(dir)
+  }
+}
+
+test "opened_chats owed lifecycle causes zero opened_view_write_gen bump or cache invalidation" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "icm-owed")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  scc_ok(
+    db.run_opened_view_link(
+      "INSERT INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','s-2','','s-1','s-2','Beta','running',3100,NULL,1)",
+      [],
+      "s-1",
+      "s-2",
+      true,
+    ),
+    "seed opened_chats row",
+  )
+  icm_warm_opened_and_search(db, SCC_NOW)
+  let ovg0 = sql_db::opened_view_write_gen()
+  let sr0 = readops_chats::search_chats_rebuild_counts()
+  let (_, sf0, _) = readops_chats::search_chats_cache_counts()
+  let (_, ovf0, ovh0) = readops_chats::opened_view_cache_counts()
+
+  let rows = owed_rows(db, "s-2")
+  match job_runs::opener_owe(rows, "", "s-2", job_runs::opener_owed_json("t1:all_done", "all_done", "done", 100L)) {
+    Ok(true) => ()
+    _ => panic("icm: opener_owe failed")
+  }
+  match job_runs::opener_owed_given(rows, "", "s-2", "t1:all_done", "t-lead", "lead", 110L) {
+    Ok(1) => ()
+    _ => panic("icm: opener_owed_given failed")
+  }
+  match job_runs::opener_owed_unread(rows, "", "s-2", "t1:all_done", true) {
+    Ok(1) => ()
+    _ => panic("icm: opener_owed_unread failed")
+  }
+  match job_runs::opener_owed_strike(rows, "", "s-2", "t1:all_done") {
+    Ok(1) => ()
+    _ => panic("icm: opener_owed_strike failed")
+  }
+  match job_runs::opener_owe(rows, "", "s-2", job_runs::opener_owed_json("t2:all_done", "all_done", "done2", 120L)) {
+    Ok(true) => ()
+    _ => panic("icm: second opener_owe failed")
+  }
+  match job_runs::opener_owed_clear(rows, "", "s-2") {
+    Ok(1) => ()
+    _ => panic("icm: opener_owed_clear failed")
+  }
+
+  icm_check(sql_db::opened_view_write_gen() == ovg0, "owed lifecycle keeps opened_view_write_gen unchanged")
+  let (full_s, thread_r, sess_r, _) = icm_search_query_counts(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 1L)
+  icm_check(full_s == 0 && thread_r == 0 && sess_r == 0, "search zero SQL scans after owed lifecycle")
+  icm_check(readops_chats::search_chats_rebuild_counts().opened_all == sr0.opened_all, "searchCorpus.openedAll unchanged")
+  icm_check(readops_chats::search_chats_cache_counts().1 == sf0, "search fills unchanged")
+  let _ = readops_chats::openers_of_ordered_at(db, Some(["s-1", "s-2"]), SCC_NOW + 1L)
+  let (_, ovf1, ovh1) = readops_chats::opened_view_cache_counts()
+  icm_check(ovf1 == ovf0 && ovh1 > ovh0, "opened_view_cache stayed warm")
+  db.close()
+  occ_rm(dir)
+}
+
+test "untagged opened_chats writes refresh opened_view without triggering searchCorpus.openedAll" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "icm-all-opened")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  icm_warm_opened_and_search(db, SCC_NOW)
+  let sr0 = readops_chats::search_chats_rebuild_counts()
+  let (_, sf0, _) = readops_chats::search_chats_cache_counts()
+
+  scc_ok(
+    db.run(
+      "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','s-2','','s-1','s-2','FreshOpened','need_human',3200,NULL,1)",
+      [],
+    ),
+    "untagged insert or replace opened_chats",
+  )
+  let got_op1 = icm_opened_json(db, "s-1", SCC_NOW + 1L)
+  icm_check(got_op1.contains("FreshOpened") && got_op1.contains("\"asks\":true"), "opened_view sees untagged insert: " + got_op1)
+  let (full1, tr1, sr1, _) = icm_search_query_counts(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 1L)
+  icm_check(full1 == 0 && tr1 == 0 && sr1 == 0, "pure untagged opened_chats insert causes zero search SQL refresh")
+  icm_check(readops_chats::search_chats_rebuild_counts().opened_all == sr0.opened_all, "openedAll unchanged after insert")
+  icm_check(readops_chats::search_chats_cache_counts().1 == sf0, "fills unchanged after insert")
+
+  scc_ok(db.run("DELETE FROM opened_chats WHERE child_station='' AND child='s-2'", []), "untagged delete opened_chats")
+  let got_op2 = icm_opened_json(db, "s-1", SCC_NOW + 2L)
+  icm_check(got_op2 == "{}", "opened_view sees untagged delete: " + got_op2)
+  let (full2, tr2, sr2, _) = icm_search_query_counts(db, scc_args([("query", base_codec::json_str("deploy"))]), SCC_NOW + 2L)
+  icm_check(full2 == 0 && tr2 == 0 && sr2 == 0, "pure untagged opened_chats delete causes zero search SQL refresh")
+  icm_check(readops_chats::search_chats_rebuild_counts().opened_all == sr0.opened_all, "openedAll unchanged after delete")
+  icm_check(readops_chats::search_chats_cache_counts().1 == sf0, "fills unchanged after delete")
+
+  let tx_res = db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+    let _ = t.run_opened_view_session("UPDATE sessions SET title='MixedTxUnique' WHERE key='s-1'", [], "s-1", false)?
+    let _ = t.run(
+      "INSERT OR REPLACE INTO opened_chats(child_station,child,parent_station,parent,key,title,state,created_at,opener_title,led) VALUES('','s-2','','s-1','s-2','MixedChild','running',3300,NULL,1)",
+      [],
+    )?
+    Ok(())
+  })
+  icm_check(tx_res.is_ok(), "mixed tx committed")
+  let got_op3 = icm_opened_json(db, "s-1", SCC_NOW + 3L)
+  icm_check(got_op3.contains("MixedChild"), "opened_view sees mixed tx child: " + got_op3)
+  let (full3, tr3, sr3, got_s3) = icm_search_query_counts(db, scc_args([("query", base_codec::json_str("mixedtxunique"))]), SCC_NOW + 3L)
+  icm_check(full3 == 0 && tr3 == 0 && sr3 == 1 && got_s3.contains("MixedTxUnique"), "mixed tx does single-session search refresh: f=" + full3.to_string() + " tr=" + tr3.to_string() + " sr=" + sr3.to_string())
+  icm_check(readops_chats::search_chats_rebuild_counts().opened_all == sr0.opened_all, "openedAll unchanged after mixed tx")
+  icm_check(readops_chats::search_chats_cache_counts().1 == sf0, "fills unchanged after mixed tx")
+  db.close()
+  occ_rm(dir)
+}
+
+test "station_store set_session_runtime triggers single-session search refresh without openedAll" (w : World) {
+  station_sys::set_world(w)
+  let (path, db) = scc_db(w, "icm-switch")
+  let dir = path.slice(0, path.length() - "/stillfail.db".length())
+  icm_warm_opened_and_search(db, SCC_NOW)
+  let sr0 = readops_chats::search_chats_rebuild_counts()
+  let (_, sf0, _) = readops_chats::search_chats_cache_counts()
+  match station_store::set_session_runtime(db, "s-1", "claude", "cc", false, Some("claude-opus-5-switched"), None, None, None) {
+    Ok(n) => icm_check(n == 1, "set_session_runtime updated 1 row")
+    Err(e) => panic("icm set_session_runtime: " + e.message)
+  }
+  let (full_s, tr_s, sr_s, got) = icm_search_query_counts(db, scc_args([("model", base_codec::json_str("claude-opus-5-switched"))]), SCC_NOW + 1L)
+  icm_check(full_s == 0 && tr_s == 0 && sr_s == 1 && got.contains("claude-opus-5-switched"), "set_session_runtime refreshed single session: f=" + full_s.to_string() + " tr=" + tr_s.to_string() + " sr=" + sr_s.to_string())
+  icm_check(readops_chats::search_chats_rebuild_counts().opened_all == sr0.opened_all, "set_session_runtime keeps openedAll unchanged")
+  icm_check(readops_chats::search_chats_cache_counts().1 == sf0, "set_session_runtime keeps fills unchanged")
+  db.close()
+  occ_rm(dir)
+}
+
+test "mWave sub-cause counters and telemetry JSON bucket DMS, PRE, and STEP accurately" (w : World) {
+  station_sys::set_world(w)
+
+  // DMS: overlapping close with no_ckpt_on_close(true)
+  let (_, _, _, _, _, db_dms_a) = inv4_seed_wal_nockpt("icm-mwave-dms")
+  let p_dms = db_dms_a.path()
+  let db_dms_b = pspc_attach(p_dms)
+  db_dms_a.close()
+  let ext_dms = patch_raw(p_dms)
+  icm_check(raw_exec_ok(ext_dms, "UPDATE profile_status SET check_json='ext-dms' WHERE profile='p0'"), "dms ext write")
+  let snap_dms0 = sample_read_cache_snapshot()
+  let c_dms0 = sql_db::ext_gen_bump_counts()
+  fst_ok(db_dms_b.run(PATCH_WRITE, []), "dms trigger write")
+  let c_dms1 = sql_db::ext_gen_bump_counts()
+  let f_dms = read_cache_telemetry_fields_between(snap_dms0, sample_read_cache_snapshot())
+  icm_check(c_dms1.mismatch_wave == c_dms0.mismatch_wave + 1 && c_dms1.mismatch_wave_dms == c_dms0.mismatch_wave_dms + 1, "DMS sub-bucket incremented")
+  icm_check(c_dms1.mismatch_wave_pre == c_dms0.mismatch_wave_pre && c_dms1.mismatch_wave_step == c_dms0.mismatch_wave_step, "DMS left PRE/STEP untouched")
+  let mut eg_dms = ""
+  for kv in f_dms { if kv.0 == "extGen" { eg_dms = sql_db::stringify_json(kv.1) } }
+  icm_check(eg_dms.contains("\"mWave\":1") && eg_dms.contains("\"mWaveDms\":1") && !eg_dms.contains("mWavePre") && !eg_dms.contains("mWaveStep"), "DMS telemetry json: " + eg_dms)
+  db_dms_b.close()
+  let _ = ext_dms.close()
+
+  // PRE: solo pure truncate followed by external write
+  let (p_pre, _, _, _) = inv2_seed_wal_rebuild("icm-mwave-pre")
+  let db_pre = pspc_attach(p_pre)
+  fst_ok(db_pre.run(PATCH_WRITE, []), "pre write 1")
+  let _ = pspc_rows(db_pre)
+  let _ = fst_token(db_pre, "pre token")
+  let ck = patch_raw(p_pre)
+  let ck_res = sql_db::with_tracked_wal_truncate(p_pre, fn() -> sqlite_ffi::CheckpointResult {
+    let _ = ck.exec("PRAGMA schema_version;")
+    ck.wal_checkpoint_hard(sqlite_ffi::CKPT_TRUNCATE, 250)
+  })
+  let _ = ck.close()
+  icm_check(ck_res.rc == sqlite_ffi::SQLITE_OK && ck_res.log_frames == 0, "pre pure truncate ok")
+  let ext_pre = patch_raw(p_pre)
+  icm_check(raw_exec_ok(ext_pre, "UPDATE profile_status SET check_json='ext-pre' WHERE profile='p0'"), "pre ext write")
+  let snap_pre0 = sample_read_cache_snapshot()
+  let c_pre0 = sql_db::ext_gen_bump_counts()
+  fst_ok(db_pre.run(PATCH_WRITE, []), "pre trigger write")
+  let c_pre1 = sql_db::ext_gen_bump_counts()
+  let f_pre = read_cache_telemetry_fields_between(snap_pre0, sample_read_cache_snapshot())
+  icm_check(c_pre1.mismatch_wave == c_pre0.mismatch_wave + 1 && c_pre1.mismatch_wave_pre == c_pre0.mismatch_wave_pre + 1, "PRE sub-bucket incremented")
+  icm_check(c_pre1.mismatch_wave_dms == c_pre0.mismatch_wave_dms && c_pre1.mismatch_wave_step == c_pre0.mismatch_wave_step, "PRE left DMS/STEP untouched")
+  let mut eg_pre = ""
+  for kv in f_pre { if kv.0 == "extGen" { eg_pre = sql_db::stringify_json(kv.1) } }
+  icm_check(eg_pre.contains("\"mWave\":1") && eg_pre.contains("\"mWavePre\":1") && !eg_pre.contains("mWaveDms") && !eg_pre.contains("mWaveStep"), "PRE telemetry json: " + eg_pre)
+  db_pre.close()
+  let _ = ext_pre.close()
+
+  // STEP: clean WAL connection with verify_pre cleared, external write breaks post-wave step check
+  let (p_step, _, _, _) = inv2_seed_wal_rebuild("icm-mwave-step")
+  let db_step = pspc_attach(p_step)
+  fst_ok(db_step.run(PATCH_WRITE, []), "step prime 1")
+  let _ = pspc_rows(db_step)
+  let _ = fst_token(db_step, "step token")
+  fst_ok(db_step.run(PATCH_WRITE, []), "step clear verify_pre")
+  let ext_step = patch_raw(p_step)
+  icm_check(raw_exec_ok(ext_step, "UPDATE profile_status SET check_json='ext-step' WHERE profile='p0'"), "step ext write")
+  let snap_step0 = sample_read_cache_snapshot()
+  let c_step0 = sql_db::ext_gen_bump_counts()
+  fst_ok(db_step.run(PATCH_WRITE, []), "step trigger write")
+  let c_step1 = sql_db::ext_gen_bump_counts()
+  let f_step = read_cache_telemetry_fields_between(snap_step0, sample_read_cache_snapshot())
+  icm_check(c_step1.mismatch_wave == c_step0.mismatch_wave + 1 && c_step1.mismatch_wave_step == c_step0.mismatch_wave_step + 1, "STEP sub-bucket incremented")
+  icm_check(c_step1.mismatch_wave_dms == c_step0.mismatch_wave_dms && c_step1.mismatch_wave_pre == c_step0.mismatch_wave_pre, "STEP left DMS/PRE untouched")
+  icm_check(c_step1.mismatch_wave == c_step1.mismatch_wave_dms + c_step1.mismatch_wave_pre + c_step1.mismatch_wave_step, "mWave sum invariant holds")
+  let mut eg_step = ""
+  for kv in f_step { if kv.0 == "extGen" { eg_step = sql_db::stringify_json(kv.1) } }
+  icm_check(eg_step.contains("\"mWave\":1") && eg_step.contains("\"mWaveStep\":1") && !eg_step.contains("mWaveDms") && !eg_step.contains("mWavePre"), "STEP telemetry json: " + eg_step)
+  db_step.close()
+  let _ = ext_step.close()
+}

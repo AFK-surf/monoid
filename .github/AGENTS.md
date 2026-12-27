@@ -12,8 +12,9 @@
   key on compiler (`IMG`: `cc`, 12 hex of clang `--version`, preprocessed C standard headers, plus iOS SDK build — not
   `linux-libc-dev` or `ImageVersion`) to avoid mixed-compiler overwrites and same-compiler store splits.
 - Pion station jobs use `actions/pion-cas` (one `pion-cas-v2-*` slot per writer; `station-host-linux-bin` builds once on `station-host-e2e-faults-0` for e2e/engines/rows-parity/token). Share `pion.lock` checkouts (`pion-station-git-v2-*` for station/station-main/harness, `pion-station-git-host-v3-*` for `pion/station-host` and `station-pion`); drop bare mirrors first; save only on main, `reserve` s before `JOB_END`; skip self-hosted caches. `station/side/pion-station-sessions-host-e2e.test.ts` runs in `check-base` (`scripts/check.sh` part station, `g3_paths`; `test/g3-gate-plan.test.ts`), not its own job.
-- Use GitHub's standard `ubuntu-24.04` runners for Linux CI; do not use paid runners. Exception: `workflows/pion-ui.yml`
-  (Linux jobs except JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`, `pion-client-core-test`) and
+- Use GitHub's standard `ubuntu-24.04` runners for Linux CI, never paid ones. `pion-client-core-test` and its cold prewarm
+  take the free `ubuntu-24.04-arm` (x86_64 in three scheduled rounds a day); caches of compiled output name the machine.
+  Exception: `workflows/pion-ui.yml` (other Linux jobs but JDK/Android-SDK `pion-ui-check`, `pion-app-host-build`) and
   `workflows/pion-station-main.yml` (Linux jobs; `actions/ensure-sqlite-dev` installs `libsqlite3-dev` when absent)
   route via `vars.L4ES_PION_UI_RUNNER` / `vars.L4ES_PION_STATION_RUNNER` / `vars.L4ES_LINUX_RUNNER` (empty or `off`
   falls back to `ubuntu-24.04` for new runs only; cancel queued runs to roll back; stalled pools do not auto-failover).
@@ -96,20 +97,19 @@
   no `put-*` takes its own group or moves to `workflows/pipeline-after.yml` (which runs after both).
 - The Monoid TUI publishes three content-addressed archives to the shared releases bucket before `tui-put` publishes
   either signed feed. Its beta jobs wait only for their native inputs, and the stable jobs build the revision selected
-  in `plan`. The deploy marker waits for a requested TUI feed. Keep each of these jobs within five minutes.
+  in `plan`. The deploy marker waits for a requested TUI feed.
 - The Android delta's deflater is part of the format: JZlib's version (`pion/app/android/jzlib`) and the level and settings
   `Delta.java` deflates with must be what every installed app carries, or what it makes no longer is the release's APK
   (each delta is checked by the Java applier before it is published, so such a change only stops Android's deltas).
 - `pion-ui.yml`'s `pion-app-host-build` runs `pion/app/scripts/check-android-java.py` (`ANDROID_PION_STAGE_ONLY=1
   android-pion.sh` staging of the Pion core's app on variant `beta`, `aapt2` + `javac 17`, no Hermes Java) beside the
   Android arm64 link gate, so `invar` Java or `apk.lock` drift fails on PRs, not `main`'s Android release. Its pruned Maven/AAR cache (`~/.cache/stillfail-android-java-gate`,
-  `pion-ui-android-java-v1-<hashFiles('pion/app/android/apk.lock')>`, saved on `main`/`workflow_dispatch` only) avoids
-  network fetches on warm hits; on a cache miss or `apk.lock` change it intentionally fetches from Google Maven and
-  Maven Central fail-closed.
+  `pion-ui-android-java-v1-<hashFiles('pion/app/android/apk.lock')>`, saved on `main`/`workflow_dispatch` only) spares
+  warm runs the network; a miss fetches from Google Maven and Maven Central, fail-closed.
 - Keep `fetch-depth: 0` and a complete checkout on persistent `macos-ci` workspaces. A shallow job leaves
-  `.git/shallow` and sends the next full-depth job through an expensive unshallow. On ephemeral hosted runners that need commit history, use a
-  shallow actions/checkout@v7 followed by `bash scripts/git-history.sh [--tags] [branch...]` instead of
-  `filter: "blob:none"` on actions/checkout (checkout's lazy promisor blob fetch has no retries). Quote `'0'` in
+  `.git/shallow` and sends the next full-depth job through an expensive unshallow. On hosted runners that need commit history, use a
+  shallow actions/checkout@v7, then `bash scripts/git-history.sh [--tags] [branch...]`, never its
+  `filter: "blob:none"` (its lazy promisor blob fetch has no retries). Quote `'0'` in
   GitHub Actions expressions because numeric `0` is falsy in `&&` and `||`.
 - Windows on ARM64's app (`preview.yml` `windows-arm64`, `pipeline.yml` and `stable.yml` `desktop-win-arm64`) is
   cross-built on `windows-2025` (`STILLFAIL_WIN_ARCH=arm64`, `pion/app/scripts/win.sh`, Visual Studio's x64 clang named

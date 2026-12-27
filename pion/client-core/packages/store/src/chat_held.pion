@@ -161,8 +161,12 @@ pub fn ensure_log_number_step(db : sql::Sql, from : Int) -> Option[Int] {
 }
 
 let LETTER_PENDING : String = "letter_pending"
+let LETTER_PENDING_BYTES : String = "letter_pending_bytes"
+let LETTER_PENDING_BYTES_KEY : String = "b"
 let LETTER_BEFORE_COMMIT : String = "soon_letters"
+let LETTER_FLUSH_DUE : String = "soon_letters_bytes"
 pub let LETTER_PENDING_MAX : Int = 2048
+pub let LETTER_PENDING_FLUSH_BYTES : Int = 524288
 
 fn letter_pending_key(station : String, thread : Int, n : Int) -> String {
   thread.to_string() + "\u{0}" + n.to_string() + "\u{0}" + station
@@ -213,6 +217,43 @@ fn letter_sort_groups(groups : Array[(String, Int, Array[(Int, String)])]) -> Un
   }
 }
 
+fn letter_pending_bytes_raw(db : sql::Sql) -> Int64 {
+  if pending_map(db, LETTER_PENDING).is_none() { return 0L }
+  match pending_map(db, LETTER_PENDING_BYTES) {
+    Some(bm) => match bm.get(LETTER_PENDING_BYTES_KEY) {
+      Some((Some(v), _)) => if v > 0L { v } else { 0L }
+      _ => 0L
+    }
+    None => 0L
+  }
+}
+
+fn letter_pending_bytes_set(db : sql::Sql, mark : Int64, bytes : Int64) -> Unit {
+  if bytes <= 0L {
+    db.row_caches.remove(LETTER_PENDING_BYTES)
+    return
+  }
+  let bm = match pending_map(db, LETTER_PENDING_BYTES) {
+    Some(existing) => existing
+    None => {
+      let fresh : Map[String, (Option[Int64], String)] = Map::new()
+      db.row_caches.set(LETTER_PENDING_BYTES, (mark, fresh))
+      fresh
+    }
+  }
+  bm.set(LETTER_PENDING_BYTES_KEY, (Some(bytes), ""))
+}
+
+/// Cumulative UTF-8 payload bytes held in `LETTER_PENDING` for the open deferred batch.
+pub fn letter_pending_bytes(db : sql::Sql) -> Int {
+  let n = letter_pending_bytes_raw(db)
+  if n > 2147483647L { 2147483647 } else { n.to_int() }
+}
+
+fn letter_pending_flush_due(db : sql::Sql) -> Bool {
+  letter_pending_bytes_raw(db) >= LETTER_PENDING_FLUSH_BYTES.to_int64()
+}
+
 fn letter_pending_edit(
   db : sql::Sql,
   m : Map[String, (Option[Int64], String)],
@@ -220,12 +261,31 @@ fn letter_pending_edit(
   value : Option[(Option[Int64], String)],
 ) -> Unit {
   let prev = m.get(key)
+  let mark = heard_batch_mark(db)
+  let prev_total = letter_pending_bytes_raw(db)
+  let delta : Int64 = match (prev, value) {
+    (None, None) => 0L
+    (None, Some((_, raw))) => raw.length().to_int64()
+    (Some((_, old_raw)), None) => -old_raw.length().to_int64()
+    (Some((_, old_raw)), Some((_, raw))) => raw.length().to_int64() - old_raw.length().to_int64()
+  }
+  let next_total = if prev_total + delta < 0L { 0L } else { prev_total + delta }
   if db.in_savepoint() {
     db.on_savepoint_rollback(fn() -> Unit {
       match prev { Some(v) => m.set(key, v); None => m.remove(key) }
+      match pending_map(db, LETTER_PENDING) {
+        Some(cur) =>
+        if physical_equal(cur, m) && db.has_soon_open() && !db.is_closed() && heard_batch_mark(db) == mark {
+          letter_pending_bytes_set(db, mark, prev_total)
+        }
+        None => ()
+      }
     })
   }
   match value { Some(v) => m.set(key, v); None => m.remove(key) }
+  if delta != 0L {
+    letter_pending_bytes_set(db, mark, next_total)
+  }
 }
 
 fn letter_pending_clear_in(
@@ -719,7 +779,9 @@ pub fn log_put_letters_soon(b : sql::Burst, station : String, thread : Int, item
     None => {
       let fresh : Map[String, (Option[Int64], String)] = Map::new()
       b.db.row_caches.set(LETTER_PENDING, (heard_batch_mark(b.db), fresh))
+      b.db.row_caches.remove(LETTER_PENDING_BYTES)
       b.db.on_soon_before_commit(LETTER_BEFORE_COMMIT, flush_letter_pending)
+      b.db.on_soon_flush_due(LETTER_FLUSH_DUE, letter_pending_flush_due)
       fresh
     }
   }
@@ -736,6 +798,8 @@ pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
   if m.length() == 0 {
     if !b.db.in_savepoint() {
       b.db.row_caches.remove(LETTER_PENDING)
+      b.db.row_caches.remove(LETTER_PENDING_BYTES)
+      b.db.clear_soon_flush_due(LETTER_FLUSH_DUE)
     }
     return sql::SqlResult::Ok(())
   }
@@ -798,8 +862,11 @@ pub fn flush_letter_pending_in_burst(b : sql::Burst) -> sql::SqlResult[Unit] {
       letter_pending_edit(b.db, m, pair.0, None)
     }
     b.db.on_soon_before_commit(LETTER_BEFORE_COMMIT, flush_letter_pending)
+    b.db.on_soon_flush_due(LETTER_FLUSH_DUE, letter_pending_flush_due)
   } else {
     b.db.row_caches.remove(LETTER_PENDING)
+    b.db.row_caches.remove(LETTER_PENDING_BYTES)
+    b.db.clear_soon_flush_due(LETTER_FLUSH_DUE)
   }
   sql::SqlResult::Ok(())
 }

@@ -104,6 +104,7 @@ struct InboxRootHeld {
 struct InboxMemo {
   mut defer_marks_push : Bool
   records : store::DbKeyedCache[InboxRecordHeld]
+  dismissed_keys : store::DbKeyedCache[Option[InboxDismissed]]
   shown : Map[String, InboxShownHeld]
   marks : Map[String, InboxMarkHeld]
   roots : Map[String, InboxRootHeld]
@@ -135,7 +136,9 @@ struct InboxMemo {
 fn InboxMemo::new() -> InboxMemo {
   InboxMemo::{
     defer_marks_push: false,
-    records: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false), shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
+    records: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false),
+    dismissed_keys: store::DbKeyedCache::new([store::INBOX_ITEM_TABLE], max_entries=128, require_trusted=false),
+    shown: Map::new(), marks: Map::new(), roots: Map::new(), kept: Map::new(), sys_seen: Map::new(), handled: Map::new(),
     handled_gone: Map::new(), handled_pending: Map::new(), sys_until: Map::new(), sys_joined: [], sys_primary: "",
     sys_settling: Map::new(), handled_db: -1,
     removed_assigned: Map::new(),
@@ -254,6 +257,233 @@ fn ClientCore::inbox_shown_held(self : ClientCore, ws : String) -> InboxState {
     self.inbox_memo.shown.remove(ws)
   }
   state
+}
+
+fn inbox_dismissed_ws_prefix(ws : String) -> String {
+  ws.length().to_string() + ":" + ws + "|"
+}
+
+fn inbox_dismissed_cache_prefix(ws : String, sub : String) -> String {
+  inbox_dismissed_ws_prefix(ws) + sub.length().to_string() + ":" + sub + "|"
+}
+
+fn inbox_fail_root(s : String) -> String {
+  let mut cur = s
+  while cur.starts_with("fail:") {
+    cur = cur.slice(5, cur.length())
+  }
+  cur
+}
+
+fn ClientCore::inbox_fails_gone_json(self : ClientCore, ws : String) -> Option[base_codec::Json] {
+  match self.current_prefs_doc() {
+    sql::SqlResult::Ok(p) => match base_codec::json_get(p, "failsGone") {
+      Some(fg) => base_codec::json_get(fg, ws)
+      None => None
+    }
+    sql::SqlResult::Err(_) => None
+  }
+}
+
+fn ClientCore::inbox_failure_from_prefs_only(self : ClientCore, ws : String, canonical : String, key : String) -> Bool {
+  inbox_is_dismissed(inbox_state_made(None, self.inbox_fails_gone_json(ws)), canonical, key)
+}
+
+/// Point-lookup equivalent of `inbox_is_dismissed(inbox_state_shown(ws), "fail:" + key, key)` for cold chat opens.
+fn ClientCore::inbox_failure_dismissed(self : ClientCore, ws : String, key : String) -> Bool {
+  let canonical = "fail:" + key
+  let db = self.db
+  let sub = match self.progress_who(ws) {
+    None => return self.inbox_failure_from_prefs_only(ws, canonical, key)
+    Some(s) => s
+  }
+  let former = match store::get_workspace_pref(db, ws, store::INBOX_FORMER_PREF) {
+    sql::SqlResult::Ok(raw) => raw
+    sql::SqlResult::Err(_) => {
+      self.inbox_memo.records.remove(ws)
+      self.inbox_memo.shown.remove(ws)
+      return self.inbox_failure_from_prefs_only(ws, canonical, key)
+    }
+  }
+  if former is Some(_) {
+    return inbox_is_dismissed(self.inbox_state_shown(ws), canonical, key)
+  }
+  if self.inbox_memo.records.settle(db) {
+    match self.inbox_memo.records.get(ws) {
+      Some(r) => if r.sub == sub && r.former is None {
+        return inbox_is_dismissed(self.inbox_state_shown(ws), canonical, key)
+      }
+      None => ()
+    }
+  }
+  let want_legacy = key.length() > 0
+  let prefix = inbox_dismissed_cache_prefix(ws, sub)
+  let c_cache_key = prefix + canonical
+  let l_cache_key = prefix + key
+  let settled = self.inbox_memo.dismissed_keys.settle(db)
+  let mut hit = false
+  let mut c_entry : Option[InboxDismissed] = None
+  let mut l_entry : Option[InboxDismissed] = None
+  if settled {
+    match self.inbox_memo.dismissed_keys.get(c_cache_key) {
+      Some(c) => {
+        if !want_legacy {
+          c_entry = c
+          hit = true
+        } else {
+          match self.inbox_memo.dismissed_keys.get(l_cache_key) {
+            Some(l) => {
+              c_entry = c
+              l_entry = l
+              hit = true
+            }
+            None => ()
+          }
+        }
+      }
+      None => ()
+    }
+  }
+  if !hit {
+    let k2 = if want_legacy { key } else { canonical }
+    let mut bad = false
+    match store::inbox_items_read_two_keys(db, ws, sub, "dismissed", canonical, k2) {
+      sql::SqlResult::Err(_) => bad = true
+      sql::SqlResult::Ok(rows) => {
+        for pair in rows {
+          match inbox_dismissed_entry_of(pair.0, pair.1) {
+            Err(_) => {
+              bad = true
+              break
+            }
+            Ok(e) => {
+              if pair.0 == canonical { c_entry = Some(e) }
+              if want_legacy && pair.0 == key { l_entry = Some(e) }
+            }
+          }
+        }
+      }
+    }
+    if bad {
+      return self.inbox_failure_from_prefs_only(ws, canonical, key)
+    }
+    if self.inbox_memo.dismissed_keys.is_current(db) {
+      self.inbox_memo.dismissed_keys.put(c_cache_key, c_entry)
+      if want_legacy { self.inbox_memo.dismissed_keys.put(l_cache_key, l_entry) }
+    }
+  }
+  match c_entry {
+    Some(e) => return !e.deleted
+    None => ()
+  }
+  if want_legacy {
+    match l_entry {
+      Some(e) => if !e.deleted { return true }
+      None => ()
+    }
+  }
+  let gone = self.inbox_fails_gone_json(ws)
+  let xs = match gone {
+    Some(base_codec::Json::Arr(xs)) => xs
+    _ => return false
+  }
+  if xs.length() == 0 { return false }
+  let root = inbox_fail_root(key)
+  let mut saw_key = false
+  let mut has_other_same_root = false
+  for x in xs {
+    match x {
+      base_codec::Json::Str(k) => {
+        if k.length() > 0 {
+          if k == key { saw_key = true }
+          if k != key && inbox_fail_root(k) == root { has_other_same_root = true }
+        }
+      }
+      _ => ()
+    }
+  }
+  if !has_other_same_root {
+    return want_legacy && l_entry is None && saw_key
+  }
+  let mini = inbox_empty()
+  match c_entry {
+    Some(e) => mini.dismissed.set(canonical, e)
+    None => ()
+  }
+  if want_legacy {
+    match l_entry {
+      Some(e) => mini.dismissed.set(key, e)
+      None => ()
+    }
+  }
+  let seen : Map[String, Bool] = Map::new()
+  let need : Array[String] = []
+  for x in xs {
+    match x {
+      base_codec::Json::Str(k) => {
+        if k.length() > 0 && inbox_fail_root(k) == root {
+          if k != canonical && k != key && !seen.contains(k) {
+            seen.set(k, true)
+            need.push(k)
+          }
+          let ck = "fail:" + k
+          if ck != canonical && ck != key && !seen.contains(ck) {
+            seen.set(ck, true)
+            need.push(ck)
+          }
+        }
+      }
+      _ => ()
+    }
+  }
+  let cache_ok = self.inbox_memo.dismissed_keys.is_current(db)
+  let missing : Array[String] = []
+  for nk in need {
+    if cache_ok {
+      match self.inbox_memo.dismissed_keys.get(prefix + nk) {
+        Some(Some(e)) => mini.dismissed.set(nk, e)
+        Some(None) => ()
+        None => missing.push(nk)
+      }
+    } else {
+      missing.push(nk)
+    }
+  }
+  if missing.length() > 0 {
+    let fetched : Map[String, Option[InboxDismissed]] = Map::new()
+    for mk in missing {
+      fetched.set(mk, None)
+    }
+    let mut i = 0
+    while i < missing.length() {
+      let k1 = missing[i]
+      let k2 = if i + 1 < missing.length() { missing[i + 1] } else { k1 }
+      match store::inbox_items_read_two_keys(db, ws, sub, "dismissed", k1, k2) {
+        sql::SqlResult::Err(_) => return self.inbox_failure_from_prefs_only(ws, canonical, key)
+        sql::SqlResult::Ok(rows) => {
+          for pair in rows {
+            match inbox_dismissed_entry_of(pair.0, pair.1) {
+              Err(_) => return self.inbox_failure_from_prefs_only(ws, canonical, key)
+              Ok(e) => {
+                fetched.set(pair.0, Some(e))
+                mini.dismissed.set(pair.0, e)
+              }
+            }
+          }
+        }
+      }
+      i += 2
+    }
+    if self.inbox_memo.dismissed_keys.is_current(db) {
+      for mk in missing {
+        match fetched.get(mk) {
+          Some(v) => self.inbox_memo.dismissed_keys.put(prefix + mk, v)
+          None => ()
+        }
+      }
+    }
+  }
+  inbox_is_dismissed(inbox_state_made(Some(mini), gone), canonical, key)
 }
 
 fn inbox_state_nonempty(st : InboxState) -> Bool {

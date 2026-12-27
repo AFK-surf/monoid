@@ -15,6 +15,22 @@ fn hp_tmp(tag : String) -> String {
   dir
 }
 
+test "peer probe wait keeps its deadline across stale replies and observes a stop before parking" {
+  let q = host_mesh::ReplyQueue::new()
+  let stale = host_mesh::Reply::{ queue: q, token: 1L, wake: 0L }
+  let current = host_mesh::Reply::{ queue: q, token: 2L, wake: 0L }
+  stale.tell(Err("stale"))
+  current.tell(Err("current"))
+  let stop = host_runtime::CancelToken::new()
+  let mut clock = 0L
+  let now = fn() -> Int64 { clock += 1L; clock }
+  debug_assert(wait_probe_reply(stop, q, 2L, now, 2L) is Err("peer describe timed out"))
+  debug_assert(wait_probe_reply(stop, q, 2L, now, 4L) is Err("current"))
+  debug_assert(wait_probe_reply(stop, q, 2L, fn() { host_runtime::cancel(stop); 0L }, 1L) is Err("station stopping"))
+  q.close()
+  debug_assert(wait_probe_reply(host_runtime::CancelToken::new(), q, 2L, now, 5L) is Err("station mesh stopped"))
+}
+
 test "parity(ops-health): peer probe filters formerly alias, times out on real deadline, reconnects at 15s, never deadlocks on full mesh inbox, and supervise never starves events or drops event loopLag" (w : World) {
   station_sys::set_world(w)
   let dir = hp_tmp("probe")

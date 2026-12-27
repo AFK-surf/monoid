@@ -61,8 +61,9 @@ struct CatalogPinChain {
 let CATALOG_ARCHIVE_PIN_CHAIN : Mutex[Map[String, CatalogPinChain]] = Mutex::new(Map::new())
 // Who holds each fence's write lock and since when (monotonic ms), for the slow-lock words alone.
 let CATALOG_HOLDERS : Mutex[Map[String, (String, Int64)]] = Mutex::new(Map::new())
-// A wait or hold this long is said in the log; a wait again each `catalog_lock_again_ms` while it lasts.
+// A wait or hold >= 30s logs WARN; holds in [5s, 30s) log rate-limited INFO with slow_detail.
 let catalog_lock_slow_ms : Int64 = 30000L
+let catalog_lock_detail_ms : Int64 = 5000L
 let catalog_lock_again_ms : Int64 = 60000L
 let catalog_lock_stats_window_ms : Int64 = 600000L
 let catalog_lock_stats_max_samples : Int = 512
@@ -76,6 +77,9 @@ struct CatalogLockOpStats {
   mut over_30s : Int
   mut write_idx : Int
   samples : Array[Int64]
+  mut has_slow_log : Bool
+  mut last_slow_log_ms : Int64
+  mut slow_suppressed : Int
 }
 
 let CATALOG_LOCK_STATS : Mutex[Map[String, CatalogLockOpStats]] = Mutex::new(Map::new())
@@ -86,6 +90,20 @@ fn catalog_lock_percentile(sorted : Array[Int64], pct : Int) -> Int64 {
   let raw = (n * pct + 99) / 100 - 1
   let idx = if raw < 0 { 0 } else if raw >= n { n - 1 } else { raw }
   sorted[idx]
+}
+
+fn CatalogLockOpStats::new() -> CatalogLockOpStats {
+  CatalogLockOpStats::{
+    has_start: false, window_start_ms: 0L, count: 0, max_ms: 0L, over_5s: 0, over_30s: 0, write_idx: 0, samples: [],
+    has_slow_log: false, last_slow_log_ms: 0L, slow_suppressed: 0,
+  }
+}
+
+fn catalog_lock_op_stats(m : Map[String, CatalogLockOpStats], op_word : String) -> CatalogLockOpStats {
+  match m.get(op_word) {
+    Some(existing) => existing
+    None => { let c = CatalogLockOpStats::new(); m.set(op_word, c); c }
+  }
 }
 
 fn catalog_lock_stats_drain_entry(op_word : String, s : CatalogLockOpStats, now : Int64) -> String {
@@ -117,16 +135,7 @@ fn catalog_lock_stats_drain_entry(op_word : String, s : CatalogLockOpStats, now 
 fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_ms : Int64) -> Array[String] {
   let op_word = catalog_op_word(op)
   let lines = CATALOG_LOCK_STATS.with_lock(fn(m) -> Array[String] {
-    let s = match m.get(op_word) {
-      Some(existing) => existing
-      None => {
-        let created = CatalogLockOpStats::{
-          has_start: false, window_start_ms: 0L, count: 0, max_ms: 0L, over_5s: 0, over_30s: 0, write_idx: 0, samples: [],
-        }
-        m.set(op_word, created)
-        created
-      }
-    }
+    let s = catalog_lock_op_stats(m, op_word)
     if !s.has_start {
       s.has_start = true
       s.window_start_ms = now
@@ -156,6 +165,20 @@ fn catalog_lock_stats_record(op : String, held_ms : Int64, now : Int64, window_m
     flushed
   })
   lines
+}
+
+fn catalog_lock_slow_gate(op : String, now : Int64) -> Option[Int] {
+  let op_word = catalog_op_word(op)
+  CATALOG_LOCK_STATS.with_lock(fn(m) -> Option[Int] {
+    let s = catalog_lock_op_stats(m, op_word)
+    if !s.has_slow_log || now < s.last_slow_log_ms || now - s.last_slow_log_ms >= catalog_lock_again_ms {
+      let sup = s.slow_suppressed
+      s.has_slow_log = true
+      s.last_slow_log_ms = now
+      s.slow_suppressed = 0
+      Some(sup)
+    } else { s.slow_suppressed += 1; None }
+  })
 }
 
 /// Flushes every pending catalog lock stats window across all ops (called on graceful station exit).
@@ -369,9 +392,14 @@ pub fn with_catalog_write_lock[T](t : station_replica::NormalizedS3Target, ws : 
   CATALOG_HOLDERS.with_lock(fn(m) { let _ = m.remove(key) })
   catalog_write_release(key)
   if held >= catalog_lock_slow_ms {
-    let detail = slow_detail()
-    let suffix = if detail == "" { "" } else { " " + detail }
-    log("WARN: catalog lock held long op=" + catalog_op_word(op) + " held_ms=" + held.to_string() + suffix)
+    let d = slow_detail()
+    log("WARN: catalog lock held long op=" + catalog_op_word(op) + " held_ms=" + held.to_string() + (if d == "" { "" } else { " " + d }))
+  } else if held >= catalog_lock_detail_ms {
+    if let Some(sup) = catalog_lock_slow_gate(op, ended) {
+      let d = slow_detail()
+      log("INFO: catalog lock slow op=" + catalog_op_word(op) + " held_ms=" + held.to_string() +
+        (if sup > 0 { " suppressed=" + sup.to_string() } else { "" }) + (if d == "" { "" } else { " " + d }))
+    }
   }
   for msg in catalog_lock_stats_record(op, held, ended, stats_window_ms) {
     log(msg)

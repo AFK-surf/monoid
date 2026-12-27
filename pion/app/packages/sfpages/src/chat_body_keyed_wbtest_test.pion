@@ -457,6 +457,24 @@ test "in-place edits patched into a chat's last message read that message alone,
 }
 
 ///|
+test "the nth message of a chat's window from its start and from its end, one the core made of several counted as all of them: its view's, and those kept by key where that holds none" {
+  // (1, a failure said four times over from 2 to 5, 6)
+  let num = fn(n : Int) { codec::Json::Number(n.to_double(), Option::None) }
+  let failed = keyed_with(scale_message(2, "连不上"), collections::ordered_map_from_array([("notice", codec::Json::Object(collections::ordered_map_from_array([("failed", codec::Json::True), ("words", codec::Json::String("连不上")), ("md", body_md("连不上")), ("count", num(4)), ("lastSeq", num(5))])))]))
+  let chat = keyed_with(scale_chat(0), collections::ordered_map_from_array([("messages", codec::Json::Array([scale_message(1, "一"), failed, scale_message(6, "六")]))]))
+  let whole = sfbase::chat_view_made(chat)
+  let head = sfbase::ChatView::{ ..whole, messages: [] }
+  for way in [("its view's", Option::None, whole), ("by key", Some(sfbase::chat_messages_of(keyed_of(chat))), head), ("typed", Some(typed_messages_of(chat)), head)] {
+    for back in [false, true] {
+      let said = collections::arr_makei(7, fn(i) { chat_said_nth(way.1, way.2, i + 1, back~).unwrap_or(0.0) })
+      // (some of the four let go of from the start: their one message stands yet, from their first on)
+      let want = if back { [6.0, 2.0, 2.0, 2.0, 2.0, 1.0, 0.0] } else { [1.0, 2.0, 2.0, 2.0, 5.0, 6.0, 0.0] }
+      if said != want { panic("\{way.0}, \{if back { "from its end" } else { "from its start" }}: \{collections::arr_map(said, fn(n) { n.to_string() }).join(" ")}") }
+    }
+  }
+}
+
+///|
 /// The chat's messages by key the source keeps another list of (its chat read again: sfbase's chat_messages, by the
 /// list's object): the page's list goes on by that one, what came in it shown, not the list given first.
 test "a chat's messages by key given anew by its source: the page's list goes on by the new one, its message shown" {

@@ -400,6 +400,7 @@ pub struct Db {
   mut committing_projects_live : Bool
   mut pending_opened_view_write : Bool
   mut pending_opened_view_all : Bool
+  mut pending_opened_view_all_opened : Bool
   pending_opened_view_touches : Array[OpenedViewTouch]
   mut opened_view_touch : Option[OpenedViewTouch]
   mut opened_view_returning_sessions : Option[Bool]
@@ -1056,6 +1057,7 @@ fn open_db(path : String, extra_flags : Int, wait_ms : Int, kept~ : Option[(sqli
     committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
+    pending_opened_view_all_opened: false,
     pending_opened_view_touches: [],
     opened_view_touch: None,
     opened_view_returning_sessions: None,
@@ -1295,6 +1297,7 @@ pub fn Db::mock_for_test(handle : Int64) -> Db {
     committing_projects_live: false,
     pending_opened_view_write: false,
     pending_opened_view_all: false,
+    pending_opened_view_all_opened: false,
     pending_opened_view_touches: [],
     opened_view_touch: None,
     opened_view_returning_sessions: None,
@@ -1472,6 +1475,7 @@ pub fn Db::close(self : Db) -> Unit {
   if !parked { let _ = self.raw.close() }
   // A short-lived reader has no writes to publish. Invalidate only outstanding writes on close.
   self.publish_shared_writes()
+  self.pending_opened_view_all_opened = false
   self.end_opened_view_commit()
   self.end_projects_live_commit()
   self.read_snap_opened_gen = None
@@ -2881,8 +2885,8 @@ pub fn Db::run_job_insert(
 
 /// `Db::run` of a plain `UPDATE opened_chats SET ...`, or with `affects_waiting` a plain `DELETE FROM opened_chats`,
 /// writing child `child_key`'s rows alone (`is_opened_view_child_sql`). When `!affects_waiting`, the `SET` list must not
-/// touch `state`, `led`, parent/child keys, or rowid aliases. Any non-matching statement runs as `Db::run` (conservative
-/// `All`).
+/// touch `state`, `led`, parent/child keys, or rowid aliases. Any non-matching `opened_chats` statement runs as
+/// `Db::run` (conservative `AllOpened`).
 pub fn Db::run_opened_view_child(
   self : Db,
   sql : String,
@@ -2902,7 +2906,7 @@ pub fn Db::run_opened_view_child(
 /// `Db::run` of a plain `UPDATE opened_chats SET ...`, or with `affects_waiting` a plain `DELETE FROM opened_chats`,
 /// writing local parent `parent_key`'s rows alone (`parent_station = ''`, `is_opened_view_child_sql`). When
 /// `!affects_waiting`, the `SET` list must not touch `state`, `led`, parent/child keys, or rowid aliases. Any
-/// non-matching statement runs as `Db::run` (conservative `All`).
+/// non-matching `opened_chats` statement runs as `Db::run` (conservative `AllOpened`).
 pub fn Db::run_opened_view_parent(
   self : Db,
   sql : String,
@@ -2920,8 +2924,8 @@ pub fn Db::run_opened_view_parent(
 }
 
 /// `Db::run` of an `INSERT` into `opened_chats` linking `parent_key` and `child_key`, or with `affects_waiting` a plain
-/// `UPDATE opened_chats SET ...` of that one row (`is_opened_view_link_sql`). Any non-matching statement runs as
-/// `Db::run` (conservative `All`).
+/// `UPDATE opened_chats SET ...` of that one row (`is_opened_view_link_sql`). Any non-matching `opened_chats`
+/// statement runs as `Db::run` (conservative `AllOpened`).
 pub fn Db::run_opened_view_link(
   self : Db,
   sql : String,
@@ -4240,6 +4244,7 @@ fn is_drop_temp_table_sql(sql : String) -> Bool {
 fn Db::note_snapshot_sql(self : Db, sql : String, readonly : Bool) -> Bool {
   if self.conn_has_untrusted_temp && !self.brief { return false }
   if readonly && (sql_starts(sql, "select") || sql_starts(sql, "with")) && !sql.contains(";") { return false }
+  if readonly && sql_starts(sql, "pragma") && !pragma_taints_untrusted_temp(sql) { return false }
   if is_tx_control_sql(sql) || sql == "ROLLBACK" { return false }
   if !self.query_only && ((sql_starts(sql, "create") && is_pure_temp_table_as_select_sql(sql)) ||
     (sql_starts(sql, "drop") && is_drop_temp_table_sql(sql))) {

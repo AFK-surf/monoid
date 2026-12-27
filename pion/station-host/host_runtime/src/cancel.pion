@@ -81,15 +81,8 @@ fn detach_gate(t : CancelToken, gate : Channel[Unit]) -> Unit {
 
 /// Waits for cancellation. Returns false if the time runs out first.
 pub fn CancelToken::wait_ms(self : CancelToken, ms : Int64) -> Bool {
-  if cancelled(self) { return true }
-  if ms <= 0L { return false }
-  let start = clock_monotonic_us()
-  let gate : Channel[Unit] = Channel::new(1)
-  attach_gate(self, gate)
-  let left = ms - (clock_monotonic_us() - start) / 1000L
-  if left > 0L { let _ = gate.recv_timeout(left) }
-  detach_gate(self, gate)
-  cancelled(self)
+  let never : WaitChan[Unit] = WaitChan::new(1)
+  never.recv_until(self, ms) is Stopped
 }
 
 fn attach_wake(t : CancelToken, wake : Wake) -> Unit {

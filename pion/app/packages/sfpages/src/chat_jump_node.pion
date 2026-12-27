@@ -39,7 +39,12 @@ import "view"
 /// `gliding`: that way shows none meanwhile), till it gets there or another way stops it (the hand, another ask, the
 /// glide ended short of it, the list going further from its end: the wheel's), and how far from its end it was last
 /// seen on it; the moment its list was first in sight (none yet: +inf): what floats over its foot stands
-/// as it is found till then, coming and going by its motion only after (the old page's floats_settled).
+/// as it is found till then, coming and going by its motion only after (the old page's floats_settled); which way it
+/// last went (-1 up, 1 down or come to the chat's end, -2 and 2 pulled on past that end of it, 0 neither since the page
+/// put it somewhere: chat_page_rows), said anew with each sight told, what it had in sight where that is measured from
+/// (chat_turned) and whether it was at the chat's end then, the moment it last moved or a wheel turned on at its end from
+/// there, and how far a wheel turned anew has pulled it past that end; the first and the last message the page before
+/// and the one after were asked for by, while that page is on its way.
 struct ChatJump {
   away : signals::Signal[Bool]
   gliding : signals::Signal[Bool]
@@ -63,6 +68,12 @@ struct ChatJump {
   mut outline_at : Option[view::View]
   reader : signals::Signal[(Double, Bool)]
   mut rail_at : Option[view::View]
+  turn : signals::Signal[Int]
+  mut was : Option[(view::Sight[String], Bool)]
+  mut turned : Double
+  mut pulled : Double
+  asked_from : signals::Signal[Option[Double]]
+  asked_after : signals::Signal[Option[Double]]
 }
 
 ///|
@@ -109,6 +120,12 @@ fn ChatJump::new() -> ChatJump {
     outline_at: Option::None,
     reader: signals::signal((-1.0, true), same=fn(a, b) { a == b }),
     rail_at: Option::None,
+    turn: signals::signal(0, same=fn(_, _) { false }),
+    was: Option::None,
+    turned: -dmath::inf(),
+    pulled: 0.0,
+    asked_from: signals::signal(Option::None, same=fn(a, b) { a == b }),
+    asked_after: signals::signal(Option::None, same=fn(a, b) { a == b }),
   }
 }
 
@@ -270,6 +287,79 @@ fn chat_bottom_in_sight(s : view::Sight[String], rs : ChatBodyNow) -> Double {
 }
 
 ///|
+/// How many messages `chat.newer` brings at most (the core's page).
+let chat_newer_rows : Int = 50
+
+///|
+/// A wheel turned after this long at rest (ms) is turned anew, and pulls past the end it is at once it has gone this far
+/// (px); a finger has as it is let go of this much of the list's height past it (Scroll::past: a finger's lists give at
+/// their ends as Android's on every system, sfapp's host_setup).
+let chat_pull_rest : Double = 200.0
+
+let chat_pull_least : Double = 40.0
+
+let chat_pull_past : Double = 0.05
+
+///|
+/// How many messages the page before (`way` -1) or after (1) what chat view `now` holds (`ms` its messages by key) may
+/// bring as its list (`place`, its rows `rows`) nears that end, 0 none: a whole page while the window takes it (`room`).
+/// Past that the window lets go of as many at its other end, so it is asked for one only as the reader goes that way with
+/// those out of their sight, or once they pull on past the end itself; else for what it still takes (chat.newer brings
+/// its page whole). (How tall its rows are says nothing of it: hundreds of notices fold into one, both ends then near at
+/// once, and each page undid the other for as long as the chat was open.)
+fn chat_page_rows(jump : ChatJump, ms : () -> Option[sfbase::ChatMessages], now : sfbase::ChatView, way : Int, place : view::ListPlace[String], rows : ChatBodyList) -> Int {
+  let page = if way < 0 { sfbase::chat_grow_rows } else { chat_newer_rows }
+  guard now.room is Some(room) && room < page else { return page }
+  let turn = jump.turn.get()
+  let goes = turn == 2 * way || (turn == way && signals::untracked(fn() {
+    // (of those the window lets go of the one nearest what is in sight)
+    guard place.sight_live() is Some(s) && chat_said_nth(ms(), now, page - room, back=way < 0) is Some(gone) else { return false }
+    let rs = rows.read()
+    if way < 0 {
+      let last = chat_bottom_in_sight(s, rs)
+      return last >= 0.0 && gone > last
+    }
+    for i in rs.index_of(s.first).unwrap_or(0)..<rs.keys.length() {
+      // (of notices folded into one the last: their row stands as long as that one is there)
+      if rs.said_seqs(rs.keys[i]) is Some((_, last)) { return gone < last }
+    }
+    true
+  }))
+  if goes { page } else if way < 0 && room > 0 { room } else { 0 }
+}
+
+///|
+/// The list (`place`) has `s` in sight at `at` (`at_end`: at the chat's end): which way that took it kept (ChatJump's
+/// `turn`), by how far the top of what shows is from where it was. What it goes by as its foot is followed, or as the row
+/// it was at is no more, is no way of the reader's.
+fn chat_turned(jump : ChatJump, place : view::ListPlace[String], s : view::Sight[String], at_end : Bool, at : Double) -> Unit {
+  let (by, was_end) = match jump.was {
+    Some((w, end)) => {
+      let span = if w.at_foot && s.at_foot { Option::None } else { place.span_between(w.first, s.first, from_slice=w.slice, to_slice=s.slice) }
+      (match span { Some(d) => d + s.into - w.into, None => 0.0 }, end)
+    }
+    None => (0.0, false)
+  }
+  // (half a point or less counted on from, not let go of: a slow hand on a fast display goes no further at a time)
+  let moved = by.abs() > 0.5
+  if moved || by == 0.0 || at_end != was_end {
+    jump.was = Some((s, at_end))
+  }
+  if moved {
+    jump.turned = at
+    jump.pulled = 0.0
+  }
+  jump.turn.set(if by > 0.5 || (at_end && !was_end) { 1 } else if moved { -1 } else { jump.turn.untracked() })
+}
+
+///|
+/// No way of the reader's any more, nor pulled past an end: the list put elsewhere by the page, or put by.
+fn ChatJump::goes_no_way(self : ChatJump) -> Unit {
+  self.turn.set(0)
+  self.pulled = 0.0
+}
+
+///|
 /// Block `k` of chat `chat`'s list (its slice `slice`: View::scrolls_window's `slices`) brought to its top by the page
 /// (`offset` as ListPlace::bring takes it, `sought` what it marks sought too, gliding where `glide`): where the list
 /// stands now, kept as such till the reader moves it (chat_stand_left), so that what covers its top grown meanwhile (the
@@ -281,6 +371,7 @@ fn chat_stand(jump : ChatJump, place : view::ListPlace[String], k : String, at :
 
   jump.stand = Some((k, slice, at, sought))
   jump.stand_cover = cover
+  jump.goes_no_way()
   if jump.gliding.untracked() {
     jump.gliding.set(false)
   }
@@ -511,6 +602,22 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     }
     settle_stand(s, rs)
     sync_reading_with(s, cv, rs)
+    chat_turned(jump, place, s, sfbase::reading_of(chat).at_end, v.cause_at())
+  })
+  // (a wheel the list did not take: at its end that way. One that only ran into the end (a trackpad's goes on by itself
+  // a while) brought it there; one turned anew after a rest pulls on past it)
+  v.on_wheel_moves(fn(w) {
+    guard (w.mods & ui::wheel_mod_pinch) == 0 && w.dy.abs() > w.dx.abs() else { return false }
+    if w.at - jump.turned < chat_pull_rest {
+      jump.turned = w.at
+      return false
+    }
+    jump.turned = -dmath::inf()
+    jump.pulled = if jump.pulled * w.dy < 0.0 { w.dy } else { jump.pulled + w.dy }
+    if jump.pulled.abs() >= chat_pull_least {
+      jump.turn.set(if jump.pulled < 0.0 { -2 } else { 2 })
+    }
+    false
   })
   // (the hand on it: the reader's from then)
   v.reacts(fn() { scroll.in_hand() }, fn(held) {
@@ -520,6 +627,11 @@ fn chat_goes_to(v : view::View, src : sfbase::Source, r : sfbase::ChatRef, jump 
     // (the hand's from then: no longer on the glide the way to the newest asked)
     if held && jump.gliding.untracked() {
       jump.gliding.set(false)
+    }
+    // (let go of while pulled past an end)
+    let past = if held { 0.0 } else { scroll.past(v.tree) }
+    if past.abs() >= chat_pull_past {
+      jump.turn.set(if past > 0.0 { -2 } else { 2 })
     }
   }, at_start=false)
   // `PlaceAt::sight_tell` computes a `Notch` glide's target `Sight` immediately and deduplicates the identical `Sight`
@@ -912,6 +1024,7 @@ fn chat_to_newest(src : sfbase::Source, r : sfbase::ChatRef, jump : ChatJump, pl
   if signals::untracked(fn() { chat_latest_coming(src, r, view()) }) {
     return
   }
+  jump.goes_no_way()
   if (src.asks_outline)() && sfbase::go_back_to(r) {
     return
   }
