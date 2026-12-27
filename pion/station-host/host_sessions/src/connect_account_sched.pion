@@ -307,7 +307,7 @@ fn ConnectRefusedJob::run(self : ConnectRefusedJob, w : World, stop : host_runti
       }
     }
     None => {
-      let told = post_connect_route_notice_told(w, stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups, refused=self.error != "")
+      let told = post_connect_route_notice_told(w, stop, self.data, self.home_ws, self.ws, self.connect_id, self.kind, self.channel, self.thread_ts, notice, self.groups)
       match told {
         Err(f) => io_eprintln(w, "connect inbound: a " + (if self.passed { "message passed here" } else { "chat refused here" }) + " could not be told in its Telegram thread" + (if f.never { " (it never will: its update is passed)" } else { "" }) + ": " + f.text)
         Ok(_) => ()
