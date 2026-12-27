@@ -837,6 +837,7 @@ pub fn usage_recap_json(
   let mut tot_cache_read : Double = 0.0
   let mut tot_cache_write : Double = 0.0
   let mut tot_output : Double = 0.0
+  let mut tot_unattributed : Double = 0.0
 
   let days_map : Map[String, RecapDayAgg] = Map::new()
   let day_keys : Array[String] = []
@@ -887,15 +888,18 @@ pub fn usage_recap_json(
       _ => (0L, false)
     }
     let cw = g.cache_write + g.cache_write_long
-    let tokens = g.input + g.cache_read + cw + g.output
+    let tokens = g.input + g.cache_read + cw + g.output + g.unattributed
+    let row_unpriced = !is_priced || g.unattributed_calls > 0.0
 
     tot_cost_nano = tot_cost_nano + cost_nano
-    if is_priced { tot_priced = true } else { tot_unpriced = true }
+    if is_priced { tot_priced = true }
+    if row_unpriced { tot_unpriced = true }
     tot_calls = tot_calls + g.calls
     tot_input = tot_input + g.input
     tot_cache_read = tot_cache_read + g.cache_read
     tot_cache_write = tot_cache_write + cw
     tot_output = tot_output + g.output
+    tot_unattributed = tot_unattributed + g.unattributed
 
     match days_map.get(g.day) {
       Some(d) => {
@@ -922,7 +926,8 @@ pub fn usage_recap_json(
         match models_map.get(m) {
           Some(ma) => {
             ma.cost_nano = ma.cost_nano + cost_nano
-            if is_priced { ma.priced = true } else { ma.unpriced = true }
+            if is_priced { ma.priced = true }
+            if row_unpriced { ma.unpriced = true }
             ma.calls = ma.calls + g.calls
             ma.tokens = ma.tokens + tokens
           }
@@ -931,7 +936,7 @@ pub fn usage_recap_json(
               model: m,
               cost_nano: cost_nano,
               priced: is_priced,
-              unpriced: !is_priced,
+              unpriced: row_unpriced,
               calls: g.calls,
               tokens: tokens,
             }
@@ -951,7 +956,8 @@ pub fn usage_recap_json(
           match chats_map.get(tk) {
             Some(ca) => {
               ca.cost_nano = ca.cost_nano + cost_nano
-              if is_priced { ca.priced = true } else { ca.unpriced = true }
+              if is_priced { ca.priced = true }
+              if row_unpriced { ca.unpriced = true }
               ca.calls = ca.calls + g.calls
               ca.tokens = ca.tokens + tokens
             }
@@ -961,7 +967,7 @@ pub fn usage_recap_json(
                 thread_json: g.thread,
                 cost_nano: cost_nano,
                 priced: is_priced,
-                unpriced: !is_priced,
+                unpriced: row_unpriced,
                 calls: g.calls,
                 tokens: tokens,
               }
@@ -1162,21 +1168,20 @@ pub fn usage_recap_json(
     Some(lm) => fields.push(("latestPromptMin", base_codec::json_int(lm)))
     None => ()
   }
-  fields.push(
-    (
-      "total",
-      base_codec::json_obj([
-        ("cost", base_codec::json_num(recap_dollars_of(tot_cost_nano))),
-        ("priced", base_codec::json_bool(tot_priced)),
-        ("unpriced", base_codec::json_bool(tot_unpriced)),
-        ("calls", base_codec::json_num(tot_calls)),
-        ("input", base_codec::json_num(tot_input)),
-        ("cacheRead", base_codec::json_num(tot_cache_read)),
-        ("cacheWrite", base_codec::json_num(tot_cache_write)),
-        ("output", base_codec::json_num(tot_output)),
-      ]),
-    ),
-  )
+  let tot_fields : Array[(String, base_codec::Json)] = [
+    ("cost", base_codec::json_num(recap_dollars_of(tot_cost_nano))),
+    ("priced", base_codec::json_bool(tot_priced)),
+    ("unpriced", base_codec::json_bool(tot_unpriced)),
+    ("calls", base_codec::json_num(tot_calls)),
+    ("input", base_codec::json_num(tot_input)),
+    ("cacheRead", base_codec::json_num(tot_cache_read)),
+    ("cacheWrite", base_codec::json_num(tot_cache_write)),
+    ("output", base_codec::json_num(tot_output)),
+  ]
+  if tot_unattributed > 0.0 {
+    tot_fields.push(("unattributed", base_codec::json_num(tot_unattributed)))
+  }
+  fields.push(("total", base_codec::json_obj(tot_fields)))
   fields.push(("days", base_codec::json_arr(days_arr)))
   fields.push(("models", base_codec::json_arr(models_arr)))
   fields.push(("chats", base_codec::json_arr(chats_arr)))

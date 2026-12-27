@@ -172,6 +172,7 @@ fn UpkeepTimestamps::set_orphan_rooms(self : UpkeepTimestamps, at : Int64) -> Un
 struct DedicatedCacheInner {
   mut last_cloud_kick_at : Option[Int64]
   mut last_external_caches_at : Option[Int64]
+  mut last_pnpm_store_at : Option[Int64]
   external_no_gain_until : Array[Int64]
 }
 
@@ -188,6 +189,7 @@ pub fn DedicatedCacheState::new() -> DedicatedCacheState {
     inner: Mutex::new(DedicatedCacheInner::{
       last_cloud_kick_at: None,
       last_external_caches_at: None,
+      last_pnpm_store_at: None,
       external_no_gain_until: [0L],
     }),
   }
@@ -465,17 +467,9 @@ fn run_dedicated_caches_if_due(
     res.role is station_ops::MachineRole::Dedicated
   }
   run_dedicated_caches_core(
-    t,
-    data,
-    p.error,
-    lock,
-    dedicated,
-    tier,
-    now,
-    every_ms,
-    is_dedicated,
+    t, data, p.error, lock, dedicated, tier, now, every_ms, is_dedicated,
     fn(k : String, v : base_codec::Json) -> Result[Unit, String] { save_field(w, data, k, v) },
-    hooks=hooks,
+    hooks=hooks, post_w=Some(w),
   )
 }
 
@@ -491,13 +485,11 @@ fn run_dedicated_caches_core(
   is_dedicated : () -> Bool,
   save : (String, base_codec::Json) -> Result[Unit, String],
   hooks : DedicatedCacheHooks = DedicatedCacheHooks::system(),
+  post_w : Option[World] = None,
 ) -> Result[Unit, String] {
-  if host_runtime::cancelled(t) { return Ok(()) }
-  if !is_dedicated() {
-    return Ok(())
-  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return Ok(()) }
   let _ = dedicated.scan_lock.lock()
-  let result = run_dedicated_caches_locked(t, data, on_error, lock, dedicated, tier, now, every_ms, is_dedicated, save, hooks)
+  let result = run_dedicated_caches_locked(t, data, on_error, lock, dedicated, tier, now, every_ms, is_dedicated, save, hooks, post_w=post_w)
   dedicated.scan_lock.unlock()
   result
 }
@@ -514,21 +506,20 @@ fn run_dedicated_caches_locked(
   is_dedicated : () -> Bool,
   save : (String, base_codec::Json) -> Result[Unit, String],
   hooks : DedicatedCacheHooks,
+  post_w : Option[World] = None,
 ) -> Result[Unit, String] {
-  if host_runtime::cancelled(t) || !is_dedicated() {
-    return Ok(())
-  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return Ok(()) }
   let _ = lock.lock()
   let fields_res = state_fields_at(data)
   lock.unlock()
-  let last_at = match fields_res {
+  let (last_at, disk_pnpm_at) = match fields_res {
     Ok(fs) => {
-      let disk_at = station_common::json_int64_field(base_codec::json_obj(fs), "lastExternalCachesAt")
-      dedicated.merge_last_external_caches_at(disk_at)
+      let doc = base_codec::json_obj(fs)
+      (dedicated.merge_last_external_caches_at(station_common::json_int64_field(doc, "lastExternalCachesAt")), station_common::json_int64_field(doc, "lastPnpmStoreAt"))
     }
     Err(e) => {
       on_error("upkeep: " + e)
-      dedicated.last_external_caches_at()
+      (dedicated.last_external_caches_at(), None)
     }
   }
   if !due_ts(last_at, now, every_ms) {
@@ -541,10 +532,7 @@ fn run_dedicated_caches_locked(
     Some(f) => f
     None => station_jobs::sys_fs()
   }
-  let ports = match hooks.ports {
-    Some(pt) => pt
-    None => station_jobs::sys_dedicated_cache_ports()
-  }
+  let ports = memo_dedicated_ports(match hooks.ports { Some(pt) => pt; None => station_jobs::sys_dedicated_cache_ports() })
   let max_b = if hooks.max_buckets > 0 { hooks.max_buckets } else { 4 }
   let max_u = if hooks.max_units > 0 { hooks.max_units } else { 64 }
   match station_jobs::begin_dedicated_mbc_cursor(fs, data, true, tier, now, no_gain, ports, stop=fn() -> Bool { host_runtime::cancelled(t) }) {
@@ -566,6 +554,9 @@ fn run_dedicated_caches_locked(
       f.external_no_gain_until[0] = no_gain[0]
     }
   })
+  if let Some(pw) = post_w {
+    run_dedicated_post_mbc(pw, t, data, lock, dedicated, disk_pnpm_at, ports.homedir, hooks.ports.is_none(), now, is_dedicated, save, on_error)
+  }
   if !host_runtime::cancelled(t) {
     let _ = lock.lock()
     let saved = save("lastExternalCachesAt", base_codec::json_int64(now))
@@ -584,6 +575,7 @@ pub struct PatrolState {
   pass : PassGate
   dedicated : DedicatedCacheState
   timestamps : UpkeepTimestamps
+  cold_worktrees : ColdWorktreeState
 }
 
 pub fn PatrolState::new(
@@ -597,6 +589,7 @@ pub fn PatrolState::new(
     pass,
     dedicated: match dedicated { Some(d) => d; None => DedicatedCacheState::new() },
     timestamps: UpkeepTimestamps::new(),
+    cold_worktrees: ColdWorktreeState::new(),
   }
 }
 
@@ -764,6 +757,9 @@ fn upkeep_round(
         },
         stop=fn() -> Bool { host_runtime::cancelled(t) },
       )
+    }),
+    ("cold worktrees", fn() -> Result[Unit, String] {
+      run_cold_worktrees_step(w, t, db, data, now, lock, st.cold_worktrees, p.sessions, p.error)
     }),
     ("repo packs", fn() -> Result[Unit, String] {
       let _ = run_repo_packs_upkeep(w, t, st.repo_packs, data, now, packs_daily, lock, p.error, clones_active=fn() -> Bool { st.pass.clones.load() > 0 })

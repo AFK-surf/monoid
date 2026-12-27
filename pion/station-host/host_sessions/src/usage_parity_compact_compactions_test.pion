@@ -79,6 +79,8 @@ fn ucp_call(
     context: context,
     window: None,
     gen_ms: 0.0,
+    unattributed_tokens: 0.0,
+    breakdown_known: true,
   }
 }
 
@@ -228,7 +230,19 @@ test "usage-compact-write: incremental old totals, edited context recovery, and 
   let db2 = ucp_open(path)
   let prev_trig = uc_str(db2, "SELECT sql AS s FROM sqlite_master WHERE type='trigger' AND name='usage_totals_source_aggregate_add'")
   let pos_trig = uc_replace_all(
-    prev_trig,
+    uc_replace_all(
+      uc_replace_all(
+        uc_replace_all(
+          prev_trig,
+          "INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output, unattributed_tokens, unattributed_calls)",
+          "INSERT INTO usage_totals",
+        ),
+        ", NEW.unattributed_tokens, NEW.unattributed_calls",
+        "",
+      ),
+      ", unattributed_tokens = unattributed_tokens + excluded.unattributed_tokens, unattributed_calls = unattributed_calls + excluded.unattributed_calls",
+      "",
+    ),
     "INSERT INTO usage_totals (session, runtime, model, fast, calls, input, cache_read, cache_write, cache_write_long, output)",
     "INSERT INTO usage_totals",
   )

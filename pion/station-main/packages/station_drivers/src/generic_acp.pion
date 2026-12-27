@@ -103,11 +103,41 @@ pub fn acp_plugin_config(v : base_codec::Json) -> Option[base_codec::Json] {
   }
 }
 
+pub fn valid_runtime_protocol(raw : String) -> Bool {
+  raw == "acp" || raw == "monoid-runtime-v1"
+}
+
+pub fn valid_http_endpoint(raw : String) -> Bool {
+  if !raw.starts_with("https://") {
+    return false
+  }
+  let prefix_len = 8
+  let b = raw.to_bytes()
+  let mut host_end = b.length()
+  for i in prefix_len..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 { return false }
+    if c == 47 || c == 63 || c == 35 {
+      host_end = i
+      break
+    }
+  }
+  for i in host_end..<b.length() {
+    let c = b[i].to_int()
+    if c <= 32 || c == 127 { return false }
+  }
+  host_end > prefix_len
+}
+
 pub fn acp_spec(v : base_codec::Json) -> Option[AcpSpec] {
   // A new request sends the edition alone. Older stations also need command and args on disk.
   match base_codec::json_get(v,"builtin") {
     Some(Str(id)) => {
       match base_codec::json_get(v,"plugin") {
+        None | Some(Null) => ()
+        Some(_) => return None
+      }
+      match base_codec::json_get(v,"protocol") {
         None | Some(Null) => ()
         Some(_) => return None
       }
@@ -122,7 +152,7 @@ pub fn acp_spec(v : base_codec::Json) -> Option[AcpSpec] {
         Some(Arr(xs)) if xs.length() == 1 && xs[0] is Str("--acp") => ()
         _ => return None
       }
-      return Some(AcpSpec::{builtin:Some(id),command:command,args:["--acp"],plugin:None,config:None})
+      return Some(AcpSpec::{builtin:Some(id),command:command,args:["--acp"],plugin:None,protocol:None,config:None})
     }
     Some(_) => return None
     None => ()
@@ -137,17 +167,31 @@ pub fn acp_spec(v : base_codec::Json) -> Option[AcpSpec] {
     Some(Str(raw_pid)) => if valid_acp_plugin_id(raw_pid) { Some(raw_pid) } else { return None }
     Some(_) => return None
   }
+  let protocol : Option[String] = match base_codec::json_get(v,"protocol") {
+    None | Some(Null) => None
+    Some(Str(raw_proto)) => if valid_runtime_protocol(raw_proto) { Some(raw_proto) } else { return None }
+    Some(_) => return None
+  }
+  let is_direct_v1 = plugin.is_none() && protocol == Some("monoid-runtime-v1")
   let config : Option[base_codec::Json] = match base_codec::json_get(v,"config") {
     None | Some(Null) => None
     Some(cfg_v) => {
-      if plugin.is_none() { return None }
+      if plugin.is_none() && !is_direct_v1 { return None }
       match acp_plugin_config(cfg_v) {
         Some(c) => Some(c)
         None => return None
       }
     }
   }
-  if bytes == 0 && plugin.is_none() { return None }
+  let has_direct_http_endpoint = match config {
+    Some(c) =>
+    match station_common::json_str_field(c, "endpoint") {
+      Some(ep) => valid_http_endpoint(ep)
+      None => false
+    }
+    None => false
+  }
+  if bytes == 0 && plugin.is_none() && !(is_direct_v1 && has_direct_http_endpoint) { return None }
   if bytes > 0 {
     let absolute = nodepath::is_absolute("/",command) || nodepath::is_absolute("\\",command)
     if !absolute && !command.starts_with("~/") && !command.starts_with("~\\") && (command.contains("/") || command.contains("\\")) { return None }
@@ -171,24 +215,24 @@ pub fn acp_spec(v : base_codec::Json) -> Option[AcpSpec] {
     _ => return None
   }
   if command == "" && args.length() > 0 { return None }
-  let spec = AcpSpec::{builtin:None,command:command,args:args,plugin:plugin,config:config}
+  let spec = AcpSpec::{builtin:None,command:command,args:args,plugin:plugin,protocol:protocol,config:config}
   if base_codec::json_stringify(acp_spec_json(spec)).to_bytes().length() > 2048 { return None }
   Some(spec)
 }
 
 /// Derives the `provider.runtime` transport from a generic ACP launch spec (`"stdio"` when a command is given,
-/// `"http_sse"` for zero-subprocess plugin profiles with an empty command).
-pub fn acp_runtime_transport(program : String, plugin : Option[String]) -> Option[String] {
+/// `"http_sse"` for zero-subprocess plugin or direct `monoid-runtime-v1` profiles with an empty command).
+pub fn acp_runtime_transport(program : String, plugin : Option[String], protocol~ : Option[String] = None) -> Option[String] {
   if program != "" {
     Some("stdio")
-  } else if plugin is Some(_) {
+  } else if plugin is Some(_) || protocol == Some("monoid-runtime-v1") {
     Some("http_sse")
   } else {
     None
   }
 }
 
-pub fn acp_spec_digest(command : String, args : Array[String], env~ : Array[(String,String)] = [], plugin~ : String = "", config~ : Option[base_codec::Json] = None) -> String {
+pub fn acp_spec_digest(command : String, args : Array[String], env~ : Array[(String,String)] = [], plugin~ : String = "", protocol~ : String = "", config~ : Option[base_codec::Json] = None) -> String {
   let dedup : Array[(String,String)] = []
   for kv in env {
     let mut found = false
@@ -216,6 +260,7 @@ pub fn acp_spec_digest(command : String, args : Array[String], env~ : Array[(Str
   }
   let items : Array[base_codec::Json] = [base_codec::json_str(command), station_common::json_str_arr(args), base_codec::json_arr(pairs)]
   if plugin != "" { items.push(base_codec::json_str(plugin)) }
+  if protocol != "" && protocol != "acp" { items.push(base_codec::json_str("proto:" + protocol)) }
   match config {
     Some(Obj(fs)) => {
       let sorted = fs.copy()
@@ -240,6 +285,7 @@ pub fn acp_spec_json(spec : AcpSpec) -> base_codec::Json {
   let fields = [("command",base_codec::json_str(spec.command)),("args",station_common::json_str_arr(spec.args))]
   if spec.builtin is Some(id) { fields.push(("builtin",base_codec::json_str(id))) }
   if spec.plugin is Some(pid) { fields.push(("plugin",base_codec::json_str(pid))) }
+  if spec.protocol is Some(proto) { fields.push(("protocol",base_codec::json_str(proto))) }
   if spec.config is Some(cfg) { fields.push(("config",cfg)) }
   base_codec::json_obj(fields)
 }
@@ -304,8 +350,9 @@ pub fn build_generic_acp_launch(opts : OpenOptions) -> Result[DriverLaunchSpec,S
   let program = if spec.command.starts_with("~/") || spec.command.starts_with("~\\") {
     nodepath::join(opts.sep,[opts.home_dir,spec.command.slice(2,spec.command.length())])
   } else { spec.command }
-  let setup_fields : Array[(String,base_codec::Json)] = [("acpSpec",base_codec::json_str(acp_spec_digest(spec.command,spec.args,env=p.env,plugin=spec.plugin.unwrap_or(""),config=spec.config)))]
+  let setup_fields : Array[(String,base_codec::Json)] = [("acpSpec",base_codec::json_str(acp_spec_digest(spec.command,spec.args,env=p.env,plugin=spec.plugin.unwrap_or(""),protocol=spec.protocol.unwrap_or(""),config=spec.config)))]
   if spec.plugin is Some(pid) { setup_fields.push(("runtimePlugin",base_codec::json_str(pid))) }
+  if spec.protocol is Some(proto) && proto != "acp" { setup_fields.push(("runtimeProtocol",base_codec::json_str(proto))) }
   if spec.config is Some(cfg) { setup_fields.push(("runtimePluginConfig",cfg)) }
   Ok(DriverLaunchSpec::{
     runtime: RuntimeKind::Acp,

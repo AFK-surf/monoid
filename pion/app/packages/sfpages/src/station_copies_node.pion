@@ -604,6 +604,29 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
     let first_err = signals::ref_new("")
     backup_node_run_step_2(applying, core, edit_key, fail_count, first_err, generated_captured, generated_pairs, is_edit, ok_count, skipped, targets, wire_entry, 0, target_name, original)
   }
+  let sync_s3_to_missing = fn(holder : String, target_id : String, missing : Array[(String, String, String, core_bus::TypedCopyBackup)]) -> Unit {
+    if holder == "" || target_id == "" || missing.is_empty() || applying.untracked() {
+      return
+    }
+    let target_ids : Array[codec::Json] = collections::arr_map(missing, fn(t) { settings::str(t.1) })
+    applying.set(true)
+    (core.call)("copies.syncS3", settings::obj([("station", settings::str(holder)), ("id", settings::str(target_id)), ("targets", codec::Json::Array(target_ids))]), fn(res) {
+      applying.set(false)
+      match res {
+        Ok(val_) => {
+          let ok_n = settings::items(Some(val_), "ok").length()
+          let failed = settings::items(Some(val_), "failed")
+          if failed.length() > 0 {
+            let first_err = settings::text(Some(failed[0]), "error")
+            (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", failed.length().to_string()), ("error", first_err)]))
+          } else {
+            (core.say)(sf::t("web-pages.backup.unified.applied", args=[("n", ok_n.to_string())]))
+          }
+        }
+        Err(e) => (core.say)(sf::t("web-pages.backup.unified.failed", args=[("n", missing.length().to_string()), ("error", settings::error_text(e))]))
+      }
+    })
+  }
   let open_batch_dialog = fn() {
     let snap = signals::untracked(online_targets)
     if snap.is_empty() {
@@ -849,11 +872,43 @@ pub fn backup_node(v : view::View, core : settings::Core, here : () -> settings:
               let item_holders = fn() {
                 collections::arr_filter(s3_targets(), fn(t) { collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key }) })
               }
+              let item_missing = fn() {
+                collections::arr_filter(s3_targets(), fn(t) { !collections::arr_iter(t.3.s3.to_array()).any(fn(it) { copies_s3_key(it) == item_key }) })
+              }
+              let apply_missing_label = fn() { sf::t("web-pages.backup.s3.applyMissing", args=[("n", item_missing().length().to_string())]) }
+              let on_apply_missing = fn() {
+                let cur = signals::untracked(fn() { x.get() })
+                let missing = signals::untracked(item_missing)
+                let holder = match collections::arr_get(signals::untracked(item_holders), 0) { Some((a, _, _, _)) => a; Option::None => cur.2 }
+                let fp = cur.0.key_fingerprint
+                let body = if fp != "" {
+                  sf::t("web-pages.backup.s3.applyMissingNote", args=[("fp", fp), ("n", missing.length().to_string())])
+                } else {
+                  sf::t("web-pages.backup.s3.applyMissingNoteNoFp", args=[("n", missing.length().to_string())])
+                }
+                sf::confirm(sf::t("web-pages.backup.s3.applyMissingTitle", args=[("name", cur.0.name)]), body, sf::t("web-pages.backup.s3.applyMissingSubmit"), fn() {
+                  sync_s3_to_missing(holder, cur.0.id, missing)
+                }, facts=[(sf::t("common.confirmFact.backupTarget"), cur.0.name)])
+              }
               sf::row_box_node(row, fn() { sv().name }, fn(s) {
                 s.note(fn() { copies_said_lines(copies_s3_workspace_note(sv(), x.get().1, online_targets().length(), x.get().3), copies_s3_others(sv())) })
+                if s.narrow {
+                  s.below(fn(c) {
+                    c.show(fn() { manager() && !item_holders().is_empty() && !item_missing().is_empty() }, fn(apply_slot) {
+                      let button = sf::button_node(apply_slot, apply_missing_label, on_apply_missing, tone=.Ghost, busy=fn() { applying.get() }, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
+                      button.margin(.Is(sf::row_below_inset(c)), loc="src/sfpages/station_copies_node.pion@stillfail") |> ignore
+                    }, loc="src/sfpages/station_copies_node.pion@stillfail")
+                  })
+                }
                 s.tail(fn(c) {
                   c.show(fn() { manager() && !item_holders().is_empty() }, fn(btns) {
                     sf::style_node(btns, fn() { copies_s3_actions() }, loc="src/sfpages/station_copies_node.pion@stillfail")
+                    if !s.narrow {
+                      btns.show(fn() { !item_missing().is_empty() }, fn(apply_slot) {
+                        sf::button_node(apply_slot, apply_missing_label, on_apply_missing, tone=.Ghost, busy=fn() { applying.get() }, disabled=controls_disabled, loc="src/sfpages/station_copies_node.pion@stillfail")
+                        |> ignore
+                      }, loc="src/sfpages/station_copies_node.pion@stillfail")
+                    }
                     sf::button_node(btns, fn() { sf::t("web-pages.stations.copies.s3Edit") }, fn() {
                       let cur = signals::untracked(fn() { x.get() })
                       let snap_targets = signals::untracked(s3_targets)

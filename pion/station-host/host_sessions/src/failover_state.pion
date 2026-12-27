@@ -110,6 +110,12 @@ struct FailoverState {
   // Background trailing-60m booked call count per account (`accountResilience.maxCallsPerHour`).
   hourly_calls : HourlyCalls
   mut hourly_calls_seen_rev : Int64
+  // The calls each account had as its running turns were held to them last.
+  mut hourly_calls_held : Map[String, Int]
+  // When they are counted anew for the chats that wait for fewer (monotonic; -1: none does): hourly_calls.pion
+  mut hourly_look_at : Int64
+  // The look at the inbox owed after one the store cut short: look_again.pion
+  look_again : LookAgain
   // session_key -> (turn, profile, used, limit) for running turns stopped mid-turn by `RATE_CAP_REACHED`.
   rate_cap_stops : Map[String, (String, String, Int, Int)]
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
@@ -261,6 +267,9 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     catch_up: CatchUp::new(),
     hourly_calls: HourlyCalls::new(),
     hourly_calls_seen_rev: 0L,
+    hourly_calls_held: Map::new(),
+    hourly_look_at: -1L,
+    look_again: LookAgain::new(),
     rate_cap_stops: Map::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     tell_live: None,

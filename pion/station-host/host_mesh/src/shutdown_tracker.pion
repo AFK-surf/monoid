@@ -47,10 +47,7 @@ pub fn ShutdownTracker::enter(self : ShutdownTracker, name : String) -> Unit {
 
 // One running as `from` runs as `to` from now on, in one step: never missed between the two.
 pub fn ShutdownTracker::turn(self : ShutdownTracker, from : String, to : String) -> Unit {
-  self.running.with_lock(fn(running) {
-    let _ = count_out(running, from)
-    count_in(running, to)
-  })
+  let _ = self.step_in(from, to)
 }
 
 // The stop begun at `at_us`, unless it was said to have begun before.
@@ -101,21 +98,29 @@ pub fn ShutdownTracker::leave(self : ShutdownTracker, name : String) -> Unit {
   self.say_slow(name, self.left(name, clock_monotonic_us()))
 }
 
-/// `body`, a step of what runs as `from`, run as `to` and said as one ended: which of its steps a stop waited for.
-/// Nothing ran as `from` (its caller is on a thread never named): nothing does after it either, or a stop would name for
-/// good a thread that is not there.
-pub fn ShutdownTracker::during[T](self : ShutdownTracker, from : String, to : String, body : () -> T) -> T {
-  let named = self.running.with_lock(fn(running) -> Bool {
+/// Start a step under `to`. Return whether it replaced a name, for `step_out` to restore.
+pub fn ShutdownTracker::step_in(self : ShutdownTracker, from : String, to : String) -> Bool {
+  self.running.with_lock(fn(running) -> Bool {
     let named = count_out(running, from)
     count_in(running, to)
     named
   })
-  let out = body()
+}
+
+/// End the step without leaving a name behind on a thread that had none.
+pub fn ShutdownTracker::step_out(self : ShutdownTracker, to : String, from : String, named : Bool) -> Unit {
   self.running.with_lock(fn(running) {
     let _ = count_out(running, to)
     if named { count_in(running, from) }
   })
   self.say_slow(to, self.slow(to, clock_monotonic_us()))
+}
+
+/// `body`, a step of what runs as `from`, run as `to` and said as one ended: which of its steps a stop waited for.
+pub fn ShutdownTracker::during[T](self : ShutdownTracker, from : String, to : String, body : () -> T) -> T {
+  let named = self.step_in(from, to)
+  let out = body()
+  self.step_out(to, from, named)
   out
 }
 

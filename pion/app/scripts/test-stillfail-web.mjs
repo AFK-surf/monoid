@@ -212,8 +212,10 @@ const { attachMbcoreBridge, tabWorkspaceRead, tabWorkspaceWrite, tabWorkspaceFor
   const app = new WebAssembly.Module(wasmBytes);
   // The page fetches one language. Linking the core's catalog here would ship all five a second time.
   const provenance = WebAssembly.Module.customSections(app, "pion.provenance");
-  const packages = provenance.length === 1 ? JSON.parse(new TextDecoder().decode(provenance[0])).packages.map((p) => p.name) : [];
-  check(packages.includes("stillfail_web") && !packages.includes("i18n"), "the web app links no client-core i18n catalog");
+  const packages = provenance.flatMap((section) => JSON.parse(new TextDecoder().decode(section)).packages.map((p) => p.name));
+  const valid = provenance.length === 1 && packages.includes("stillfail_web") && !packages.includes("i18n");
+  check(valid, "the web app links no client-core i18n catalog" +
+    (valid ? "" : ` (pion.provenance sections: ${provenance.length}, packages: ${packages.join(", ") || "none"})`));
   const imports = WebAssembly.Module.imports(app);
   const unresolved = imports.filter((i) => i.kind === "function" && typeof rt.imports[i.module]?.[i.name] !== "function");
   const native = imports.filter((i) => i.name.startsWith("pion_mbc_"));
@@ -543,6 +545,7 @@ check(host.faces.filter((f) => f.face === 3).length === 1, "the code face given 
       });
       await drawFrames(4);
       const state = sent().find((s) => s.msg.call === "widget.state" && s.msg.params.path === path);
+      check(state && wordsAsked.includes("preview-viz.txt") && !pages.length, "chat preview: fetch scripts alongside widget.state but wait for the state to open a fragment");
       if (state) coreSays({ id: state.msg.id, ok: { state: null } });
       await drawFrames(16);
       delete H.viewOpen;

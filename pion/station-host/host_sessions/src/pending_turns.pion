@@ -279,7 +279,7 @@ fn person_name_in(connect : String, author : String, data : String, people : Opt
 
 // Whether the session was handed anything of `thread` before (store.ts `heardThreads`, `HEARD_IN`).
 fn heard_thread(db : sql_db::Db, key : String, thread : base_codec::Json) -> Bool {
-  match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND thread = ?2 AND delivered_at IS NOT NULL LIMIT 1", [base_codec::json_str(key), thread]) {
+  match db.first("SELECT 1 AS x FROM deliveries WHERE session = ?1 AND thread = ?2 AND delivered_at > 0 LIMIT 1", [base_codec::json_str(key), thread]) {
     Ok(None) => false
     // (unread: as heard, so no hint is said that may be untrue)
     _ => true
@@ -590,6 +590,9 @@ fn pending_row_at(row : Map[String,base_codec::Json]) -> Double {
 
 let PENDING_SAID_SQL : String = "SELECT s.*,0 AS letter,d.thread,d.n,t.surface AS incoming_surface,ts.connect AS incoming_connect,t.channel,t.thread_ts,m.ts AS trigger_ts,m.author_kind AS incoming_kind,m.author AS incoming_author,COALESCE(m.from_bot,0) AS incoming_from_bot,COALESCE(m.client,'') AS incoming_client,m.text AS incoming,COALESCE(m.attachments,'') AS incoming_attachments,COALESCE(m.quotes,'') AS incoming_quotes,COALESCE(m.at,0) AS incoming_at FROM deliveries d JOIN sessions s ON s.key=d.session AND " + INBOX_SESSION_LIVE + " JOIN threads t ON t.id=d.thread AND COALESCE(t.hidden_by,'')!='manual' JOIN thread_sessions ts ON ts.thread=d.thread AND ts.session=d.session AND ts.left_at IS NULL LEFT JOIN entries m ON m.thread=d.thread AND m.n=d.n WHERE d.delivered_at IS NULL ORDER BY +d.rowid"
 
+// What waits, a batch a chat, and whether some waits for an index yet. What 取消 put aside in a chat waits again with the
+// next thing a person says there (retry_now.pion): from the look that finds that on. `apart`: the chats where the store did
+// not take that, so neither is given.
 fn pending_batches_read(
   db : sql_db::Db,
   notices : InboxNotices,
@@ -599,6 +602,34 @@ fn pending_batches_read(
   data~ : String = "",
   people~ : Option[host_connects::PeopleNames] = None,
   held~ : Map[String, HeldRunner] = Map::new(),
+  apart~ : Map[String, Bool] = Map::new(),
+) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
+  let found = inbox_batches(db, notices, on_said, active, bots, data, people, held)?
+  let mut back = false
+  let mut locked = false
+  for b in found.0 {
+    if b.person.is_none() { continue }
+    let key = text_column(b.session, "key")
+    // (locked by another writer: so it is for each of them)
+    if locked { apart.set(key, true); continue }
+    match station_store::put_back(db, key) { Ok(any) => if any { back = true }; Err(err) => { apart.set(key, true); locked = sql_db::is_busy(err) } }
+  }
+  if back { inbox_batches(db, notices, None, active, bots, data, people, held) } else { Ok(found) }
+}
+
+// `asked`: the chat a person acts on, whose messages are read with no wait for the index of older edits (`last_edit_in`, which
+// fills `walked`).
+fn inbox_batches(
+  db : sql_db::Db,
+  notices : InboxNotices,
+  on_said : Option[() -> Unit],
+  active : Map[String, Running],
+  bots : Map[String, (String, String)],
+  data : String,
+  people : Option[host_connects::PeopleNames],
+  held : Map[String, HeldRunner],
+  asked~ : String = "",
+  walked~ : Map[Int64, Map[Int64, String]] = Map::new(),
 ) -> Result[(Array[InputBatch], Bool), sql_db::SqlError] {
   db.savepoint_swallow_err(
     "pending_batches_read",
@@ -621,7 +652,8 @@ fn pending_batches_read(
         let merged_row = if edits_ready {
           sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM merged WHERE thread=?1 AND n=?2", [thr, nval])?
         } else {
-          match builders_legacy::bounded_edit_key(sp_db, thr, nval) {
+          let edit = if key == asked { Ok(builders_legacy::EditKey::Key(last_edit_in(sp_db, walked, json_id(thr)?, json_id(nval)?)?)) } else { builders_legacy::bounded_edit_key(sp_db, thr, nval) }
+          match edit {
             Ok(builders_legacy::EditKey::Key(Some(ek))) => sp_db.first("SELECT text,COALESCE(attachments,'') AS attachments,COALESCE(quotes,'') AS quotes FROM entries WHERE thread=?1 AND n=CAST(?2 AS INTEGER)", [thr, base_codec::json_str(ek)])?
             Ok(builders_legacy::EditKey::Key(None)) => None
             Ok(builders_legacy::EditKey::Unprepared) => { unprepared_keys.set(key, true); None }
@@ -776,8 +808,8 @@ fn pending_batches_read(
   )
 }
 
-fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
-  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~)?
+fn pending_batches(db : sql_db::Db, notices : InboxNotices, bots : Map[String, (String, String)] = Map::new(), data~ : String = "", people~ : Option[host_connects::PeopleNames] = None, held~ : Map[String, HeldRunner] = Map::new(), apart~ : Map[String, Bool] = Map::new()) -> Result[Array[InputBatch],sql_db::SqlError] {
+  let (batches, _) = pending_batches_read(db, notices, bots=bots, data=data, people=people, held~, apart~)?
   Ok(batches)
 }
 
@@ -901,9 +933,10 @@ fn deliver_pending_prepare(
   db : sql_db::Db,
   owner : TurnOwner,
   start_prep : (String, host_runtime::CancelToken, host_runtime::Mailbox[Request]) -> Unit,
+  apart~ : Map[String, Bool] = Map::new(),
 ) -> Result[Array[InputBatch], String] {
   owner.borrow.reconcile_slots(owner)
-  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
+  let (batches, has_unprepared) = match pending_batches_read(db, owner.notices, active=owner.active, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
     Ok(v) => v
     Err(err) => return Err(err.message)
   }
@@ -958,22 +991,27 @@ fn deliver_pending_with(
 ) -> Result[Unit, String] {
   let catch_up = owner.failover.catch_up
   let queue = owner.failover.cap_queue
+  // (why a chat could not begin: it holds no other back, and the first is told once all were looked at)
+  let failed : Array[String] = []
   let preps : Array[(String, host_runtime::CancelToken, host_runtime::Mailbox[Request])] = []
-  let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) })?
+  let apart : Map[String, Bool] = Map::new()
+  let read = deliver_pending_prepare(db, owner, fn(db_path : String, stop : host_runtime::CancelToken, box : host_runtime::Mailbox[Request]) -> Unit { preps.push((db_path, stop, box)) }, apart~)?
   for prep in preps { on_legacy_prep(s, prep.0, prep.1, prep.2) }
   let batches = cap_order_batches(db, owner, read, keep_places=catch_up.on)
   match step { Some(st) => st.was_read(owner.mono_ms()); None => () }
   let blocked : Map[String, Bool] = Map::new()
   for work in batches {
+    let (k, mark) = match work {
+      InputWork(b, _) => (text_column(b.session, "key"), b.newest() + b.commands.length().to_string())
+      AutoWork(k, _) => (k, "auto")
+    }
+    // (the rest of this look is the next one's: another's write holds the store, look_again.pion)
+    if owner.failover.look_again.held_up() { if pressed == "" || k == pressed { failed.push("database is locked") }; continue }
     if let Some(st) = step {
-      let (k, mark) = match work {
-        InputWork(b) => (text_column(b.session, "key"), b.newest() + b.commands.length().to_string())
-        AutoWork(k, _) => (k, "auto")
-      }
       match catch_up.take(st, k, mark, queue.is_queued(k), owner.mono_ms()) { CatchUpTake::Look => (); CatchUpTake::Pass => continue; CatchUpTake::Stop => break }
     }
-    let batch = match work {
-      InputWork(b) => b
+    let (batch, places) = match work {
+      InputWork(b, p) => (b, p)
       AutoWork(k, intent) => {
         if let Some(run) = on_auto && !owner.leaving() { drain_auto(s, db, owner, k, intent, blocked, run) }
         continue
@@ -982,7 +1020,10 @@ fn deliver_pending_with(
     let row = batch.session
     let key = text_column(row, "key")
     match only_keys { Some(ks) if !ks.contains(key) && !queue.is_queued(key) => continue; _ => () }
-    if catch_up.on { cap_place_taken(db, owner, key) }
+    if apart.contains(key) { continue }
+    // (a press is told of its own chat alone: another's is looked at again)
+    let fails = fn(err : String) -> Unit { if pressed == "" || key == pressed { failed.push(err) } else { look_failed(owner) } }
+    if catch_up.on && places && !cap_place_taken(db, owner, key) { continue }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     let held = fn(why : String) -> Unit { owner.failover.spans.sends.held(key, why) }
@@ -1016,7 +1057,7 @@ fn deliver_pending_with(
     }
     // (what 取消 left waits for a person: retry_now.pion)
     if key != pressed && hold_left(db, owner, key, newest) is Err(_) { continue }
-    hydrate_restored_retry_wait(db, owner, key, newest)
+    if !hydrate_restored_retry_wait(db, owner, key, newest) { continue }
     if owner.failed_input.get(key) == Some(newest) { if wakes_failed(db, owner, key) { clear_failed_input(owner, key) } else { continue } }
     match on_files_kick { Some(kick) if !owner.active.contains(key) && kick(s, row) => { held("files"); continue }; _ => () }
     match on_stopped { Some(say) if batch.person.is_some() && owner.rooms.held(key) => say(key, batch.human_at); _ => () }
@@ -1063,9 +1104,10 @@ fn deliver_pending_with(
     let keyarg = base_codec::json_str(key)
     let row_connect = text_column(row, "connect")
     let row_ws = text_column(row, "ws")
-    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms, extra_users=batch.unresolved_remote_users)? {
-      Some(pair) => pair
-      None => continue
+    let (prefix, told) = match prepare_and_format_choices(db, owner, keyarg, row_connect, row_ws, now_ms, extra_users=batch.unresolved_remote_users) {
+      Ok(Some(pair)) => pair
+      Ok(None) => continue
+      Err(err) => { fails(err); continue }
     }
     let mut widget_suffix = ""
     let widget_pairs : Array[(String, String)] = []
@@ -1105,7 +1147,7 @@ fn deliver_pending_with(
     let (notes_text, next_told) = if running.is_some() { ("", None) } else {
       match prepare_turn_notes_and_instructions(db, owner, row, isolated, home_ws_res) {
         Ok(pair) => pair
-        Err(_) => continue
+        Err(_) => { look_failed(owner); continue }
       }
     }
     let notes_prefix = if notes_text == "" { "" } else { notes_text + "\n\n" }
@@ -1155,16 +1197,20 @@ fn deliver_pending_with(
         if thawing == Some("") { held("files"); continue }
         let start = on_start_turn(s, batch, row, key, keyarg, thawing, prompt, pending, newest)
         if start is Err(_) || owner.active.contains(key) { owner.unclaim(key) }
-        if start? {
-          // (what waited for its account's limit is given with this turn)
-          owner.retries.set_team_hold(key, None)
-          mark_tags_told(owner, key, tags)
-          commit_turn_notes(db, key, next_told)
+        match start {
+          Ok(true) => {
+            // (what waited for its account's limit is given with this turn)
+            owner.retries.set_team_hold(key, None)
+            mark_tags_told(owner, key, tags)
+            commit_turn_notes(db, key, next_told)
+          }
+          Ok(false) => ()
+          Err(err) => fails(err)
         }
       }
     }
   }
-  Ok(())
+  if failed.length() > 0 { Err(failed[0]) } else { Ok(()) }
 }
 
 fn preturn_prepare_turn(
@@ -1266,7 +1312,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     let ws = text_column(row, "ws")
     match members.get(ws) {
       Some(v) => v
-      None => { let v = session_member(w, owner.data, optional(ws)); members.set(ws, v); v }
+      None => { let v = may_begin_in(owner, optional(ws)); members.set(ws, v); v }
     }
   }
   let give = fn(s : Scope, step : Option[CatchUpStep]) -> Result[Unit, String] { owner.failover.pass_status.within_scope(s, fn(s : Scope) -> Result[Unit, String] { deliver_pending_with(
@@ -1289,7 +1335,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
       let now = owner.wall_ms(w).to_double()
       // (an afresh not rotated yet: rotated first; while it cannot be, nothing starts in the old context)
       match ensure_pending_afresh(Some(w), db, owner, row, key, now.to_int64()) {
-        Err(err) => { io_eprintln(w, err); return Ok(false) }
+        Err(err) => { io_eprintln(w, err); look_failed(owner); return Ok(false) }
         Ok(_) => ()
       }
       // Job notices and messages share this idle entry. Steers and control turns start elsewhere.
@@ -1344,7 +1390,7 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
           let user_err = if is_missing_or_disabled_profile_error(err) {
             format_missing_profile_user_error(Some(w), owner.data, key, text_column(row, "runtime"), text_column(row, "profile"), err)
           } else { err }
-          if let Err(failure) = finish(w, e, db, key, turn, Some(user_err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner)) {
+          if let Err(failure) = finish(w, e, db, key, turn, Some(user_err), fail_kind=failure[0], group_bridge=Some(owner.group_bridge.clone()), data=owner.data, opener=owner.opener, remote_live=owner.remote_live, owner=Some(owner), owe=true) {
             let _ = pending_failover_started(e, keyarg)
             return Err(failure)
           }
@@ -1384,6 +1430,9 @@ fn deliver_pending(w : World, s : Scope, e : SessionEngine, db : sql_db::Db, own
     step~,
     pressed~,
   ) }) }
-  if only_keys.is_some() { return give(s, None) }
-  owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
+  look_on(s, owner, db, only_keys.is_none() && !owner.failover.catch_up.on, fn(s : Scope) -> Result[Unit, String] {
+    if only_keys.is_some() { return give(s, None) }
+    owner.inbox_changed = false
+    owner.failover.catch_up.within_scope(s, fn() -> Int64 { owner.mono_ms() }, give)
+  })
 }

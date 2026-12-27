@@ -69,6 +69,7 @@ fn fpr_post_job(
     is_progress: kind == "",
     args_str: "{}",
     signin: None,
+    runtime_settle: None,
     rid: "1",
     done: host_http::Pending::waiting(Channel::new(1)),
   }

@@ -13,9 +13,11 @@ struct SseState {
   mut turn_id : String
   mut turn_ended : Bool
   mut saw_turn_event : Bool
+  mut saw_fatal_error : Bool
   mut is_sse : Bool
   mut active_stream : Int64
   mut reopen_endpoint : String
+  mut probe_models : Array[proto::Json]
 }
 
 let STATE : SseState = SseState::{
@@ -26,9 +28,11 @@ let STATE : SseState = SseState::{
   turn_id: "",
   turn_ended: false,
   saw_turn_event: false,
+  saw_fatal_error: false,
   is_sse: true,
   active_stream: 0L,
   reopen_endpoint: "",
+  probe_models: [],
 }
 
 fn reset_state() -> Unit {
@@ -39,9 +43,95 @@ fn reset_state() -> Unit {
   STATE.turn_id = ""
   STATE.turn_ended = false
   STATE.saw_turn_event = false
+  STATE.saw_fatal_error = false
   STATE.is_sse = true
   STATE.active_stream = 0L
   STATE.reopen_endpoint = ""
+  STATE.probe_models = []
+}
+
+fn valid_http_endpoint(raw : String) -> Bool {
+  if !raw.starts_with("https://") {
+    return false
+  }
+  let prefix_len = 8
+  let mut host_end = raw.length()
+  for i in prefix_len..<raw.length() {
+    let c = raw.code_unit_at(i) & 0xFF
+    if c <= 32 || c == 127 {
+      return false
+    }
+    if c == 47 || c == 63 || c == 35 {
+      host_end = i
+      break
+    }
+  }
+  for i in host_end..<raw.length() {
+    let c = raw.code_unit_at(i) & 0xFF
+    if c <= 32 || c == 127 {
+      return false
+    }
+  }
+  host_end > prefix_len
+}
+
+fn parse_models_config(v : Option[proto::Json], fallback_model : String) -> Array[proto::Json] {
+  match v {
+    Some(proto::Json::Arr(xs)) if xs.length() > 0 => xs
+    Some(proto::Json::Str(csv)) => {
+      let out : Array[proto::Json] = []
+      for part in csv.split(",") {
+        let mut s = 0
+        let mut e = part.length()
+        while s < e && (part.code_unit_at(s) & 0xFF) <= 32 {
+          s = s + 1
+        }
+        while e > s && (part.code_unit_at(e - 1) & 0xFF) <= 32 {
+          e = e - 1
+        }
+        if e > s {
+          let m = part.slice(s, e)
+          out.push(proto::obj([("id", proto::js(m)), ("name", proto::js(m))]))
+        }
+      }
+      if out.length() > 0 {
+        out
+      } else {
+        [proto::obj([("id", proto::js(if fallback_model.length() > 0 { fallback_model } else { "demo-model" })), ("name", proto::js("HTTP+SSE Demo Model"))])]
+      }
+    }
+    _ => [proto::obj([("id", proto::js(if fallback_model.length() > 0 { fallback_model } else { "demo-model" })), ("name", proto::js("HTTP+SSE Demo Model"))])]
+  }
+}
+
+fn parse_models_response(body : String, fallback : Array[proto::Json]) -> Array[proto::Json] {
+  match proto::parse_json(body) {
+    Ok(j) => {
+      let arr = match proto::jget(j, "models") {
+        Some(proto::Json::Arr(xs)) => xs
+        _ =>
+        match proto::jget(j, "data") {
+          Some(proto::Json::Arr(xs)) => xs
+          _ => []
+        }
+      }
+      let out : Array[proto::Json] = []
+      for item in arr {
+        match item {
+          proto::Json::Str(id) if id.length() > 0 => out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(id))]))
+          proto::Json::Obj(_) => {
+            let id = proto::jstr_or(item, "id", proto::jstr_or(item, "modelId", ""))
+            if id.length() > 0 {
+              out.push(proto::obj([("id", proto::js(id)), ("name", proto::js(proto::jstr_or(item, "name", id)))]))
+            }
+          }
+          _ => ()
+        }
+      }
+      if out.length() > 0 { out } else { fallback }
+    }
+    Err(_) => fallback
+  }
 }
 
 fn starts_with_json_obj(s : String) -> Bool {
@@ -52,8 +142,15 @@ fn starts_with_json_obj(s : String) -> Bool {
   i < s.length() && s.code_unit_at(i) == 123
 }
 
-fn emit_error(fx : sdk::Effects, code : String, msg : String) -> Unit {
-  let _ = fx.runtime_emit(proto::obj([("type", proto::js("error")), ("code", proto::js(code)), ("message", proto::js(msg))]))
+fn emit_error(fx : sdk::Effects, code : String, msg : String, fatal : Bool) -> Unit {
+  let _ = fx.runtime_emit(
+    proto::obj([
+      ("type", proto::js("error")),
+      ("code", proto::js(code)),
+      ("message", proto::js(msg)),
+      ("fatal", proto::Json::Bool(fatal)),
+    ]),
+  )
 }
 
 fn emit_turn_ended(fx : sdk::Effects, tid : String, reason : String) -> Unit {
@@ -65,7 +162,8 @@ fn emit_turn_ended(fx : sdk::Effects, tid : String, reason : String) -> Unit {
     let _ = fx.runtime_http_stream_close(STATE.active_stream)
     STATE.active_stream = 0L
   }
-  let _ = fx.runtime_emit(proto::obj([("type", proto::js("turn.ended")), ("turnId", proto::js(tid)), ("stopReason", proto::js(reason))]))
+  let eff_reason = if STATE.saw_fatal_error { "error" } else { reason }
+  let _ = fx.runtime_emit(proto::obj([("type", proto::js("turn.ended")), ("turnId", proto::js(tid)), ("stopReason", proto::js(eff_reason))]))
 }
 
 fn open(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
@@ -76,15 +174,44 @@ fn open(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   reset_state()
   STATE.session_id = proto::jstr_or(req, "sessionId", "s1")
   STATE.model = proto::jstr_or(req, "model", "demo-model")
-  let ep = proto::jstr_or(ctx.config, "endpoint", "")
-  if ep.length() > 0 {
-    STATE.endpoint = ep
+  match proto::jget(ctx.config, "endpoint") {
+    Some(proto::Json::Str(ep)) if ep.length() > 0 => {
+      if !valid_http_endpoint(ep) {
+        return sdk::fail("bad_config", "endpoint must be an https:// URL with a non-empty host")
+      }
+      STATE.endpoint = ep
+    }
+    Some(proto::Json::Str(_)) => return sdk::fail("bad_config", "endpoint must be an https:// URL with a non-empty host")
+    _ => ()
   }
   STATE.secret_ref = proto::jstr_or(ctx.config, "secretRef", "")
   STATE.is_sse = proto::jstr_or(ctx.config, "framing", "") != "ndjson"
-  let models : Array[proto::Json] = match proto::jget(ctx.config, "models") {
-    Some(proto::Json::Arr(xs)) => xs
-    _ => [proto::obj([("id", proto::js(if STATE.model.length() > 0 { STATE.model } else { "demo-model" })), ("name", proto::js("HTTP+SSE Demo Model"))])]
+  let models = parse_models_config(proto::jget(ctx.config, "models"), STATE.model)
+  let is_probe = proto::jbool(req, "probe").unwrap_or(false)
+  if is_probe {
+    let probe_ep = {
+      let p = proto::jstr_or(ctx.config, "probeEndpoint", "")
+      if p.length() > 0 { p } else { proto::jstr_or(ctx.config, "modelsEndpoint", "") }
+    }
+    if probe_ep.length() > 0 {
+      if !valid_http_endpoint(probe_ep) {
+        return sdk::fail("bad_config", "probeEndpoint must be an https:// URL with a non-empty host")
+      }
+      STATE.probe_models = models
+      let fx = sdk::effects()
+      let _ = fx.get(probe_ep, STATE.secret_ref)
+      return fx.then("probe_open")
+    }
+    let fx = sdk::effects()
+    let _ = fx.runtime_emit(
+      proto::obj([
+        ("type", proto::js("session.ready")),
+        ("runtimeSessionId", proto::js(STATE.session_id)),
+        ("verified", proto::Json::Bool(false)),
+        ("models", proto::Json::Arr(models)),
+      ]),
+    )
+    return fx.finish()
   }
   let fx = sdk::effects()
   let _ = fx.runtime_emit(
@@ -106,6 +233,8 @@ fn turn_start(ctx : sdk::Ctx, req : proto::Json) -> proto::InvokeResult {
   STATE.turn_id = tid
   STATE.turn_ended = false
   STATE.saw_turn_event = false
+  STATE.saw_fatal_error = false
+  STATE.reopen_endpoint = ""
   let body = proto::obj([
     ("sessionId", proto::js(STATE.session_id)),
     ("turnId", proto::js(tid)),
@@ -176,16 +305,27 @@ fn handle_sse_line(fx : sdk::Effects, raw : String) -> Unit {
     ("", raw)
   }
   if data.length() == 0 {
+    if ev_name == "error" || ev_name == "turn.ended" {
+      STATE.saw_fatal_error = true
+      emit_error(fx, "truncated_frame", "truncated " + ev_name + " frame", true)
+    }
     return
   }
   let j = match proto::parse_json(data) {
     Ok(v) => v
     Err(e) => {
-      emit_error(fx, "bad_sse_json", e)
+      STATE.saw_fatal_error = true
+      emit_error(fx, "bad_sse_json", e, true)
       return
     }
   }
   let kind = if ev_name.length() > 0 { ev_name } else { proto::jstr_or(j, "type", "") }
+  if kind != "session.ready" {
+    let ev_tid = proto::jstr_or(j, "turnId", "")
+    if ev_tid.length() > 0 && ev_tid != STATE.turn_id {
+      return
+    }
+  }
   if kind == "text.delta" || kind == "text_delta" {
     STATE.saw_turn_event = true
     let _ = fx.runtime_emit(proto::obj([("type", proto::js("text_delta")), ("text", proto::js(proto::jstr_or(j, "text", "")))]))
@@ -241,11 +381,27 @@ fn handle_sse_line(fx : sdk::Effects, raw : String) -> Unit {
       let _ = fx.runtime_emit(proto::Json::Obj(fs))
     }
   } else if kind == "turn.ended" {
+    let ev_tid = proto::jstr_or(j, "turnId", "")
+    let reason = proto::jstr_or(j, "stopReason", "")
+    if ev_tid.length() == 0 || reason.length() == 0 {
+      STATE.saw_fatal_error = true
+      emit_error(fx, "bad_turn_ended", "turn.ended requires non-empty turnId and stopReason", true)
+      return
+    }
+    if STATE.turn_id.length() > 0 && ev_tid != STATE.turn_id {
+      return
+    }
+    if STATE.turn_ended {
+      return
+    }
     STATE.saw_turn_event = true
-    emit_turn_ended(fx, proto::jstr_or(j, "turnId", STATE.turn_id), proto::jstr_or(j, "stopReason", "end_turn"))
+    emit_turn_ended(fx, ev_tid, reason)
   } else if kind == "error" {
-    STATE.saw_turn_event = true
-    emit_error(fx, proto::jstr_or(j, "code", "runtime_error"), proto::jstr_or(j, "message", "stream error"))
+    let fatal = proto::jbool(j, "fatal").unwrap_or(true)
+    if fatal {
+      STATE.saw_fatal_error = true
+    }
+    emit_error(fx, proto::jstr_or(j, "code", "runtime_error"), proto::jstr_or(j, "message", "stream error"), fatal)
   } else {
     ()
   }
@@ -271,19 +427,26 @@ fn stream_eof(ctx : sdk::Ctx, stream : Int64, err : String) -> proto::InvokeResu
   }
   let fx = sdk::effects()
   if err.length() > 0 {
-    emit_error(fx, "stream_eof", err)
+    emit_error(fx, "stream_eof", err, true)
     emit_turn_ended(fx, STATE.turn_id, if err == "cancelled" { "cancelled" } else { "error" })
     return fx.finish()
   }
+  if STATE.turn_ended {
+    return fx.finish()
+  }
+  if STATE.saw_fatal_error {
+    emit_turn_ended(fx, STATE.turn_id, "error")
+    return fx.finish()
+  }
   let reopen = proto::jstr_or(ctx.config, "reopenOnEof", "")
-  if reopen.length() > 0 && STATE.reopen_endpoint.length() == 0 && !STATE.turn_ended {
+  if reopen.length() > 0 && STATE.reopen_endpoint.length() == 0 {
     STATE.reopen_endpoint = reopen
     let body = proto::obj([("sessionId", proto::js(STATE.session_id)), ("turnId", proto::js(STATE.turn_id))])
     let _ = fx.runtime_http_stream_post_json(reopen, body, STATE.secret_ref)
     return fx.then("open_stream:" + STATE.turn_id)
   }
-  if !STATE.turn_ended && !STATE.saw_turn_event {
-    emit_error(fx, "empty_stream", "stream closed without emitting any turn event")
+  if !STATE.saw_turn_event {
+    emit_error(fx, "empty_stream", "stream closed without emitting any turn event", true)
     emit_turn_ended(fx, STATE.turn_id, "error")
   } else {
     emit_turn_ended(fx, STATE.turn_id, "end_turn")
@@ -299,6 +462,32 @@ fn timer(ctx : sdk::Ctx, id : Int64) -> proto::InvokeResult {
 
 fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -> proto::InvokeResult {
   ignore(ctx)
+  if state == "probe_open" {
+    match sdk::http_result(results, 1L) {
+      Some((status, body)) => {
+        if status >= 200 && status < 300 {
+          let models = parse_models_response(body, STATE.probe_models)
+          let fx = sdk::effects()
+          let _ = fx.runtime_emit(
+            proto::obj([
+              ("type", proto::js("session.ready")),
+              ("runtimeSessionId", proto::js(STATE.session_id)),
+              ("verified", proto::Json::Bool(true)),
+              ("models", proto::Json::Arr(models)),
+            ]),
+          )
+          return fx.finish()
+        }
+        let code = if status == 401 || status == 403 { "auth" } else { "http_" + status.to_string() }
+        return sdk::fail(code, body)
+      }
+      None => ()
+    }
+    match sdk::failure(results, 1L) {
+      Some((code, msg)) => return sdk::fail(code, msg)
+      None => return sdk::fail("bad_result", "missing probe HTTP result")
+    }
+  }
   if state.starts_with("open_stream:") {
     let tid = state.slice(12, state.length())
     match sdk::runtime_http_stream_opened(results, 1L) {
@@ -311,7 +500,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     let fx = sdk::effects()
     match sdk::http_result(results, 1L) {
       Some((status, body)) => {
-        emit_error(fx, "http_" + status.to_string(), body)
+        emit_error(fx, "http_" + status.to_string(), body, true)
         emit_turn_ended(fx, tid, "error")
         return fx.finish()
       }
@@ -319,7 +508,7 @@ fn resume(ctx : sdk::Ctx, state : String, results : Array[proto::AsyncResult]) -
     }
     match sdk::failure(results, 1L) {
       Some((code, msg)) => {
-        emit_error(fx, code, msg)
+        emit_error(fx, code, msg, true)
         emit_turn_ended(fx, tid, "error")
         return fx.finish()
       }

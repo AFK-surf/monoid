@@ -223,3 +223,42 @@ test "hourly_calls: mid-turn stop checks matching (account, turn) and posts stop
   }
   engine.close()
 }
+
+test "hourly_calls: a turn let begin past the limit is stopped once its account has more calls than turns were last held to" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = rpf_station("hc-held", "{\"profiles\":[]}")
+  let _ = hc_make_cfg_json(dir)
+  let now_ms = 1800000300000L
+  hc_seed_profiles(db, now_ms)
+  hc_set_policy(db, "w1", "{\"version\":1,\"mode\":\"enforce\",\"accountResilience\":{\"maxCallsPerHour\":10},\"pools\":[],\"rules\":[{\"id\":\"r\"}]}")
+  rpf_insert_session(db, dir, "run1", 1L, "p1", 0)
+  sched_must(db.run("UPDATE sessions SET ws='w1' WHERE key='run1'", []).is_ok(), "set ws")
+  // (what each count since then found, -1 where it could not be made, and whether the actor came before the next)
+  let cases : Array[(String, Array[(Int, Bool)], Bool)] = [
+    ("calls left the hour", [(11, true)], false),
+    ("not counted for a moment", [(-1, true), (12, true)], false),
+    ("as many as before by the time anyone looked", [(13, false), (12, true)], false),
+    ("a call was made", [(11, true), (12, true)], true),
+    ("a call was made, not counted at first", [(-1, true), (13, true)], true),
+  ]
+  for c in cases {
+    let (what, counts, stopped) = c
+    let owner = wt_test_owner(dir)
+    let hourly = owner.failover.hourly_calls
+    let count = fn(n : Int, seen : Bool) -> Unit {
+      let found : Map[String, Int] = Map::new()
+      found.set(account_of("claude", "acct-a"), n)
+      sched_must(if n < 0 { hourly.set_error(now_ms, "not read") } else { hourly.set_ready(now_ms, found) }, what + ": told")
+      if seen { enforce_hourly_cap_running(w, db, owner, now_ms) }
+    }
+    let _ = hourly.enable_and_request(now_ms)
+    count(12, true)
+    owner.active.set("run1", Running::{ ..nac_fake_running("p1", "run1", 1L), turn: "t-1" })
+    for it in counts {
+      sched_must(!owner.stopping.contains("run1"), what + ": at work still")
+      count(it.0, it.1)
+    }
+    sched_must((owner.stopping.get("run1") == Some("t-1")) == stopped, what)
+  }
+  engine.close()
+}

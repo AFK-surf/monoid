@@ -24,6 +24,10 @@
 #   PION_WASM_OPT      web: the wasm-opt pionc runs on the release wasm (else `wasm-opt`/`moon-wasm-opt` on PATH or
 #                      ~/.moon/bin). A release web build without one fails: unoptimized it is ~6 MB larger raw.
 #                      PION_NO_WASM_OPT=1 builds without it on purpose.
+#   STILLFAIL_WEB_APP_PROFILE   web only: a wasm-split profile of this exact, optimized stillfail_web.wasm.
+#                      Unset keeps the page on one Wasm. Independent of the worker's profile.
+#   STILLFAIL_WEB_CORE_PROFILE  web only: a wasm-split profile of this exact, optimized core.wasm.
+#                      Unset builds only core.wasm. See split-web-core.sh for cached builds.
 #   ESBUILD            web: the esbuild that minifies the bundle's JS (else `esbuild` on PATH; set, it must run).
 #                      STILLFAIL_WEB_JS_MINIFY=0 copies the JS as it is; =1 fails when there is no esbuild.
 set -eu
@@ -443,6 +447,20 @@ case "$PLATFORM" in
       GVT_PID=$!
     fi
     wasm_jobs_wait
+    # Never reuse a previous build's pair, including when a cached core is copied in later.
+    rm -f "$OUT/core.hot.wasm" "$OUT/core.cold.wasm" "$OUT/core.hot.wasm.br" "$OUT/core.cold.wasm.br"
+    rm -f "$OUT/stillfail_web.hot.wasm" "$OUT/stillfail_web.cold.wasm" \
+      "$OUT/stillfail_web.hot.wasm.br" "$OUT/stillfail_web.cold.wasm.br"
+    if [ -n "${STILLFAIL_WEB_APP_PROFILE:-}" ]; then
+      sh "$SCRIPT_DIR/split-web-core.sh" "$OUT" --app
+    fi
+    if [ -n "${STILLFAIL_WEB_CORE_PROFILE:-}" ]; then
+      if [ "${STILLFAIL_NO_CORE_WASM:-0}" = 1 ]; then
+        echo "build-stillfail.sh: run split-web-core.sh after restoring the cached core.wasm" >&2
+        exit 1
+      fi
+      sh "$SCRIPT_DIR/split-web-core.sh" "$OUT"
+    fi
     [ "${STILLFAIL_NO_CORE_WASM:-0}" = "1" ] || chmod u+w "$OUT/core.wasm"
     [ "$PDF_BUILT" = 0 ] || chmod u+w "$OUT/pdf-worker.wasm"
     if [ -n "$GVT_PID" ]; then

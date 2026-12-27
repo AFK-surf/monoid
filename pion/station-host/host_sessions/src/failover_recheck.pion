@@ -430,7 +430,7 @@ fn handle_auth_failure_ended(
 
 // A session has at most one suspended turn. Only an auth recheck retains a Running and its mailbox.
 fn has_suspended_turn(owner : TurnOwner, key : String) -> Bool {
-  owner.failover.pending_borrowed_failover.contains(key) || owner.failover.pending_afresh_carry.contains(key) || has_auth_recheck_waiter(owner, key) || owner.failover.codex_updates.turn_of(key) is Some(_)
+  owner.failover.pending_borrowed_failover.contains(key) || owner.failover.pending_afresh_carry.contains(key) || has_auth_recheck_waiter(owner, key) || owner.failover.codex_updates.turn_of(key) is Some(_) || owner.failover.turn_ends.pending_connect_settle.contains(key)
 }
 
 fn take_suspended_turn(owner : TurnOwner, key : String) -> Option[String] {

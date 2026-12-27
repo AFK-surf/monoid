@@ -684,17 +684,21 @@ fn pending_input_arrived_after(db : sql_db::Db, owner : TurnOwner, key : String,
 }
 
 // Lazily hydrates `failed_input` for a `rate_limit:` or `borrow_not_lent:` waiting timer restored
-// across a station restart/handover without querying `deliveries` during `restore_handed`.
-fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Unit {
+// across a station restart/handover without querying `deliveries` during `restore_handed`. False where
+// it could not be read now whether more was said since: its mark stays for the next look.
+fn hydrate_restored_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String, newest : String) -> Bool {
   let ended_at = match owner.failover.restored_retry_waits.get(key) {
     Some(at) => at
-    None => return
+    None => return true
+  }
+  if owner.waiting.contains(key) && !owner.failed_input.contains(key) {
+    match pending_input_arrived_after(db, owner, key, ended_at) {
+      Ok(more) => if !more { fail_input(owner, key, newest) }
+      Err(_) => return false
+    }
   }
   let _ = owner.failover.restored_retry_waits.remove(key)
-  if !owner.waiting.contains(key) || owner.failed_input.contains(key) { return }
-  if !(pending_input_arrived_after(db, owner, key, ended_at) is Ok(true)) {
-    fail_input(owner, key, newest)
-  }
+  true
 }
 
 // Whether `key`'s pending inbox is held by `failed_input` (or an unhydrated restored retry wait)
@@ -720,7 +724,9 @@ fn held_for_retry_wait(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool
   }
   match before_pause(db, key) {
     Ok(Some(last)) => is_rate_limit_refill(last) || is_borrow_retry_wait(last)
-    _ => false
+    Ok(None) => false
+    // (not read now: held still, or what waits by itself would be let go of for it)
+    Err(_) => true
   }
 }
 

@@ -575,5 +575,6 @@ fn chat_window_gone(r : ChatRef, wid : Int) -> Unit {
     // (no page of it left here to read it on: where it was left told the core, as a page left tells it, its read let
     // go of: sfpages' chat_read_left)
     (chat_window_closed_left.v)(r)
+    leave_reading(r.station + "\u{1}" + r.session)
   }
 }

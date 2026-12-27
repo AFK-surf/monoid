@@ -334,23 +334,29 @@ export async function bootStillfail({ wasmUrl, wasmBytes, wordsUrl, wordsLang, w
       wasmUrl: pdfWasmUrl ?? new URL("./pdf-worker.wasm" + search, import.meta.url),
     });
   }
-  let instance;
-  if (wasmBytes) {
+  const split = !wasmBytes && globalThis.__mbSplitApp;
+  let instance, page;
+  if (split) {
+    page = await split(rt, hostBridge, globalThis.__mbhost);
+    instance = page.instance;
+  } else if (wasmBytes) {
     instance = (await WebAssembly.instantiate(wasmBytes, rt.imports)).instance;
   } else {
     const url = wasmUrl ?? new URL("./stillfail_web.wasm", import.meta.url);
     instance = await fetchAndInstantiateWasm(url, rt.imports, { fetchImpl, retryDelays, stallMs });
   }
   await firstWords;
-  rt.bindExports(instance.exports);
+  rt.bindExports(page?.exports ?? instance.exports);
   globalThis.__mbBootChannelDone?.("app");
   const unwatchSandboxed = watchSandboxedFrames();
   if (typeof beforeRun === "function") await beforeRun();
   const run = instance.exports.main ?? instance.exports._start;
   // (through the host bridge's fail-stop, as every call into the instance: a throw out of `main` ends the instance
   // once, stopping its frames and telling the page `invar:fatal`, and still fails this boot for the page to show)
-  hostBridge.enter(run, 0, 0n);
-  const failed = hostBridge.dead();
+  let failed;
+  if (page) failed = await page.start(run);
+  else hostBridge.enter(run, 0, 0n);
+  failed ??= hostBridge.dead();
   if (failed !== null) {
     unwatchSandboxed();
     gpuBridge.dispose?.();

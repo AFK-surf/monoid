@@ -334,6 +334,42 @@ fn RunnerSocket::take_in(self : RunnerSocket, w : World, ms~ : Int = RUNNER_WAIT
 }
 
 // Read on until `stop` is cancelled, in place of what it was opened with.
+fn RunnerSocket::has_pending_output(self : RunnerSocket, w~ : Option[World] = None) -> Bool {
+  if !self.queue.is_empty() || self.parts.size > 0 { return true }
+  match w {
+    Some(world) => {
+      match self.reactor.wait(world, 0) {
+        Ok(events) => {
+          for ev in events {
+            match ev {
+              Source(RunnerOutput, _) => {
+                let buf = StringBuilder::new()
+                let n = tcp_read_nb(world, self.fd, buf, 65536)
+                if n == net::IO_AGAIN { continue }
+                if n <= 0 {
+                  self.broke = Some(RunnerBreak::{ unsent: false, cut: false, late: false })
+                  self.queue.push(Closed)
+                  return true
+                }
+                for line in self.parts.lines(buf.to_string().to_bytes()) {
+                  if self.frame(world, line).is_err() { return true }
+                }
+                if self.parts.size > 1048576 || !self.queue.is_empty() || self.parts.size > 0 {
+                  return true
+                }
+              }
+              _ => ()
+            }
+          }
+        }
+        Err(_) => ()
+      }
+      !self.queue.is_empty() || self.parts.size > 0
+    }
+    None => false
+  }
+}
+
 fn RunnerSocket::read_under(self : RunnerSocket, w : World, stop : host_runtime::CancelToken) -> Bool {
   let opened : Result[host_runtime::Reactor[RunnerSource],String] = host_runtime::Reactor::open(w,stop)
   let reactor = match opened { Ok(r) => r; Err(_) => return false }

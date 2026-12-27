@@ -230,10 +230,10 @@ test "classic sync: classic null clears all switches" {
   cls_must(cls_classic_of_view(core) == "", "optimistic clear")
   cls_must(reqs.length() == 2, "clear PATCH sent")
   cls_must(
-    cls_classic_str(reqs[1].body) == "{\"autoScroll\":false,\"composerOpen\":false,\"escStop\":false,\"instantReply\":false,\"modelInstant\":false,\"stopOnEmpty\":false,\"workingStop\":false}",
+    cls_classic_str(reqs[1].body) == "{\"agentClickModel\":false,\"autoScroll\":false,\"composerOpen\":false,\"escStop\":false,\"instantReply\":false,\"modelInstant\":false,\"stopOnEmpty\":false,\"workingStop\":false}",
     "clear classic body",
   )
-  cls_must(cls_ops_count(reqs[1].body) == 7, "clear body has op_id for all 7 keys")
+  cls_must(cls_ops_count(reqs[1].body) == 8, "clear body has op_id for all 8 keys")
   for k in store::classic_keys() {
     cls_must(cls_op_id(reqs[1].body, k).length() > 0, "clear op_id for " + k)
   }
@@ -495,4 +495,94 @@ test "classic sync: op_id uses per-operation random bytes without device_id and 
   let op_fb2 = cls_op_id(fb_reqs[1].body, "escStop")
   cls_must(op_fb1.length() > 0 && op_fb2.length() > 0 && op_fb1 != op_fb2, "zero-entropy fallback op_ids distinct")
   cls_must(!op_fb1.contains(dev_pub) && !op_fb1.contains("deadbeef") && !op_fb2.contains(dev_pub) && !op_fb2.contains("deadbeef"), "zero-entropy fallback omits device_id")
+}
+
+test "classic sync: same rev fills newly added key, ignores identical/older rev, and preserves pending" {
+  let rt = effect::Runtime::new()
+  let reqs : Array[ClassicReq] = []
+  let (core, _) = cls_core(rt, "u-alice", reqs)
+  let _ = core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let _ = core.drain_pending_wire_events()
+
+  // Simulate an older 7-key client that persisted rev 5 without agentClickModel.
+  let _ = store::put_classic_sync_doc(
+    core.db,
+    store::ClassicSyncDoc::{
+      classic: store::classic_map_from_json(Some(cls_parse("{\"stopOnEmpty\":true}"))),
+      rev: 5,
+      pending: Map::new(),
+      pending_ops: Map::new(),
+      next_op_seq: 0,
+    },
+  )
+  cls_must(cls_classic_of_view(core) == "{\"stopOnEmpty\":true}", "seeded old rev 5 view")
+
+  // 1. After upgrade, same rev 5 arrives with agentClickModel:true -> backfills and refreshes prefs.
+  core.on_cloud_event(
+    "u-alice",
+    CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":5,\"classic\":{\"agentClickModel\":true,\"stopOnEmpty\":true}}")),
+  )
+  cls_must(cls_classic_of_view(core) == "{\"agentClickModel\":true,\"stopOnEmpty\":true}", "same rev backfilled agentClickModel")
+  cls_must(core.drain_pending_wire_events().length() > 0, "prefs topic refreshed on same-rev backfill")
+  match store::get_classic_sync_doc(core.db) {
+    sql::SqlResult::Ok(Some(doc)) => cls_must(doc.rev == 5 && doc.classic.get("agentClickModel") == Some(true), "backfilled doc persisted at rev 5")
+    _ => panic("classic_sync_test: expected backfilled doc")
+  }
+
+  // 2. Receiving the exact same rev 5 snapshot again is a no-op (no prefs refresh).
+  core.on_cloud_event(
+    "u-alice",
+    CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":5,\"classic\":{\"agentClickModel\":true,\"stopOnEmpty\":true}}")),
+  )
+  cls_must(core.drain_pending_wire_events().length() == 0, "identical same-rev snapshot must not refresh prefs")
+  cls_must(cls_classic_of_view(core) == "{\"agentClickModel\":true,\"stopOnEmpty\":true}", "view unchanged on identical same rev")
+
+  // 3. Lower rev 4 is strictly ignored.
+  core.on_cloud_event(
+    "u-alice",
+    CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":4,\"classic\":{\"escStop\":true}}")),
+  )
+  cls_must(core.drain_pending_wire_events().length() == 0, "lower rev must not refresh prefs")
+  cls_must(cls_classic_of_view(core) == "{\"agentClickModel\":true,\"stopOnEmpty\":true}", "lower rev ignored")
+  match store::get_classic_sync_doc(core.db) {
+    sql::SqlResult::Ok(Some(doc)) => cls_must(doc.rev == 5 && doc.classic.get("escStop").is_none(), "rev stayed 5")
+    _ => panic("classic_sync_test: expected doc after lower rev")
+  }
+
+  // 4. Same-rev backfill with local pending preserves pending/pending_ops and keeps pending winning in prefs view.
+  let p_reqs : Array[ClassicReq] = []
+  let (p_core, _) = cls_core(rt, "u-alice", p_reqs)
+  let _ = p_core.handle_wire("{\"id\":1,\"subscribe\":{\"topic\":\"prefs\"}}")
+  let _ = store::put_classic_sync_doc(
+    p_core.db,
+    store::ClassicSyncDoc::{
+      classic: store::classic_map_from_json(Some(cls_parse("{\"stopOnEmpty\":true}"))),
+      rev: 5,
+      pending: Map::new(),
+      pending_ops: Map::new(),
+      next_op_seq: 0,
+    },
+  )
+  let _ = cls_prefs_set(p_core, 1L, "{\"classic\":{\"agentClickModel\":false}}")
+  cls_must(p_reqs.length() == 1, "local pending PATCH sent")
+  let op_local = cls_op_id(p_reqs[0].body, "agentClickModel")
+  cls_must(op_local.length() > 0, "local pending op_id minted")
+  cls_reply_err(p_reqs[0], "network_error")
+  let _ = p_core.drain_pending_wire_events()
+
+  p_core.on_cloud_event(
+    "u-alice",
+    CloudEvent::Other("classic", cls_parse("{\"type\":\"classic\",\"rev\":5,\"classic\":{\"agentClickModel\":true,\"stopOnEmpty\":true}}")),
+  )
+  cls_must(cls_classic_of_view(p_core) == "{\"stopOnEmpty\":true}", "local pending false still wins over backfilled server true")
+  cls_must(p_core.drain_pending_wire_events().length() == 0, "no prefs refresh when effective state is unchanged")
+  match store::get_classic_sync_doc(p_core.db) {
+    sql::SqlResult::Ok(Some(doc)) => {
+      cls_must(doc.rev == 5 && doc.classic.get("agentClickModel") == Some(true), "server classic backfilled even with pending")
+      cls_must(doc.pending.get("agentClickModel") == Some(false), "local pending preserved")
+      cls_must(doc.pending_ops.get("agentClickModel") == Some(op_local), "local pending_ops preserved")
+    }
+    _ => panic("classic_sync_test: expected pending doc")
+  }
+  cls_must(p_reqs.length() == 2 && cls_op_id(p_reqs[1].body, "agentClickModel") == op_local, "preserved pending op_id flushed")
 }

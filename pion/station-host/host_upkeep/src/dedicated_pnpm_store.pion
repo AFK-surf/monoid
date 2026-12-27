@@ -1,0 +1,529 @@
+// Dedicated-host `.pnpm-store` daily prune and stale cross-major store retirement.
+// Never deletes files by `nlink == 1` (btrfs reflinks report nlink == 1 for linked files).
+// Always passes `--store-dir <data>/.pnpm-store` (never `.../v11`) and restricts `store prune`
+// to verified pnpm 12.18.0+ within the 12.x line (10.x unlinks nlink === 1; 12.16.0 fixed
+// copy/clone retention and 12.18.0 fixed custom modulesDir).
+// Runs only when the host role is Dedicated; Personal hosts make zero `.pnpm-store`, `pnpm`, or `/proc` calls.
+
+import "base_codec"
+import "host_runtime"
+import "host_shim"
+import "station_jobs"
+import "station_sys"
+
+let PNPM_STORE_EVERY_MS : Int64 = station_jobs::DAY_MS
+let PNPM_OLD_STORE_IDLE_MS : Int64 = 14L * station_jobs::DAY_MS
+let PNPM_CMDLINE_MAX_BYTES : Int64 = 65536L
+let PNPM_MAX_SCAN_ENTRIES : Int = 250000
+let PNPM_MAX_SCAN_DEPTH : Int = 32
+let PNPM_SCAN_MAX_MS : Int64 = 15000L
+
+fn memo_dedicated_ports(ports : station_jobs::DedicatedCachePorts) -> station_jobs::DedicatedCachePorts {
+  let home_cached : Array[Option[String]] = [None]
+  let home_read = [false]
+  let memo_home = fn() -> Option[String] {
+    if !home_read[0] {
+      home_read[0] = true
+      home_cached[0] = (ports.homedir)()
+    }
+    home_cached[0]
+  }
+  station_jobs::DedicatedCachePorts::{ ..ports, homedir: memo_home }
+}
+
+/// Injectable OS/process ports for deterministic unit tests of `.pnpm-store` maintenance.
+pub struct PnpmStorePorts {
+  pub os_name : () -> String
+  pub self_pid : () -> Int
+  pub current_uid : () -> Int
+  pub proc_dir : String
+  pub list_dir : (String) -> Option[Array[String]]
+  pub read_bytes_capped : (String, Int64) -> Result[Bytes, station_sys::StrictReadErr]
+  pub lstat_raw : (String) -> Option[String]
+  pub lstat_raw_err : (String) -> Result[String, Int]
+  pub stat_raw_err : (String) -> Result[String, Int]
+  pub realpath : (String) -> Option[String]
+  pub mono_now : () -> Int64
+  pub run_cmd : (Array[String], Int) -> Result[String, String]
+  pub remove_tree : (String, String, Int) -> Result[Unit, String]
+}
+
+fn pnpm_system_ports(w : World, t : host_runtime::CancelToken) -> PnpmStorePorts {
+  PnpmStorePorts::{
+    os_name: fn() -> String { station_sys::os_name() },
+    self_pid: fn() -> Int { host_shim::pid() },
+    current_uid: fn() -> Int { station_sys::getuid() },
+    proc_dir: "/proc",
+    list_dir: fn(p : String) -> Option[Array[String]] { station_sys::read_dir(p) },
+    read_bytes_capped: fn(p : String, limit : Int64) -> Result[Bytes, station_sys::StrictReadErr] {
+      station_sys::read_file_strict_capped(p, limit)
+    },
+    lstat_raw: fn(p : String) -> Option[String] { station_sys::lstat_raw(p) },
+    lstat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::lstat_raw_err(p) },
+    stat_raw_err: fn(p : String) -> Result[String, Int] { station_sys::stat_raw_err(p) },
+    realpath: fn(p : String) -> Option[String] { station_sys::realpath(p) },
+    mono_now: fn() -> Int64 { clock_monotonic_us() / 1000L },
+    run_cmd: fn(args : Array[String], timeout_ms : Int) -> Result[String, String] {
+      command(w, t, args, timeout_ms)
+    },
+    remove_tree: fn(root : String, path : String, timeout_ms : Int) -> Result[Unit, String] {
+      remove_tree_under_root_cancellable(w, t, root, path, timeout_ms)
+    },
+  }
+}
+
+fn split_nul_bytes(raw : Bytes) -> Array[String] {
+  let out : Array[String] = []
+  let mut start = 0
+  let n = raw.length()
+  for i in 0..<n {
+    if raw[i].to_int() == 0 {
+      if i > start { out.push(raw.slice(start, i).to_string()) }
+      start = i + 1
+    }
+  }
+  if start < n { out.push(raw.slice(start, n).to_string()) }
+  out
+}
+
+fn cmd_basename(tok : String) -> String {
+  let norm = tok.replace("\\", "/")
+  let mut last = -1
+  for i in 0..<norm.length() {
+    if norm.code_unit_at(i) == 47 { last = i }
+  }
+  let base = if last >= 0 { norm.slice(last + 1, norm.length()) } else { norm }
+  station_common::ascii_lower(base)
+}
+
+fn is_pnpm_script_name(base : String) -> Bool {
+  base == "pnpm" || base == "pnpm.cjs" || base == "pnpm.js" || base == "pnpm.mjs" || base == "pnpm-native"
+}
+
+fn is_corepack_script_name(base : String) -> Bool {
+  base == "corepack" || base == "corepack.cjs" || base == "corepack.js" || base == "corepack.mjs"
+}
+
+fn is_node_bin_name(base : String) -> Bool {
+  base == "node" || base == "node.exe" || base == "nodejs"
+}
+
+fn is_node_value_flag(tok : String) -> Bool {
+  tok == "-r" || tok == "--require" || tok == "--import" || tok == "--loader" || tok == "--experimental-loader" || tok == "--conditions" || tok == "-C" || tok == "--env-file"
+}
+
+fn is_version_flag(tok : String) -> Bool {
+  tok == "--version" || tok == "-v"
+}
+
+fn next_positional_index(argv : Array[String], start : Int, node_flags : Bool) -> Int {
+  let mut i = start
+  while i < argv.length() {
+    let tok = argv[i]
+    if tok == "--" { return i + 1 }
+    if tok.starts_with("-") {
+      i += if node_flags && is_node_value_flag(tok) && !tok.contains("=") { 2 } else { 1 }
+      continue
+    }
+    return i
+  }
+  argv.length()
+}
+
+fn is_only_version_after(argv : Array[String], idx : Int) -> Bool {
+  idx + 1 == argv.length() - 1 && is_version_flag(argv[idx + 1])
+}
+
+fn is_active_pnpm_argv(argv : Array[String]) -> Bool {
+  if argv.length() == 0 { return false }
+  let cmd0 = cmd_basename(argv[0])
+  if is_pnpm_script_name(cmd0) {
+    return !is_only_version_after(argv, 0)
+  }
+  if is_node_bin_name(cmd0) {
+    let idx = next_positional_index(argv, 1, true)
+    if idx >= argv.length() { return false }
+    let base = cmd_basename(argv[idx])
+    if is_pnpm_script_name(base) {
+      return !is_only_version_after(argv, idx)
+    }
+    if is_corepack_script_name(base) {
+      let sub = next_positional_index(argv, idx + 1, false)
+      if sub < argv.length() && cmd_basename(argv[sub]) == "pnpm" {
+        return !is_only_version_after(argv, sub)
+      }
+    }
+    return false
+  }
+  if is_corepack_script_name(cmd0) {
+    let sub = next_positional_index(argv, 1, false)
+    if sub < argv.length() && cmd_basename(argv[sub]) == "pnpm" {
+      return !is_only_version_after(argv, sub)
+    }
+  }
+  false
+}
+
+/// Returns `Some(true)` if active pnpm exists, `Some(false)` if none, or `None` on unreadable `/proc`.
+fn has_active_pnpm_process(t : host_runtime::CancelToken, my_uid : Int64, ports : PnpmStorePorts) -> Option[Bool] {
+  let pids = (ports.list_dir)(ports.proc_dir)?
+  let self_str = (ports.self_pid)().to_string()
+  let mut seen = 0
+  for pid in pids {
+    if seen % 64 == 0 && host_runtime::cancelled(t) { return None }
+    seen += 1
+    if !is_ascii_digits(pid) || pid == self_str { continue }
+    let pdir = ports.proc_dir + "/" + pid
+    let pid_st = match (ports.lstat_raw_err)(pdir) {
+      Ok(raw) => match parse_posix_lstat(raw) { Some(s) => s; None => return None }
+      Err(-2) => continue
+      Err(_) => return None
+    }
+    let bytes = match (ports.read_bytes_capped)(pdir + "/cmdline", PNPM_CMDLINE_MAX_BYTES) {
+      Ok(b) => b
+      Err(station_sys::StrictReadErr::NotFound) => continue
+      Err(station_sys::StrictReadErr::TooLarge) => return None
+      Err(_) => {
+        if pid_st.uid == my_uid { return None }
+        continue
+      }
+    }
+    if is_active_pnpm_argv(split_nul_bytes(bytes)) { return Some(true) }
+  }
+  Some(false)
+}
+
+fn parse_pnpm_semver(output : String) -> Option[(Int, Int, Int)] {
+  let mut line = ""
+  for raw in output.split("\n") {
+    let t = raw.trim()
+    if t != "" { line = t }
+  }
+  let parts = line.split(".")
+  if parts.length() != 3 { return None }
+  if !is_ascii_digits(parts[0]) || !is_ascii_digits(parts[1]) || !is_ascii_digits(parts[2]) { return None }
+  let maj = base_codec::parse_int64_str(parts[0])?
+  let min = base_codec::parse_int64_str(parts[1])?
+  let pat = base_codec::parse_int64_str(parts[2])?
+  if maj <= 0L || maj > 10000L || min < 0L || min > 10000L || pat < 0L || pat > 10000L { return None }
+  Some((maj.to_int(), min.to_int(), pat.to_int()))
+}
+
+fn is_safe_pnpm_prune_version(v : (Int, Int, Int)) -> Bool {
+  let (maj, min, _pat) = v
+  maj == 12 && min >= 18
+}
+
+fn parse_store_major_name(name : String) -> Option[Int] {
+  if !name.starts_with("v") || name.length() < 2 { return None }
+  let num_str = name.slice(1, name.length())
+  if !is_ascii_digits(num_str) { return None }
+  let n = base_codec::parse_int64_str(num_str)?
+  if n <= 0L || n > 1000000L { return None }
+  Some(n.to_int())
+}
+
+fn parse_pnpm_store_active_major(
+  output : String,
+  store_root : String,
+  my_uid : Int64,
+  store_dev : String,
+  ports : PnpmStorePorts,
+) -> Option[Int] {
+  let mut last_line = ""
+  for line in output.split("\n") {
+    let trimmed = line.trim()
+    if trimmed != "" { last_line = trimmed }
+  }
+  if last_line == "" { return None }
+  let clean = strip_trailing_slashes_keep_root(last_line)
+  if !safe_absolute(clean) { return None }
+  let mut last_slash = -1
+  for i in 0..<clean.length() {
+    if clean.code_unit_at(i) == 47 { last_slash = i }
+  }
+  if last_slash <= 0 { return None }
+  let parent = clean.slice(0, last_slash)
+  let leaf = clean.slice(last_slash + 1, clean.length())
+  let major = parse_store_major_name(leaf)?
+  let real_parent = (ports.realpath)(parent)?
+  let real_root = (ports.realpath)(store_root)?
+  if real_parent != real_root { return None }
+  let active_path = real_root + "/" + leaf
+  if verified_owned_dir(active_path, my_uid, Some(store_dev), ports.lstat_raw, ports.realpath).is_none() {
+    return None
+  }
+  Some(major)
+}
+
+fn pnpm_max_ts(a : Int64, b : Int64) -> Int64 {
+  if b > a { b } else { a }
+}
+
+fn pnpm_scan_full_mtime(
+  t : host_runtime::CancelToken,
+  dir : String,
+  my_uid : Int64,
+  store_dev : String,
+  deadline : Int64,
+  seen_ref : Array[Int],
+  ports : PnpmStorePorts,
+) -> Option[Int64] {
+  let root_st = match (ports.lstat_raw)(dir) {
+    Some(raw) => parse_posix_lstat(raw)?
+    None => {
+      if (ports.stat_raw_err)(dir) is Err(-2) { return Some(0L) }
+      return None
+    }
+  }
+  if root_st.kind != "dir" || root_st.uid != my_uid || root_st.dev != store_dev { return None }
+  if (ports.realpath)(dir) != Some(dir) { return None }
+  let mut newest = root_st.mtime_ms
+  let stack : Array[(String, Int)] = [(dir, 0)]
+  while stack.length() > 0 {
+    if host_runtime::cancelled(t) || (ports.mono_now)() >= deadline { return None }
+    let (cur, depth) = match stack.pop() { Some(v) => v; None => break }
+    let entries = (ports.list_dir)(cur)?
+    for name in entries {
+      seen_ref[0] = seen_ref[0] + 1
+      if seen_ref[0] > PNPM_MAX_SCAN_ENTRIES { return None }
+      if seen_ref[0] % 64 == 0 && (host_runtime::cancelled(t) || (ports.mono_now)() >= deadline) { return None }
+      if !safe_entry_name(name) { return None }
+      let ep = cur + "/" + name
+      let est = parse_posix_lstat((ports.lstat_raw)(ep)?)?
+      if est.uid != my_uid || est.dev != store_dev { return None }
+      newest = pnpm_max_ts(newest, est.mtime_ms)
+      if est.kind == "dir" {
+        if depth >= PNPM_MAX_SCAN_DEPTH { return None }
+        if (ports.realpath)(ep) != Some(ep) { return None }
+        stack.push((ep, depth + 1))
+      } else if est.kind != "file" {
+        return None
+      }
+    }
+  }
+  Some(newest)
+}
+
+fn pnpm_projects_all_dangling(
+  t : host_runtime::CancelToken,
+  old_dir : String,
+  my_uid : Int64,
+  store_dev : String,
+  ports : PnpmStorePorts,
+) -> Option[Int64] {
+  let proj_dir = old_dir + "/projects"
+  let proj_st = verified_owned_dir(proj_dir, my_uid, Some(store_dev), ports.lstat_raw, ports.realpath)?
+  let mut newest = proj_st.mtime_ms
+  let proj_entries = (ports.list_dir)(proj_dir)?
+  // Require at least one dangling symlink; empty `projects/` fails closed.
+  if proj_entries.length() == 0 { return None }
+  for name in proj_entries {
+    if host_runtime::cancelled(t) { return None }
+    if !safe_entry_name(name) { return None }
+    let ep = proj_dir + "/" + name
+    let est = parse_posix_lstat((ports.lstat_raw)(ep)?)?
+    if est.kind != "link" { return None }
+    if !((ports.stat_raw_err)(ep) is Err(-2)) { return None }
+    newest = pnpm_max_ts(newest, est.mtime_ms)
+  }
+  Some(newest)
+}
+
+fn pnpm_old_store_retirable_id(
+  t : host_runtime::CancelToken,
+  old_dir : String,
+  my_uid : Int64,
+  store_dev : String,
+  now : Int64,
+  ports : PnpmStorePorts,
+) -> Option[String] {
+  let old_st = verified_owned_dir(old_dir, my_uid, Some(store_dev), ports.lstat_raw, ports.realpath)?
+  let mut newest = old_st.mtime_ms
+  let top_entries = (ports.list_dir)(old_dir)?
+  for name in top_entries {
+    if !safe_entry_name(name) { return None }
+    let ep = old_dir + "/" + name
+    let est = parse_posix_lstat((ports.lstat_raw)(ep)?)?
+    if est.uid != my_uid || est.dev != store_dev || est.kind == "link" { return None }
+    newest = pnpm_max_ts(newest, est.mtime_ms)
+    if est.kind == "dir" {
+      if name != "projects" && name != "files" && name != "index" && name != "tmp" { return None }
+    } else if est.kind != "file" {
+      return None
+    }
+  }
+  newest = pnpm_max_ts(newest, pnpm_projects_all_dangling(t, old_dir, my_uid, store_dev, ports)?)
+  for meta in ["index.db", "index.db-wal", "index.db-shm"] {
+    let mp = old_dir + "/" + meta
+    match (ports.lstat_raw)(mp) {
+      Some(raw) => match parse_posix_lstat(raw) {
+        Some(ms) if ms.kind == "file" && ms.uid == my_uid && ms.dev == store_dev => {
+          newest = pnpm_max_ts(newest, ms.mtime_ms)
+        }
+        _ => return None
+      }
+      None => {
+        if !((ports.stat_raw_err)(mp) is Err(-2)) { return None }
+      }
+    }
+  }
+  let deadline = (ports.mono_now)() + PNPM_SCAN_MAX_MS
+  let seen_ref = [0]
+  for sub in ["index", "tmp", "files"] {
+    let m = pnpm_scan_full_mtime(t, old_dir + "/" + sub, my_uid, store_dev, deadline, seen_ref, ports)?
+    newest = pnpm_max_ts(newest, m)
+  }
+  if now - newest < PNPM_OLD_STORE_IDLE_MS { return None }
+  Some(old_st.dev + ":" + old_st.ino)
+}
+
+fn pnpm_base_argv(store_root : String, subcmd : Array[String], with_store_dir : Bool = true) -> Array[String] {
+  let args : Array[String] = [
+    "env", "-C", "/", "CI=true", "npm_config_manage_package_manager_versions=false", "pnpm",
+  ]
+  if with_store_dir {
+    args.push("--store-dir")
+    args.push(store_root)
+  }
+  for a in subcmd { args.push(a) }
+  args
+}
+
+fn is_missing_pnpm_err(e : String) -> Bool {
+  e.starts_with("ENOENT:") || e == "exit 127"
+}
+
+fn run_pnpm_store_with(
+  t : host_runtime::CancelToken,
+  data : String,
+  now : Int64,
+  is_dedicated : () -> Bool,
+  ports : PnpmStorePorts,
+  on_error : (String) -> Unit,
+  use_bg : Bool = true,
+) -> (Bool, Array[String]) {
+  if host_runtime::cancelled(t) || !is_dedicated() { return (false, []) }
+  if (ports.os_name)() != "linux" { return (false, []) }
+  let real_data = match (ports.realpath)(data) { Some(p) => p; None => return (false, []) }
+  let my_uid = (ports.current_uid)().to_int64()
+  let data_st = match (ports.lstat_raw)(real_data) {
+    Some(raw) => match parse_posix_lstat(raw) { Some(s) if s.kind == "dir" => s; _ => return (false, []) }
+    None => return (false, [])
+  }
+  let store_root = real_data + "/.pnpm-store"
+  if (ports.lstat_raw)(store_root).is_none() { return (false, []) }
+  let store_st = match verified_owned_dir(store_root, my_uid, Some(data_st.dev), ports.lstat_raw, ports.realpath) {
+    Some(s) => s
+    None => return (false, [])
+  }
+  match has_active_pnpm_process(t, my_uid, ports) {
+    Some(false) => ()
+    _ => return (false, [])
+  }
+  let ver = match (ports.run_cmd)(pnpm_base_argv(store_root, ["--version"], with_store_dir=false), 15000) {
+    Ok(out) => parse_pnpm_semver(out)
+    Err(e) => {
+      if !is_missing_pnpm_err(e) { on_error("upkeep: pnpm --version failed: " + e) }
+      return (true, [])
+    }
+  }
+  match ver {
+    Some(v) if is_safe_pnpm_prune_version(v) => ()
+    _ => return (true, [])
+  }
+  let path_argv = pnpm_base_argv(store_root, ["store", "path"])
+  let active_major = match (ports.run_cmd)(path_argv, 30000) {
+    Ok(out) => parse_pnpm_store_active_major(out, store_root, my_uid, store_st.dev, ports)
+    Err(e) => {
+      if !is_missing_pnpm_err(e) { on_error("upkeep: pnpm store path failed: " + e) }
+      return (true, [])
+    }
+  }
+  let major = match active_major { Some(m) => m; None => return (true, []) }
+  if host_runtime::cancelled(t) || !is_dedicated() { return (false, []) }
+  match has_active_pnpm_process(t, my_uid, ports) {
+    Some(false) => ()
+    _ => return (false, [])
+  }
+  let prune_base = pnpm_base_argv(store_root, ["store", "prune"])
+  let prune_argv = if use_bg { background_argv(prune_base) } else { prune_base }
+  match (ports.run_cmd)(prune_argv, 120000) {
+    Ok(_) => ()
+    Err(e) => on_error("upkeep: pnpm store prune failed: " + e)
+  }
+  let retired : Array[String] = []
+  let entries = match (ports.list_dir)(store_root) { Some(xs) => xs; None => return (true, retired) }
+  for name in entries {
+    if host_runtime::cancelled(t) || !is_dedicated() { break }
+    match parse_store_major_name(name) { Some(v) if v < major => (); _ => continue }
+    let old_dir = store_root + "/" + name
+    let old_id = match pnpm_old_store_retirable_id(t, old_dir, my_uid, store_st.dev, now, ports) {
+      Some(id) => id
+      None => continue
+    }
+    if host_runtime::cancelled(t) || !is_dedicated() { break }
+    // Re-run full identity + dangling projects + 14d mtime check right before removal.
+    match pnpm_old_store_retirable_id(t, old_dir, my_uid, store_st.dev, now, ports) {
+      Some(fresh_id) if fresh_id == old_id => ()
+      _ => continue
+    }
+    match has_active_pnpm_process(t, my_uid, ports) {
+      Some(false) => ()
+      _ => break
+    }
+    match (ports.remove_tree)(real_data, old_dir, 120000) {
+      Ok(_) => retired.push(name)
+      Err(e) => on_error("upkeep: pnpm old store " + name + " not removed: " + e)
+    }
+  }
+  (true, retired)
+}
+
+fn DedicatedCacheState::merge_last_pnpm_store_at(self : DedicatedCacheState, disk_val : Option[Int64]) -> Option[Int64] {
+  self.inner.with_lock(fn(f) {
+    f.last_pnpm_store_at = merge_newer_ts(disk_val, f.last_pnpm_store_at)
+    f.last_pnpm_store_at
+  })
+}
+
+fn DedicatedCacheState::set_last_pnpm_store_at(self : DedicatedCacheState, at : Int64) -> Unit {
+  self.inner.with_lock(fn(f) {
+    f.last_pnpm_store_at = merge_newer_ts(Some(at), f.last_pnpm_store_at)
+  })
+}
+
+fn run_dedicated_post_mbc(
+  w : World,
+  t : host_runtime::CancelToken,
+  data : String,
+  lock : Mutex[Int],
+  dedicated : DedicatedCacheState,
+  disk_pnpm_at : Option[Int64],
+  get_home : () -> Option[String],
+  include_env_xdg : Bool,
+  now : Int64,
+  is_dedicated : () -> Bool,
+  save : (String, base_codec::Json) -> Result[Unit, String],
+  on_error : (String) -> Unit,
+) -> Unit {
+  if host_runtime::cancelled(t) || !is_dedicated() { return }
+  if let Some(h) = get_home() {
+    let _ = clean_browser_metrics_if_present(t, h, now, is_dedicated, include_env_xdg)
+  }
+  if host_runtime::cancelled(t) || !is_dedicated() { return }
+  let last_pnpm = dedicated.merge_last_pnpm_store_at(disk_pnpm_at)
+  if !due_ts(last_pnpm, now, PNPM_STORE_EVERY_MS) { return }
+  let (ran, _) = run_pnpm_store_with(t, data, now, is_dedicated, pnpm_system_ports(w, t), on_error)
+  if !ran { return }
+  dedicated.set_last_pnpm_store_at(now)
+  if !host_runtime::cancelled(t) {
+    let _ = lock.lock()
+    let saved = save("lastPnpmStoreAt", base_codec::json_int64(now))
+    lock.unlock()
+    match saved {
+      Ok(_) => ()
+      Err(e) => on_error("upkeep: pnpm store state not saved: " + e)
+    }
+  }
+}

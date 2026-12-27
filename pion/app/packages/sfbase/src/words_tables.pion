@@ -2766,6 +2766,11 @@ let words_keys : String =
 "web-pages.backup.originalsNote\u{1e}" +
 "web-pages.backup.s3.about\u{1e}" +
 "web-pages.backup.s3.allCovered\u{1e}" +
+"web-pages.backup.s3.applyMissing\u{1e}" +
+"web-pages.backup.s3.applyMissingNote\u{1e}" +
+"web-pages.backup.s3.applyMissingNoteNoFp\u{1e}" +
+"web-pages.backup.s3.applyMissingSubmit\u{1e}" +
+"web-pages.backup.s3.applyMissingTitle\u{1e}" +
 "web-pages.backup.s3.partialCount\u{1e}" +
 "web-pages.backup.s3.partialNames\u{1e}" +
 "web-pages.backup.station.adminOnly\u{1e}" +
@@ -8528,6 +8533,11 @@ let zh_packed : String =
 "聊天记录、缩略图和不超过 256 KB 的小附件不受此开关影响，跨网也能备份。原图和大附件只在同一局域网内备份。\u{1e}" +
 "在此添加的对象存储会使用同一把端到端加密密钥，同步到全部 {n} 台在线 Station。\u{1f}在此添加的对象存储会自动开启端到端加密，并配置到这台在线 Station。\u{1e}" +
 "全部 {n} 台在线 Station 已配置\u{1e}" +
+"应用到其余 {n} 台\u{1e}" +
+"将由已配置的 Station 通过加密连接直接同步此备份目标（含已有凭据与原加密密钥 {fp}）到尚未配置的 {n} 台在线 Station。已配置的 Station 保持不变。\u{1e}" +
+"将由已配置的 Station 通过加密连接直接同步此备份目标（含已有凭据与原加密密钥）到尚未配置的 {n} 台在线 Station。已配置的 Station 保持不变。\u{1e}" +
+"应用\u{1e}" +
+"将 {name} 应用到其余 Station\u{1e}" +
 "仅 {count}/{n} 台在线 Station 已配置\u{1e}" +
 "仅 {names} 已配置（{count}/{n} 台在线）\u{1e}" +
 "仅工作区管理员可修改这台 Station 的备份设置。\u{1e}" +
@@ -14290,6 +14300,11 @@ let zh_tw_packed : String =
 "聊天記錄、縮圖和不超過 256 KB 的小型附件不受此開關影響，跨網也能備份。原圖和大型附件只在同一區域網路內備份。\u{1e}" +
 "在此新增的物件儲存會使用同一把端對端加密金鑰，同步到全部 {n} 台線上 Station。\u{1f}在此新增的物件儲存會自動開啟端對端加密，並設定到這台線上 Station。\u{1e}" +
 "全部 {n} 台線上 Station 已設定\u{1e}" +
+"套用到其餘 {n} 台\u{1e}" +
+"將由已設定的 Station 透過加密連線直接同步此備份目標（含現有憑證與原加密金鑰 {fp}）到尚未設定的 {n} 台線上 Station。已設定的 Station 保持不變。\u{1e}" +
+"將由已設定的 Station 透過加密連線直接同步此備份目標（含現有憑證與原加密金鑰）到尚未設定的 {n} 台線上 Station。已設定的 Station 保持不變。\u{1e}" +
+"套用\u{1e}" +
+"將 {name} 套用到其餘 Station\u{1e}" +
 "僅 {count}/{n} 台線上 Station 已設定\u{1e}" +
 "僅 {names} 已設定（{count}/{n} 台線上）\u{1e}" +
 "僅工作區管理員可修改這台 Station 的備份設定。\u{1e}" +
@@ -20052,6 +20067,11 @@ let en_packed : String =
 "This switch does not affect chats, thumbnails, and files up to 256 KB, which can back up across networks. Originals and large files back up only on the same LAN.\u{1e}" +
 "Storage added here uses one shared end-to-end encryption key across all {n} online stations.\u{1f}Storage added here is encrypted end-to-end and configured on this online station.\u{1e}" +
 "Configured on all {n} online stations\u{1e}" +
+"Apply to {n} more\u{1e}" +
+"Sync this backup target (including stored credentials and encryption key {fp}) directly over the encrypted mesh to the {n} online stations that do not have it yet. Stations already configured stay unchanged.\u{1e}" +
+"Sync this backup target (including stored credentials and encryption key) directly over the encrypted mesh to the {n} online stations that do not have it yet. Stations already configured stay unchanged.\u{1e}" +
+"Apply\u{1e}" +
+"Apply {name} to remaining stations\u{1e}" +
 "Configured on {count} of {n} online stations\u{1e}" +
 "Configured on {names} only ({count} of {n} online)\u{1e}" +
 "Only workspace owners and admins can change this station's backup settings.\u{1e}" +
@@ -25814,6 +25834,11 @@ let ja_packed : String =
 "チャット、サムネイル、256 KB 以下の添付ファイルはこのスイッチに関係なく、ネットワークをまたいでバックアップできます。元の画像と大きな添付ファイルは同じ LAN 内でのみバックアップします。\u{1e}" +
 "ここで追加したストレージは共通のエンドツーエンド暗号化キーで、オンラインの全 {n} 台に設定されます。\u{1f}ここで追加したストレージはエンドツーエンド暗号化を有効にして、このオンライン Station に設定されます。\u{1e}" +
 "オンラインの全 {n} 台に設定済み\u{1e}" +
+"残り {n} 台に適用\u{1e}" +
+"設定済みの Station から暗号化接続経由で、このバックアップ先（保存済みの認証情報と元の暗号鍵 {fp} を含む）を未設定のオンライン Station {n} 台へ直接同期します。設定済みの Station は変更されません。\u{1e}" +
+"設定済みの Station から暗号化接続経由で、このバックアップ先（保存済みの認証情報と元の暗号鍵を含む）を未設定のオンライン Station {n} 台へ直接同期します。設定済みの Station は変更されません。\u{1e}" +
+"適用\u{1e}" +
+"{name} を残りの Station に適用\u{1e}" +
 "オンライン {n} 台のうち {count} 台に設定済み\u{1e}" +
 "{names} のみ設定済み（オンライン {count}/{n} 台）\u{1e}" +
 "この Station のバックアップ設定を変更できるのはワークスペースのオーナーと管理者のみです。\u{1e}" +
@@ -31576,6 +31601,11 @@ let ko_packed : String =
 "채팅, 썸네일, 256 KB 이하의 첨부 파일은 이 스위치와 관계없이 네트워크가 달라도 백업할 수 있습니다. 원본 이미지와 큰 파일은 같은 LAN에서만 백업됩니다.\u{1e}" +
 "여기에 추가한 스토리지는 동일한 종단간 암호화 키로 온라인 Station {n}대 모두에 설정됩니다.\u{1f}여기에 추가한 스토리지는 종단간 암호화를 켜고 이 온라인 Station에 설정됩니다.\u{1e}" +
 "온라인 Station {n}대 모두에 설정됨\u{1e}" +
+"나머지 {n}대에 적용\u{1e}" +
+"이미 설정된 Station에서 암호화된 연결을 통해 이 백업 대상(저장된 자격 증명 및 기존 암호화 키 {fp} 포함)을 아직 설정되지 않은 온라인 Station {n}대로 직접 동기화합니다. 이미 설정된 Station은 유지됩니다.\u{1e}" +
+"이미 설정된 Station에서 암호화된 연결을 통해 이 백업 대상(저장된 자격 증명 및 기존 암호화 키 포함)을 아직 설정되지 않은 온라인 Station {n}대로 직접 동기화합니다. 이미 설정된 Station은 유지됩니다.\u{1e}" +
+"적용\u{1e}" +
+"{name}을(를) 나머지 Station에 적용\u{1e}" +
 "온라인 Station {n}대 중 {count}대에 설정됨\u{1e}" +
 "{names}에만 설정됨(온라인 {count}/{n}대)\u{1e}" +
 "워크스페이스 소유자와 관리자만 이 Station의 백업 설정을 변경할 수 있습니다.\u{1e}" +

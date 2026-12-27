@@ -96,6 +96,11 @@ KIND_SPEC: dict[str, dict[str, object]] = {
             "words-en.txt",
             "words-ja.txt",
             "words-ko.txt",
+            "core-words-zh.txt",
+            "core-words-zh-TW.txt",
+            "core-words-en.txt",
+            "core-words-ja.txt",
+            "core-words-ko.txt",
         ),
     },
 }

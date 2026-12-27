@@ -88,6 +88,13 @@ fn generic_probe(
     }
     None => ()
   }
+  if is_direct_runtime_v1(spec) {
+    let label = {
+      let n = field(profile, "name").trim()
+      if n != "" { n } else { "monoid-runtime-v1" }
+    }
+    return direct_runtime_probe(w, stop, data, home, label, spec, vault, ws, deadline, words, failed)
+  }
   let argv = [spec.program]
   for a in spec.args { argv.push(a) }
   let launch_env : Map[String,String] = Map::new()
@@ -331,6 +338,7 @@ fn plugin_runtime_probe(
       transport=Some(transport),
       hard_stop=Some(hard_stop),
       via=Some(plugin_way_out),
+      probe=true,
     ) {
       Ok(s) => s
       Err((code, msg)) => {
@@ -348,7 +356,12 @@ fn plugin_runtime_probe(
         let typ = proto::jstr_or(ev, "type", "")
         if typ == "session.ready" {
           let models = extract_models(ev)
-          let check = check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+          let verified = proto::jbool(ev, "verified") == Some(true) && session.open_network_verified()
+          let check = if verified {
+            check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+          } else {
+            check_result(w, "unknown", words.tr("station.profile.unverified", []), if models.length() > 0 { Some(models) } else { None }, None)
+          }
           answer_http = Some((label, check))
           return Ok(true)
         }
@@ -474,6 +487,7 @@ fn plugin_runtime_probe(
         transport=Some(transport),
         hard_stop=Some(hard_stop),
         via=Some(plugin_way_out),
+        probe=true,
       ) {
         Ok(s) => s
         Err((code, msg)) => {
@@ -496,7 +510,12 @@ fn plugin_runtime_probe(
           let typ = proto::jstr_or(ev, "type", "")
           if typ == "session.ready" {
             let models = extract_models(ev)
-            let check = check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+            let verified = proto::jbool(ev, "verified").unwrap_or(true)
+            let check = if verified {
+              check_result(w, "ok", words.tr("station.profile.works", [("n", models.length().to_string())]), Some(models), None)
+            } else {
+              check_result(w, "unknown", words.tr("station.profile.unverified", []), if models.length() > 0 { Some(models) } else { None }, None)
+            }
             answer = Some((label, check))
             return Ok(true)
           }

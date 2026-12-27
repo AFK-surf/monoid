@@ -95,12 +95,12 @@ test "generic ACP acp.plugin parsing, serialization, digest, and launch setup" {
   let p_plain = Profile::{
     ..Profile::default("p-plain", Some(RuntimeKind::Acp), "/homes/p"),
     access_kind: AccessKind::Env,
-    acp: Some(AcpSpec::{ builtin: None, command: "my-acp", args: ["--acp"], plugin: None, config: None }),
+    acp: Some(AcpSpec::{ builtin: None, command: "my-acp", args: ["--acp"], plugin: None, protocol: None, config: None }),
   }
   let p_plug = Profile::{
     ..Profile::default("p-plug", Some(RuntimeKind::Acp), "/homes/p"),
     access_kind: AccessKind::Env,
-    acp: Some(AcpSpec::{ builtin: None, command: "my-acp", args: ["--acp"], plugin: Some("monoid.example.runtime-acp"), config: None }),
+    acp: Some(AcpSpec::{ builtin: None, command: "my-acp", args: ["--acp"], plugin: Some("monoid.example.runtime-acp"), protocol: None, config: None }),
   }
   let o_plain = OpenOptions::new("chat:plain", p_plain, "/ws", "http://127.0.0.1:9000/mcp", "tok", "/home", fn(_ : String) -> Bool { true }, fn() -> String { "11111111-1111-4111-8111-111111111111" })
   let o_plug = OpenOptions::new("chat:plug", p_plug, "/ws", "http://127.0.0.1:9000/mcp", "tok", "/home", fn(_ : String) -> Bool { true }, fn() -> String { "11111111-1111-4111-8111-111111111111" })
@@ -134,7 +134,7 @@ test "generic ACP acp.plugin parsing, serialization, digest, and launch setup" {
   let p_http = Profile::{
     ..Profile::default("p-http", Some(RuntimeKind::Acp), "/homes/p"),
     access_kind: AccessKind::Env,
-    acp: Some(AcpSpec::{ builtin: None, command: "", args: [], plugin: Some("monoid.example.runtime-http-sse"), config: None }),
+    acp: Some(AcpSpec::{ builtin: None, command: "", args: [], plugin: Some("monoid.example.runtime-http-sse"), protocol: None, config: None }),
   }
   let o_http = OpenOptions::new("chat:http", p_http, "/ws", "http://127.0.0.1:9000/mcp", "tok", "/home", fn(_ : String) -> Bool { true }, fn() -> String { "11111111-1111-4111-8111-111111111111" })
   match build_generic_acp_launch(o_http) {
@@ -199,5 +199,60 @@ test "generic ACP acp.plugin parsing, serialization, digest, and launch setup" {
       expect(station_common::json_str_field(jc, "acpSpec") != Some(d_no_cfg), "launch acpSpec includes config")
     }
     Err(e) => panic("config launch failed: " + e)
+  }
+
+  // Direct monoid-runtime-v1 (without plugin): accepts http_sse with valid endpoint, stdio with command, rejects invalid protocol/endpoint/plain config.
+  let direct_http = "{\"command\":\"\",\"args\":[],\"protocol\":\"monoid-runtime-v1\",\"config\":{\"endpoint\":\"https://direct.example.com/v1/stream\",\"probeEndpoint\":\"https://direct.example.com/v1/models\"}}"
+  match acp_spec(gap_parse(direct_http)) {
+    Some(s) => {
+      expect(s.protocol == Some("monoid-runtime-v1") && s.plugin.is_none() && s.config.is_some(), "direct http v1 parsed")
+      expect(acp_runtime_transport("", None, protocol=s.protocol) == Some("http_sse"), "direct http transport")
+      expect(base_codec::json_stringify(acp_spec_json(s)).contains("\"protocol\":\"monoid-runtime-v1\""), "protocol serialized")
+    }
+    None => panic("direct monoid-runtime-v1 http rejected")
+  }
+  let direct_stdio = "{\"command\":\"my-runtime\",\"args\":[\"--v1\"],\"protocol\":\"monoid-runtime-v1\",\"config\":{\"framing\":\"ndjson\"}}"
+  match acp_spec(gap_parse(direct_stdio)) {
+    Some(s) => {
+      expect(s.protocol == Some("monoid-runtime-v1") && s.command == "my-runtime", "direct stdio v1 parsed")
+      expect(acp_runtime_transport(s.command, None, protocol=s.protocol) == Some("stdio"), "direct stdio transport")
+    }
+    None => panic("direct monoid-runtime-v1 stdio rejected")
+  }
+  expect(acp_spec(gap_parse("{\"command\":\"\",\"protocol\":\"monoid-runtime-v1\",\"config\":{\"endpoint\":\"ftp://bad.example.com\"}}")) is None, "bad endpoint rejected")
+  expect(acp_spec(gap_parse("{\"command\":\"\",\"protocol\":\"monoid-runtime-v1\",\"config\":{\"endpoint\":\"http://insecure.example.com/v1\"}}")) is None, "http:// endpoint rejected")
+  expect(!valid_http_endpoint("http://insecure.example.com/v1") && !valid_http_endpoint("https:///path") && valid_http_endpoint("https://ok.example.com/v1"), "valid_http_endpoint requires https:// with non-empty host")
+  expect(acp_spec(gap_parse("{\"command\":\"\",\"protocol\":\"monoid-runtime-v1\"}")) is None, "direct http without endpoint rejected")
+  expect(acp_spec(gap_parse("{\"command\":\"my-acp\",\"protocol\":\"unknown-v9\"}")) is None, "unknown protocol rejected")
+  expect(acp_spec(gap_parse("{\"command\":\"my-acp\",\"protocol\":\"acp\",\"config\":{\"a\":\"b\"}}")) is None, "plain acp with config rejected")
+  expect(acp_spec(gap_parse("{\"builtin\":\"qoder\",\"protocol\":\"monoid-runtime-v1\"}")) is None, "builtin with protocol rejected")
+  let p_direct = Profile::{
+    ..Profile::default("p-direct", Some(RuntimeKind::Acp), "/homes/p"),
+    access_kind: AccessKind::Env,
+    acp: acp_spec(gap_parse(direct_http)),
+  }
+  let o_direct = OpenOptions::new("chat:dir", p_direct, "/ws", "http://127.0.0.1:9000/mcp", "tok", "/home", fn(_ : String) -> Bool { true }, fn() -> String { "11111111-1111-4111-8111-111111111111" })
+  match build_generic_acp_launch(o_direct) {
+    Ok(sd) => {
+      let jd = gap_parse(sd.setup_json.unwrap_or("{}"))
+      expect(station_common::json_str_field(jd, "runtimeProtocol") == Some("monoid-runtime-v1"), "runtimeProtocol set in setup_json")
+      expect(base_codec::json_get(jd, "runtimePlugin") is None, "no runtimePlugin for direct mode")
+      expect(base_codec::json_get(jd, "runtimePluginConfig").is_some(), "runtimePluginConfig set for direct mode")
+    }
+    Err(e) => panic("direct launch failed: " + e)
+  }
+
+  // All 4 documented config.json profile shapes (each including "home": "homes/<id>") pass check_config.
+  let doc_profiles = [
+    "{\"profiles\":[{\"id\":\"p-acp-plug\",\"name\":\"ACP Plugin\",\"runtime\":\"acp\",\"home\":\"homes/p-acp-plug\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"my-acp\",\"args\":[\"--acp\"],\"plugin\":\"monoid.example.runtime-acp\"}}],\"connects\":[]}",
+    "{\"profiles\":[{\"id\":\"p-sse-plug\",\"name\":\"SSE Plugin\",\"runtime\":\"acp\",\"home\":\"homes/p-sse-plug\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"\",\"args\":[],\"plugin\":\"monoid.example.runtime-http-sse\",\"config\":{\"endpoint\":\"https://runtime.example.com/v1/stream\",\"probeEndpoint\":\"https://runtime.example.com/v1/models\",\"secretRef\":\"api_key\"}}}],\"connects\":[]}",
+    "{\"profiles\":[{\"id\":\"p-dir-http\",\"name\":\"Direct HTTP\",\"runtime\":\"acp\",\"home\":\"homes/p-dir-http\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"\",\"args\":[],\"protocol\":\"monoid-runtime-v1\",\"config\":{\"endpoint\":\"https://direct.example.com/v1/stream\",\"probeEndpoint\":\"https://direct.example.com/v1/models\",\"steerEndpoint\":\"https://direct.example.com/v1/steer\",\"cancelEndpoint\":\"https://direct.example.com/v1/cancel\",\"secretRef\":\"api_key\"}}}],\"connects\":[]}",
+    "{\"profiles\":[{\"id\":\"p-dir-stdio\",\"name\":\"Direct Stdio\",\"runtime\":\"acp\",\"home\":\"homes/p-dir-stdio\",\"access\":{\"kind\":\"env\"},\"acp\":{\"command\":\"my-runtime\",\"args\":[\"--stdio\"],\"protocol\":\"monoid-runtime-v1\",\"config\":{\"framing\":\"ndjson\"}}}],\"connects\":[]}",
+  ]
+  for doc_cfg in doc_profiles {
+    match check_config(gap_parse(doc_cfg)) {
+      Ok(_) => ()
+      Err(e) => panic("doc config.json failed check_config: " + e + " for " + doc_cfg)
+    }
   }
 }

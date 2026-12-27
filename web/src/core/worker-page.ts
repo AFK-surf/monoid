@@ -64,6 +64,7 @@ export function workerPage(
     receive(data);
   };
   return {
+    warmCore() { if (!signal.aborted) worker.postMessage({ warmCore: true }); },
     postMessage(message: unknown) {
       if (typeof message !== "object" || message === null || "join" in message || "bye" in message) {
         return worker.postMessage(message);

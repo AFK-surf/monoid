@@ -120,25 +120,29 @@ test "data_table_node Card virtual_rows: hugs few rows, scrolls internally on ma
 
 ///|
 // As on the accounts page, closing the menu and filtering the rows share one transition.
-fn dt_filter_table(count : Int, next : Int) -> (ui::Tester, () -> Unit, signals::Ref[Int]) {
+fn dt_filter_table(count : Int, next : Int, replace_all~ : Bool = false) -> (ui::Tester, () -> Unit, signals::Ref[Int]) {
   let rows = fn(n : Int) { collections::arr_makei(n, fn(i) { "row-\{i}" }) }
   let keys = signals::signal(rows(count))
+  let filtered = if replace_all { collections::arr_makei(next, fn(i) { "other-\{i}" }) } else { rows(next) }
   let made = signals::ref_new(0)
   presenters_reset()
   let t = ui::Tester::new(fn(_) { }, w=960.0, h=560.0, platform=0, loc="src/controls/data_table_node_wbtest_test.pion:128@ui")
   ui::set_view_app(fn(root) {
     root.transitions_only() |> ignore
     button_opens_node(root, fn() { "Filter" }, fn(b) {
-      menu([Some(menu_item_of("Apply", fn() { keys.set(rows(next)) }))], from=.Node(b))
+      menu([Some(menu_item_of("Apply", fn() { keys.set(filtered) }))], from=.Node(b))
     }) |> ignore
     root.box(fn(col) {
       col.width(.Is(Some(640.0))).height(.Is(Some(420.0))) |> ignore
       data_table_node(col, fn(dt) {
         dt.head(fn(h) { h.col(fn() { "Name" }) })
-        dt.virtual_rows(fn() { keys.get() }, fn(r, k) {
+        let row = fn(r : DataTableRow, key : () -> String) {
           made.v += 1
-          r.cell(fn(c) { words_node(c, fn() { k }, fn() { desk_muted }) |> ignore })
-        }, est=44.0)
+          r.cell(fn(c) { words_node(c, key, fn() { desk_muted }) |> ignore })
+        }
+        dt.virtual_rows(fn() { keys.get() }, fn(r, k) { row(r, fn() { k }) }, est=44.0,
+          reused=fn(_) { if replace_all { Some(0) } else { None } },
+          make_reused=fn(r, _, key) { row(r, key) })
       }) |> ignore
     }) |> ignore
     presented_nodes(root)
@@ -191,15 +195,20 @@ test "data_table_node filtering out an unseen row keeps the first visible row an
 
 ///|
 test "data_table_node filtering resizes a short table smoothly even when the new rows need to scroll" {
-  for change in [(4, 2), (2, 60)] {
-    let (count, next) = change
-    let (t, filter, _) = dt_filter_table(count, next)
+  // A disjoint set of keys skips the row entrance and exit animations. The table
+  // itself must still shrink smoothly when it reuses the old rows.
+  for change in [(4, 2, false), (4, 2, true), (2, 60, false)] {
+    let (count, next, replace_all) = change
+    let (t, filter, _) = dt_filter_table(count, next, replace_all~)
     let height = fn() { t.get(.Table).rect.3 }
     let before = height()
     filter()
     let heights = sample_live_frames(t, height)
     heights.insert(0, before)
-    assert_smooth_monotonic(heights, "table height for \{count} -> \{next} rows")
+    assert_smooth_monotonic(heights, "table height for \{count} -> \{next} rows, replace all: \{replace_all}")
+    if replace_all && (t.find("other-1") is None || t.find("row-0") is Some(_)) {
+      panic("the reused rows did not show the new keys")
+    }
     if (height() > before) != (next > count) { panic("table resized in the wrong direction") }
     t.dispose()
   }

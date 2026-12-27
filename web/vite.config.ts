@@ -95,7 +95,10 @@ export default defineConfig(({ command, mode }) => {
       // When this build was made: the core's worker of a newer build takes over from an older one (src/core/worker.ts).
       __BUILT_AT__: JSON.stringify(builtAt),
       __APP_VERSION__: JSON.stringify(app?.version ?? String(builtAt)),
+      __APP_CORE_WORD_HASHES__: JSON.stringify(app?.coreWordHashes ?? {}),
       __APP_WASM_HASHES__: JSON.stringify(app?.wasmHashes ?? {}),
+      // Keep the page's JSPI adapter out of builds that ship only the original page.
+      __APP_SPLIT__: JSON.stringify(!!app?.wasmHashes["stillfail_web.hot.wasm"]),
       __APP_WASM_SIZES__: JSON.stringify(app?.wasmSizes ?? {}),
       // Which build it is, as the app a message was sent from (src/app/core.ts, src/core/worker.ts).
       __BUILD__: JSON.stringify(build),

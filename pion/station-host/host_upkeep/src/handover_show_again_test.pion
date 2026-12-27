@@ -49,12 +49,12 @@ fn hsa_ins(dir : String, back : Array[String], calls : Array[String] = []) -> Ha
   }
 }
 
-fn hsa_reply(w : World, ins : HandIns, method : String, more : String = "") -> Result[base_codec::Json, String] {
-  ins.answer_from(w, "st-a", "w1", "{\"method\":\"" + method + "\",\"id\":\"h-1\",\"origin\":\"st-a\",\"workspace\":\"w1\"" + more + "}", None)
+fn hsa_reply(w : World, ins : HandIns, method : String, more : String = "", id : String = "h-1", raw : Option[String] = None) -> Result[base_codec::Json, String] {
+  ins.answer_from(w, "st-a", "w1", "{\"method\":\"" + method + "\",\"id\":\"" + id + "\",\"origin\":\"st-a\",\"workspace\":\"w1\"" + more + "}", raw, flushing=Some(hpt_noop_flush))
 }
 
-fn hsa_ask(w : World, ins : HandIns, method : String, more : String = "") -> Unit {
-  match hsa_reply(w, ins, method, more=more) {
+fn hsa_ask(w : World, ins : HandIns, method : String, more : String = "", id : String = "h-1") -> Unit {
+  match hsa_reply(w, ins, method, more=more, id=id) {
     Ok(_) => ()
     Err(e) => panic(method + ": " + e)
   }
@@ -66,8 +66,8 @@ fn hsa_not_kept(dir : String) -> Unit {
   hsa_check(station_sys::write_file_atomic(dir + "/replica/handover/in/h-1.json", meta.to_bytes()), "the hand-over's record")
 }
 
-fn hsa_rows(w : World, ins : HandIns) -> Unit {
-  hsa_ask(w, ins, "handover.rows", more=",\"page\":\"p1\",\"table\":\"sessions\",\"rows\":[{\"key\":\"chat:c1\",\"connect\":\"chat\",\"scope\":\"chat:c1\",\"runtime\":\"claude\",\"profile\":\"cc\",\"workspace\":\"/a/sessions/chat/c1/workspace\",\"token\":\"t\",\"created_at\":1,\"last_active_at\":2,\"ws\":\"w1\"}]")
+fn hsa_rows(w : World, ins : HandIns, id : String = "h-1") -> Unit {
+  hsa_ask(w, ins, "handover.rows", id=id, more=",\"page\":\"p1\",\"table\":\"sessions\",\"rows\":[{\"key\":\"chat:c1\",\"connect\":\"chat\",\"scope\":\"chat:c1\",\"runtime\":\"claude\",\"profile\":\"cc\",\"workspace\":\"/a/sessions/chat/c1/workspace\",\"token\":\"t\",\"created_at\":1,\"last_active_at\":2,\"ws\":\"w1\"}]")
 }
 
 // The chat come from st-a and shown here, its step not kept.
@@ -238,6 +238,8 @@ test "handover committed show never stops a resumed chat again" (w : World) {
   let back : Array[String] = []
   let ins = hsa_ins(dir, back, calls=calls)
   hsa_lost_step(w, ins, true, stopped=true)
+  hsa_check(back == ["chat:c1"], "announced the return even though the file write failed")
+  back.clear()
   hsa_check(calls == ["hold"] && arrived_stopped(dir).length() == 1, "arrived stopped")
   forget_arrived(dir, ["chat:c1"])
   (ins.release)("chat:c1")
@@ -269,13 +271,15 @@ test "handover committed show fails closed if SQLite cannot read the import" (w 
 test "handover committed show rolls back with the route if SQLite refuses its marker" (w : World) {
   station_sys::set_world(w)
   let dir = hsa_station("atomic")
-  let ins = hsa_ins(dir, [])
+  let back : Array[String] = []
+  let ins = hsa_ins(dir, back)
   hsa_not_kept(dir)
   hsa_rows(w, ins)
   hsa_db(dir, fn(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
     db.exec("INSERT INTO handed_over(session,station,ws,thread,there,at) VALUES('chat:c1','st-a','w1',1,2,1); CREATE TRIGGER refuse_show BEFORE UPDATE OF ctx ON handover_in WHEN json_type(NEW.ctx,'$.shown')='true' BEGIN SELECT RAISE(ABORT,'cannot save show'); END")
   })
   hsa_check(hsa_reply(w, ins, "handover.show").is_err(), "marker failure must abort the show")
+  hsa_check(back.length() == 0, "no announcement before commit")
   hsa_check(hsa_one(dir, "SELECT ws AS v FROM sessions WHERE key='chat:c1'") == "\"coming:w1\"", "still coming")
   hsa_check(hsa_one(dir, "SELECT station AS v FROM handed_over WHERE session='chat:c1'") == "\"st-a\"", "old route intact")
   hsa_ask(w, ins, "handover.drop")

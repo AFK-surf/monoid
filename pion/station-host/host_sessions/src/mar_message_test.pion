@@ -80,6 +80,7 @@ fn MarAtWork::io(self : MarAtWork) -> AgentIo {
       self.said = ""
       Ok(Out(out))
     },
+    has_pending: fn() -> Bool { false },
   }
 }
 

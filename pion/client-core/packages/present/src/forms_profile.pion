@@ -820,6 +820,54 @@ pub fn fm_profile_view(d : FormProfile, overview : base_codec::Json, manages : B
   }
   if tile_id == "acp-custom" {
     let (_, env_err) = fm_acp_parse_env(draft.acp_env, lang)
+    let is_direct_v1 = draft.protocol == "monoid-runtime-v1"
+    if is_direct_v1 {
+      let (cfg_pairs, cfg_err) = fm_acp_parse_config(draft.acp_config, lang)
+      let cmd_trimmed = fm_trim(draft.acp_command)
+      let args = fm_acp_split_args(draft.acp_args)
+      let mut has_http_ep = false
+      for kv in cfg_pairs {
+        if kv.0 == "endpoint" {
+          match kv.1 {
+            base_codec::Json::Str(ep) if pp_https_endpoint_valid(ep) => has_http_ep = true
+            _ => ()
+          }
+        }
+      }
+      let cmd_ok = if cmd_trimmed == "" {
+        has_http_ep && args.length() == 0
+      } else {
+        fm_acp_cmd_valid(draft.acp_command)
+      }
+      let args_err = if cmd_trimmed == "" && args.length() > 0 {
+        Some(i18n::tr(lang, "core-views.flow.runtime_plugin_args_without_command"))
+      } else { None }
+      let err = match draft.error {
+        Some(e) => Some(e)
+        None =>
+        match cfg_err {
+          Some(e) => Some(e)
+          None =>
+          match args_err {
+            Some(e) => Some(e)
+            None => env_err
+          }
+        }
+      }
+      return {
+        ..v,
+        show_acp: true,
+        acp_show_command: true,
+        acp_need_command: !has_http_ep,
+        acp_show_config: true,
+        acp_hint: Some(i18n::tr(lang, "core-views.flow.acp_hint")),
+        acp_config_hint: Some(i18n::tr(lang, "core-views.flow.runtime_plugin_config_hint")),
+        acp_config_error: cfg_err,
+        can_submit: allow_submit && cmd_ok && args_err is None && cfg_err is None && env_err is None,
+        error: err,
+        submit_label: verify_add,
+      }
+    }
     return {
       ..v,
       show_acp: true,
@@ -988,7 +1036,17 @@ pub fn fm_profile_begin(d : FormProfile, overview : base_codec::Json, lang : Str
     let name = fm_trim(d.value.acp_name)
     if name != "" { body.push(("name", text(name))) }
     body.push(env)
-    body.push(("acp", base_codec::json_obj([("command", text(fm_trim(d.value.acp_command))), ("args", ch_str_arr(fm_acp_split_args(d.value.acp_args)))])))
+    let acp_fields : Array[(String, base_codec::Json)] = [
+      ("command", text(fm_trim(d.value.acp_command))),
+      ("args", ch_str_arr(fm_acp_split_args(d.value.acp_args))),
+    ]
+    if d.value.protocol == "monoid-runtime-v1" {
+      let (cfg_pairs, cfg_wrong) = fm_acp_parse_config(d.value.acp_config, lang)
+      if cfg_wrong is Some(why) { return Err(fm_invalid(why)) }
+      acp_fields.push(("protocol", text("monoid-runtime-v1")))
+      if cfg_pairs.length() > 0 { acp_fields.push(("config", base_codec::json_obj(cfg_pairs))) }
+    }
+    body.push(("acp", base_codec::json_obj(acp_fields)))
     if pairs.length() > 0 { body.push(("env", base_codec::json_obj(pairs))) }
     body
   } else if tile.kind == "env" {

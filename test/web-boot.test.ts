@@ -286,8 +286,9 @@ test("host-backend tracker seeds default WebGL 2 from H.ready, lets invar:backen
   assert.equal(bootFailedCount, 2);
 });
 
-test("bootFailed() recreates #boot overlay on document.body when called after first frame removed #boot", async (t) => {
-  const { bootFailed } = await import("../web/src/app/boot.ts");
+test("a failed core catalog offers a localized reload on startup and restores #boot after the first frame", async (t) => {
+  const { bootIsTerminal } = await import("../web/src/app/boot.ts");
+  const { bootText } = await import("../web/src/app/gpu.ts");
   const globals = globalThis as Record<string, unknown>;
   for (const name of ["document", "window", "location", "navigator"]) {
     const prev = Object.getOwnPropertyDescriptor(globalThis, name);
@@ -301,6 +302,7 @@ test("bootFailed() recreates #boot overlay on document.body when called after fi
     className?: string;
     textContent?: string;
     hidden?: boolean;
+    onclick?: () => void;
     children: FakeNode[];
     classes: Set<string>;
     attrs: Record<string, string>;
@@ -327,32 +329,40 @@ test("bootFailed() recreates #boot overlay on document.body when called after fi
     };
     return n;
   };
-  const body = makeNode();
-  let bootEl: FakeNode | null = null;
   globals.window = { setTimeout };
-  globals.location = { hostname: "app.still.fail", reload() {} };
-  Object.defineProperty(globalThis, "navigator", { value: { language: "en-US" }, configurable: true });
+  let bootEl: FakeNode | null;
   globals.document = {
-    body,
-    getElementById: (id: string) => (id === "boot" ? bootEl : null),
-    createElement: () => {
-      const el = makeNode();
-      // Track when #boot is appended to body
-      const origAppend = body.appendChild;
-      body.appendChild = (node: FakeNode) => {
-        if (node.id === "boot") bootEl = node;
-        return origAppend(node);
-      };
-      return el;
-    },
+    body: { appendChild(node: FakeNode) { if (node.id === "boot") bootEl = node; } },
+    getElementById: (id: string) => id === "boot" ? bootEl : null,
+    createElement: makeNode,
   };
 
-  bootFailed();
-  const recreated = bootEl as FakeNode | null;
-  assert.ok(recreated !== null, "bootFailed must recreate #boot when removed after first frame");
-  assert.equal(recreated.hidden, false);
-  assert.ok(recreated.querySelector(".again") !== null, "recreated #boot must include reload button");
-  assert.match(recreated.querySelector(".said")?.textContent ?? "", /did not finish loading/i);
+  for (const language of ["en", "ja", "ko", "zh-TW", "zh"] as const) {
+    Object.defineProperty(globalThis, "navigator", { value: { language }, configurable: true });
+    for (const ready of [false, true]) {
+      let reloads = 0;
+      globals.location = { hostname: "app.still.fail", reload() { reloads++; } };
+      bootEl = ready ? null : makeNode();
+      const worker = { postMessage() {}, terminate() {} };
+      const cores = new CoreWorker<typeof worker>();
+      cores.start(() => worker);
+      if (ready) cores.markReady(worker);
+      assert.equal(cores.heard({ fatal: "core-words" }, worker), true, "the app must not restart the core");
+      await cores.ready;
+      assert.equal(cores.current, null);
+      assert.equal(cores.start(() => worker), null, "a late app start cannot restart the worker");
+      assert.equal(bootIsTerminal(), true);
+      const overlay = bootEl as FakeNode | null;
+      assert.ok(overlay, "bootFailed must recreate #boot after the first frame");
+      assert.equal(overlay.hidden, false);
+      assert.equal(overlay.querySelector(".said")?.textContent, bootText(language, "web-boot.boot.failed", { product: "still.fail" }));
+      const button = overlay.querySelector(".again");
+      assert.equal(button?.textContent, bootText(language, "web-boot.boot.reload"));
+      assert.equal(reloads, 0);
+      button?.onclick?.();
+      assert.equal(reloads, 1);
+    }
+  }
 });
 
 test("bootFailed() survives stale first-frame groundOff rAF and 160ms fade removal timer", async (t) => {
@@ -583,7 +593,7 @@ function startPage(standalone = false, waitFont?: (p: Promise<unknown>, ms: numb
   let workerReady: (() => void) | undefined;
   let onFirstPresented: (() => void) | undefined;
   const boot = vm.runInNewContext(stripTypeScriptTypes(script), {
-    globalThis: hooks, interLatin: "font", fetchCarried: async () => { await font.promise; return true; }, appFile: (name: string) => name,
+    globalThis: hooks, preparing: undefined, interLatin: "font", fetchCarried: async () => { await font.promise; return true; }, appFile: (name: string) => name,
     waitBounded: waitFont ?? (async (p: Promise<unknown>) => { await p; return true; }),
     thrownText, isNoise, WEB_FATAL, reportClientError: (source: string, message: string) => reports.push([source, message]),
     host: () => ({ requestFrame: () => calls.push("redraw"), post() {} }),
@@ -1711,6 +1721,22 @@ test("CoreWorker resolves on current-worker readiness, rejoin or stop and preser
   await stopped;
 });
 
+test("a current core package failure offers Reload once and does not restart the worker", async t => {
+  const page = await bootOverlay(t);
+  page.bootWaits();
+  const core = new CoreWorker<{ postMessage(data: unknown): void; terminate(): void }>();
+  const make = () => ({ postMessage() {}, terminate() {} });
+  const worker = core.start(make)!;
+  assert.equal(core.heard({ fatal: "core-wasm" }, make()), true);
+  assert.equal(page.root.querySelector(".again"), null);
+  assert.equal(core.heard({ fatal: "core-wasm" }, worker), true);
+  await core.ready;
+  assert.equal(core.current, null);
+  assert.equal(core.start(make), null);
+  assert.equal(page.root.querySelector(".again")?.textContent, "Reload");
+  assert.doesNotMatch(page.root.querySelector(".said")!.textContent, /core-wasm|Error|digest/);
+});
+
 test("CoreWorker releases its readiness wait when a worker fails before ready", async () => {
   const core = new CoreWorker<{ postMessage(data: unknown): void; terminate(): void }>();
   const make = () => ({ postMessage() {}, terminate() {} });
@@ -2124,7 +2150,7 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   assert.ok(opts.pdfWorkerUrl.href.endsWith("/pdf_worker.mjs?b=ver42"), opts.pdfWorkerUrl.href);
 
   // core.ts posts warmUrls alongside stillfailBuild to seed first-visit Cache Storage
-  assert.match(CORE_TS, /warmUrls:\s*\[appFile\("stillfail_web\.wasm"\),\s*appFile\("core\.wasm"\)\]/);
+  assert.match(CORE_TS, /warmUrls:\s*\[appFile\(bootApp\(\)\),\s*appFile\(bootCore\(\)\)\]/);
 
   // First-visit SW registration when controller and reg.active are initially null waits for serviceWorker.ready
   const swStart = CORE_TS.indexOf("void navigator.serviceWorker?.register");
@@ -2134,6 +2160,8 @@ test("WASM SHA-256 hashes flow from appFile/preloadApp into app.js wasmUrl and c
   const ready = Promise.withResolvers<{ active: { postMessage: (m: unknown) => void } }>();
   vm.runInNewContext(stripTypeScriptTypes(CORE_TS.slice(swStart, swEnd)), {
     appVersion: () => "ver42",
+    bootApp: () => "stillfail_web.wasm",
+    bootCore: () => "core.wasm",
     appFile: (n: string) => `/mbui/${n}?b=ver42`,
     navigator: {
       serviceWorker: {

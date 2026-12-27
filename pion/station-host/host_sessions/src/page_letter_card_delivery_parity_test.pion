@@ -355,7 +355,7 @@ fn pe_event(ts : String, text : String) -> host_connects::ConnectInboundEvent {
   }
 }
 
-test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, attachment/quote preserve, LegacyPending, and dedup" (w : World) {
+test "parity(platform-edit-legacy): an edit is written as it comes, once, with what its message has, in a store of before with no index of its edits too" (w : World) {
   station_sys::set_world(w)
   let db = pb_open_mem()
   debug_assert(db.run("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s1','cl','s','claude','cc','/w/s1','t1',1,1,'ws1')", []).is_ok(), "session")
@@ -371,21 +371,21 @@ test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, atta
   }
   debug_assert(station_store::install_legacy_edits(db).is_ok(), "install_legacy_edits")
 
-  // 1) Missing message returns Done(false) without needing legacy prep.
-  debug_assert(match edit_inbound_if_ready_in_db(db, 100L, pe_event("missing", "x"), "ws1", "ws1") { Ok(EditInboundResult::Done(false)) => true; _ => false }, "missing message -> Done(false)")
+  // 1) One of a message not here is let be.
+  debug_assert(edit_inbound_in_db(db, 100L, pe_event("missing", "x"), "ws1", "ws1") == Ok(false), "missing message")
 
-  // 2) Short chat (<=64 tail) records edit immediately AND preserves previous edit's attachments and quotes!
-  debug_assert(match edit_inbound_if_ready_in_db(db, 101L, pe_event("old-post", "updated"), "ws1", "ws1") { Ok(EditInboundResult::Done(true)) => true; _ => false }, "short chat edit succeeded")
+  // 2) A short chat's edit is written, and keeps the previous edit's attachments and quotes.
+  debug_assert(edit_inbound_in_db(db, 101L, pe_event("old-post", "updated"), "ws1", "ws1") == Ok(true), "short chat edit succeeded")
   let saved = match db.first("SELECT text, attachments, quotes FROM entries WHERE thread=1 AND target=1 ORDER BY n DESC LIMIT 1", []) {
     Ok(Some(r)) => r
     _ => panic("expected saved edit")
   }
   debug_assert(text_column(saved, "text") == "updated" && text_column(saved, "attachments") == att && text_column(saved, "quotes") == qt, "preserved attachments & quotes")
 
-  // 3) Duplicate edit with identical text is a no-op (Done(false)), no duplicate row inserted.
-  debug_assert(match edit_inbound_if_ready_in_db(db, 102L, pe_event("old-post", "updated"), "ws1", "ws1") { Ok(EditInboundResult::Done(false)) => true; _ => false }, "duplicate edit is no-op")
+  // 3) Duplicate edit with identical text is a no-op, no duplicate row inserted.
+  debug_assert(edit_inbound_in_db(db, 102L, pe_event("old-post", "updated"), "ws1", "ws1") == Ok(false), "duplicate edit is no-op")
 
-  // 4) Unprepared >150-edit tail: `edit_inbound_in_db` queues on active LegacyEditsCoordinator and replays to DB once prepared (never dropped!).
+  // 4) Over 150 edits of others after the last of its own, their index still to be made: written at once all the same.
   let root = station_sys::tmpdir() + "/pe-legacy-" + host_shim::pid().to_string() + "-" + host_upkeep::random_hex(4)
   let _ = station_sys::mkdir_p(root)
   let db_path = root + "/stillfail.db"
@@ -395,10 +395,14 @@ test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, atta
   let _ = fdb.exec("INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(1,'slack:T1','C1','old-thread',1);")
   let _ = fdb.exec("INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(1,'s1','cl',1);")
   let _ = fdb.exec("INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,1,'message','old-post','person','p','original',1);")
+  let _ = fdb.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,attachments,quotes,at) VALUES(1,2,'edit',1,'person','p','previous',?1,?2,2)", [base_codec::json_str(att), base_codec::json_str(qt)])
+  // (another workspace has the same message, as it was. It waits in both chats)
+  let other = "INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,ws) VALUES('s2','c2','s2','claude','cc','/w/s2','t2',1,1,'ws2'); INSERT INTO threads(id,surface,channel,thread_ts,created_at) VALUES(2,'slack:T1@ws2','C1','old-thread',1); INSERT INTO thread_sessions(thread,session,connect,joined_at) VALUES(2,'s2','c2',1); INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(2,1,'message','old-post','person','p','original',1); INSERT INTO deliveries(thread,n,session) VALUES(1,1,'s1'),(2,1,'s2');"
+  debug_assert(fdb.exec(other).is_ok(), "it waits in both chats")
   let _ = fdb.exec("DROP INDEX IF EXISTS entries_edits; DROP INDEX IF EXISTS entries_target;")
   debug_assert(
     fdb.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
-      for n in 2..=170 {
+      for n in 3..=170 {
         let _ = t.run("INSERT INTO entries(thread,n,kind,target,author_kind,author,text,at) VALUES(1,?1,'edit',?2,'person','p','other',?1)", [base_codec::json_int(n), base_codec::json_int(n + 10000)])?
       }
       Ok(())
@@ -413,23 +417,33 @@ test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, atta
   let stop = host_runtime::CancelToken::new()
   let coord = LegacyEditsCoordinator::new(db_path, stop, on_ready=Some(wake_ch))
   set_active_legacy_edits_coordinator(Some(coord))
-  debug_assert(edit_inbound_in_db(fdb, 200L, pe_event("old-post", "latest"), "ws1", "ws1").is_ok(), "edit_inbound_in_db queued")
-  debug_assert(has_pending_platform_edits(), "deferred edit is queued for replay")
+  let waiting = fn() -> String {
+    let read : Array[String] = []
+    match pending_batches_read(fdb, InboxNotices::new()) { Ok((found, _)) => { for b in found { read.push(text_column(b.session, "key") + ": " + b.human_texts.join("|")) } }; Err(e) => read.push(e.message) }
+    read.join(", ")
+  }
+  debug_assert(builders_legacy::merged_read_ready(fdb) is Ok(false), "not indexed yet")
+  for text in ["latest", "original", "last"] {
+    debug_assert(edit_inbound_in_db(fdb, 200L, pe_event("old-post", text), "ws1", "ws1") == Ok(true), "written as it comes: " + text)
+    debug_assert(edit_inbound_in_db(fdb, 201L, pe_event("old-post", text), "ws1", "ws1") == Ok(false), "once: " + text)
+    debug_assert(waiting() == "s1: " + text + ", s2: original", "read so at once, in its own chat: " + waiting())
+  }
+  debug_assert(match fdb.first("SELECT attachments, quotes FROM entries WHERE thread=1 AND target=1 ORDER BY n DESC LIMIT 1", []) { Ok(Some(r)) => text_column(r, "attachments") == att && text_column(r, "quotes") == qt; _ => false }, "with what its message has")
+  coord.request_background()
   debug_assert(coord.step_once(), "LegacyEditsCoordinator prepared legacy edits")
   debug_assert(match wake_ch.try_recv() { Ok(Some(true)) => true; _ => false }, "LegacyEditsCoordinator fired on_ready wake")
-  let replayed = replay_pending_platform_edits(fdb)
-  debug_assert(replayed == 1 && !has_pending_platform_edits(), "deferred edit replayed and drained")
+  debug_assert(waiting() == "s1: last, s2: original", "the same by that index: " + waiting())
   let final_txt = match fdb.first("SELECT text FROM merged WHERE thread=1 AND n=1", []) {
     Ok(Some(r)) => text_column(r, "text")
     _ => ""
   }
-  debug_assert(final_txt == "latest", "merged view persists queued edit after coordinator prep: " + final_txt)
+  debug_assert(final_txt == "last", "merged view has the last edit: " + final_txt)
   set_active_legacy_edits_coordinator(None)
   set_legacy_edits_handover_ready(prev_handover)
   fdb.close()
   clone_rm_rf(root)
 
-  // 5) No-coordinator fallback on unprepared legacy tail still persists the edit (never silently dropped).
+  // 5) The same where nothing makes that index.
   debug_assert(
     db.tx(fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
       for n in 12..=170 {
@@ -439,7 +453,7 @@ test "parity(platform-edit-legacy-bounded): missing/short/recent fast path, atta
     }).is_ok(),
     "seed >150 edits on mem db",
   )
-  debug_assert(edit_inbound_in_db(db, 201L, pe_event("old-post", "fallback-latest"), "ws1", "ws1").is_ok(), "fallback edit_inbound_in_db succeeded")
+  debug_assert(edit_inbound_in_db(db, 201L, pe_event("old-post", "fallback-latest"), "ws1", "ws1") == Ok(true), "written with no coordinator")
   let fb_txt = match db.first("SELECT text FROM merged WHERE thread=1 AND n=1", []) {
     Ok(Some(r)) => text_column(r, "text")
     _ => ""

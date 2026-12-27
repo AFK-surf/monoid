@@ -38,6 +38,33 @@ export function webWords(app) {
   return files;
 }
 
+/**
+ * Split the core's packed records by language. Skip the words the web core needs in all languages.
+ * Read only the generated files so sparse web builds need no JSON catalogs.
+ */
+export function coreWords(app) {
+  const dir = path.resolve(app, "../client-core/packages/i18n/src");
+  const files = fs.readdirSync(dir).filter(name => /^catalog_gen(?:_[1-9][0-9]*)?\.pion$/.test(name)).sort();
+  const web = fs.readFileSync(path.join(dir, "catalog_gen_0.pion"), "utf8");
+  const literals = new Set([...web.matchAll(/^    "([^"]+)" => return Some\(LangEntries/gm)].map(m => m[1]));
+  const columns = WEB_LANGS.map(() => []);
+  const seen = new Set();
+  for (const file of files) {
+    for (const line of fs.readFileSync(path.join(dir, file), "utf8").split("\n")) {
+      if (!line.startsWith("  #|")) continue;
+      const [key, ...words] = line.slice(5).split("\x1f");
+      if (line[4] !== "\x1e" || !key || seen.has(key) || words.pop() !== "" || words.length !== columns.length) {
+        throw new Error(`${file}: invalid or duplicate core catalog row for ${key}`);
+      }
+      seen.add(key);
+      if (literals.has(key)) continue;
+      words.forEach((word, i) => columns[i].push(`\x1e${key}\x1f${word}\x1f`));
+    }
+  }
+  if (!columns[0].length) throw new Error(`${dir}: missing packed core catalog`);
+  return new Map(WEB_LANGS.map(([, lang], i) => [`core-words-${lang}.txt`, `${lang} ${columns[i].length}\n${columns[i].join("")}`]));
+}
+
 if (import.meta.main) {
   const out = process.argv[2];
   if (!out) {
@@ -45,7 +72,8 @@ if (import.meta.main) {
     process.exit(2);
   }
   fs.mkdirSync(out, { recursive: true });
-  for (const [name, text] of webWords(path.resolve(path.dirname(fileURLToPath(import.meta.url)), ".."))) {
+  const app = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+  for (const [name, text] of [...webWords(app), ...coreWords(app)]) {
     fs.writeFileSync(path.join(out, name), text);
   }
 }

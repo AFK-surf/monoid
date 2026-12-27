@@ -127,6 +127,7 @@ test "Codex wake: the account loop writes the next steer or interrupt without an
         (io.consumed)(n)
         if state.turns.length() == 0 { host_runtime::cancel(account.stop) }
       },
+      has_pending: fn() -> Bool { false },
     }
     let result = p.run(seen, account, state, None, run)
     debug_assert(result.is_ok() && state.turns.length() == 0 && !p.watch.lost)

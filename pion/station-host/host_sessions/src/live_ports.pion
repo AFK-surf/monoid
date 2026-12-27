@@ -29,7 +29,7 @@ fn live_session_identity(db : sql_db::Db, key : String) -> Option[base_codec::Js
 /// `outputTokens`, `cost`, `unpricedCalls`, plus `model`/`contextWindow` from `session_usage` when saved.
 fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key : String) -> Option[base_codec::Json] {
   let rows = match db.all(
-    "SELECT model, fast, calls, input, cache_read, cache_write, cache_write_long, output FROM usage_totals WHERE session=?1",
+    "SELECT * FROM usage_totals WHERE session=?1",
     [base_codec::json_str(key)],
   ) {
     Ok(rs) => rs
@@ -41,6 +41,7 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
   let mut output = 0.0
   let mut cost = 0.0
   let mut unpriced = 0.0
+  let mut unattr_tokens = 0.0
   let mut last_model : Option[String] = None
   for r in rows {
     let rc = count_number(r, "calls")
@@ -49,11 +50,14 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
     let rcw = count_number(r, "cache_write")
     let rcwl = count_number(r, "cache_write_long")
     let ro = count_number(r, "output")
+    let ru_tok = count_number(r, "unattributed_tokens")
+    let ru_calls = count_number(r, "unattributed_calls")
     let is_fast = count_number(r, "fast") != 0.0
     calls += rc
     input += ri + rcr + rcw + rcwl
     cached += rcr
     output += ro
+    unattr_tokens += ru_tok
     match sql_db::row_val(r, "model") {
       Str(m) if m != "" => {
         last_model = Some(m)
@@ -61,6 +65,7 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
           Some(p) => {
             let base = (ri * p.input + rcw * readops_local::cache_write_price(p) + rcwl * p.input * 2.0 + rcr * p.cache_read + ro * p.output) / 1000000.0
             cost += if is_fast { base * 2.0 } else { base }
+            if ru_calls > 0.0 { unpriced += ru_calls }
           }
           None => unpriced += rc
         }
@@ -100,6 +105,11 @@ fn live_session_usage(db : sql_db::Db, reader : readops_core::ReaderState, key :
     ("model", model_j),
     ("contextWindow", window_j),
   ]
+  if unattr_tokens > 0.0 {
+    fields.push(("unattributedTokens", base_codec::json_num(unattr_tokens)))
+    fields.push(("totalTokens", base_codec::json_num(input + output + unattr_tokens)))
+    fields.push(("breakdownKnown", base_codec::json_bool(false)))
+  }
   match saved {
     Some(s) => {
       for extra in ["contextTokens", "lastCallAt", "cacheMs", "rereadCost"] {

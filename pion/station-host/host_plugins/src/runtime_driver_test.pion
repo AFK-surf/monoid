@@ -135,6 +135,9 @@ fn acp_handshake(s : RuntimeSession, io_out : Array[String], acp_sid : String) -
   ck(s.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"init\",\"result\":{\"protocolVersion\":1,\"agentCapabilities\":{}}}"]) is Ok(_), "init reply")
   ck(io_out.length() == 2 && io_out[1].contains("\"method\":\"session/new\""), "init reply sent session/new")
   ck(s.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"" + acp_sid + "\"}}"]) is Ok(_), "open reply")
+  if io_out.length() == 3 && io_out[2].contains("\"method\":\"session/set_model\"") {
+    ck(s.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}"]) is Ok(_), "set_model reply")
+  }
 }
 
 /// Pure `monoid-plugin-v1` module that answers `done` on init/control ops and `raw_json` on
@@ -320,7 +323,8 @@ test "runtime_driver: full resident ACP flow at wall-clock epoch with placeholde
   ck(io_out[1].contains("\"mcpServers\":[{\"name\":\"fs\"}]"), "mcpServers passed when mcp declared")
   ck(events.length() == 1 && proto::jstr_or(events[0], "type", "") == "session.ready" && proto::jstr_or(events[0], "runtimeSessionId", "") == "acp-99", "session.ready")
   ck(s.turn_start("turn-1", "hello") is Ok(_), "turn_start")
-  ck(io_out[2].contains("\"id\":\"prompt:turn-1\"") && io_out[2].contains("\"method\":\"session/prompt\""), "session/prompt sent")
+  let last_io = io_out[io_out.length() - 1]
+  ck(last_io.contains("\"id\":\"prompt:turn-1\"") && last_io.contains("\"method\":\"session/prompt\""), "session/prompt sent")
   // Single line text_delta via CHUNK_RAW.
   ck(s.feed_lines(["{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"update\":{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"text\":\"hi \"}}}}"]) is Ok(_), "single line")
   ck(events.length() == 2 && proto::jstr_or(events[1], "text", "") == "hi ", "single text_delta")
@@ -547,7 +551,7 @@ test "runtime_driver: io_write Err, state empty failed effect, over 1 MiB prompt
   // io_write Err("broken pipe") fails turn_start and emits visible error.
   let io1 : Array[String] = []
   let e1 : Array[proto::Json] = []
-  let (d1, _, r1) = rt_open_with("rt-ioerr", rt_manifest_text(), fn(_k) { true }, c, io1, e1, io_err=Some("broken pipe"), io_err_after=2)
+  let (d1, _, r1) = rt_open_with("rt-ioerr", rt_manifest_text(), fn(_k) { true }, c, io1, e1, io_err=Some("broken pipe"), io_err_after=3)
   let s1 = must_open(r1)
   acp_handshake(s1, io1, "acp-io")
   match s1.turn_start("t-io", "hello") {
@@ -1092,6 +1096,9 @@ test "runtime_driver: runtime_acp_demo restores blob field, prefers content, fal
   ck(s2.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"error\":{\"code\":-32002,\"message\":\"Session not found\"}}"]) is Ok(_), "load not-found triggers fallback")
   ck(io2[io2.length() - 1].contains("\"method\":\"session/new\""), "fell back to session/new")
   ck(s2.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"open\",\"result\":{\"sessionId\":\"fresh-1\"}}"]) is Ok(_), "fresh open reply")
+  if io2[io2.length() - 1].contains("\"method\":\"session/set_model\"") {
+    ck(s2.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"set_model\",\"result\":{}}"]) is Ok(_), "set_model reply after fallback")
+  }
   ck(ev2.length() == 1 && proto::jstr_or(ev2[0], "type", "") == "session.ready" && proto::jstr_or(ev2[0], "runtimeSessionId", "") == "fresh-1", "session.ready emitted with fresh-1")
   ck(s2.turn_start("t1", "hi") is Ok(_) && s2.feed_lines(["{\"jsonrpc\":\"2.0\",\"id\":\"prompt:t1\",\"result\":{\"stopReason\":\"end_turn\"}}"]) is Ok(_), "turn completed after fallback")
   ck(s2.close() is Ok(_), "s2 closed")

@@ -154,6 +154,12 @@ pub enum Request {
   // Reconcile persisted station_home_ws & session ws ownership: (curr_home, move_from, move_kind, reply)
   ReconcileHomeWorkspace(String, String, String, Channel[ReconcileHomeOutcome])
   RuntimeId(String,String,String)
+  // Whether the active turn's external runtime declares the `mcp` capability (`false` settles without tools_unreachable/nudge).
+  RuntimeMode(String,String,Bool)
+  // Full untruncated final assistant text of a non-MCP runtime turn, sent strictly before `Ended`.
+  RuntimeAnswer(String,String,String)
+  // Settlement callback after a non-MCP external connect `Job::ConnectPost` finishes: `(session, turn, Ok((tid, n)) | Err(reason))`.
+  RuntimeConnectSettled(String,String,Result[(Int64,Int64),String])
   Usage(String,String,String,String)
   // What a turn said as its result (runner.pion), the words forwarded if it and its nudges end without a state.
   Answer(String,String,String)

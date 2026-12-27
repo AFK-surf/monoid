@@ -18,7 +18,7 @@ test "streamed cache and spend match SQLite across the epoch with half the VM st
   for table in ["usage", "usage_cache_dirty", "usage_15m", "usage_cache_15m", "profile_quota_hours"] {
     ppcc_run(db, "DELETE FROM " + table, [])
   }
-  ppcc_run(db, "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_15m SELECT scope, q, 's'||i, 1, '', p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 0, 0 FROM data", [])
+  ppcc_run(db, "WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<511), data AS (SELECT i, i%13-6 q, CASE i%2 WHEN 0 THEN 'W1' ELSE '' END scope, CASE (i/7)%4 WHEN 0 THEN 'pa' WHEN 1 THEN '私' WHEN 2 THEN '😀' ELSE '' END p, CASE (i/5)%3 WHEN 0 THEN '' WHEN 1 THEN '模型' ELSE '😀' END m FROM seq) INSERT INTO usage_15m (scope, quarter, session, thread, person, profile, runtime, model, fast, records, calls, input, cache_read, cache_write, cache_write_long, output, gen_ms, gen_output) SELECT scope, q, 's'||i, 1, '', p, 'claude', m, (i/3)%2, 1, 2, 3, 4, 5, 6, 7, 0, 0 FROM data", [])
   let q = base_codec::json_int64(-8L)
   let old = readops_core::SPEND_HOURS_READ_SQL
   let viewer = ppcc_viewer("W1", true)

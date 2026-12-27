@@ -133,7 +133,7 @@ fn cg_make_lock_two_members(
     ("kind", form::Json::Str("genesis")),
     ("body", body),
   ])
-  let h = match station_rules_bridge::entry_hash(unsigned) { Ok(v) => v; Err(e) => panic(e) }
+  let h = match station_rules_bridge::entry_hash(unsigned) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let sig_hex = cg_lock_sig_hex(alice_seed, h)
   let signed_entry = form::Json::Obj([
     ("v", form::Json::Num(1.0)),
@@ -145,7 +145,7 @@ fn cg_make_lock_two_members(
     ("body", body),
     ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(sig_hex))])),
   ])
-  let st = match station_rules_bridge::genesis(signed_entry) { Ok(s) => s; Err(e) => panic(e) }
+  let st = match station_rules_bridge::genesis(signed_entry) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   (st, alice_pub, bob_pub)
 }
 
@@ -452,21 +452,21 @@ test "parity(vault): ES256 p256 signing, multi-station ?copy=1 vault/item conver
     ("gateways", form::Json::Arr([])),
   ])
   let g0_u = form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")), ("body", body)])
-  let h0 = match station_rules_bridge::entry_hash(g0_u) { Ok(v) => v; Err(e) => panic(e) }
+  let h0 = match station_rules_bridge::entry_hash(g0_u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let g0 = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(0.0)), ("prev", form::Json::Null), ("at", form::Json::Num(1000.0)), ("kind", form::Json::Str("genesis")), ("body", body),
     ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(cg_lock_sig_hex(alice_seed, h0)))])),
   ])
-  let st0 = match station_rules_bridge::genesis(g0) { Ok(s) => s; Err(e) => panic(e) }
+  let st0 = match station_rules_bridge::genesis(g0) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   // Admin alice adds a device under bob's name (own=false)
   let fake_body = form::Json::Obj([("id", form::Json::Str(fake_dev)), ("sub", form::Json::Str("bob")), ("kind", form::Json::Str("app")), ("label", form::Json::Str("fake")), ("sign_key", form::Json::Str(fake_pub))])
   let e1_u = form::Json::Obj([("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(st0.head)), ("at", form::Json::Num(1100.0)), ("kind", form::Json::Str("device")), ("body", fake_body)])
-  let h1 = match station_rules_bridge::entry_hash(e1_u) { Ok(v) => v; Err(e) => panic(e) }
+  let h1 = match station_rules_bridge::entry_hash(e1_u) { Ok(v) => v; Err(e) => panic(lock::error_msg(e)) }
   let e1 = form::Json::Obj([
     ("v", form::Json::Num(1.0)), ("ws", form::Json::Str(ws)), ("seq", form::Json::Num(1.0)), ("prev", form::Json::Str(st0.head)), ("at", form::Json::Num(1100.0)), ("kind", form::Json::Str("device")), ("body", fake_body),
     ("sig", form::Json::Obj([("key", form::Json::Str(alice_pub)), ("alg", form::Json::Str("Ed25519")), ("sig", form::Json::Str(cg_lock_sig_hex(alice_seed, h1)))])),
   ])
-  let lock_st = match station_rules_bridge::apply(st0, e1, None) { Ok(s) => s; Err(e) => panic(e) }
+  let lock_st = match station_rules_bridge::apply(st0, e1, None) { Ok(s) => s; Err(e) => panic(lock::error_msg(e)) }
   debug_assert(match lock_st.devices.get(fake_dev) { Some(d) => !d.own; None => false }, "admin-added device has own=false")
 
   let mk_ctx = fn(db : sql_db::Db) -> station_vault::VaultRouteCtx {

@@ -89,10 +89,10 @@ pub fn op_wires() -> Array[OpWire] {
       "provider.runtime",
       ["sessionId", "cwd", "model", "nowMs", "config", "hostApi", "capabilities"],
       [],
-      optional=["resumeId", "mcpServers", "transport"],
+      optional=["resumeId", "mcpServers", "mcpStdioServers", "transport", "probe"],
     ),
     wire(OP_RUNTIME_TURN_START, "provider.runtime", ["sessionId", "turnId", "input", "nowMs", "config"], []),
-    wire(OP_RUNTIME_STEER, "provider.runtime", ["sessionId", "turnId", "input", "nowMs", "config"], []),
+    wire(OP_RUNTIME_STEER, "provider.runtime", ["sessionId", "turnId", "input", "nowMs", "config"], [], optional=["inputId"]),
     wire(OP_RUNTIME_CANCEL, "provider.runtime", ["sessionId", "turnId", "nowMs", "config"], [], optional=["reason"]),
     wire(OP_RUNTIME_COMPACT, "provider.runtime", ["sessionId", "turnId", "nowMs", "config"], [], optional=["reason"]),
     wire(OP_RUNTIME_CLOSE, "provider.runtime", ["sessionId", "nowMs", "config"], [], optional=["reason"]),
@@ -244,4 +244,44 @@ pub fn handshake_fields(m : Manifest, op : Int, supported : Array[SurfaceApiSupp
   }
   out.push(("capabilities", Json::Arr(caps)))
   out
+}
+
+/// Whether an `OP_RUNTIME_STEER` `Done` payload strictly confirms acceptance of the steer input.
+/// Requires a JSON object, matching `inputId` when `expected_input_id` is non-empty, no conflicting `turnId`
+/// when `expected_turn_id` is non-empty, and explicit positive confirmation (`accepted: true` with
+/// absent/`"accepted"`/`"queued"` status, or absent `accepted` with `"accepted"`/`"queued"` status).
+/// Everything else returns `false`.
+pub fn steer_result_accepted(v : Json, expected_input_id~ : String = "", expected_turn_id~ : String = "") -> Bool {
+  match v {
+    Json::Obj(_) => {
+      if expected_turn_id.length() > 0 {
+        match jget(v, "turnId") {
+          Some(Json::Str(tid)) if tid.length() > 0 && tid != expected_turn_id => return false
+          Some(Json::Str(_)) | Some(Json::Null) | None => ()
+          Some(_) => return false
+        }
+      }
+      if expected_input_id.length() > 0 {
+        match jstr(v, "inputId") {
+          Some(id) if id == expected_input_id => ()
+          _ => return false
+        }
+      }
+      let status_ok = match jget(v, "status") {
+        None => true
+        Some(Json::Str(st)) => st == "accepted" || st == "queued"
+        Some(_) => false
+      }
+      match jget(v, "accepted") {
+        Some(Json::Bool(true)) => status_ok
+        Some(_) => false
+        None =>
+        match jget(v, "status") {
+          Some(Json::Str(st)) => st == "accepted" || st == "queued"
+          _ => false
+        }
+      }
+    }
+    _ => false
+  }
 }

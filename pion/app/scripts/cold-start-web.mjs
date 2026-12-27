@@ -9,12 +9,13 @@
 // draws the sign-in page (its button's words laid out) and asks the core to begin signing in (`auth.begin`). Fails on the core's `fatal`, the app
 // stopping, or any of that not come within its deadline (the MoonBit app's cold-start-smoke.mjs, for this app).
 //
-// Usage: node pion/app/scripts/cold-start-web.mjs [bundle_dir]   (default pion/app/out/web, built with its core.wasm
-//        and pion_wasm_rt.mjs; run from anywhere, with the root's packages installed)
+// Usage: node pion/app/scripts/cold-start-web.mjs [bundle_dir]   (default pion/app/out/web, built with core.wasm,
+//        pion_wasm_rt.mjs and core-words-*.txt; run from anywhere, with the root's packages installed)
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { memoryIndexedDB } from "./memory-idb.mjs";
+import { WEB_LANGS } from "./web-words.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, "../../..");
@@ -115,11 +116,18 @@ globalThis.location = { origin: "https://app.example", pathname: "/", search: ""
 // ---- the page's core: the real one, as the web's worker runs it, its every message posted to the app on "core" as
 // web/src/app/core.ts does ----
 globalThis.indexedDB = memoryIndexedDB();
-// (the worker fetches its core's Wasm by URL: the bundle's, from its directory)
+// Serve the worker's Wasm and catalogs from the built bundle. Node's fetch cannot read file URLs.
 const coreWasm = pathToFileURL(join(bundle, "core.wasm")).href;
+const catalogs = new Map(WEB_LANGS.map(([, lang]) => [new URL(`core-words-${lang}.txt`, coreWasm).href, lang]));
+const catalogRequests = [];
 const fetchNet = globalThis.fetch;
-globalThis.fetch = (url, init) =>
-  String(url) === coreWasm ? Promise.resolve(new Response(readFileSync(new URL(coreWasm)), { headers: { "content-type": "application/wasm" } })) : fetchNet(url, init);
+globalThis.fetch = async (url, init) => {
+  const [file] = String(url).split("?", 1);
+  const lang = catalogs.get(file);
+  if (file !== coreWasm && !lang) return fetchNet(url, init);
+  if (lang) catalogRequests.push(lang);
+  return new Response(readFileSync(new URL(file)), { headers: { "content-type": lang ? "text/plain" : "application/wasm" } });
+};
 const { startPionWeb } = await import(pathToFileURL(join(repo, "web/src/core/pion-worker.ts")).href);
 const seen = [];
 const sent = [];
@@ -196,11 +204,12 @@ try {
     host.frame(1280, 800, 2, host.clock);
     await new Promise((r) => setTimeout(r, 5));
   }
+  if (catalogRequests.length !== 1) throw new Error("expected one core catalog request");
 } catch (e) {
   failed = e;
 }
 const ms = Math.round(performance.now() - t0);
-const summary = `handshake=${JSON.stringify(handshake)} accounts=${JSON.stringify(accounts)} auth.begin=${sent.some((m) => m.call === "auth.begin")} presents=${host.presents}`;
+const summary = `handshake=${JSON.stringify(handshake)} accounts=${JSON.stringify(accounts)} auth.begin=${sent.some((m) => m.call === "auth.begin")} presents=${host.presents} core catalogs=${JSON.stringify(catalogRequests)}`;
 if (failed) {
   console.error(`cold-start-web: FAIL after ${ms} ms: ${failed.message}\n  ${summary}\n  core -> app: ${seen.join(", ")}\n  app -> core: ${sent.map((m) => JSON.stringify(m)).join(" ")}\n  words drawn: ${[...host.said].slice(0, 40).join(" | ")}`);
 } else {

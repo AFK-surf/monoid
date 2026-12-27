@@ -168,6 +168,43 @@ pub fn kept_window_refills(w : base_codec::Json, c : PresentClock) -> base_codec
   }
 }
 
+fn pt_windows_fit(list : Array[base_codec::Json]) -> Array[base_codec::Json] {
+  let out : Array[base_codec::Json] = Array::with_capacity(list.length())
+  let empty = base_codec::json_str("")
+  let level_ok = base_codec::json_str("ok")
+  let zero_i = base_codec::json_int(0)
+  for i in 0..<list.length() {
+    let w = list[i]
+    let used = match cj_num(w, "usedPercent") { Some(u) => u; None => 0.0 }
+    let (left, _) = pt_left_level(used)
+    let has_reset = cj_num(w, "resetsAt").is_some()
+    let set_short = has_reset && left == 0L
+    let fs_out : Array[(String, base_codec::Json)] = match w {
+      base_codec::Json::Obj(fs) => {
+        let a : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 7)
+        for pair in fs {
+          match pair.0 {
+            "label" | "mark" | "order" | "left" | "level" | "refills" => ()
+            "refillShort" if set_short => ()
+            _ => a.push(pair)
+          }
+        }
+        a
+      }
+      _ => Array::with_capacity(7)
+    }
+    fs_out.push(("label", empty))
+    fs_out.push(("mark", empty))
+    fs_out.push(("order", zero_i))
+    fs_out.push(("left", base_codec::json_int64(left)))
+    fs_out.push(("level", level_ok))
+    fs_out.push(("refills", if has_reset { empty } else { base_codec::Json::Null }))
+    if set_short { fs_out.push(("refillShort", empty)) }
+    out.push(base_codec::json_obj(fs_out))
+  }
+  out
+}
+
 /// `windows`: a quota's windows as they are drawn: named and marked, what is left and how full, when each refills,
 /// sorted by their order (a stable sort).
 fn pt_windows(list : Array[base_codec::Json], c : PresentClock) -> Array[base_codec::Json] {
@@ -864,7 +901,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
             a
           }
         }
-        base_codec::json_obj_set(arr, key, base_codec::json_arr(pt_windows(list, c)))
+        base_codec::json_obj_set(arr, key, base_codec::json_arr(if (mode & PT_FIT) != 0 { pt_windows_fit(list) } else { pt_windows(list, c) }))
         drop_scoped = true
       } else {
         let next = pt_times(v, c, made, mode & (PT_SIBLINGS | PT_FIT), int_map=int_map)
@@ -947,9 +984,10 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     None => ()
   }
   if reauth {
-    fields = pt_with(fields, owned, "reauthText", base_codec::json_str(reauth_text(reauth_at, c)))
+    let empty = base_codec::json_str("")
+    fields = pt_with(fields, owned, "reauthText", if (mode & PT_FIT) != 0 { empty } else { base_codec::json_str(reauth_text(reauth_at, c)) })
     owned = true
-    fields = pt_with(fields, owned, "reauthShort", base_codec::json_str(reauth_short(reauth_at, c)))
+    fields = pt_with(fields, owned, "reauthShort", if (mode & PT_FIT) != 0 { empty } else { base_codec::json_str(reauth_short(reauth_at, c)) })
     owned = true
   }
   if has_windows && has_state {
@@ -965,7 +1003,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
     }
     match base_codec::json_obj_get(fields, "credits") {
       Some(base_codec::Json::Obj(cf)) => {
-        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(views::credits_text(base_codec::Json::Obj(cf), c.lang)))
+        fields = pt_with(fields, owned, "creditsText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { views::credits_text(base_codec::Json::Obj(cf), c.lang) }))
         owned = true
       }
       _ => ()
@@ -976,7 +1014,7 @@ fn pt_times_obj(obj : base_codec::Json, from : Array[(String, base_codec::Json)]
           Some(e) => e
           None => base_codec::Json::Null
         }
-        fields = pt_with(fields, owned, "resetText", base_codec::json_str(pt_resets_text(count, expiries, c)))
+        fields = pt_with(fields, owned, "resetText", base_codec::json_str(if (mode & PT_FIT) != 0 { "" } else { pt_resets_text(count, expiries, c) }))
         owned = true
         let kinds : Array[base_codec::Json] = []
         match base_codec::json_obj_get(fields, "resets") {

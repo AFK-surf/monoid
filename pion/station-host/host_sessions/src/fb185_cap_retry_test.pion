@@ -9,6 +9,7 @@
 // 5. None of these paths ever trigger cross-station handoff.
 
 import "base_codec"
+import "host_runtime"
 import "sql_db"
 import "station_sys"
 
@@ -115,4 +116,38 @@ test "fb185: returning chat without switch click stays on original account when 
   let _ = owner.active.remove("busy")
   debug_assert(nac_run_deliver(w, db, owner, 120L).length() == 1 && owner.active["chat"].profile == "cc", "resumed on original cc")
   cap_close(store, owner)
+}
+
+test "fb185: a switch refused before the station started is made as the other account opens, though what came after its notice was not read then" (w : World) {
+  station_sys::set_world(w)
+  // (the chat waits by itself, as its agent asked; then a job's end is told to it, or a person says more. "asked": only once
+  // the lender of its own account was asked for room there, which their word goes past, as after any switch refused)
+  for then in ["told", "said", "asked"] {
+    let (store, owner) = cap_example(borrowed=if then == "asked" { "cc" } else { "" })
+    let db = store.db
+    debug_assert(db.exec("DELETE FROM deliveries; UPDATE turns SET declared='waiting',wait_seconds=30 WHERE id='first'").is_ok(), "its agent waits")
+    owner.notices.keep("chat", "a job ended", 60L)
+    debug_assert(nac_run_deliver(w, db, owner, 100L).length() == 0, "queued on cc")
+    owner.active.set("other", nac_fake_running("cc2", "other", 2L))
+    debug_assert(request_cap_choice(db, owner, cap_row(db), "chat", 1L, 2L) && nac_run_deliver(w, db, owner, 110L).length() == 0, "cc2 full")
+    let refused = fn() -> Int64 { int_column(ma_row(db, "SELECT COUNT(*) AS c FROM entries WHERE notice LIKE '%accountCapChoiceUnavailable%'"), "c") }
+    debug_assert(refused() == 1L, "told so once")
+    let after = wt_test_owner(owner.data)
+    if then == "asked" { after.borrow.slot_asking.set("chat", ("cc", host_runtime::WaitChan::new(1))) } else { after.active.set("busy", nac_fake_running("cc", "busy", 1L)) }
+    after.active.set("other", nac_fake_running("cc2", "other", 2L))
+    debug_assert(db.exec("DROP INDEX deliveries_pending").is_ok(), "not read")
+    restore_cap_waits(db, after, Map::new(), 0L)
+    debug_assert(db.exec("CREATE INDEX deliveries_pending ON deliveries (session) WHERE delivered_at IS NULL").is_ok(), "read again")
+    debug_assert(after.failover.cap_queue.is_queued("chat"), then + ": in line as the station starts")
+    let say = fn() -> Unit {
+      jno_must_run(db, "INSERT INTO entries(thread,n,kind,ts,author_kind,author,text,at) VALUES(1,9,'message','100.9','person','lin@example.com','also this',115)", [])
+      jno_must_run(db, "INSERT INTO deliveries(thread,n,session) VALUES(1,9,'chat')", [])
+    }
+    if then == "said" { say() } else { after.notices.keep("chat", "another job ended", 115L) }
+    debug_assert(nac_run_deliver(w, db, after, 120L).length() == 0 && after.failover.cap_queue.get("chat") is Some(i) && !i.offered && i.switch_wanted == Some((1L, 2L)), then + ": to switch still")
+    if then == "asked" { say() } else { let _ = after.active.remove("other") }
+    let on = if then == "asked" { "cc" } else { "cc2" }
+    debug_assert(nac_run_deliver(w, db, after, 130L).length() == 1 && after.active["chat"].profile == on && refused() == 1L, then + ": goes on " + on + ", told nothing more")
+    cap_close(store, owner)
+  }
 }

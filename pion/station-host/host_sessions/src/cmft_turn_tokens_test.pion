@@ -676,6 +676,11 @@ test "cmft_turn_tokens group 6: R3 source_message_ids_truncated latch and pre-PR
       // Idle (no active turn) -> falls back to latest delivered LIMIT 1.
       let fb_idle = match cmft_call_meta(db, owner, lkey, false) { Ok(m) => m; Err(e) => panic(e) }
       debug_assert(tt_meta_ids(fb_idle) == ["src-old-" + ltid.to_string()], "non-live idle falls back to latest delivered LIMIT 1: " + ltkey)
+      // (one put aside since was given to nobody)
+      let aside = fn(at : Int64) -> Unit { debug_assert(db.run("UPDATE deliveries SET delivered_at=?2 WHERE session=?1", [base_codec::json_str(lkey), sql_db::int64_to_json(at)]).is_ok(), "aside") }
+      aside(-1L)
+      debug_assert(cmft_call_meta(db, owner, lkey, false) is Ok(None), "a message put aside is named by no call: " + ltkey)
+      aside(now - 5000L)
       // Active turn with empty window -> falls back to latest delivered LIMIT 1.
       tt_seed_turn(db, owner, lkey, lsrow, "t-new-" + ltid.to_string(), now + 1000L)
       let fb_turn = match cmft_call_meta(db, owner, lkey, false) { Ok(m) => m; Err(e) => panic(e) }

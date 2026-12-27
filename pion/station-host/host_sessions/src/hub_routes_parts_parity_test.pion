@@ -32,7 +32,7 @@ test "parity(hub-routes): UploadPartsBook save_part chunked resume/overlap/SHA25
   debug_assert(r3.status == 200 && r3.body == "{\"have\":4}", "ahead-of-end adds nothing")
   let r4 = part("abcdefgh12", "big.bin", 10L, 2L, "234567", None)
   debug_assert(r4.status == 200 && r4.body == "{\"have\":8}", "overlap appends tail only: " + r4.body)
-  let part_bytes = match station_sys::read_file_strict(data + "/uploads/.part-abcdefgh12") { Ok(b) => b.to_string(); Err(e) => panic(e) }
+  let part_bytes = read_text_strict(data + "/uploads/.part-abcdefgh12")
   debug_assert(part_bytes == "01234567", "part file holds exact bytes")
   let r5 = part("abcdefgh12", "big.bin", 10L, 8L, "89", None)
   debug_assert(r5.status == 200, "final part 200: " + r5.body)

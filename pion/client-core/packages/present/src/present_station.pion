@@ -601,14 +601,200 @@ pub fn overview_shown_with_typed(value : base_codec::Json, c : PresentClock, sta
   OverviewShownTyped::{ ..dec, shown, profiles: ps_typed, machine_logins: mls_typed }
 }
 
+fn fit_copies_stub() -> base_codec::Json {
+  let empty_arr = base_codec::json_arr([])
+  let empty = base_codec::json_str("")
+  let f_false = base_codec::json_bool(false)
+  base_codec::json_obj([
+    ("line", empty),
+    ("level", base_codec::json_str("ok")),
+    ("keepers", empty_arr),
+    ("offers", empty_arr),
+    ("canRestore", f_false),
+    ("formerly", empty_arr),
+    ("canRetire", f_false),
+    ("taking", empty_arr),
+  ])
+}
+
+fn fit_archiving_overlay(raw : base_codec::Json) -> base_codec::Json {
+  match raw {
+    base_codec::Json::Obj(fs) => {
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 9)
+      for pair in fs {
+        match pair.0 {
+          "reviewed" | "mode" | "daysOffered" | "slackDaysOffered" | "daysOfferedText" |
+          "slackDaysOfferedText" | "lineText" | "modes" | "modeNote" | "summaryText" => ()
+          _ => out.push(pair)
+        }
+      }
+      let empty = base_codec::json_str("")
+      let empty_arr = base_codec::json_arr([])
+      out.push(("mode", base_codec::json_str("off")))
+      out.push(("daysOffered", empty_arr))
+      out.push(("slackDaysOffered", empty_arr))
+      out.push(("daysOfferedText", empty_arr))
+      out.push(("slackDaysOfferedText", empty_arr))
+      out.push(("lineText", empty))
+      out.push(("modes", empty_arr))
+      out.push(("modeNote", empty))
+      out.push(("summaryText", empty))
+      base_codec::json_obj(out)
+    }
+    _ => raw
+  }
+}
+
+fn fit_connect_overlay(c : base_codec::Json, lang : String) -> base_codec::Json {
+  match c {
+    base_codec::Json::Obj(fs) => {
+      let kind = cj_string(c, "kind").unwrap_or("")
+      if kind == "comma" || kind == "feishu" || cj_in(c, "workerBind") || cj_is_obj(cj_at(c, "feishu")) {
+        return connect_json_of(c, connect_shown(c, lang))
+      }
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 11)
+      for pair in fs {
+        match pair.0 {
+          "statusText" | "presence" | "modeText" | "modeShort" | "modeLabel" | "modeSentence" |
+          "placeText" | "runtimeText" | "runText" | "modelName" | "modeWords" => ()
+          _ => out.push(pair)
+        }
+      }
+      let empty = base_codec::json_str("")
+      let mw = base_codec::json_obj([("label", empty), ("description", empty)])
+      out.push(("statusText", empty))
+      out.push(("presence", base_codec::json_str("offline")))
+      out.push(("modeText", empty))
+      out.push(("modeShort", empty))
+      out.push(("modeLabel", empty))
+      out.push(("modeSentence", empty))
+      out.push(("placeText", empty))
+      out.push(("runtimeText", empty))
+      out.push(("runText", empty))
+      out.push(("modelName", base_codec::Json::Null))
+      out.push(("modeWords", base_codec::json_obj([("multi", mw), ("single", mw), ("mentionOn", empty), ("mentionOff", empty)])))
+      base_codec::json_obj(out)
+    }
+    _ => c
+  }
+}
+
+fn fit_update_overlay(u : base_codec::Json) -> base_codec::Json {
+  match u {
+    base_codec::Json::Obj(fs) => {
+      let is_st = cj_string(u, "id") == Some("station")
+      let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 5)
+      for pair in fs {
+        match pair.0 {
+          "shownText" | "tipText" | "updatingText" | "failedText" => ()
+          "name" if is_st => ()
+          _ => out.push(pair)
+        }
+      }
+      let empty = base_codec::json_str("")
+      if is_st { out.push(("name", base_codec::json_str("Station"))) }
+      out.push(("shownText", empty))
+      out.push(("tipText", empty))
+      out.push(("updatingText", empty))
+      out.push(("failedText", empty))
+      base_codec::json_obj(out)
+    }
+    _ => u
+  }
+}
+
+/// Single-pass fit-only overlay equivalent to `present_overview_inner(value, c, Some(station), true)` for
+/// `conforms_shape("Overview", ...)`, avoiding `copies_json_of` / `archiving_json_of` JSON round-trips,
+/// `i18n::tr` prose formatting, and repeated `cj_with` / `cj_without` copies of the top-level object.
+fn present_overview_for_fit(value : base_codec::Json, c : PresentClock) -> base_codec::Json {
+  let fs = match value {
+    base_codec::Json::Obj(xs) => xs
+    _ => return value
+  }
+  let out : Array[(String, base_codec::Json)] = Array::with_capacity(fs.length() + 2)
+  let mut copies_v : Option[base_codec::Json] = None
+  let mut arch_v : Option[base_codec::Json] = None
+  let mut procs_v : Option[base_codec::Json] = None
+  let mut procs_text_v : Option[base_codec::Json] = None
+  let mut connects_v : Option[base_codec::Json] = None
+  let mut updates_v : Option[base_codec::Json] = None
+  let mut profiles_v : Option[base_codec::Json] = None
+  let mut mlogins_v : Option[base_codec::Json] = None
+  for pair in fs {
+    match pair.0 {
+      "permissions" | "elevation" | "screenService" | "automaticDecisions" => ()
+      "processesText" => if procs_text_v is None { procs_text_v = Some(pair.1) }
+      "copies" => if copies_v is None { copies_v = Some(pair.1) }
+      "archiving" => if arch_v is None { arch_v = Some(pair.1) }
+      "processes" => {
+        if procs_v is None { procs_v = Some(pair.1) }
+        out.push(pair)
+      }
+      "connects" => if connects_v is None { connects_v = Some(pair.1) }
+      "updates" => if updates_v is None { updates_v = Some(pair.1) }
+      "profiles" => if profiles_v is None { profiles_v = Some(pair.1) }
+      "machineLogins" => if mlogins_v is None { mlogins_v = Some(pair.1) }
+      _ => out.push(pair)
+    }
+  }
+  match copies_v {
+    Some(cp) if cj_is_obj(cp) => out.push(("copies", fit_copies_stub()))
+    _ => ()
+  }
+  match arch_v {
+    Some(a) => out.push(("archiving", fit_archiving_overlay(a)))
+    None => ()
+  }
+  match procs_v {
+    Some(base_codec::Json::Arr(_)) => out.push(("processesText", base_codec::json_str("")))
+    _ => match procs_text_v {
+      Some(t) => out.push(("processesText", t))
+      None => ()
+    }
+  }
+  match connects_v {
+    Some(base_codec::Json::Arr(cs)) => {
+      let arr : Array[base_codec::Json] = Array::with_capacity(cs.length())
+      for x in cs { arr.push(fit_connect_overlay(x, c.lang)) }
+      out.push(("connects", base_codec::json_arr(arr)))
+    }
+    Some(other) => out.push(("connects", other))
+    None => ()
+  }
+  match updates_v {
+    Some(base_codec::Json::Arr(us)) => {
+      let arr : Array[base_codec::Json] = Array::with_capacity(us.length())
+      for u in us { arr.push(fit_update_overlay(u)) }
+      out.push(("updates", base_codec::json_arr(arr)))
+    }
+    Some(other) => out.push(("updates", other))
+    None => ()
+  }
+  match profiles_v {
+    Some(base_codec::Json::Arr(ps)) => {
+      let arr : Array[base_codec::Json] = Array::with_capacity(ps.length())
+      for p in ps { arr.push(present_profile_for_fit(p, c.lang)) }
+      out.push(("profiles", base_codec::json_arr(arr)))
+    }
+    Some(other) => out.push(("profiles", other))
+    None => ()
+  }
+  match mlogins_v {
+    Some(base_codec::Json::Arr(ls)) => out.push(("machineLogins", base_codec::json_arr(logins_offered_for_fit(ls))))
+    Some(other) => out.push(("machineLogins", other))
+    None => ()
+  }
+  base_codec::json_obj(out)
+}
+
 /// Fast, zero-conformed-clone shape-fit check equivalent to `cj_is_obj(overview_shown(value, c, station))`:
 /// skips model-catalog decoration (`makers`/`names`/`series`), skips profile sorting, says no stamp's words
 /// (`present_times_fit`), and validates `SH_Overview` directly via `conforms_shape`.
-pub fn overview_fits(value : base_codec::Json, c : PresentClock, station : String) -> Bool {
+pub fn overview_fits(value : base_codec::Json, c : PresentClock, _station : String) -> Bool {
   if !cj_is_obj(value) {
     return false
   }
-  conforms_shape("Overview", present_times_fit(present_overview_inner(value, c, Some(station), true), c))
+  conforms_shape("Overview", present_times_fit(present_overview_for_fit(value, c), c))
 }
 
 // ── a station's page ──

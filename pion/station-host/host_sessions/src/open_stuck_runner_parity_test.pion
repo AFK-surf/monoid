@@ -410,6 +410,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
       Ok(Out("{\"jsonrpc\":\"2.0\",\"id\":\"1\",\"result\":{\"protocolVersion\":1}}\n".to_bytes()))
     },
     consumed: fn(_n : Int64) -> Unit {},
+    has_pending: fn() -> Bool { false },
   }
   let p1 = AcpProcess::new(io1, spec, input1, AgyState::unwatched())
   let res1 = acp_exchange(None, p1, spec, user_line("again"), input1, warm_open.stop)
@@ -498,6 +499,7 @@ test "parity(open-stuck): real acp_exchange stuck-open aborted by stop_session_a
       }
     },
     consumed: fn(_n : Int64) -> Unit {},
+    has_pending: fn() -> Bool { false },
   }
   let input2 = make_input("t-next", host_runtime::CancelToken::new(), db_resume)
   let p2 = AcpProcess::new(io2, spec, input2, AgyState::unwatched())

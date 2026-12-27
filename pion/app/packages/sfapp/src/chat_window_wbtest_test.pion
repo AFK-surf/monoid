@@ -2057,6 +2057,113 @@ fn latest_while_busy(step : LatestWhileBusy) -> Unit {
   sent.clear()
 }
 
+test "Clearing Find while its page loads keeps the reader in place when the old match arrives" {
+  let l = long_chat(unread=71)
+  let screen = long_screens[1]
+  let t = long_open(l, screen)
+  // Keep message 60 in view. Both the current page and the one around message 20 contain it.
+  t.wheel(800.0, 400.0, -900.0)
+  long_run(t, l, long_rest_ms)
+  find_typed(t, "第20条")
+  // Leave the page in the fixture's queue while the reader clears the field.
+  t.run_for(sfpages::find_typing_ms + long_rest_ms)
+  if l.held.length() != 1 || !l.asked.contains("around 20") || sfpages::find_position() != (1, 1) ||
+  !long_drawn(t, 60, screen.2) || long_drawn(t, 20, screen.2) { panic("expected one pending Find") }
+  t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+  t.key(ui::key_code_backspace)
+  t.draw()
+  if sfpages::find_chat() == "" || t.field_words() != "" || sfpages::find_position() != (0, 0) { panic("expected an empty Find bar") }
+  long_answered(l)
+  long_run(t, l, long_rest_ms)
+  if l.first.get() > 20 || l.last.get() < 60 || long_drawn(t, 20, screen.2) || !long_drawn(t, 60, screen.2) { panic("the cleared match moved the chat") }
+}
+
+test "Clearing Find in the first window keeps the other window's match in the same chat" {
+  other_window_match(false)
+}
+
+test "Closing Find in the first window keeps the other window's match in the same chat" {
+  other_window_match(true)
+}
+
+test "Pressing Escape in the first window keeps the other window's match in the same chat" {
+  other_window_match(true, escape=true)
+}
+
+fn other_window_match(close : Bool, escape : Bool = false) -> Unit {
+  new_run()
+  let l = long_chat(unread=71)
+  let src = sfbase::shell_answers(long_source(l))
+  sfbase::open_chat(long_ref)
+  let t = wsw_tester(src, 60.0)
+  let key = sfpages::chat_key(long_ref)
+  long_run(t, l, long_opened_ms)
+
+  // Leave one character to erase without asking for a match in the first window.
+  t.key(ui::key_of_char('f'), mods=ui::mod_cmd)
+  t.run_for(ui::move_most_ms)
+  let hint = sf::t("web-main.find.placeholder")
+  let (fx, fy) = collections::opt_unwrap(t.find(hint))
+  t.type_text(" ")
+  t.run_for(sfpages::find_typing_ms + ui::move_most_ms)
+  let (x, y) = collections::opt_unwrap(ow_row(t, long_ref.title))
+  t.right_click(x, y)
+  t.run_for(ui::move_most_ms)
+  t.tap_text(sf::t("web-pages.chatWindow.open"))
+  long_run(t, l, long_opened_ms)
+  if !cw_held_here(t) || t.windows_beside().length() != 1 { panic("expected the chat in its own window") }
+  let (wid, _) = t.windows_beside()[0]
+  let front = fn(old : Int, now : Int) {
+    t.set_window_state(old, true, false)
+    t.set_window_state(now, true, true)
+    t.run_for(ui::move_most_ms)
+  }
+  front(0, wid)
+  t.in_window(wid, fn() { if !long_drawn(t, 60, 800.0) { t.wheel(800.0, 400.0, -900.0) } })
+  long_run(t, l, long_rest_ms)
+  t.in_window(wid, fn() { t.key(ui::key_of_char('f'), mods=ui::mod_cmd) })
+  t.run_for(ui::move_most_ms)
+  t.in_window(wid, fn() { t.type_text("第20条") })
+  // Keep the page queued while the reader returns to the first window.
+  t.run_for(sfpages::find_typing_ms + long_rest_ms)
+  let hit = fn() {
+    sfpages::find_chat() == key && sfpages::find_query() == "第20条" && sfpages::find_position() == (1, 1)
+  }
+  t.in_window(wid, fn() {
+    if !hit() || !long_drawn(t, 60, 800.0) || long_drawn(t, 20, 800.0) { panic("expected a match outside the visible page") }
+  })
+  front(wid, 0)
+  match t.query(.TextField, label=hint) {
+    Some(f) => t.tap(f.rect.0 + f.rect.2 / 2.0, f.rect.1 + f.rect.3 / 2.0)
+    None => t.tap(fx, fy)
+  }
+  t.run_for(ui::move_most_ms)
+  if sfpages::find_chat() != key || sfpages::find_query() != " " || !ui::field_has_focus() || t.field_words() != " " { panic("expected the first Find field") }
+  if l.held.length() != 1 || !l.asked.contains("around 20") || sfbase::message_target(key) != Some(20.0) { panic("expected a pending jump after the click") }
+  if escape {
+    t.key(ui::key_escape)
+  } else if close {
+    t.click(.Button, label=sf::t("web-main.find.close"))
+  } else {
+    t.key(ui::key_code_select_all, mods=ui::mod_cmd)
+    t.key(ui::key_code_backspace)
+  }
+  t.run_for(sfpages::find_typing_ms + ui::move_most_ms)
+  if close {
+    if sfpages::find_chat() != "" { panic("expected Find to close in the first window") }
+  } else if sfpages::find_chat() != key || sfpages::find_query() != "" || t.field_words() != "" { panic("expected an empty Find bar") }
+  if l.held.length() != 1 { panic("the page should still be in flight") }
+
+  long_answered(l)
+  if l.first.get() > 20 || l.last.get() < 60 { panic("expected both messages on the returned page") }
+  long_run(t, l, long_rest_ms)
+  front(0, wid)
+  long_run(t, l, long_rest_ms)
+  t.in_window(wid, fn() {
+    if !hit() || !long_drawn(t, 20, 800.0) { panic("lost the other window's match") }
+  })
+}
+
 test "Editing Find retires the first search before the new typing delay ends" {
   find_after_edit(false)
 }

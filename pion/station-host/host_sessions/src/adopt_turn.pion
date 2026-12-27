@@ -295,8 +295,9 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
     _ => ()
   }
   let mut pending_input : Option[PendingInput] = None
-  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners) {
-    Ok(batches) => {
+  let apart : Map[String, Bool] = Map::new()
+  match pending_batches(db, owner.notices, bots=owner.connect_bots, data=owner.data, people=owner.people, held=owner.failover.held_runners, apart~) {
+    Ok(batches) if !apart.contains(key) => {
       for b in batches {
         if text_column(b.session, "key") == key && b.messages.length() > 0 {
           words = words + "\n\n" + b.messages.join("\n\n")
@@ -312,7 +313,8 @@ fn auto_resume_prompt_for(db : sql_db::Db, owner : TurnOwner, key : String) -> (
         }
       }
     }
-    Err(_) => ()
+    // (not read whole: given with the next look)
+    _ => look_failed(owner)
   }
   (words, pending_input)
 }
@@ -346,6 +348,8 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     },
     owner.wall_ms(w),
   )
+  // (none begun: what was said while its chat waited for it is looked at anew)
+  if !owner.active.contains(key) { owner.inbox_changed = true }
 }
 
 // `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running here, archived, handed, coming,

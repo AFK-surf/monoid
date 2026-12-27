@@ -35,6 +35,12 @@ struct PluginRuntimeState {
   mut runtime_session_id : String
   mut active_turn_id : String
   mut turn_ended : Option[String]
+  mut fatal_error : Bool
+  mut peer_tainted : Bool
+  mut has_mcp : Bool
+  mut has_mcp_negotiated : Option[Bool]
+  mut has_steer_negotiated : Option[Bool]
+  mut steer_seq : Int64
   mut last_error : Option[(String, String)]
   mut process_exit_error : Option[String]
   mut said_seq : Int
@@ -42,9 +48,12 @@ struct PluginRuntimeState {
   mut open_think_id : String
   mut phase : String
   text_buf : StringBuilder
+  final_answer : StringBuilder
   think_buf : StringBuilder
   open_calls : Map[String, PluginRuntimeCall]
   mut has_usage : Bool
+  mut has_breakdown : Bool
+  mut total_tokens : Int64
   mut in_tokens : Int64
   mut out_tokens : Int64
   mut cache_read_tokens : Int64
@@ -83,6 +92,12 @@ fn PluginRuntimeState::new(
     runtime_session_id: "",
     active_turn_id: "",
     turn_ended: None,
+    fatal_error: false,
+    peer_tainted: false,
+    has_mcp: true,
+    has_mcp_negotiated: None,
+    has_steer_negotiated: None,
+    steer_seq: 0L,
     last_error: None,
     process_exit_error: None,
     said_seq: 0,
@@ -90,9 +105,12 @@ fn PluginRuntimeState::new(
     open_think_id: "",
     phase: "",
     text_buf: StringBuilder::new(),
+    final_answer: StringBuilder::new(),
     think_buf: StringBuilder::new(),
     open_calls: Map::new(),
     has_usage: false,
+    has_breakdown: false,
+    total_tokens: -1L,
     in_tokens: 0L,
     out_tokens: 0L,
     cache_read_tokens: 0L,
@@ -212,12 +230,31 @@ fn PluginRuntimeState::flush_open_steps(self : PluginRuntimeState, input : Runne
 
 fn PluginRuntimeState::write_usage(self : PluginRuntimeState, turn_id : String, model : String) -> Unit {
   if !self.has_usage { return }
-  let usage = base_codec::json_obj([
-    ("inputTokens", base_codec::json_num(self.in_tokens.to_double())),
-    ("cacheReadTokens", base_codec::json_num(self.cache_read_tokens.to_double())),
-    ("cacheWriteTokens", base_codec::json_num(self.cache_write_tokens.to_double())),
-    ("outputTokens", base_codec::json_num(self.out_tokens.to_double())),
-  ])
+  let known_parts = self.in_tokens + self.cache_read_tokens + self.cache_write_tokens + self.out_tokens
+  let remainder = if self.total_tokens > known_parts { self.total_tokens - known_parts } else { 0L }
+  let usage = if self.has_breakdown {
+    let fs : Array[(String, base_codec::Json)] = [
+      ("inputTokens", base_codec::json_num(self.in_tokens.to_double())),
+      ("cacheReadTokens", base_codec::json_num(self.cache_read_tokens.to_double())),
+      ("cacheWriteTokens", base_codec::json_num(self.cache_write_tokens.to_double())),
+      ("outputTokens", base_codec::json_num(self.out_tokens.to_double())),
+    ]
+    if self.total_tokens >= 0L {
+      fs.push(("totalTokens", base_codec::json_num(self.total_tokens.to_double())))
+    }
+    if remainder > 0L {
+      fs.push(("unattributedTokens", base_codec::json_num(remainder.to_double())))
+      fs.push(("breakdownKnown", base_codec::json_bool(false)))
+    }
+    base_codec::json_obj(fs)
+  } else if self.total_tokens >= 0L {
+    base_codec::json_obj([
+      ("totalTokens", base_codec::json_num(self.total_tokens.to_double())),
+      ("breakdownKnown", base_codec::json_bool(false)),
+    ])
+  } else {
+    base_codec::json_obj([])
+  }
   self.kept.usage_of("prompt:" + turn_id, usage, model, self.ctx_used, self.ctx_size)
 }
 
@@ -240,15 +277,20 @@ fn PluginRuntimeState::reset_turn_buffers(self : PluginRuntimeState) -> Unit {
     self.events_buf.clear()
   }
   self.turn_ended = None
+  self.fatal_error = false
+  self.steer_seq = 0L
   self.last_error = None
   self.process_exit_error = None
   self.open_text_id = ""
   self.open_think_id = ""
   self.phase = ""
   self.text_buf.reset()
+  self.final_answer.reset()
   self.think_buf.reset()
   self.open_calls.clear()
   self.has_usage = false
+  self.has_breakdown = false
+  self.total_tokens = -1L
   self.in_tokens = 0L
   self.out_tokens = 0L
   self.cache_read_tokens = 0L
@@ -290,13 +332,32 @@ fn PluginRuntimeState::handle_event(
 ) -> Result[Unit, String] {
   let typ = proto::jstr_or(ev, "type", "")
   if typ == "session.ready" {
+    if self.ready {
+      return Ok(())
+    }
     let raw_sid = proto::jstr_or(ev, "runtimeSessionId", "")
     if raw_sid == "" {
       return Err("runtime session.ready missing runtimeSessionId")
     }
-    if !self.ready {
-      self.open_transcript(input, raw_sid)?
+    match proto::jget(ev, "capabilities") {
+      Some(proto::Json::Arr(caps)) => {
+        let mut found_mcp = false
+        let mut found_steer = false
+        for c in caps {
+          if c is proto::Json::Str("mcp") { found_mcp = true }
+          if c is proto::Json::Str("steer") { found_steer = true }
+        }
+        self.has_mcp_negotiated = Some(found_mcp)
+        self.has_steer_negotiated = Some(found_steer)
+        self.has_mcp = found_mcp
+      }
+      _ => ()
     }
+    self.open_transcript(input, raw_sid)?
+    return Ok(())
+  }
+  let ev_tid_guard = proto::jstr_or(ev, "turnId", "")
+  if ev_tid_guard != "" && ev_tid_guard != self.active_turn_id {
     return Ok(())
   }
   if typ == "text_delta" {
@@ -311,6 +372,7 @@ fn PluginRuntimeState::handle_event(
       bridge_emit_live(input, js_json::stringify(start), self.redact_tokens)
     }
     self.text_buf.write_string(delta)
+    self.final_answer.write_string(self.redact(delta))
     let d = live_wire::delta_u16(js_json::utf16_units(self.open_text_id), "text", js_json::utf16_units(delta))
     bridge_emit_live(input, js_json::stringify(d), self.redact_tokens)
     let _ = stall.arm_stall(now_ms)
@@ -336,6 +398,7 @@ fn PluginRuntimeState::handle_event(
   if typ == "tool_call" {
     self.flush_thinking(input)
     self.flush_text(input)
+    self.final_answer.reset()
     let call_id = proto::jstr_or(ev, "callId", "")
     let name = self.redact(proto::jstr_or(ev, "name", ""))
     let step_id = "call:" + call_id
@@ -358,6 +421,7 @@ fn PluginRuntimeState::handle_event(
     return Ok(())
   }
   if typ == "tool_result" {
+    self.final_answer.reset()
     let call_id = proto::jstr_or(ev, "callId", "")
     let step_id = "call:" + call_id
     let prior = self.open_calls.get(call_id)
@@ -407,10 +471,11 @@ fn PluginRuntimeState::handle_event(
   }
   if typ == "usage" {
     self.has_usage = true
-    match proto::jint(ev, "inputTokens") { Some(n) if n >= 0L => self.in_tokens = n; _ => () }
-    match proto::jint(ev, "outputTokens") { Some(n) if n >= 0L => self.out_tokens = n; _ => () }
-    match proto::jint(ev, "cachedReadTokens") { Some(n) if n >= 0L => self.cache_read_tokens = n; _ => () }
-    match proto::jint(ev, "cachedWriteTokens") { Some(n) if n >= 0L => self.cache_write_tokens = n; _ => () }
+    match proto::jint(ev, "inputTokens") { Some(n) if n >= 0L => { self.has_breakdown = true; self.in_tokens = n }; _ => () }
+    match proto::jint(ev, "outputTokens") { Some(n) if n >= 0L => { self.has_breakdown = true; self.out_tokens = n }; _ => () }
+    match proto::jint(ev, "cachedReadTokens") { Some(n) if n >= 0L => { self.has_breakdown = true; self.cache_read_tokens = n }; _ => () }
+    match proto::jint(ev, "cachedWriteTokens") { Some(n) if n >= 0L => { self.has_breakdown = true; self.cache_write_tokens = n }; _ => () }
+    match proto::jint(ev, "totalTokens") { Some(n) if n >= 0L => self.total_tokens = n; _ => () }
     match proto::jint(ev, "used") { Some(n) if n >= 0L => self.ctx_used = n.to_int(); _ => () }
     match proto::jint(ev, "size") { Some(n) if n >= 0L => self.ctx_size = n.to_int(); _ => () }
     let _ = stall.arm_stall(now_ms)
@@ -419,13 +484,22 @@ fn PluginRuntimeState::handle_event(
   if typ == "error" {
     let code = self.redact(proto::jstr_or(ev, "code", "error"))
     let msg = self.redact(proto::jstr_or(ev, "message", "runtime error"))
+    if proto::jbool(ev, "fatal").unwrap_or(true) {
+      self.fatal_error = true
+    }
     self.last_error = Some((code, msg))
     return Ok(())
   }
   if typ == "turn.ended" {
     let ev_tid = proto::jstr_or(ev, "turnId", "")
+    let reason = proto::jstr_or(ev, "stopReason", "")
     if self.active_turn_id != "" && ev_tid == self.active_turn_id {
-      self.turn_ended = Some(proto::jstr_or(ev, "stopReason", "error"))
+      if reason == "" {
+        self.fatal_error = true
+        self.last_error = Some(("bad_turn_ended", "turn.ended missing stopReason"))
+      } else {
+        self.turn_ended = Some(reason)
+      }
     }
     return Ok(())
   }
@@ -468,6 +542,26 @@ fn PluginRuntimeState::format_error(self : PluginRuntimeState, fallback : String
   }
 }
 
+fn PluginRuntimeState::emit_no_mcp_answer(self : PluginRuntimeState, input : RunnerInput, tid : String, stop_reason : String, saw_fatal : Bool) -> Unit {
+  let full = self.final_answer.to_string()
+  self.final_answer.reset()
+  if stop_reason == "end_turn" && !saw_fatal && !self.has_mcp && full.trim() != "" {
+    let _ = input.report(Request::RuntimeAnswer(input.key, tid, full))
+  }
+}
+
+fn plugin_runtime_ack_batch(state : PluginRuntimeState, lines : Array[ScannedLine], idx : Int, acked : Int64, io : AgentIo) -> Unit {
+  if state.turn_ended.is_some() {
+    let mut all_acked = acked
+    for k in idx..<lines.length() { all_acked = all_acked + lines[k].wire_bytes() }
+    if all_acked > 0L { (io.consumed)(all_acked) }
+    if state.scanner.has_partial() || (io.has_pending)() { state.peer_tainted = true }
+  } else {
+    for k in idx..<lines.length() { state.pending_lines.push(lines[k]) }
+    if acked > 0L { (io.consumed)(acked) }
+  }
+}
+
 fn plugin_runtime_prompt_text(raw : String) -> String {
   match bridge_prompt_text(raw) {
     Ok(t) => t
@@ -486,4 +580,32 @@ fn plugin_runtime_build_mcp(spec : station_drivers::DriverLaunchSpec, input : Ru
     Ok(j) => Ok(Some(j))
     Err(_) => Err("invalid ACP MCP configuration")
   }
+}
+
+fn plugin_runtime_exit_err(state : PluginRuntimeState, fk : Array[TurnFailKind]) -> (String, String) {
+  match state.last_error {
+    Some(_) => ("session_closed", state.format_error(ACP_EXITED))
+    None => {
+      fk[0] = TurnFailKind::Exited
+      match state.process_exit_error {
+        Some(detail) if detail != "" => ("process_exited", ACP_EXITED + " (" + detail + ")")
+        _ => ("process_exited", ACP_EXITED)
+      }
+    }
+  }
+}
+
+fn plugin_runtime_noop_io() -> AgentIo {
+  AgentIo::{
+    read: fn() -> Result[AgentOutput, String] { Ok(Idle) },
+    write: fn(_line : String) -> Result[Unit, String] { Err("no subprocess stdin for http_sse transport") },
+    consumed: fn(_bytes : Int64) -> Unit { () },
+    pid: 0,
+    has_pending: fn() -> Bool { false },
+  }
+}
+
+fn plugin_runtime_format_open_error(state : PluginRuntimeState, code : String, msg : String) -> String {
+  let safe_code = if code != "" { code } else { "error" }
+  state.redact("runtime plugin (" + safe_code + "): " + msg)
 }

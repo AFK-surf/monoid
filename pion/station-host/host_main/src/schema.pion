@@ -380,6 +380,10 @@ fn open_schema_db_detail(
     let _ = host_sessions::install_site_signin_save_index(db)
     if !fresh_schema {
       let _ = station_store::add_cloud_archive(db)
+      // (a v13 store from before `unattributed_tokens`/`breakdown_known`/`unattributed_calls`:
+      // upgraded in place here when unlocked before `install_usage_15m`, and again by host_sessions'
+      // usage maintenance while a hot handover holds the write lock; no write once current)
+      let _ = station_store::install_usage_unattributed(db)
       // (a v13 store from before `usage_15m` gen_ms/gen_output triggers, or one poisoned without them:
       // upgraded in place here when unlocked, and again by host_sessions' usage maintenance while a hot
       // handover holds the write lock; no write once current)

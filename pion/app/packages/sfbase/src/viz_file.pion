@@ -915,11 +915,12 @@ pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(
   match widget {
     Some(w) if w.wasm_bytes is Some(_) && !self.state_ready.get() => None
     None if is_widget_viz(name) => Some(Err(()))
-    None if viz_is_fragment(raw) && !self.state_ready.get() => None
     None =>
     match preview_viz_ready() {
       None => None
       Some(false) => Some(Err(()))
+      // Fetch the scripts alongside widget.state, but build a fragment only with its saved state.
+      Some(true) if viz_is_fragment(raw) && !self.state_ready.get() => None
       Some(true) => Some(Ok((raw, widget)))
     }
     Some(_) => Some(Ok((raw, widget)))
@@ -930,7 +931,7 @@ pub fn VizLoad::inline_preview(self : VizLoad, name : String) -> Option[Result[(
 /// A file's page that could not be read asked of the core again (重试 under 无法读取): its failure let go of, so what
 /// shows it waits again and then shows it, or says again that it cannot.
 pub fn viz_load_again(src : Source, station : String, key : String, path : String) -> Unit {
-  preview_viz_retry()
+  preview_viz_retry(manual=true)
   let l = viz_load_of(viz_id(station, key, path))
   guard l.failed.untracked() else { return }
   l.failed.set(false)
@@ -1034,9 +1035,9 @@ fn viz_loaded(l : VizLoad, frame : Option[String]) -> Option[Result[(String, Opt
     return Some(Err(()))
   }
   match l.html.get() {
-    Some(h) if l.state_ready.get() => {
-      // Site views wait in file_serve. Only a frame the app draws itself needs
-      // these files here, and a widget never does.
+    Some(h) => {
+      // File pages pass frame=name so they can show a read error before creating
+      // the iframe. Widgets and reads for publishing need no visualization files.
       if preview_viz_missing() && frame is Some(name) && l.widget_for(name, h) is None {
         match preview_viz_ready() {
           None => return None
@@ -1044,6 +1045,7 @@ fn viz_loaded(l : VizLoad, frame : Option[String]) -> Option[Result[(String, Opt
           Some(true) => ()
         }
       }
+      if !l.state_ready.get() { return None }
       Some(Ok((h, l.state.get())))
     }
     _ => Option::None
