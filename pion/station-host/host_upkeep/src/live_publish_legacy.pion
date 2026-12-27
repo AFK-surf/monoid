@@ -32,9 +32,10 @@ fn live_matches_legacy(legacy : Array[LiveHead], hash : String, size : Int64) ->
   false
 }
 
-// Pre-include native cross-generation `stored_sha256` candidates for attachments that
-// match any legacy head with the same size, plus any `stored` keys already staged in
-// `carry` (so compressed archive-written `c:<stored>` rows are inventoried on retry).
+// Pre-include raw `hash` and native cross-generation `stored_sha256` candidates for
+// attachments that match any legacy head with the same size (matching
+// `live_recover_attachment_unlocked`), plus any `stored` keys already staged in `carry`
+// (so compressed archive-written `c:<stored>` rows are inventoried on retry).
 fn live_add_legacy_wanted(
   heads : Map[String, LiveHead],
   legacy : Array[LiveHead],
@@ -45,6 +46,7 @@ fn live_add_legacy_wanted(
   for hash in head.files.keys() {
     let size = head.files[hash]
     if !live_matches_legacy(legacy, hash, size) { continue }
+    wanted.set(hash, true)
     for g in heads.keys() {
       let p = heads[g]
       if p.legacy || p.head.files.get(hash) != Some(size) { continue }

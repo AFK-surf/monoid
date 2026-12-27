@@ -362,3 +362,58 @@ test "R14: same-gen legacy v1 head with fileMeta reuses native compressed CAS wh
   debug_assert(live_ok(view.read(restored, "", b_hash)) == Some(payload), "restored B matches byte-for-byte")
   brd_rm_rf(rig.root)
 }
+
+test "R15: same-gen legacy v1 compressed fileMeta falls back to healthy native raw CAS when old_cas returns 404" (w : World) {
+  station_sys::set_world(w)
+  let rig = V1Upgrade::new()
+  let payload = llu_distinct_compressible_payload(99, 1048576)
+  let (b_meta, _) = cas_pack(payload)
+  let b_hash = b_meta.orig_sha256
+  let c_hash = b_meta.stored_sha256
+  debug_assert(b_meta.codec != "raw" && c_hash != b_hash && !station_replica::bundle_eligible(payload.length()), "B compresses to distinct direct CAS C")
+  llu_seed_archive_stored(rig, b_hash, payload, false)
+  let cat0 = live_ok(rig.open_writer())
+  let cas_path = live_ok(cat0.get("c:" + b_hash)).unwrap_or("")
+  debug_assert(cas_path.contains("/objects/cas/") && live_ok(cat0.get("p:" + cas_path)).is_some(), "healthy native raw c:B and p: proof exist")
+  debug_assert(live_ok(cat0.get("c:" + c_hash)).is_none(), "no native c:C exists")
+  let files : Map[String, Int64] = Map::new(); files.set(b_hash, payload.length().to_int64())
+  let meta_map : Map[String, station_replica::FileMeta] = Map::new(); meta_map.set(b_hash, b_meta)
+  let old_head = station_replica::Head::{ ..rig.old.head, files: files, transcript_files: None, transcript_manifest: None, partial: false }
+  let old_bytes = station_replica::head_with_file_meta_bytes(old_head, meta_map)
+  live_ok(rig.legacy.put(rig.old.key, "head/" + rig.old.head.gen, old_bytes, tagged=true, control=true))
+  let (_, fresh_old) = rig.restore(rig.old.head.gen)
+  debug_assert(fresh_old.legacy && fresh_old.has_file_meta && fresh_old.meta.get(b_hash).is_some(), "same-gen v1 head carries compressed fileMeta")
+  let old_cas_key = rig.legacy.old_cas(c_hash)
+  let base_send = rig.bucket.send(rig.legacy.client.target.bucket)
+  let mut old_cas_gets = 0
+  let client = station_replica::S3Client::new(rig.legacy.client.target, fn() { 1700000000000L }, fn(m, u, hs, body) {
+    let clean = ca_unquote(u.split("?")[0])
+    if (m == "GET" || m == "HEAD") && clean.ends_with("/" + old_cas_key) {
+      old_cas_gets += 1
+      return test_s3_reply(404, Bytes::new(0))
+    }
+    base_send(m, u, hs, body)
+  })
+  let level = S3Level::{
+    client: client, key: rig.legacy.key, base: rig.legacy.base,
+    stop: host_runtime::CancelToken::new(), sink: None,
+  }
+  let next_base = llu_next_batches(rig, rig.old.head.gen, 1)
+  let next = station_replica::Head::{ ..next_base, files: files, transcript_files: None, transcript_manifest: None, partial: false }
+  debug_assert(!rig.paths.contains(b_hash), "no local B")
+  let res = live_publish(
+    level, rig.root, next, fn() { llu_open_with(rig, client) },
+    fn(_) { Ok(rig.paths) }, fn(_) {}, true, fn(_) {}, None, "r15-same-gen-v1-raw-fallback",
+    fn(r) { rig.receipt = Some(r) },
+  )
+  let res_s = match res { Ok(n) => "Ok(" + n.to_string() + ")"; Err(e) => "Err(" + e + ")" }
+  debug_assert(res == Ok(0), "R15 must reuse healthy native raw c:B without failing on 404 old_cas(C), got " + res_s)
+  debug_assert(old_cas_gets == 0, "must not fall back to old_cas(C), got " + old_cas_gets.to_string())
+  let after = live_ok(rig.open_writer())
+  debug_assert(live_ok(after.get("c:" + b_hash)) == Some(cas_path), "native raw c:B preserved")
+  debug_assert(!rig.bucket.objects.contains(rig.old.key), "legacy v1 head retired")
+  let (view, restored) = rig.restore(next.gen)
+  debug_assert(!restored.legacy && restored.head.to == next.to && restored.head.files.contains(b_hash), "restored head retains B")
+  debug_assert(live_ok(view.read(restored, "", b_hash)) == Some(payload), "restored B matches byte-for-byte")
+  brd_rm_rf(rig.root)
+}
