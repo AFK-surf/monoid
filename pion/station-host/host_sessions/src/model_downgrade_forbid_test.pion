@@ -1,0 +1,213 @@
+// Tests for the "forbid silent model downgrade" setting (station-level default + per-chat override)
+// and immediate turn-abort + warm-process termination enforcement.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_sys"
+
+fn mdf_write_config(dir : String, forbid : Bool) -> Unit {
+  let raw = "{\"forbidModelDowngrade\":" + (if forbid { "true" } else { "false" }) + "}"
+  debug_assert(station_sys::write_file_atomic(dir + "/config.json", raw.to_bytes()), "write config.json")
+}
+
+fn mdf_set_chat_forbid(db : sql_db::Db, key : String, setting : Option[Bool]) -> Unit {
+  let j = match setting {
+    Some(true) => base_codec::json_int(1)
+    Some(false) => base_codec::json_int(0)
+    None => base_codec::json_null()
+  }
+  match db.run("UPDATE sessions SET forbid_downgrade=?1 WHERE key=?2", [j, base_codec::json_str(key)]) {
+    Ok(_) => ()
+    Err(e) => panic("set forbid_downgrade: " + e.message)
+  }
+}
+
+fn mdf_notices(db : sql_db::Db, key : String) -> Array[(String, String)] {
+  let out : Array[(String, String)] = []
+  for e in fo_notices(db, key) {
+    if e.1.contains("station.notice.modelDowngrade") {
+      out.push(e)
+    }
+  }
+  out
+}
+
+fn mdf_is_archived(db : sql_db::Db, key : String) -> Bool {
+  match db.first("SELECT archived_at FROM sessions WHERE key=?1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "archived_at") {
+      Null => false
+      _ => true
+    }
+    _ => false
+  }
+}
+
+fn mdf_fake_warm(turn : String) -> WarmRunner {
+  let box : host_runtime::Mailbox[WarmTurn] = match host_runtime::Mailbox::new(4) {
+    Ok(b) => b
+    Err(e) => panic(e)
+  }
+  WarmRunner::{
+    id: "warm-" + turn,
+    stamp: turn,
+    signature: "sig-" + turn,
+    box: box,
+    stop: host_runtime::CancelToken::new(),
+    leave: host_runtime::CancelToken::new(),
+    joined: Channel::new(1),
+    told: Channel::new(1),
+    idle_at: -1L,
+    holding_background: false,
+    no_local_tools: false,
+    lease: None,
+  }
+}
+
+test "forbid silent model downgrade policy resolves chat override over station default" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("forbid-downgrade-policy", ["a"])
+  rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+
+  // Default off when neither config.json nor session sets it.
+  debug_assert(!session_forbids_model_downgrade(Some(w), db, dir, "chat"), "default is false")
+
+  // Station default ON applies when chat column is NULL.
+  mdf_write_config(dir, true)
+  debug_assert(session_forbids_model_downgrade(Some(w), db, dir, "chat"), "inherits station true")
+
+  // Per-chat explicit OFF overrides station ON.
+  mdf_set_chat_forbid(db, "chat", Some(false))
+  debug_assert(!session_forbids_model_downgrade(Some(w), db, dir, "chat"), "chat false overrides station true")
+
+  // Per-chat explicit ON overrides station OFF.
+  mdf_write_config(dir, false)
+  mdf_set_chat_forbid(db, "chat", Some(true))
+  debug_assert(session_forbids_model_downgrade(Some(w), db, dir, "chat"), "chat true overrides station false")
+
+  // Clearing per-chat override back to NULL inherits station OFF again.
+  mdf_set_chat_forbid(db, "chat", None)
+  debug_assert(!session_forbids_model_downgrade(Some(w), db, dir, "chat"), "chat NULL falls back to station false")
+
+  engine.close()
+}
+
+test "forbid silent model downgrade aborts turn, kills warm process, posts coded notice, keeps chat open, and repeats on next downgraded turn" (w : World) {
+  station_sys::set_world(w)
+  let (dir, engine, db) = ovn_station("forbid-downgrade-abort", ["a"])
+  let owner = wt_test_owner(dir)
+  rpf_insert_session(db, dir, "chat", 1L, "a", 0)
+  md_set_profile_account(db, "a", "acct-forbid@example.com")
+
+  // 1. Station default OFF: downgrade warns only, does not abort turn or kill warm process.
+  let run0 = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-warn-only" }
+  let warm0 = mdf_fake_warm(run0.turn)
+  owner.active.set("chat", run0)
+  owner.warm.set("chat", warm0)
+  record_turn_account_key(Some(w), db, owner, "chat", run0.turn, "a", "claude")
+  debug_assert(
+    model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run0.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW),
+    "warn-only mode posts warning",
+  )
+  debug_assert(!host_runtime::cancelled(run0.stop), "warn-only does not cancel active turn")
+  debug_assert(!host_runtime::cancelled(warm0.stop) && warm0.signature != "", "warn-only keeps warm process")
+  debug_assert(!owner.stopping.contains("chat"), "warn-only does not mark stopping")
+  warm0.box.release(w)
+  let _ = owner.warm.remove("chat")
+
+  // 2. Enable station forbidModelDowngrade: even though warning dedup already has (chat, acct, 5.6),
+  //    a downgraded turn MUST STILL be immediately aborted and its warm process killed.
+  mdf_write_config(dir, true)
+  let run1 = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-abort-1" }
+  let warm1 = mdf_fake_warm(run1.turn)
+  owner.active.set("chat", run1)
+  owner.warm.set("chat", warm1)
+  record_turn_account_key(Some(w), db, owner, "chat", run1.turn, "a", "claude")
+
+  debug_assert(
+    model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 1000L),
+    "forbid mode aborts active downgraded turn",
+  )
+  debug_assert(host_runtime::cancelled(run1.stop), "active turn cancel token fired")
+  debug_assert(owner.stopping.get("chat") == Some(run1.turn), "owner.stopping recorded active turn")
+  debug_assert(host_runtime::cancelled(warm1.stop) && warm1.signature == "", "downgraded warm process killed and signature cleared")
+  debug_assert(!mdf_is_archived(db, "chat"), "chat remains open (never archived)")
+
+  // Duplicate downgrade event on the same already-stopping turn is ignored (no double notice).
+  debug_assert(
+    !model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run1.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 1100L),
+    "duplicate downgrade on same stopping turn ignored",
+  )
+
+  let notices = mdf_notices(db, "chat")
+  debug_assert(notices.length() == 2, "1 warn-only + 1 stopped notice")
+  debug_assert(
+    notices[1].1.contains("\"key\":\"station.notice.modelDowngradeStopped\"") &&
+    notices[1].0.contains("Opus 5.6") &&
+    notices[1].0.contains("Opus 4.8") &&
+    !notices[1].0.contains("acct-forbid@example.com") &&
+    !notices[1].1.contains("acct-forbid@example.com"),
+    "coded stopped notice contains models and no account email: " + notices[1].0 + " / " + notices[1].1,
+  )
+
+  // Taking the downgrade stop consumes it for on_stopping -> detail="other: model_downgrade", say=false.
+  debug_assert(take_downgrade_stop(owner, "chat", run1.turn), "take_downgrade_stop returns true once")
+  debug_assert(!take_downgrade_stop(owner, "chat", run1.turn), "take_downgrade_stop is one-shot")
+  let _ = owner.stopping.remove("chat")
+  warm1.box.release(w)
+  let _ = owner.warm.remove("chat")
+
+  // 3. Per-chat explicit OFF overrides station ON: warns (or dedups) without aborting turn.
+  mdf_set_chat_forbid(db, "chat", Some(false))
+  let run2 = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-chat-off" }
+  let warm2 = mdf_fake_warm(run2.turn)
+  owner.active.set("chat", run2)
+  owner.warm.set("chat", warm2)
+  record_turn_account_key(Some(w), db, owner, "chat", run2.turn, "a", "claude")
+  let _ = model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run2.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 2000L)
+  debug_assert(!host_runtime::cancelled(run2.stop), "chat override false does not cancel turn")
+  debug_assert(!host_runtime::cancelled(warm2.stop) && warm2.signature != "", "chat override false keeps warm process")
+  warm2.box.release(w)
+  let _ = owner.warm.remove("chat")
+
+  // 4. Subsequent downgraded turn with forbid ON again aborts fresh (never suppressed by prior abort/warning).
+  mdf_set_chat_forbid(db, "chat", None)
+  let run3 = Running::{ ..nac_fake_running("a", "chat", 1L), turn: "turn-abort-2" }
+  let warm3 = mdf_fake_warm(run3.turn)
+  owner.active.set("chat", run3)
+  owner.warm.set("chat", warm3)
+  record_turn_account_key(Some(w), db, owner, "chat", run3.turn, "a", "claude")
+  debug_assert(
+    model_downgraded_mid_turn_with(Some(w), db, owner, "chat", run3.turn, "claude-opus-5-6", "claude-opus-4-8", OVN_NOW + 3000L),
+    "second downgraded turn also aborts",
+  )
+  debug_assert(host_runtime::cancelled(run3.stop) && host_runtime::cancelled(warm3.stop), "second turn and warm process aborted")
+  debug_assert(mdf_notices(db, "chat").length() == 3, "second abort posts fresh stopped notice")
+  warm3.box.release(w)
+  let _ = owner.warm.remove("chat")
+
+  engine.close()
+}
+
+test "forbidDowngrade-only configure does not mark running turn changed and context_view exposes forbidModelDowngrade" (w : World) {
+  station_sys::set_world(w)
+  let no_presets = fn() -> Array[base_codec::Json] { [] }
+  // parse_change accepts bool and null, rejects non-bool.
+  let c_on = match parse_change(md_parse("{\"forbidDowngrade\":true}"), no_presets) {
+    Ok(c) => c
+    Err(e) => panic("parse_change true: " + e.message)
+  }
+  debug_assert(c_on.is_some() && !has_non_afresh_change(c_on), "forbidDowngrade-only change is not a non-afresh run-restart change")
+  let c_clear = match parse_change(md_parse("{\"forbidDowngrade\":null}"), no_presets) {
+    Ok(c) => c
+    Err(e) => panic("parse_change null: " + e.message)
+  }
+  debug_assert(c_clear.is_some() && !has_non_afresh_change(c_clear), "clearing forbidDowngrade is not a run-restart change")
+  debug_assert(parse_change(md_parse("{\"forbidDowngrade\":\"yes\"}"), no_presets).is_err(), "non-boolean forbidDowngrade rejected")
+
+  // context_view exposes forbidModelDowngrade defaulting to false and reflecting true.
+  let v_off = context_view(md_parse("{}"))
+  debug_assert(base_codec::json_get(v_off, "forbidModelDowngrade") is Some(Bool(false)), "context_view default false")
+  let v_on = context_view(md_parse("{\"forbidModelDowngrade\":true}"))
+  debug_assert(base_codec::json_get(v_on, "forbidModelDowngrade") is Some(Bool(true)), "context_view reflects true")
+}

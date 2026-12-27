@@ -131,6 +131,7 @@ pub struct TypedStationContext {
   pub afresh_above : Option[Double]
   pub agy_cold_after_hour : Option[Bool]
   pub afresh_after_compactions : Option[Int]
+  pub forbid_model_downgrade : Option[Bool]
 }
 
 #derive(Eq, Json)
@@ -553,6 +554,7 @@ fn tst_context_of(v : Option[base_codec::Json]) -> Option[TypedStationContext] {
     afresh_above: tp_opt_f64(v, "afreshAbove"),
     agy_cold_after_hour: tc_opt_bool(v, "agyColdAfterHour"),
     afresh_after_compactions: tc_opt_int(v, "afreshAfterCompactions"),
+    forbid_model_downgrade: tc_opt_bool(v, "forbidModelDowngrade"),
   })
 }
 

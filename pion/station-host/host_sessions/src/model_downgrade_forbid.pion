@@ -1,0 +1,104 @@
+// Policy resolution and immediate turn-abort enforcement when "forbid silent model downgrade" is enabled
+// at either the chat level (`sessions.forbid_downgrade`) or station level (`config.json` `forbidModelDowngrade`).
+
+import "base_codec"
+import "host_runtime"
+import "host_upkeep"
+import "sql_db"
+import "station_ops"
+import "station_store"
+
+/// Resolves whether silent model downgrades are forbidden for `key`:
+/// explicit per-chat `sessions.forbid_downgrade` (0/1) overrides the station default `forbidModelDowngrade` (default false).
+fn session_forbids_model_downgrade(w_opt : Option[World], db : sql_db::Db, data : String, key : String) -> Bool {
+  match db.first("SELECT forbid_downgrade FROM sessions WHERE key=?1 LIMIT 1", [base_codec::json_str(key)]) {
+    Ok(Some(row)) => match sql_db::row_val(row, "forbid_downgrade") {
+      Num(n, _) => return n != 0.0
+      _ => ()
+    }
+    _ => ()
+  }
+  let cfg = match failover_disk_json(w_opt, data + "/config.json") {
+    Ok(c) => c
+    Err(_) => base_codec::json_obj([])
+  }
+  forbids_model_downgrade_cfg(cfg)
+}
+
+/// Terminates the warm agent process for `key` (clearing its signature so it cannot be reused) so a sticky
+/// session-scoped upstream fallback cannot continue on subsequent turns.
+fn kill_downgraded_warm_process(owner : TurnOwner, key : String) -> Unit {
+  match owner.warm.get(key) {
+    Some(warm) => {
+      warm.signature = ""
+      host_runtime::cancel(warm.stop)
+    }
+    None => ()
+  }
+}
+
+/// Immediately aborts the active turn and terminates the downgraded warm process when silent downgrade is forbidden,
+/// posting a localized notice naming requested vs actual model while keeping the chat open (never archived/deleted).
+fn stop_for_model_downgrade(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  requested : String,
+  actual : String,
+  pid : String,
+  now_ms : Int64,
+) -> Bool {
+  match owner.failover.downgrade_stops.get(key) {
+    Some((t, _, _)) if t == turn => return false
+    _ => ()
+  }
+  let stopped = stop_quietly(db, owner, key, fn(t : String) -> Unit {
+    owner.failover.downgrade_stops.set(key, (t, requested, actual))
+  })
+  if !stopped { return false }
+  kill_downgraded_warm_process(owner, key)
+  let lang = failover_words(w_opt, owner.data)
+  let req_name = station_ops::model_name(requested, lang=Some(lang.lang))
+  let act_name = station_ops::model_name(actual, lang=Some(lang.lang))
+  let said = lang.tr("station.notice.modelDowngradeStopped", [("requested", req_name), ("actual", act_name)])
+  let code = station_ops::notice_code(
+    "station.notice.modelDowngradeStopped",
+    args=[("requested", base_codec::json_str(req_name)), ("actual", base_codec::json_str(act_name))],
+  )
+  let _ = db.tx(fn(t : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
+    if session_gone_or_archived(t, key) { return Ok(false) }
+    let thread = match session_notice_thread(t, key)? { Some(id) => id; None => return Ok(false) }
+    let _ = station_says_in_tx(t, key, thread, said, now_ms, notice=Some(station_store::EntryNotice::coded(code)))?
+    Ok(true)
+  })
+  match w_opt {
+    Some(w) => host_upkeep::station_log_warn(w, "hub", "aborted session turn due to forbidden silent model downgrade", [
+      ("session", base_codec::json_str(key)),
+      ("turn", base_codec::json_str(turn)),
+      ("profile", base_codec::json_str(pid)),
+      ("requested", base_codec::json_str(requested)),
+      ("actual", base_codec::json_str(actual)),
+    ])
+    None => ()
+  }
+  true
+}
+
+fn take_downgrade_stop(owner : TurnOwner, key : String, turn : String) -> Bool {
+  match owner.failover.downgrade_stops.get(key) {
+    Some((t, _, _)) if t == turn => {
+      let _ = owner.failover.downgrade_stops.remove(key)
+      true
+    }
+    _ => false
+  }
+}
+
+fn clear_stale_downgrade_stop(owner : TurnOwner, key : String, turn : String) -> Unit {
+  match owner.failover.downgrade_stops.get(key) {
+    Some((t, _, _)) if t == turn => { let _ = owner.failover.downgrade_stops.remove(key) }
+    _ => ()
+  }
+}

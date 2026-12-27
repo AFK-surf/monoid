@@ -605,6 +605,7 @@ export const STATION_SHAPES: Record<string, Shape> = {
     ["afreshAbove", opt("f64"), { doc: "The estimated USD cost of rereading a cold context at or above which the station starts it afresh.\nAbsent on an older station, whose on/off setting applies regardless of cost." }],
     ["agyColdAfterHour", opt("bool"), { doc: "An Antigravity CLI chat's prompt cache is taken to be over an hour after its last call (Gemini says\nnothing of it); off (the default, and absent on an older station), it is never taken to be over (`context.setAfresh`)." }],
     ["afreshAfterCompactions", opt("u32"), { skipNone: true, doc: "Automatically start afresh (clear context with readBack) on the next idle turn once compactions reach this count: 0 by default (off), a positive count turns it on; absent on an older station (context.setAfresh)." }],
+    ["forbidModelDowngrade", opt("bool"), { doc: "Abort an active turn and terminate its downgraded warm process immediately when the upstream service silently falls back to a lower-tier model; off by default, absent on an older station, overridden per chat by `Session::forbidDowngrade` (`context.setAfresh`)." }],
   ], { doc: "How a station goes on with a session whose prompt cache is over (`Overview.context`)." }),
   StationDiagnostics: struct([
     ["logs", "bool", { doc: "It sends its log to still.fail, scrubbed (no paths under home directories, emails, keys, quoted text or what\npeople wrote), for problems to be found from our side (`diagnostics.setLogs`)." }],

@@ -6,7 +6,7 @@ import "station_sessions"
 import "station_store"
 
 // What chat_configure changes of a chat's runs (chat-configure.ts `MODEL_CHANGE_KEYS`).
-let MODEL_CHANGE_KEYS : ImmArray[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick"]
+let MODEL_CHANGE_KEYS : ImmArray[String] = ["profile","runtime","model","effort","speed","fast","context","preset","repick","forbidDowngrade"]
 // Picks the login a chat runs on for (runtime, model, the login named or "", speed).
 // `run` chooses the login of a runtime for a model (its id named, else any this workspace may run on: peer_profile);
 // `runtimes` says the runtimes the workspace's logins run a model on (chat-configure.ts `applyHere`'s `matching`).
@@ -256,6 +256,7 @@ fn describe(db : sql_db::Db, key : base_codec::Json) -> Result[base_codec::Json,
   for name in ["runtime","model","effort","speed","context","profile","created_by"] { fields.push((name,sql_db::row_val(row,name))) }
   let led = match sql_db::row_val(row,"led") { Num(n,_) => n != 0.0; _ => false }
   for name in ["fast","running"] { fields.push((name,match sql_db::row_val(row,name) { Num(n,_) => base_codec::json_bool(n != 0.0); _ => base_codec::json_null() })) }
+  fields.push(("forbidDowngrade",match sql_db::row_val(row,"forbid_downgrade") { Num(n,_) => base_codec::json_bool(n != 0.0); _ => base_codec::json_null() }))
   fields.push(("led",base_codec::json_bool(led)))
   let parent = text_column(row,"parent")
   let station = text_column(row,"parent_station")
@@ -373,6 +374,12 @@ fn parse_change(args : base_codec::Json, presets : () -> Array[base_codec::Json]
     None => ()
   }
   match base_codec::json_get(args,"context") { Some(v) => out.push(("context",context_of(v)?)); None => () }
+  match base_codec::json_get(args,"forbidDowngrade") {
+    Some(Null) => out.push(("forbidDowngrade",base_codec::json_null()))
+    Some(Bool(b)) => out.push(("forbidDowngrade",base_codec::json_bool(b)))
+    Some(_) => return Err(reject("forbidDowngrade must be true, false or null"))
+    None => ()
+  }
   if repick { out.push(("repick",base_codec::json_bool(true))) }
   Ok(Some(base_codec::json_obj(out)))
 }
@@ -389,6 +396,7 @@ fn parse_peer_change(raw : base_codec::Json) -> Result[Option[base_codec::Json],
     else if k == "fast" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("fast must be true, false or null")) } }
     else if k == "tui" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("tui must be true, false or null")) } }
     else if k == "afresh" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("afresh must be true, false or null")) } }
+    else if k == "forbidDowngrade" { match v { Null | Bool(_) => out.push((k,v)); _ => return Err(reject("forbidDowngrade must be true, false or null")) } }
     else if k == "context" { out.push((k,context_of(v)?)) }
     else if k == "profile" { match v { Null | Str(_) => out.push((k,v)); _ => return Err(reject("profile must be a string or null")) } }
     else if k == "profiles" {
@@ -849,6 +857,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
       _ => ()
     }
     match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
+    match base_codec::json_get(change,"forbidDowngrade") { Some(v) => { let _ = t.run("UPDATE sessions SET forbid_downgrade=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
     if runtime == "claude" {
       match base_codec::json_get(change,"tui") { Some(v) => { let _ = t.run("UPDATE sessions SET tui=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
     }
@@ -912,6 +921,7 @@ fn apply_session_change(t : sql_db::Db, key : String, change : base_codec::Json,
   }
   match base_codec::json_get(change,"fast") { Some(v) => { let _ = t.run("UPDATE sessions SET fast=?1,speed=NULL WHERE key=?2",[settings_flag(v),k])? }; None => () }
   match base_codec::json_get(change,"afresh") { Some(v) => { let _ = t.run("UPDATE sessions SET afresh=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
+  match base_codec::json_get(change,"forbidDowngrade") { Some(v) => { let _ = t.run("UPDATE sessions SET forbid_downgrade=?1 WHERE key=?2",[settings_flag(v),k])? }; None => () }
   let next_context : Option[base_codec::Json] = match base_codec::json_get(change,"context") {
     Some(v) => Some(v)
     None if remodel => Some(base_codec::json_null())
@@ -1151,7 +1161,7 @@ fn has_non_afresh_change(change : Option[base_codec::Json]) -> Bool {
     Some(Obj(fs)) => {
       for pair in fs {
         let (k, _) = pair
-        if k != "afresh" { return true }
+        if k != "afresh" && k != "forbidDowngrade" { return true }
       }
       false
     }

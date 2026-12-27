@@ -2003,7 +2003,7 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
   let cost = fn() { match context() { Some(c) => c.afresh_above; Option::None => Option::None } }
   let on = fn() { match context() { Some(c) => c.afresh_when_cold; Option::None => false } }
   let asks = fn(by : String) { core.asker(by, "context.setAfresh", fn() { [("station", address)] }) }
-  let (above, cold, agy_cold, compactions) = (asks("afreshAbove"), asks("afreshWhenCold"), asks("agyColdAfterHour"), asks("afreshAfterCompactions"))
+  let (above, cold, agy_cold, compactions, forbid_downgrade) = (asks("afreshAbove"), asks("afreshWhenCold"), asks("agyColdAfterHour"), asks("afreshAfterCompactions"), asks("forbidModelDowngrade"))
   let afresh_open = signals::signal(false)
   st_section_node(b, fn() { sf::t("web-pages.stations.context.section") }, ends=(fn() { cost() is Some(_) && on() && manager }, fn(e) {
     sf::action_node(e, fn() { sf::t("web-pages.stations.context.customAmount") }, fn() {
@@ -2068,6 +2068,10 @@ fn station_context_node(b : view::View, core : settings::Core, address : String,
           sf::menu(items, from=.Node(row))
         }, value=compactions_val, note=fn() { sf::t("web-pages.stations.context.afreshCompactionsNote") }, goes=manager, busy=compactions.busy, lost=failed_there(compactions.failed), loc="src/sfpages/station_node.pion:afresh-compactions@stillfail")
       }, loc="src/sfpages/station_node.pion:afresh-compactions-box@stillfail")
+      let forbid_on = fn() { match context() { Some(c) => c.forbid_model_downgrade == Some(true); Option::None => false } }
+      g.show(fn() { match context() { Some(c) => c.forbid_model_downgrade is Some(_); Option::None => false } }, fn(row) {
+        sf::switch_row_node(row, fn() { sf::t("web-pages.stations.context.forbidDowngrade") }, forbid_on, fn(now) { set(forbid_downgrade, "forbidModelDowngrade", now) }, note=fn() { sf::t("web-pages.stations.context.forbidDowngradeNote") }, disabled=fn() { !manager }, busy=forbid_downgrade.busy, refused=forbid_downgrade.refused, loc="src/sfpages/station_node.pion@stillfail")
+      }, loc="src/sfpages/station_node.pion@stillfail")
     }, loc="src/sfpages/station_node.pion@stillfail")
   })
 }

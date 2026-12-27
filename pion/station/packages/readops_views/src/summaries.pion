@@ -80,6 +80,7 @@ fn summary_session_json(r : Map[String, base_codec::Json]) -> Array[(String, bas
     ("effort", readops_core::field(r, "effort")),
     ("fast", flag("fast")),
     ("afresh", flag("afresh")),
+    ("forbidDowngrade", flag("forbid_downgrade")),
     ("runtimeSessionId", readops_core::field(r, "runtime_session_id")),
     ("workspace", readops_core::field(r, "workspace")),
   ]

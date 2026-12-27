@@ -862,7 +862,9 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
             }
             _ => None
           }
-          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none(),lengths=Some(lengths)) { Err(e) => io_eprintln(w,e); _ => () }
+          let downgrade_stopped = take_downgrade_stop(owner, key, turn)
+          if downgrade_stopped { kill_downgraded_warm_process(owner, key) }
+          match finish_stopped(w,engine,db,data,key,turn,say=!switched && !afreshed && rate_stopped.is_none() && !downgrade_stopped,lengths=Some(lengths),detail=if downgrade_stopped { "other: model_downgrade" } else { "other: stopped" }) { Err(e) => io_eprintln(w,e); _ => () }
           match rate_stopped {
             Some((p, used, lim)) => rate_cap_pause_after_stop(w,db,owner,key,run.thread_id,p,used,lim,owner.wall_ms(w),turn=turn)
             None => ()
@@ -875,7 +877,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
           remoting.events.end_live(key)
           let _ = lengths.request_refresh(key)
           // (an afresh whose context could not be rotated starts nothing in the old one: what waits stays waiting)
-          if rate_stopped.is_none() && (!afreshed || rotated) {
+          if rate_stopped.is_none() && !downgrade_stopped && (!afreshed || rotated) {
             if let Some(s) = s_opt {
               let _ = try_compact_to_cap(w,s,engine,db,owner,key)
               match deliver_pending(w,s,engine,db,owner) { Err(e) => io_eprintln(w,e); _ => () }
@@ -2807,6 +2809,7 @@ fn actor_handle_ended_with(
   let error = if archived_done { None } else { error }
   let fail_kind = if archived_done { TurnFailKind::Other } else { fail_kind }
   let user_or_suspend = owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn)
+  if !user_or_suspend { clear_stale_downgrade_stop(owner, key, turn) }
   // Trailing auth or silent-stall cleanup after a turn already declared its state (`actor_run_turn.pion`):
   // close the stale/hung process and preserve the declared state as `completed` instead of posting a false disconnect.
   let trailing_declared = if !is_compact && !user_or_suspend {

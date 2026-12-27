@@ -2838,6 +2838,11 @@ let words_keys : String =
 "web-pages.chat.evict\u{1e}" +
 "web-pages.chat.evicted\u{1e}" +
 "web-pages.chat.files\u{1e}" +
+"web-pages.chat.forbidDowngrade\u{1e}" +
+"web-pages.chat.forbidDowngradeInherit\u{1e}" +
+"web-pages.chat.forbidDowngradeOff\u{1e}" +
+"web-pages.chat.forbidDowngradeOn\u{1e}" +
+"web-pages.chat.forbidDowngradeWhat\u{1e}" +
 "web-pages.chat.handoff.action\u{1e}" +
 "web-pages.chat.handoff.doing\u{1e}" +
 "web-pages.chat.handoff.files\u{1e}" +
@@ -4918,6 +4923,8 @@ let words_keys : String =
 "web-pages.stations.context.afreshCompactionsNote\u{1e}" +
 "web-pages.stations.context.afreshCompactionsOff\u{1e}" +
 "web-pages.stations.context.afreshOthers\u{1e}" +
+"web-pages.stations.context.forbidDowngrade\u{1e}" +
+"web-pages.stations.context.forbidDowngradeNote\u{1e}" +
 "web-pages.stations.copies.acceptOthers\u{1e}" +
 "web-pages.stations.copies.acceptOthersNote\u{1e}" +
 "web-pages.stations.copies.evictDays\u{1e}" +
@@ -8609,6 +8616,11 @@ let zh_packed : String =
 "释放进程\u{1e}" +
 "已释放进程\u{1e}" +
 "Station 文件\u{1e}" +
+"禁止静默降级\u{1e}" +
+"跟随工作站\u{1e}" +
+"关闭\u{1e}" +
+"开启\u{1e}" +
+"更新禁止静默降级设置\u{1e}" +
 "接着做\u{1e}" +
 "正在打开新对话，可能需要几十秒…\u{1e}" +
 "仅保留聊天记录，原工作目录的文件和未推送提交不会带过去。\u{1e}" +
@@ -10689,6 +10701,8 @@ let zh_packed : String =
 "单次会话压缩达到指定次数后，下次消息自动换新上下文并读回需要的内容\u{1e}" +
 "已关闭\u{1e}" +
 "{runtime} 及其他运行时\u{1e}" +
+"禁止模型静默降级\u{1e}" +
+"若上游服务静默降级到更低档模型，立即中止当前回合并结束已降级的进程；对话中的选择优先\u{1e}" +
 "允许替其他 Station 存备份\u{1e}" +
 "关闭后，其他 station 不会把备份存到这台机器上。\u{1e}" +
 "{n} 天\u{1e}" +
@@ -14380,6 +14394,11 @@ let zh_tw_packed : String =
 "釋放程序\u{1e}" +
 "已釋放程序\u{1e}" +
 "Station 檔案\u{1e}" +
+"禁止靜默降級\u{1e}" +
+"跟隨工作站\u{1e}" +
+"關閉\u{1e}" +
+"開啟\u{1e}" +
+"更新禁止靜默降級設定\u{1e}" +
 "接著做\u{1e}" +
 "正在開啟新對話，可能需要幾十秒…\u{1e}" +
 "僅保留聊天紀錄，原工作目錄的檔案與未推送提交不會帶過去。\u{1e}" +
@@ -16460,6 +16479,8 @@ let zh_tw_packed : String =
 "單次會話壓縮達到指定次數後，下次訊息自動換新上下文並讀回需要的內容\u{1e}" +
 "已關閉\u{1e}" +
 "{runtime} 及其他執行環境\u{1e}" +
+"禁止模型靜默降級\u{1e}" +
+"若上游服務靜默降級到較低階模型，立即中止目前回合並結束已降級的行程；對話中的選擇優先\u{1e}" +
 "允許替其他 Station 存備份\u{1e}" +
 "關閉後，其他 station 不會把備份存到這台機器上。\u{1e}" +
 "{n} 天\u{1e}" +
@@ -20151,6 +20172,11 @@ let en_packed : String =
 "Release process\u{1e}" +
 "Process released\u{1e}" +
 "Station files\u{1e}" +
+"Forbid silent downgrade\u{1e}" +
+"Follow station\u{1e}" +
+"Off\u{1e}" +
+"On\u{1e}" +
+"Update silent model downgrade policy\u{1e}" +
 "Continue\u{1e}" +
 "Opening the new chat… This may take a moment.\u{1e}" +
 "Only chat history carries over; local files and unpushed commits stay behind.\u{1e}" +
@@ -22231,6 +22257,8 @@ let en_packed : String =
 "After a session compacts this many times, the next message starts afresh and reads back what it needs\u{1e}" +
 "Off\u{1e}" +
 "{runtime} and other runtimes\u{1e}" +
+"Forbid silent model downgrade\u{1e}" +
+"Abort the current turn and terminate the downgraded agent process immediately if the upstream service silently falls back to a lower-tier model; per-chat setting takes precedence\u{1e}" +
 "Store backups for other stations\u{1e}" +
 "When off, other stations will not store backups on this machine.\u{1e}" +
 "{n} days\u{1f}1 day\u{1e}" +
@@ -25922,6 +25950,11 @@ let ja_packed : String =
 "プロセスを解放\u{1e}" +
 "プロセスを解放しました\u{1e}" +
 "Station ファイル\u{1e}" +
+"サイレント降格を禁止\u{1e}" +
+"ステーションに従う\u{1e}" +
+"オフ\u{1e}" +
+"オン\u{1e}" +
+"サイレントダウングレード設定を更新\u{1e}" +
 "引き継ぐ\u{1e}" +
 "新しいチャットを開いています。数十秒かかる場合があります…\u{1e}" +
 "チャット履歴のみ引き継がれ、元の作業ディレクトリのファイルや未プッシュのコミットは移行されません。\u{1e}" +
@@ -28002,6 +28035,8 @@ let ja_packed : String =
 "1 つのセッションで指定回数圧縮されると、次のメッセージで自動的に新しいコンテキストに切り替え、必要な内容を読み直します\u{1e}" +
 "オフ\u{1e}" +
 "{runtime} とその他のランタイム\u{1e}" +
+"モデルのサイレントダウングレードを禁止\u{1e}" +
+"上流サービスが下位モデルへサイレントにフォールバックした場合、現在のターンを直ちに中止しダウングレード済みプロセスを終了します（チャット設定が優先されます）\u{1e}" +
 "他の Station のバックアップを保存\u{1e}" +
 "オフにすると、他の station はこのマシンにバックアップを保存しなくなります。\u{1e}" +
 "{n} 日\u{1e}" +
@@ -31693,6 +31728,11 @@ let ko_packed : String =
 "프로세스 해제\u{1e}" +
 "프로세스 해제됨\u{1e}" +
 "Station 파일\u{1e}" +
+"조용한 다운그레이드 금지\u{1e}" +
+"스테이션 따르기\u{1e}" +
+"꺼짐\u{1e}" +
+"켜짐\u{1e}" +
+"조용한 다운그레이드 설정 변경\u{1e}" +
 "이어서 진행\u{1e}" +
 "새 대화를 여는 중입니다. 잠시 시간이 걸릴 수 있습니다…\u{1e}" +
 "대화 기록만 이전되며, 기존 작업 디렉터리의 파일과 푸시하지 않은 커밋은 이전되지 않습니다.\u{1e}" +
@@ -33773,6 +33813,8 @@ let ko_packed : String =
 "한 세션에서 지정된 횟수만큼 압축되면 다음 메시지에서 자동으로 새 컨텍스트를 시작하고 필요한 내용을 다시 읽습니다\u{1e}" +
 "꺼짐\u{1e}" +
 "{runtime} 및 기타 런타임\u{1e}" +
+"조용한 모델 다운그레이드 금지\u{1e}" +
+"업스트림 서비스가 하위 모델로 조용히 폴백하면 즉시 현재 턴을 중단하고 다운그레이드된 프로세스를 종료합니다. 대화별 설정이 우선합니다\u{1e}" +
 "다른 Station의 백업 저장 허용\u{1e}" +
 "끄면 다른 station이 이 머신에 백업을 저장하지 않습니다.\u{1e}" +
 "{n}일\u{1e}" +

@@ -246,6 +246,43 @@ pub fn agent_card_node(v : view::View, src : sfbase::Source, r : sfbase::ChatRef
             open_chat_station_move(src, r, act, from=at, side=.Right, on_wait=fn(w) { move_waiting.set(w) }, on_open=fn() { opened.set(Some(at.anchor())) })
           }, icon=fn() { "move" }, plain=true, busy=fn() { move_waiting.get() }, loc="src/sfpages/agent_card_node.pion@stillfail")
         }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        rows.show(fn() { !sfbase::chat_moving(src, r) && !src.read_only && a() is Some(_) }, at_once=true, fn(fd) {
+          let doing_fd = "session.settings/" + station + "/" + key + "/forbidDowngrade"
+          let cur_fd = fn() { match a() { Some(x) => x.session.forbid_downgrade; Option::None => Option::None } }
+          let fd_val = fn() {
+            match cur_fd() {
+              Some(true) => sf::t("web-pages.chat.forbidDowngradeOn")
+              Some(false) => sf::t("web-pages.chat.forbidDowngradeOff")
+              Option::None => sf::t("web-pages.chat.forbidDowngradeInherit")
+            }
+          }
+          let set_fd = fn(next : Option[Bool]) {
+            if !sfbase::chat_moving_refused(src, r) {
+              let next_val : codec::Json = match next {
+                Some(true) => codec::Json::True
+                Some(false) => codec::Json::False
+                Option::None => codec::Json::Null
+              }
+              let params : codec::Json = codec::Json::Object(collections::ordered_map_from_array([
+                ("station", codec::Json::String(station)),
+                ("key", codec::Json::String(key)),
+                ("forbidDowngrade", next_val),
+              ]))
+              sfbase::act(src, sf::t("web-pages.chat.forbidDowngradeWhat"), doing_fd, "session.settings", params)
+            }
+          }
+          sf::panel_row_node(fd, fn() { sf::t("web-pages.chat.forbidDowngrade") }, fn() {
+            let cur = signals::untracked(cur_fd)
+            let at : sf::Beside = .Node(fd)
+            let items : Array[Option[sf::MenuItem]] = [
+              Some(sf::menu_item_of(sf::t("web-pages.chat.forbidDowngradeInherit"), fn() { set_fd(Option::None) }, chosen=cur is Option::None)),
+              Some(sf::menu_item_of(sf::t("web-pages.chat.forbidDowngradeOn"), fn() { set_fd(Some(true)) }, chosen=cur == Some(true))),
+              Some(sf::menu_item_of(sf::t("web-pages.chat.forbidDowngradeOff"), fn() { set_fd(Some(false)) }, chosen=cur == Some(false))),
+            ]
+            sf::menu(items, from=at)
+            opened.set(Some(at.anchor()))
+          }, icon=fn() { "shield-check" }, note=fd_val, plain=true, busy=fn() { sfbase::doing(doing_fd) }, loc="src/sfpages/agent_card_node.pion@stillfail")
+        }, loc="src/sfpages/agent_card_node.pion@stillfail")
       }, loc="src/sfpages/agent_card_node.pion@stillfail")
       |> ignore
     }, loc="src/sfpages/agent_card_node.pion@stillfail")

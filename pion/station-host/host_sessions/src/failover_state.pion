@@ -122,6 +122,8 @@ struct FailoverState {
   look_again : LookAgain
   // session_key -> (turn, profile, used, limit) for running turns stopped mid-turn by `RATE_CAP_REACHED`.
   rate_cap_stops : Map[String, (String, String, Int, Int)]
+  // session_key -> (turn, requested, actual) for running turns aborted by forbidden silent model downgrade.
+  downgrade_stops : Map[String, (String, String, String)]
   // Per-TurnOwner 1s batching cloud push notifier + 4h billed-fallback cooldown.
   cloud_notifier : CloudNotifier
   // Direct actor-thread ephemeral SSE sink (used by `cloud_notify_billed_fallback_for` so a full mailbox never drops it).
@@ -279,6 +281,7 @@ fn FailoverState::new(held_runners~ : Map[String, HeldRunner] = Map::new()) -> F
     hourly_look_at: -1L,
     look_again: LookAgain::new(),
     rate_cap_stops: Map::new(),
+    downgrade_stops: Map::new(),
     cloud_notifier: CloudNotifier::new(host_shim::wall_ms()),
     tell_live: None,
     on_chat_made: None,

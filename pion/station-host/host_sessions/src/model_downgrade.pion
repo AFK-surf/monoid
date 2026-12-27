@@ -694,6 +694,9 @@ fn model_downgraded_mid_turn_with(
   let req_dedup = canonical_model_dedup_key(requested)
   let act_key = base_model_key(actual)
   if req_dedup == "" || is_placeholder_model(act_key) || same_model_tier(requested, actual) || is_lower_tier_model(actual, requested) { return false }
+  if !draining_handover && session_forbids_model_downgrade(w_opt, db, owner.data, key) {
+    return stop_for_model_downgrade(w_opt, db, owner, key, turn, requested, actual, pid, now_ms)
+  }
   let dedup_key = key + "\u{0000}" + account_key + "\u{0000}" + req_dedup
   let new_highest = match owner.failover.model_downgraded_notified.get(dedup_key) {
     Some((prev_lowest, prev_highest)) => {

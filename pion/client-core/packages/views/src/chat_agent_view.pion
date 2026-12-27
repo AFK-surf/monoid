@@ -484,6 +484,7 @@ pub fn session_shown(session : session_state::RawSession, connect : Option[Strin
     tui: tv_bool(raw, "tui"),
     speed: tv_str(raw, "speed"),
     afresh: tv_bool(raw, "afresh"),
+    forbid_downgrade: tv_bool(raw, "forbidDowngrade"),
     context: tv_u32(raw, "context"),
     workspace: tv_str(raw, "workspace"),
     running: tv_bool(raw, "running"),
