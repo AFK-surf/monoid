@@ -1,0 +1,128 @@
+// One turn compacted as often as `afreshAfterCompactions` says, through the actor (host_sessions compacted_often.pion): told to
+// bring itself to an end and never stopped, it says that it waits a minute, and as that is over it goes on by itself in a new
+// conversation that reads the old one back. That one counts from none. What a person says meanwhile goes first, into the new one
+// too, and a wait under the limit is gone on with where it was said.
+
+import "base_codec"
+import "host_runtime"
+import "station_sys"
+
+// `t`'s context is compacted, as its runtime's own words say it; whatever that brings on has been done.
+fn lta_compacts(rig : HubTestRig, t : FakeTurn) -> Unit {
+  if t.runtime == "codex" {
+    rig_assert(t.feed_codex_frame("{\"method\":\"item/completed\",\"params\":{\"threadId\":\"th-1\",\"turnId\":\"tu-1\",\"item\":{\"type\":\"contextCompaction\",\"id\":\"c1\"}}}", "th-1", "tu-1").is_none(), "a notification is not answered")
+  } else {
+    t.feed_claude_frame("{\"type\":\"system\",\"subtype\":\"compact_boundary\"}")
+  }
+  rig.list_barrier()
+}
+
+// `t` says that it waits, as the note asks it to, and ends.
+fn lta_waits(rig : HubTestRig, t : FakeTurn) -> Unit {
+  let said = rig.mcp(t.credential, "chat_state", base_codec::json_obj([
+    ("kind", base_codec::json_str("waiting")),
+    ("for", base_codec::json_str("going on in a moment")),
+    ("seconds", base_codec::json_int(60)),
+    ("watch", base_codec::json_bool(false)),
+  ])).body
+  rig_assert(!said.contains("\"isError\":true"), "taken, with nothing running for it: " + said)
+}
+
+// What `t` is told at the limit, `times` compactions in. It has read it only once it says so.
+fn lta_told(t : FakeTurn, times : Int) -> Unit {
+  let told = match t.inbox.receive() { Some(v) => v; None => panic("told nothing at compaction " + times.to_string()) }
+  rig_assert(told.contains("This conversation has been compacted " + times.to_string() + " times.") && told.contains("in a new one after 2,") && told.contains("seconds 60, watch false,"), "told to end: " + told)
+}
+
+fn lta_count(rig : HubTestRig, sql : String, args : Array[base_codec::Json]) -> Int64 {
+  let db = rig.db()
+  let n = wave3_i64(db, sql, args)
+  db.close()
+  n
+}
+
+// The turn of `key` that begins by itself a minute after the last one ended, and not before.
+fn lta_goes_on_after(rig : HubTestRig, key : String) -> FakeTurn {
+  rig.wait_idle(key)
+  rig.advance_ms(59_000L)
+  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "not before its wait is over")
+  rig.advance_ms(1_000L)
+  let t = rig.wait_turn()
+  rig_assert(t.key == key, "its own turn: " + t.key)
+  t
+}
+
+fn lta_goes_on(rig : HubTestRig, runtime : String) -> Unit {
+  let (key, tid) = rig.open_chat(runtime~, title="long-turn-" + runtime)
+  let k = base_codec::json_str(key)
+  rig_assert(rig.send_message(tid, "a day of work").status == 200, "send")
+  let t1 = rig.wait_turn()
+  rig_assert(t1.runtime == runtime, "its runtime: " + t1.runtime)
+  t1.set_runtime_id("old-" + runtime)
+  t1.mark_written()
+  lta_compacts(rig, t1)
+  rig_assert(rig.session_field(key, "compactions") == "1" && t1.inbox.receive().is_none(), "a short chat is told nothing under the limit")
+  lta_compacts(rig, t1)
+  lta_told(t1, 2)
+  rig_assert(!host_runtime::cancelled(t1.stop) && rig.is_running(key), "never ended for it")
+  t1.mark_written()
+  t1.mark_read()
+
+  // (a watch of its own goes on, and holds nothing back)
+  let db = rig.db()
+  rig_assert(db.run("INSERT INTO jobs(id,session_key,name,command,cwd,token,state,started_at,restarts,log,watch) VALUES(?1,?2,'build','sleep 99','/tmp',?1,'running',1700000000000,0,'/dev/null',1)", [base_codec::json_str("job-" + runtime), k]).is_ok(), "its job")
+  db.close()
+  lta_waits(rig, t1)
+  lta_compacts(rig, t1)
+  rig_assert(t1.inbox.receive().is_none() && rig.is_running(key), "one that said its state is told no more, and ends by itself")
+  t1.complete()
+
+  let t2 = lta_goes_on_after(rig, key)
+  rig_assert(t2.resume == "", "in a new conversation, not " + t2.resume)
+  rig_assert(t2.prompt.contains("This is a new conversation") && t2.prompt.contains("session_history with chat " + key), "to read the old one back: " + t2.prompt)
+  rig_assert(t2.prompt.contains("it is time to go on, in this new conversation") && !t2.prompt.contains("You said you were waiting on work you started"), "and to go on: " + t2.prompt)
+  rig_assert(rig.session_field(key, "compactions") == "", "counted from none: " + rig.session_field(key, "compactions"))
+  rig_assert(lta_count(rig, "SELECT COUNT(*) AS n FROM entries WHERE thread=?1 AND author_kind='station' AND notice LIKE '%\"station.notice.afreshCompactions\"%'", [base_codec::json_str(tid)]) == 1L, "its chat told once")
+  rig_assert(lta_count(rig, "SELECT COUNT(*) AS n FROM turns WHERE id=?1 AND outcome='completed' AND declared='waiting'", [base_codec::json_str(t1.turn)]) == 1L, "the turn before stands as it ended")
+  rig_assert(lta_count(rig, "SELECT COUNT(*) AS n FROM jobs WHERE session_key=?1 AND state='running'", [k]) == 1L, "its job goes on")
+
+  // Under the limit a wait is gone on with where it was said.
+  t2.set_runtime_id("new-" + runtime)
+  t2.mark_written()
+  lta_compacts(rig, t2)
+  rig_assert(rig.session_field(key, "compactions") == "1" && t2.inbox.receive().is_none(), "told nothing again")
+  lta_waits(rig, t2)
+  t2.complete()
+  let t3 = lta_goes_on_after(rig, key)
+  rig_assert(t3.resume == "new-" + runtime && t3.prompt.contains("You said you were waiting on work you started (60 seconds)") && !t3.prompt.contains("This is a new conversation"), "the same conversation: " + t3.resume + " " + t3.prompt)
+
+  // A message said to it as it ends goes first, into the new conversation: the wait is not asked of again.
+  t3.mark_written()
+  lta_compacts(rig, t3)
+  lta_told(t3, 2)
+  lta_waits(rig, t3)
+  rig_assert(rig.send_message(tid, "one more thing").status == 200, "send")
+  let more = match t3.take_steer(rig.w) { Some(v) => v; None => panic("the message not said to it at once") }
+  rig_assert(more.contains("one more thing"), "said to it at once: " + more)
+  t3.complete()
+  let t4 = rig.wait_turn()
+  rig_assert(t4.resume == "" && t4.prompt.contains("This is a new conversation") && t4.prompt.contains("one more thing") && !t4.prompt.contains("it is time to go on"), "the message, in a new conversation: " + t4.resume + " " + t4.prompt)
+  t4.set_runtime_id("last-" + runtime)
+  t4.mark_written()
+  let _ = rig.mcp_ok(t4.credential, "chat_state", base_codec::json_obj([("kind", base_codec::json_str("all_done")), ("done", base_codec::json_str("ok"))]))
+  t4.complete()
+  rig.wait_idle(key)
+  rig.advance_ms(60_000L)
+  rig_assert(rig.try_wait_turn(timeout_ms=50L).is_none(), "nothing left to go on with")
+}
+
+fn suite_long_turn_afresh(w : World) -> Unit {
+  scope(w, fn(s : Scope) -> Unit {
+    let rig = HubTestRig::start(w, s)
+    let cfg = match station_sys::read_file_strict(rig.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config") }
+    rig.write_config("{\"afreshAfterCompactions\":2," + cfg.slice(1, cfg.length()))
+    lta_goes_on(rig, "claude")
+    lta_goes_on(rig, "codex")
+    rig.close()
+  })
+}

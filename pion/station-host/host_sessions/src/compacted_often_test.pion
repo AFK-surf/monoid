@@ -1,0 +1,213 @@
+// One turn compacted as often as `afreshAfterCompactions` says (session_context.pion): a new conversation begins only with
+// a turn, so it is told at each compaction from there on to bring itself to an end, and to wait a moment if work is left
+// (`compacted_often_note`). As that wait is over, or any other, the chat goes on in a new conversation (waiting_timers.pion
+// `run_waiting_wake`). The station ends no turn for that, nor what the old one's process still runs in the background. The
+// whole way through the actor: the hub rig's `long-turn-afresh`.
+
+import "base_codec"
+import "host_runtime"
+import "sql_db"
+import "station_drivers"
+import "station_sys"
+
+let CO_KEY : String = "chat:c1"
+
+let CO_LIMIT_8 : String = "{\"afreshAfterCompactions\":8}"
+
+fn co_put(db : sql_db::Db, sql : String, args : Array[base_codec::Json]) -> Unit {
+  match db.run(sql, args) { Ok(_) => (); Err(e) => panic(e.message + " :: " + sql) }
+}
+
+// A station set to `config`, with one chat of `messages` messages, its turn `t1` under way and steered through the mailbox
+// given back.
+fn co_station(name : String, config : String, messages : Int) -> (SessionEngine, sql_db::Db, TurnOwner, host_runtime::Mailbox[String]) {
+  let dir = scratch("compacted-often-" + name)
+  let (engine, db) = clear_engine(dir)
+  // (clear_engine's rows are written in debug_assert, which a --release build leaves out)
+  co_put(db, "INSERT OR IGNORE INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,running,runtime_session_id) VALUES(?1,'ember',?1,'codex','p','/w','t',0,0,1,'rs-1')", [base_codec::json_str(CO_KEY)])
+  co_put(db, "INSERT OR IGNORE INTO threads(id,surface,channel,thread_ts,created_at,home) VALUES(5,'chat','CHAT','100.000001',0,?1)", [base_codec::json_str(CO_KEY)])
+  co_put(db, "INSERT OR IGNORE INTO thread_sessions(thread,session,connect,joined_at) VALUES(5,?1,'ember',0)", [base_codec::json_str(CO_KEY)])
+  for n in 1..<(messages + 1) {
+    co_put(db, "INSERT INTO entries(thread,n,kind,author_kind,author,text,at) VALUES(5,?1,'message','person','lin@example.com','msg',?1)", [base_codec::json_int(n)])
+  }
+  co_put(db, "INSERT INTO turns(id,session_key,kind,started_at) VALUES('t1',?1,'input',100)", [base_codec::json_str(CO_KEY)])
+  let owner = wt_test_owner(dir)
+  if config != "" { cac_config(dir, config) }
+  let run = waiting_run("t1", host_runtime::CancelToken::new())
+  owner.active.set(CO_KEY, run)
+  (engine, db, owner, run.input)
+}
+
+// What the turn is told as it is compacted for the `times`th time: "" for nothing, never more than one notice.
+fn co_told(db : sql_db::Db, owner : TurnOwner, input : host_runtime::Mailbox[String], times : Int) -> String {
+  co_put(db, "UPDATE sessions SET compactions=?2 WHERE key=?1", [base_codec::json_str(CO_KEY), base_codec::json_int(times)])
+  // (what it was told before it read)
+  owner.active[CO_KEY].direct_ack = 0
+  let handled = handle_compacted(db, owner, CO_KEY, "t1", now_ms=1000L)
+  let told = match input.try_recv() { Ok(Some(line)) => line; _ => "" }
+  cac_check(!(input.try_recv() is Ok(Some(_))), "one notice at most at compaction " + times.to_string())
+  cac_check(told == "" || handled && !owner.long_chat_pending.contains(CO_KEY), "told now, so nothing is kept for the next prompt, at compaction " + times.to_string())
+  told
+}
+
+fn co_says_end(told : String, times : Int, limit : Int) -> Bool {
+  told.contains("via=\\\"station\\\"") && told.contains("This conversation has been compacted " + times.to_string() + " times. The station is set to go on with you in a new one after " + limit.to_string() + ",") && told.contains("chat_state: kind \\\"waiting\\\", seconds 60, watch false,")
+}
+
+fn co_tasks(owner : TurnOwner, key : String) -> Unit {
+  owner.failover.going_tasks.set(key, GoingTasks::{ stamp: "s1", tasks: "[{\"id\":\"b1\",\"kind\":\"command\",\"description\":\"watch CI\"}]", left: false, tried: false })
+}
+
+// The station of `r` goes on afresh after 8 compactions, and its account takes any turn.
+fn co_afresh(r : WpoRun) -> Unit {
+  wpo_accounts(r, [BPR_PROFILE], "codex")
+  let set = match station_sys::read_file_strict(r.owner.data + "/config.json") { Ok(b) => b.to_string().trim(); Err(_) => panic("no config.json") }
+  cac_config(r.owner.data, "{\"afreshAfterCompactions\":8," + set.slice(1, set.length()))
+}
+
+// A turn of `key` ends just now, its conversation compacted `times` times: waiting for a minute, or (`lost`) for its model.
+fn co_waits(r : WpoRun, key : String, times : Int, lost~ : Bool = false) -> Unit {
+  let k = base_codec::json_str(key)
+  wpo_begins(r, key, "w-" + key)
+  if !lost { co_put(r.db, "UPDATE turns SET declared='waiting',wait_seconds=60 WHERE session_key=?1 AND ended_at IS NULL", [k]) }
+  co_put(r.db, "UPDATE sessions SET compactions=?2 WHERE key=?1", [k, base_codec::json_int(times)])
+  wpo_ends(r, key, well=!lost)
+}
+
+// What the turns that begin by themselves `ms` later are given, apart from when.
+fn co_fires(w : World, s : Scope, r : WpoRun, ms : Int64) -> String {
+  r.clock.advance(ms)
+  fire_due_waiting(w, s, r.engine, r.db, r.owner, r.clock.now_mono())
+  let out : Array[String] = []
+  for l in bpr_launched(r.told) {
+    match UserInput::from_json(l.slice(l.index_of("{"), l.length()).trim()) { Ok(u) => out.push(inbound_untimed(u.message.content[0].text)); Err(_) => panic(l) }
+  }
+  out.join(" | ")
+}
+
+test "a turn compacted as often as set is told to end, at each compaction from there on, in place of the long chat's note" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, input) = co_station("long", CO_LIMIT_8, 21)
+  let before = co_told(db, owner, input, 7)
+  cac_check(before.contains("This chat is long (21 messages)") && !before.contains("has been compacted"), "under it, the long chat's note as ever: " + before)
+  for times in [8, 9, 240] {
+    let told = co_told(db, owner, input, times)
+    cac_check(co_says_end(told, times, 8), "told to end at " + times.to_string() + ": " + told)
+    // (reading the chat back once more at every compaction is what brings on the next)
+    cac_check(!told.contains("This chat is long"), "not to read the chat back: " + told)
+  }
+  engine.close()
+
+  let (engine2, db2, owner2, input2) = co_station("short", CO_LIMIT_8, 3)
+  cac_check(co_told(db2, owner2, input2, 7) == "", "a short chat is told nothing under it")
+  let told = co_told(db2, owner2, input2, 8)
+  cac_check(co_says_end(told, 8, 8), "told to end in a short chat too: " + told)
+  engine2.close()
+}
+
+test "a turn is not told to end where the station never goes on afresh for it, nor once it said its state" (w : World) {
+  station_sys::set_world(w)
+  // (no config.json, none set in it, off, one that cannot be read: `config_strict`)
+  let mut at = 0
+  for config in ["", "{}", "{\"afreshAfterCompactions\":0}", "{\"afreshAfterCompactions\":8,", "[]"] {
+    at = at + 1
+    let (engine, db, owner, input) = co_station("off-" + at.to_string(), config, 21)
+    let told = co_told(db, owner, input, 50)
+    cac_check(told.contains("This chat is long") && !told.contains("has been compacted"), "only of the long chat with " + config + ": " + told)
+    engine.close()
+  }
+
+  // (an outside person's chat: its agent has no tool to read the conversation before back with)
+  let (engine, db, owner, input) = co_station("outside", CO_LIMIT_8, 3)
+  co_put(db, "UPDATE sessions SET created_by='plugin:abc:eve' WHERE key=?1", [base_codec::json_str(CO_KEY)])
+  cac_check(co_told(db, owner, input, 8) == "", "an outside person's chat stays as it is")
+  engine.close()
+
+  let (engine2, db2, owner2, input2) = co_station("said", CO_LIMIT_8, 21)
+  co_put(db2, "UPDATE turns SET declared='waiting' WHERE id='t1'", [])
+  cac_check(co_told(db2, owner2, input2, 8) == "" && owner2.long_chat_pending.contains(CO_KEY), "one that said its state ends by itself: what is said of a long chat waits for the next prompt")
+  // (whether it did cannot be read: nothing is said that would have it go on)
+  let _ = owner2.long_chat_pending.remove(CO_KEY)
+  co_put(db2, "ALTER TABLE turns RENAME TO away", [])
+  cac_check(co_told(db2, owner2, input2, 9) == "" && owner2.long_chat_pending.contains(CO_KEY), "its state not read")
+  co_put(db2, "ALTER TABLE away RENAME TO turns", [])
+  // One that takes no words now, in a short chat: nothing is kept for the next prompt, which begins a new conversation.
+  co_put(db2, "UPDATE turns SET declared=NULL WHERE id='t1'", [])
+  co_put(db2, "DELETE FROM entries WHERE thread=5 AND n>3", [])
+  let _ = owner2.long_chat_pending.remove(CO_KEY)
+  owner2.active.set(CO_KEY, Running::{ ..owner2.active[CO_KEY], steerable: false })
+  cac_check(!handle_compacted(db2, owner2, CO_KEY, "t1", now_ms=1000L), "not told while it takes no words")
+  cac_check(!(input2.try_recv() is Ok(Some(_))) && !owner2.long_chat_pending.contains(CO_KEY), "and none kept")
+  engine2.close()
+}
+
+test "a wait that is over goes on in a new conversation once the old one was compacted as often as set" (w : World) {
+  wpo_run(w, "co-over", ["s1", "s2"], fn(s, r) {
+    co_afresh(r)
+    co_waits(r, "s1", 8)
+    // (a compaction after its state was said, in a long chat)
+    r.owner.long_chat_pending.set("s1", "")
+    cac_check(co_fires(w, s, r, 59_000L) == "" && af_row(r.db, "s1").0 == "rs-1", "nothing before its time")
+    let said = co_fires(w, s, r, 1_000L)
+    cac_check(said.contains("This is a new conversation") && said.ends_with(station_drivers::WAIT_OVER_AFRESH), "told to read the old one back, and to go on: " + said)
+    cac_check(af_row(r.db, "s1") == ("", 1L) && sql_db::row_val(cac_row(r.db, "s1"), "compactions") is Null, "in a new conversation, compacted never yet")
+    let why = "station.notice.afreshCompactions"
+    let told = match r.db.first("SELECT text FROM entries WHERE notice IS NOT NULL ORDER BY at DESC, n DESC LIMIT 1", []) { Ok(Some(e)) => text_column(e, "text"); _ => "nothing" }
+    cac_check(af_said(r.db, "s1").contains(why) && told == notice_words(Some(w), r.owner.data).tr(why, []), "its chat told why: " + af_said(r.db, "s1") + " " + told)
+    cac_check(!r.owner.long_chat_pending.contains("s1"), "that the chat is long is said once, by the new conversation's own note")
+    // Under it, in the conversation it was in.
+    co_waits(r, "s2", 7)
+    wpo_is(co_fires(w, s, r, 60_000L), wait_over_prompt(60L), "a wait of one compacted less often")
+    cac_check(af_row(r.db, "s2").0 == "rs-1", "its conversation kept")
+  })
+}
+
+// Chat `key` goes on in the conversation it was in, with `words`, as `ms` have passed.
+fn co_stays(w : World, s : Scope, r : WpoRun, key : String, ms : Int64, words : String) -> Unit {
+  let said = co_fires(w, s, r, ms)
+  cac_check(said.contains(words) && !said.contains("This is a new conversation") && af_row(r.db, key).0 == "rs-1", key + " in the old one: " + said + " in " + af_row(r.db, key).0)
+}
+
+test "past the limit too, what the old conversation alone can go on with goes on there" (w : World) {
+  wpo_run(w, "co-old", ["s1", "s2", "s3", "s4"], fn(s, r) {
+    co_afresh(r)
+    // (what its process runs in the background would end with the old one)
+    co_waits(r, "s1", 8)
+    co_tasks(r.owner, "s1")
+    co_stays(w, s, r, "s1", 60_000L, wait_over_prompt(60L))
+    // (what it waited for ended with its process, which is to be said first)
+    co_waits(r, "s2", 8)
+    r.owner.failover.stopped_tasks.set("s2", [BackgroundTask::{ id: "b1", kind: "command", description: "watch CI" }])
+    co_stays(w, s, r, "s2", 60_000L, station_drivers::BACKGROUND_STOPPED_WAITING)
+    // (a turn cut off is tried again where it was: its model not reached, or its account's limit over)
+    co_waits(r, "s3", 8, lost=true)
+    co_stays(w, s, r, "s3", 30_000L, station_drivers::GO_ON_AFTER_NETWORK)
+    co_put(r.db, "UPDATE sessions SET compactions=8 WHERE key='s4'", [])
+    r.owner.waiting.set("s4", WaitingTimer::{ due_mono_ms: r.clock.now_mono() + 60_000L, seconds: 60L })
+    co_stays(w, s, r, "s4", 60_000L, station_drivers::GO_ON_AFTER_REFILL)
+  })
+}
+
+test "a wait whose old conversation cannot be let go of begins nothing in it, and is asked again" (w : World) {
+  wpo_run(w, "co-refused", ["s1"], fn(s, r) {
+    co_afresh(r)
+    co_waits(r, "s1", 8)
+    match r.db.exec("CREATE TRIGGER co_no_rotate BEFORE UPDATE OF runtime_session_id ON sessions WHEN NEW.runtime_session_id IS NULL BEGIN SELECT RAISE(ABORT, 'injected'); END") { Ok(_) => (); Err(e) => panic(e.message) }
+    cac_check(co_fires(w, s, r, 60_000L) == "" && af_row(r.db, "s1").0 == "rs-1" && r.owner.waiting.contains("s1"), "nothing begun, its wait kept")
+    co_put(r.db, "DROP TRIGGER co_no_rotate", [])
+    let said = co_fires(w, s, r, AFRESH_PENDING_RETRY_MS)
+    cac_check(said.contains("This is a new conversation") && said.ends_with(station_drivers::WAIT_OVER_AFRESH) && af_row(r.db, "s1") == ("", 1L), "in a new one then: " + said)
+  })
+}
+
+test "a turn past the limit begins no new conversation while the old one's process has work in the background" (w : World) {
+  station_sys::set_world(w)
+  let (engine, db, owner, _) = co_station("starts", CO_LIMIT_8, 3)
+  let _ = owner.active.remove(CO_KEY)
+  cac_at(db, CO_KEY, 8)
+  co_tasks(owner, CO_KEY)
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, CO_KEY), CO_KEY, 1000.0) is Ok(false) && af_row(db, CO_KEY).0 == "rs-1", "kept: what it runs would end with it")
+  let _ = owner.failover.going_tasks.remove(CO_KEY)
+  cac_check(maybe_clear_cold_context_with(None, db, owner, cac_row(db, CO_KEY), CO_KEY, 1001.0) is Ok(true) && af_row(db, CO_KEY) == ("", 1L), "let go of once that is over")
+  engine.close()
+}
