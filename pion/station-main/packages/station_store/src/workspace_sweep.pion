@@ -7,22 +7,38 @@ import "sql_db"
 
 pub let MEASURED_MOST : Int = 1000
 
-fn sessions_at_work_sql(jobs_clause : String) -> String {
+let SESSIONS_AT_WORK_ACTIVE_JOBS_SQL : String =
+"EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)" +
+" OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)"
+
+let SESSIONS_AT_WORK_BEFORE_JOBS_SQL : String =
+"EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running')"
+
+fn sessions_at_work_sql_with_latest(jobs_clause : String, latest_expr : String) -> String {
   "SELECT s.key, s.workspace FROM (SELECT rowid AS rid, key, workspace, running, last_active_at" +
   " FROM sessions INDEXED BY sessions_live WHERE archived_at IS NULL ORDER BY last_active_at DESC, rowid DESC LIMIT ?2) s" +
   " WHERE s.running = 1 OR s.key IN (SELECT value FROM json_each(?1)) OR " +
   jobs_clause +
-  " OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting'" +
+  " OR (SELECT declared FROM turns WHERE rowid = " + latest_expr + ") = 'waiting'" +
   " ORDER BY s.last_active_at DESC, s.rid DESC"
 }
 
-pub let SESSIONS_AT_WORK_SQL : String = sessions_at_work_sql(
-  "EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)" +
-  " OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)",
+fn sessions_at_work_candidates_sql_with_latest(latest_t : String, latest_s : String) -> String {
+  "WITH cand(key) AS (\n  SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1\n  UNION SELECT value FROM json_each(?1)\n  UNION SELECT session FROM active_watch_jobs INDEXED BY active_watch_jobs_session\n  UNION SELECT session FROM active_other_jobs\n  UNION SELECT session FROM session_awake_deadlines\n  UNION SELECT t.session_key FROM turns t INDEXED BY turns_ended\n    WHERE t.ended_at IS NULL AND t.declared = 'waiting'\n      AND t.rowid = " +
+  latest_t +
+  "\n), hit AS MATERIALIZED (\n  SELECT s.rowid AS rid, s.key, s.workspace, s.last_active_at AS at FROM cand c CROSS JOIN sessions s ON s.key = c.key\n  WHERE s.archived_at IS NULL AND (s.running = 1 OR s.key IN (SELECT value FROM json_each(?1))\n    OR EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)\n    OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)\n    OR (SELECT declared FROM turns WHERE rowid = " +
+  latest_s +
+  ") = 'waiting')\n), edge AS MATERIALIZED (SELECT at, rid FROM hit ORDER BY at, rid LIMIT 1\n), bound AS MATERIALIZED (\n  SELECT last_active_at AS at, rowid AS rid FROM sessions INDEXED BY sessions_live\n  WHERE archived_at IS NULL AND (last_active_at, rowid) >= (SELECT at, rid FROM edge)\n  ORDER BY last_active_at DESC, rowid DESC LIMIT 1 OFFSET ?2\n)\nSELECT h.key, h.workspace FROM hit h WHERE NOT EXISTS (SELECT 1 FROM bound b WHERE (h.at, h.rid) < (b.at, b.rid))\nORDER BY h.at DESC, h.rid DESC"
+}
+
+pub let SESSIONS_AT_WORK_SQL : String = sessions_at_work_sql_with_latest(
+  SESSIONS_AT_WORK_ACTIVE_JOBS_SQL,
+  sql_db::turns_standing_rowid_sql_indexed("s.key"),
 )
 
-pub let SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL : String = sessions_at_work_sql(
-  "EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running')",
+pub let SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL : String = sessions_at_work_sql_with_latest(
+  SESSIONS_AT_WORK_BEFORE_JOBS_SQL,
+  "(SELECT u.rowid FROM turns u INDEXED BY turns_by_session WHERE u.session_key = s.key ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)",
 )
 
 /// Whether `SESSIONS_AT_WORK_CANDIDATES_SQL` answers as `SESSIONS_AT_WORK_SQL` does, and cheaply (workspace-size.ts
@@ -35,7 +51,10 @@ let SESSIONS_AT_WORK_FAST_MARKS : Array[String] = ["rw_ready", "aw_ready", "watc
 /// `SESSIONS_AT_WORK_SQL` read from the sessions that may be at work (workspace-size.ts `SESSIONS_AT_WORK_CANDIDATES`):
 /// those running, `?1`, those with a running job, those waiting (an ended turn's by `session_awake_deadlines`, an open
 /// one's by `turns_ended`), each checked as `SESSIONS_AT_WORK_SQL` checks it, among the latest `?2 + 1` shown.
-pub let SESSIONS_AT_WORK_CANDIDATES_SQL : String = "WITH cand(key) AS (\n  SELECT key FROM sessions INDEXED BY sessions_running WHERE running = 1\n  UNION SELECT value FROM json_each(?1)\n  UNION SELECT session FROM active_watch_jobs INDEXED BY active_watch_jobs_session\n  UNION SELECT session FROM active_other_jobs\n  UNION SELECT session FROM session_awake_deadlines\n  UNION SELECT t.session_key FROM turns t INDEXED BY turns_ended\n    WHERE t.ended_at IS NULL AND t.declared = 'waiting'\n      AND t.rowid = (SELECT t2.rowid FROM turns t2 INDEXED BY turns_by_session\n        WHERE t2.session_key = t.session_key ORDER BY t2.started_at DESC, t2.rowid DESC LIMIT 1)\n), hit AS MATERIALIZED (\n  SELECT s.rowid AS rid, s.key, s.workspace, s.last_active_at AS at FROM cand c CROSS JOIN sessions s ON s.key = c.key\n  WHERE s.archived_at IS NULL AND (s.running = 1 OR s.key IN (SELECT value FROM json_each(?1))\n    OR EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key)\n    OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)\n    OR (SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) = 'waiting')\n), edge AS MATERIALIZED (SELECT at, rid FROM hit ORDER BY at, rid LIMIT 1\n), bound AS MATERIALIZED (\n  SELECT last_active_at AS at, rowid AS rid FROM sessions INDEXED BY sessions_live\n  WHERE archived_at IS NULL AND (last_active_at, rowid) >= (SELECT at, rid FROM edge)\n  ORDER BY last_active_at DESC, rowid DESC LIMIT 1 OFFSET ?2\n)\nSELECT h.key, h.workspace FROM hit h WHERE NOT EXISTS (SELECT 1 FROM bound b WHERE (h.at, h.rid) < (b.at, b.rid))\nORDER BY h.at DESC, h.rid DESC"
+pub let SESSIONS_AT_WORK_CANDIDATES_SQL : String = sessions_at_work_candidates_sql_with_latest(
+  sql_db::turns_standing_rowid_sql_indexed("t.session_key"),
+  sql_db::turns_standing_rowid_sql_indexed("s.key"),
+)
 
 pub let RUNNING_JOBS_AT_LEAST_SQL : String =
 "SELECT 1 FROM (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = ?1 UNION ALL SELECT 1 FROM active_other_jobs WHERE session = ?1) LIMIT ?2"
@@ -64,6 +83,30 @@ fn is_missing_schema(e : sql_db::SqlError) -> Bool {
   e.message.contains("no such table: ") || e.message.contains("no such index: ")
 }
 
+fn sessions_at_work_sql_for(db : sql_db::Db, jobs_clause : String) -> String {
+  let caps = db.turns_order_caps()
+  let standing_f = db.turns_standing_filter()
+  if !caps.0 && jobs_clause == SESSIONS_AT_WORK_BEFORE_JOBS_SQL {
+    return SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL
+  }
+  if caps.0 && caps.1 && caps.2 && caps.3 && standing_f == sql_db::TURNS_STANDING_U_SQL && jobs_clause == SESSIONS_AT_WORK_ACTIVE_JOBS_SQL {
+    return SESSIONS_AT_WORK_SQL
+  }
+  let latest = db.turns_latest_rowid_sql(session_expr="s.key", filter=standing_f, standing=true)
+  sessions_at_work_sql_with_latest(jobs_clause, latest)
+}
+
+fn sessions_at_work_candidates_sql_for(db : sql_db::Db) -> String {
+  let caps = db.turns_order_caps()
+  let standing_f = db.turns_standing_filter()
+  if caps.0 && caps.1 && caps.2 && caps.3 && standing_f == sql_db::TURNS_STANDING_U_SQL {
+    return SESSIONS_AT_WORK_CANDIDATES_SQL
+  }
+  let latest_t = db.turns_latest_rowid_sql(session_expr="t.session_key", filter=standing_f, standing=true)
+  let latest_s = db.turns_latest_rowid_sql(session_expr="s.key", filter=standing_f, standing=true)
+  sessions_at_work_candidates_sql_with_latest(latest_t, latest_s)
+}
+
 /// The sessions at work by `SESSIONS_AT_WORK_CANDIDATES_SQL` where `SESSIONS_AT_WORK_FAST_READY_SQL` says all its
 /// marks, else `None` (as on a store missing what either reads: read as before).
 fn sessions_at_work_fast(
@@ -82,7 +125,10 @@ fn sessions_at_work_fast(
       return Ok(None)
     }
   }
-  match db.all(SESSIONS_AT_WORK_CANDIDATES_SQL, [asked, base_codec::json_int(most - 1)]) {
+  if !(recover_waits_order_current(db)?) {
+    return Ok(None)
+  }
+  match db.all(sessions_at_work_candidates_sql_for(db), [asked, base_codec::json_int(most - 1)]) {
     Ok(rs) => Ok(Some(rs))
     Err(e) if is_missing_schema(e) => Ok(None)
     Err(e) => Err(e)
@@ -107,9 +153,16 @@ pub fn workspace_sessions_to_measure(
     Some(rs) => rs
     None => {
       let args = [asked, base_codec::json_int(most)]
-      match db.all(SESSIONS_AT_WORK_SQL, args) {
+      let fast_jobs_sql = sessions_at_work_sql_for(
+        db,
+        "EXISTS (SELECT 1 FROM active_watch_jobs INDEXED BY active_watch_jobs_session WHERE session = s.key) OR EXISTS (SELECT 1 FROM active_other_jobs WHERE session = s.key)",
+      )
+      match db.all(fast_jobs_sql, args) {
         Ok(rs) => rs
-        Err(e) if is_missing_active_jobs_table(e) => db.all(SESSIONS_AT_WORK_BEFORE_UPGRADE_SQL, args)?
+        Err(e) if is_missing_active_jobs_table(e) => db.all(
+          sessions_at_work_sql_for(db, "EXISTS (SELECT 1 FROM jobs INDEXED BY jobs_by_session WHERE session_key = s.key AND state = 'running')"),
+          args,
+        )?
         Err(e) => return Err(e)
       }
     }
@@ -204,7 +257,7 @@ pub fn workspace_working(
     return Ok(true)
   }
   match db.first(
-    "SELECT declared FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    "SELECT declared FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true),
     [base_codec::json_str(key)],
   )? {
     Some(t) => Ok(row_str(t, "declared", "") == "waiting")

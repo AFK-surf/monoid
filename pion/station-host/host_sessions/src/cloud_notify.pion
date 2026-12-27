@@ -111,6 +111,9 @@ struct CloudNotifier {
   mut since : Int64
   ended : Map[String, Int64]
   ended_order : Map[String, Int64]
+  // Highest turn_order observed ending on this station (set synchronously on turn end, before async gather finishes)
+  // so stale older gathers/failures cannot slip through or emit spurious `dismiss(resumed)` while a newer gather is in flight.
+  known_ended_order : Map[String, Int64]
   resumed_order : Map[String, Int64]
   // Tracks `(turn_order, ended_at)` while an async `GatherTurnNotices` is in flight for `key`.
   in_flight_turn : Map[String, (Int64, Int64)]
@@ -140,6 +143,7 @@ fn CloudNotifier::new(since_ms : Int64) -> CloudNotifier {
     since: since_ms,
     ended: Map::new(),
     ended_order: Map::new(),
+    known_ended_order: Map::new(),
     resumed_order: Map::new(),
     in_flight_turn: Map::new(),
     billed_cooldown: BilledCooldown::new(),
@@ -165,10 +169,73 @@ fn CloudNotifier::is_live_rollback_eligible(self : CloudNotifier, key : String, 
   turn_order > 0L && self.resumed_order.get(key).unwrap_or(0L) >= turn_order
 }
 
+fn CloudNotifier::high_ended_order(self : CloudNotifier, key : String) -> Int64 {
+  let e = self.ended_order.get(key).unwrap_or(0L)
+  let k = self.known_ended_order.get(key).unwrap_or(0L)
+  if k > e { k } else { e }
+}
+
+fn CloudNotifier::prune_superseded_waiting(self : CloudNotifier, key : String, newer_order : Int64) -> Unit {
+  if newer_order <= 0L { return }
+  let mut drop_any = false
+  for i in self.head..<self.waiting.length() {
+    let n = self.waiting[i]
+    let kind = field(n, "kind")
+    if (kind == "done" || kind == "block" || kind == "wait" || kind == "failed") && field(n, "session") == key {
+      let n_ord = match prop(n, "turnOrder") { Num(v, _) if v >= 1.0 => v.to_int64(); _ => 0L }
+      if n_ord < newer_order {
+        drop_any = true
+        break
+      }
+    }
+  }
+  if drop_any {
+    let kept : Array[base_codec::Json] = []
+    for i in self.head..<self.waiting.length() {
+      let n = self.waiting[i]
+      let kind = field(n, "kind")
+      let is_act = kind == "done" || kind == "block" || kind == "wait" || kind == "failed"
+      if is_act && field(n, "session") == key {
+        let n_ord = match prop(n, "turnOrder") { Num(v, _) if v >= 1.0 => v.to_int64(); _ => 0L }
+        if n_ord < newer_order { continue }
+      }
+      kept.push(n)
+    }
+    self.waiting = kept
+    self.head = 0
+    if self.waiting.length() == 0 {
+      self.gather_due_at = None
+    }
+  }
+  if self.waiting_dismiss.length() > 0 {
+    let kept_d : Array[(String, base_codec::Json)] = []
+    for item in self.waiting_dismiss {
+      let d = item.1
+      let is_resumed = prop(d, "resumed") is Bool(true)
+      if is_resumed && field(d, "session") == key {
+        let d_ord = match prop(d, "turnOrder") { Num(v, _) if v >= 1.0 => v.to_int64(); _ => 0L }
+        if d_ord > 0L && d_ord <= newer_order { continue }
+      }
+      kept_d.push(item)
+    }
+    self.waiting_dismiss = kept_d
+  }
+}
+
+fn CloudNotifier::note_turn_ended(self : CloudNotifier, key : String, turn_order : Int64) -> Unit {
+  if turn_order <= 0L { return }
+  let prev = self.known_ended_order.get(key).unwrap_or(0L)
+  if turn_order > prev {
+    self.known_ended_order.set(key, turn_order)
+    self.prune_superseded_waiting(key, turn_order)
+  }
+}
+
 fn CloudNotifier::can_notice_turn(self : CloudNotifier, key : String, turn_order : Int64, ended_at : Int64) -> Bool {
   if !self.is_live_rollback_eligible(key, turn_order) && ended_at < self.since { return false }
   if turn_order > 0L {
     if self.ended_order.get(key).unwrap_or(0L) >= turn_order { return false }
+    if self.known_ended_order.get(key).unwrap_or(0L) > turn_order { return false }
     if self.resumed_order.get(key).unwrap_or(0L) > turn_order { return false }
     match self.in_flight_turn.get(key) {
       Some((ord, _)) if ord >= turn_order => return false
@@ -176,7 +243,7 @@ fn CloudNotifier::can_notice_turn(self : CloudNotifier, key : String, turn_order
     }
     return true
   }
-  if self.ended_order.get(key).unwrap_or(0L) > 0L { return false }
+  if self.high_ended_order(key) > 0L { return false }
   match self.in_flight_turn.get(key) {
     Some((ord, at)) if ord > 0L || at == ended_at => return false
     _ => ()
@@ -551,15 +618,18 @@ fn CloudNotifier::enqueue(self : CloudNotifier, notices : Array[base_codec::Json
         _ => 0L
       }
       let ended_ord = self.ended_order.get(session).unwrap_or(0L)
+      let high_ended = self.high_ended_order(session)
       let resumed_ord = self.resumed_order.get(session).unwrap_or(0L)
-      // Drop stale out-of-order turn completions when a newer turn has already completed.
-      if n_ord > 0L && ended_ord > n_ord && (kind == "done" || kind == "block" || kind == "wait") {
+      // Drop stale out-of-order activity notices (including late unnumbered `done` and older `failed`)
+      // whenever a strictly newer turn has already ended (even if its own async gather is still in flight).
+      if (n_ord > 0L && high_ended > n_ord) || (n_ord == 0L && high_ended > 0L) {
         continue
       }
       if n_ord > 0L && (kind == "done" || kind == "block" || kind == "wait") && n_ord > ended_ord {
         self.ended_order.set(session, n_ord)
+        self.note_turn_ended(session, n_ord)
       }
-      let eff_ended = self.ended_order.get(session).unwrap_or(0L)
+      let eff_ended = self.high_ended_order(session)
       // Only emit `dismiss(resumed)` when the resumed newer turn is still running (`resumed_ord > eff_ended`).
       if n_ord > 0L && resumed_ord > n_ord && resumed_ord > eff_ended {
         let to_json : Array[base_codec::Json] = []
@@ -781,6 +851,7 @@ fn CloudNotifier::on_session_changed(
     Some(v) => v
     None => return
   }
+  self.note_turn_ended(key, turn_order)
   let ignore_since = self.is_live_rollback_eligible(key, turn_order)
   if !self.can_notice_turn(key, turn_order, ended_at) { return }
   let raw = match cloud_notify_gather_turn_notices_result(db, data, key, self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names, turn_id=tid, ignore_since=ignore_since) {
@@ -816,8 +887,9 @@ fn CloudNotifier::on_thread_entries(
   deadline_fn : (String) -> Option[Int64],
   names~ : Array[(String, String)] = [],
 ) -> Unit {
-  if !cloud_notify_entries_worth(entries, self.since) { return }
-  let raw = cloud_notify_gather_said_notices_json(db, data, thread_id, base_codec::json_stringify(base_codec::json_arr(entries)), self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
+  let (worth, prepared) = self.annotate_entries_worth(entries)
+  if !worth { return }
+  let raw = cloud_notify_gather_said_notices_json(db, data, thread_id, base_codec::json_stringify(base_codec::json_arr(prepared)), self.since, cloud_notify_lang_str(words), now_ms=now_ms, names=names)
   if raw == "" { return }
   match base_codec::json_parse(raw) {
     Ok(Arr(items)) => {
@@ -831,17 +903,36 @@ fn CloudNotifier::on_thread_entries(
   }
 }
 
-fn cloud_notify_entries_worth(entries : Array[base_codec::Json], since_ms : Int64) -> Bool {
+fn CloudNotifier::annotate_entries_worth(
+  self : CloudNotifier,
+  entries : Array[base_codec::Json],
+) -> (Bool, Array[base_codec::Json]) {
+  let out : Array[base_codec::Json] = []
+  let mut worth = false
   for e in entries {
     let kind = field(e, "kind")
     let at = match prop(e, "at") { Num(n, _) => n.to_int64(); _ => 0L }
     let ak = field(e, "authorKind")
     let txt = field(e, "text")
-    if kind == "message" && at >= since_ms && (ak == "person" || (ak == "station" && txt.starts_with("⚠️")) || (ak == "agent" && txt.contains("[@"))) {
-      return true
+    let e_sess = field(e, "session")
+    let e_ord = match prop(e, "turnOrder") { Num(n, _) if n >= 1.0 => n.to_int64(); _ => 0L }
+    let rollback_station = kind == "message" &&
+    ak == "station" &&
+    txt.starts_with("⚠️") &&
+    at < self.since &&
+    e_sess != "" &&
+    self.is_live_rollback_eligible(e_sess, e_ord)
+    if rollback_station {
+      out.push(with_key(e, "ignoreSince", base_codec::json_bool(true)))
+      worth = true
+    } else {
+      out.push(e)
+      if kind == "message" && at >= self.since && (ak == "person" || (ak == "station" && txt.starts_with("⚠️")) || (ak == "agent" && txt.contains("[@"))) {
+        worth = true
+      }
     }
   }
-  false
+  (worth, out)
 }
 
 /// Enqueues a manager-only billed-per-use fallback notice subject to the 4-hour per-(workspace, runtime)
@@ -1002,6 +1093,7 @@ fn cloud_notify_turn_ended(w_opt : Option[World], db : sql_db::Db, data : String
         None => return
       }
       let notifier = owner.failover.cloud_notifier
+      notifier.note_turn_ended(key, turn_order)
       let ignore_since = notifier.is_live_rollback_eligible(key, turn_order)
       if !notifier.can_notice_turn(key, turn_order, ended_at) { return }
       let lang_str = cloud_notify_lang_str(words)
@@ -1030,17 +1122,18 @@ fn cloud_notify_said_entries(
   now_ms : Int64,
 ) -> Unit {
   if data == "" || entries.length() == 0 { return }
-  if !cloud_notify_entries_worth(entries, owner.failover.cloud_notifier.since) { return }
+  let notifier = owner.failover.cloud_notifier
+  let (worth, prepared) = notifier.annotate_entries_worth(entries)
+  if !worth { return }
   let words = match w_opt {
     Some(w) => host_upkeep::config_lang(w, data)
     None => host_upkeep::Words::{ lang: station_ops::lang_of(None), product: station_ops::stillfail_product() }
   }
   match owner.cmft.pool {
     Some(pool) => {
-      let raw = base_codec::json_stringify(base_codec::json_arr(entries))
+      let raw = base_codec::json_stringify(base_codec::json_arr(prepared))
       let lang_str = cloud_notify_lang_str(words)
       let names = cloud_notify_names_snapshot(owner.names).take_imm()
-      let notifier = owner.failover.cloud_notifier
       if notifier.has_pending_said_gathers() || !pool.submit(Profile(ProfileJob::{ work: ProfileWork::GatherSaidNotices(thread_id, raw, notifier.since, now_ms, lang_str, names), data: data, stop: owner.stop, box: owner.box, share: None, ask: 0L, ws: "" })) {
         notifier.queue_said_gather(PendingSaidGather::{ thread_id, entries_json: raw, since_ms: notifier.since, now_ms, lang_str, names, data })
         cloud_notify_pump_gathers(pool, owner)
@@ -1048,7 +1141,7 @@ fn cloud_notify_said_entries(
         notifier.turn_gather_streak = 0
       }
     }
-    None => owner.failover.cloud_notifier.on_thread_entries(db, data, thread_id, entries, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names))
+    None => notifier.on_thread_entries(db, data, thread_id, prepared, now_ms, words, fn(_ : String) -> Option[Int64] { None }, names=cloud_notify_names_snapshot(owner.names))
   }
 }
 

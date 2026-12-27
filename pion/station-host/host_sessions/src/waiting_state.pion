@@ -2,10 +2,6 @@ import "base_codec"
 import "sql_db"
 import "station_store"
 
-// Whether a turn is one its chat may stand by, the last of which it does: each but one that only named the chat
-// (name_untitled.pion), over well and waiting for nothing.
-let STANDS_SQL : String = sql_db::TURNS_STANDING_SQL
-
 fn turn_order_of(db : sql_db::Db, key : String, turn_id : String) -> Option[Int64] {
   if turn_id == "" || !(db.has_column("turns", "turn_order") is Ok(true)) {
     return None

@@ -26,6 +26,11 @@ struct WaitingTracker {
   mut last_limit : Int
   dirty : Map[String, Bool]
   removed : Map[String, Bool]
+  mut caps_handle : Int64
+  mut caps_schema_ver : Int64
+  mut caps_has_idx : Bool
+  mut caps_has_seq : Bool
+  mut caps_valid : Bool
 }
 
 fn WaitingTracker::new() -> WaitingTracker {
@@ -37,6 +42,11 @@ fn WaitingTracker::new() -> WaitingTracker {
     last_limit: 0,
     dirty: Map::new(),
     removed: Map::new(),
+    caps_handle: 0L,
+    caps_schema_ver: -1L,
+    caps_has_idx: false,
+    caps_has_seq: false,
+    caps_valid: false,
   }
 }
 
@@ -89,29 +99,25 @@ fn WaitingTracker::apply_changes(
   }
 }
 
-fn sqlite_has_schema_obj(db : sqlite_ffi::Db, kind : String, name : String) -> Bool {
-  match db.prepare("SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2 LIMIT 1") {
-    Ok(s) => {
-      let _ = s.bind_text(1, kind)
-      let _ = s.bind_text(2, name)
-      let found = s.step() == sqlite_ffi::SQLITE_ROW
-      let _ = s.finalize()
-      found
-    }
-    Err(_) => false
+fn WaitingTracker::resolve_caps(self : WaitingTracker, db : sqlite_ffi::Db) -> (Bool, Bool) {
+  let ver = sql_db::raw_schema_version(db)
+  if self.caps_valid && self.caps_handle == db.handle && ver >= 0L && self.caps_schema_ver == ver {
+    return (self.caps_has_idx, self.caps_has_seq)
   }
-}
-
-fn sqlite_waiting_caps(db : sqlite_ffi::Db) -> (Bool, Bool) {
-  let has_idx = sqlite_has_schema_obj(db, "index", sql_db::TURNS_ORDER_INDEX_NAME) &&
-  sqlite_has_schema_obj(db, "index", sql_db::TURNS_NULL_ROWID_INDEX_NAME)
-  let has_seq = sqlite_has_schema_obj(db, "table", sql_db::SESSION_TURN_SEQ_TABLE)
+  let (has_idx, has_seq) = sql_db::raw_turns_waiting_caps(db)
+  if self.caps_valid && (self.caps_handle != db.handle || has_idx != self.caps_has_idx || has_seq != self.caps_has_seq) {
+    self.reset()
+  }
+  self.caps_handle = db.handle
+  self.caps_schema_ver = ver
+  self.caps_has_idx = has_idx
+  self.caps_has_seq = has_seq
+  self.caps_valid = true
   (has_idx, has_seq)
 }
 
-fn query_waiting_all(db : sqlite_ffi::Db, since_ms : Int64, limit : Int) -> Array[WaitingRow] {
+fn query_waiting_all_with_caps(db : sqlite_ffi::Db, since_ms : Int64, limit : Int, has_idx : Bool, has_seq : Bool) -> Array[WaitingRow] {
   let out : Array[WaitingRow] = []
-  let (has_idx, has_seq) = sqlite_waiting_caps(db)
   match db.prepare(station_store::waiting_for_people_sql(has_idx, has_seq_table=has_seq)) {
     Ok(s) => {
       let _ = s.bind_int64(1, since_ms)
@@ -138,8 +144,7 @@ fn query_waiting_all(db : sqlite_ffi::Db, since_ms : Int64, limit : Int) -> Arra
   out
 }
 
-fn query_waiting_one(db : sqlite_ffi::Db, key : String, since_ms : Int64) -> Option[WaitingRow] {
-  let (has_idx, has_seq) = sqlite_waiting_caps(db)
+fn query_waiting_one_with_caps(db : sqlite_ffi::Db, key : String, since_ms : Int64, has_idx : Bool, has_seq : Bool) -> Option[WaitingRow] {
   match db.prepare(station_store::waiting_for_person_of_sql(has_idx, has_seq_table=has_seq)) {
     Ok(s) => {
       let _ = s.bind_text(1, key)
@@ -166,6 +171,16 @@ fn query_waiting_one(db : sqlite_ffi::Db, key : String, since_ms : Int64) -> Opt
     }
     Err(_) => None
   }
+}
+
+fn query_waiting_all(db : sqlite_ffi::Db, since_ms : Int64, limit : Int) -> Array[WaitingRow] {
+  let (has_idx, has_seq) = sql_db::raw_turns_waiting_caps(db)
+  query_waiting_all_with_caps(db, since_ms, limit, has_idx, has_seq)
+}
+
+fn query_waiting_one(db : sqlite_ffi::Db, key : String, since_ms : Int64) -> Option[WaitingRow] {
+  let (has_idx, has_seq) = sql_db::raw_turns_waiting_caps(db)
+  query_waiting_one_with_caps(db, key, since_ms, has_idx, has_seq)
 }
 
 fn sort_waiting_desc(rows : Array[WaitingRow]) -> Unit {
@@ -295,9 +310,10 @@ fn WaitingTracker::read_with(
 }
 
 fn WaitingTracker::read(self : WaitingTracker, db : sqlite_ffi::Db, since_ms : Int64, limit : Int) -> Array[WaitingRow] {
+  let (has_idx, has_seq) = self.resolve_caps(db)
   self.read_with(
-    fn(s : Int64, lim : Int) -> Array[WaitingRow] { query_waiting_all(db, s, lim) },
-    fn(k : String, s : Int64) -> Option[WaitingRow] { query_waiting_one(db, k, s) },
+    fn(s : Int64, lim : Int) -> Array[WaitingRow] { query_waiting_all_with_caps(db, s, lim, has_idx, has_seq) },
+    fn(k : String, s : Int64) -> Option[WaitingRow] { query_waiting_one_with_caps(db, k, s, has_idx, has_seq) },
     since_ms,
     limit,
   )

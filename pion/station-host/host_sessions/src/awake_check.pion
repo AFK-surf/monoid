@@ -11,11 +11,14 @@ let AWAKE_CHECK_EVERY_MS : Int64 = 20000L
 let AWAKE_LINGER_MS : Int64 = 60000L
 let AWAKE_JOB_SPAN_MS : Int64 = 7200000L
 
-let AWAKE_LAST_TURN_SQL : String = "SELECT s.key AS session_key, t.id, t.started_at, t.ended_at, t.outcome, t.detail, t.declared, t.wait_seconds FROM sessions s" +
-" LEFT JOIN turns t ON t.rowid = (SELECT rowid FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1)" +
-" WHERE s.key = ?1"
+fn awake_last_turn_sql(db : sql_db::Db) -> String {
+  "SELECT s.key AS session_key, t.id, t.started_at, t.ended_at, t.outcome, t.detail, t.declared, t.wait_seconds FROM sessions s" +
+  " LEFT JOIN turns t ON t.rowid = " +
+  db.turns_latest_rowid_sql(session_expr="s.key", filter=db.turns_standing_filter(), standing=true) +
+  " WHERE s.key = ?1"
+}
 
-/// Batch lookup of latest turn per session (`station/src/store/store.ts` `lastTurnsOf`):
+/// Batch lookup of latest standing turn per session (`station/src/store/store.ts` `lastTurnsOf`):
 /// - Deduplicates input `keys` while preserving first-seen order;
 /// - Sessions present in `sessions` with at least one turn map to `Some(row)`;
 /// - Sessions present in `sessions` with no turns map to `None`;
@@ -26,10 +29,11 @@ fn last_turns_of(
 ) -> Result[Map[String, Option[Map[String, base_codec::Json]]], sql_db::SqlError] {
   let out : Map[String, Option[Map[String, base_codec::Json]]] = Map::new()
   let seen : Map[String, Bool] = Map::new()
+  let sql = awake_last_turn_sql(db)
   for k in keys {
     if seen.contains(k) { continue }
     seen.set(k, true)
-    match db.first(AWAKE_LAST_TURN_SQL, [base_codec::json_str(k)])? {
+    match db.first(sql, [base_codec::json_str(k)])? {
       Some(row) => {
         if sql_db::is_json_null(sql_db::row_val(row, "id")) {
           out.set(k, None)
@@ -51,8 +55,9 @@ fn awake_any_running_db(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
 }
 
 fn awake_fallback_live_waiting(db : sql_db::Db, now_ms : Int64) -> Result[Bool, sql_db::SqlError] {
+  let latest = db.turns_latest_rowid_sql(session_expr="s.key", filter=db.turns_standing_filter(), standing=true)
   let rows = db.all(
-    "SELECT t.ended_at, t.wait_seconds FROM sessions s CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns INDEXED BY turns_by_session WHERE session_key = s.key ORDER BY started_at DESC, rowid DESC LIMIT 1) WHERE s.archived_at IS NULL AND t.declared = 'waiting' AND t.ended_at IS NOT NULL",
+    "SELECT t.ended_at, t.wait_seconds FROM sessions s CROSS JOIN turns t ON t.rowid = " + latest + " WHERE s.archived_at IS NULL AND t.declared = 'waiting' AND t.ended_at IS NOT NULL",
     [],
   )?
   for r in rows {

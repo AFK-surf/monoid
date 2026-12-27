@@ -1,20 +1,21 @@
 // Unified creation-time `turn_order` SQL helpers shared across `station_store`, `builders_legacy`,
-// `readops_chats`, `sessions_actors`, `host_sessions`, and `host_main`.
+// `readops_core`, `readops_chats`, `readops_views`, `readops_usage`, `sessions_actors`, `host_sessions`,
+// and `host_main`.
 //
 // Ordering invariant (all strictly O(log N) per session via B-tree seeks, pre- and post-ANALYZE):
-//   Bucket 2 (downgraded post-numbered NULL rows): `turn_order IS NULL` with `rowid > latest_numbered_rowid`, ordered by `rowid DESC`
-//   Bucket 1 (numbered rows): `turn_order IS NOT NULL`, ordered by `turn_order DESC, rowid DESC`
-//   Bucket 0 (pure legacy NULL rows): when no numbered row exists, ordered by `started_at DESC, rowid DESC`
+//   Bucket 2 (post-downgrade NULL rows): `turn_order IS NULL AND rowid > top_numbered_rowid`, ordered by `rowid DESC`
+//   Bucket 1 (numbered rows): `turn_order IS NOT NULL AND turn_order > 0`, ordered by `turn_order DESC, rowid DESC`
+//   Bucket 0 (pure legacy NULL or restored `turn_order = 0` rows): when no numbered row exists, ordered by `started_at DESC, rowid DESC`
 //
-// Formula when `turns_by_session_order` and `turns_by_session_null_rowid` are built:
-//   COALESCE(MAX(sub_num, COALESCE(sub_null, 0)), sub_leg)
-// Because SQLite's scalar `MAX(a, b)` returns NULL if either argument is NULL:
-// - All-NULL session (`sub_num = NULL`): `MAX(NULL, sub_null)` is NULL -> evaluates `sub_leg` (`turns_by_session`).
-// - Numbered or mixed session (`sub_num = nr`): returns `MAX(nr, COALESCE(ur, 0))` (never evaluates `sub_leg`).
-// Before those partial indexes finish building on large upgraded stores, falls back in O(1) to `session_turn_seq`
-// (for any session written since upgrade) + `turns_by_session` (for untouched legacy sessions).
+// `cloud_restore_rows` stamps restored legacy `turn_order IS NULL` rows with `turn_order = 0`, so restored
+// rows never enter `turns_by_session_null_rowid` (Bucket 2) and never resurrect expired legacy waits above
+// newer numbered turns. Post-downgrade writes (`turn_order IS NULL` inserted after numbered turns outside
+// archive restore) update ONLY `session_turn_seq` (never `turns`), keeping `outflow-threads-cache` trigger
+// invariants intact and pre-index (`session_turn_seq`) == post-index (`turns_by_session_order` +
+// `turns_by_session_null_rowid`) answers identical across mixed sessions, restores, deletes, and titles.
 
 import "base_codec"
+import "sqlite_ffi"
 
 /// Standing-turn predicate: every turn except a completed non-waiting `title` turn.
 pub let TURNS_STANDING_SQL : String = "(kind != 'title' OR COALESCE(outcome, '') != 'completed' OR declared = 'waiting')"
@@ -34,6 +35,16 @@ pub fn Db::turns_standing_filter(self : Db, alias~ : String = "u") -> String {
 pub let TURNS_ORDER_INDEX_NAME : String = "turns_by_session_order"
 pub let TURNS_NULL_ROWID_INDEX_NAME : String = "turns_by_session_null_rowid"
 pub let SESSION_TURN_SEQ_TABLE : String = "session_turn_seq"
+pub let SESSION_TURN_SEQ_RESTORE_TABLE : String = "session_turn_seq_restore"
+pub let TURN_START_SEQ_TABLE : String = "turn_start_seq"
+
+pub let SESSION_TURN_SEQ_INS_NUM_TRIGGER : String = "session_turn_seq_ins_num"
+pub let SESSION_TURN_SEQ_INS_DOWNGRADE_TRIGGER : String = "session_turn_seq_ins_downgrade"
+pub let SESSION_TURN_SEQ_UPD_NUM_TRIGGER : String = "session_turn_seq_upd_num"
+pub let SESSION_TURN_SEQ_UPD_STATE_TRIGGER : String = "session_turn_seq_upd_state"
+pub let SESSION_TURN_SEQ_DEL_TRIGGER : String = "session_turn_seq_del"
+pub let TURN_START_SEQ_INS_TRIGGER : String = "turn_start_seq_ins"
+pub let TURN_START_SEQ_DEL_TRIGGER : String = "turn_start_seq_del"
 
 pub let TURNS_ORDER_INDEX_DDL : String =
 "CREATE INDEX IF NOT EXISTS turns_by_session_order ON turns (session_key, turn_order) WHERE turn_order IS NOT NULL;"
@@ -48,6 +59,113 @@ pub let SESSION_TURN_SEQ_DDL : String =
 "  last_id TEXT," +
 "  last_standing_id TEXT" +
 ") WITHOUT ROWID;"
+
+/// Single-row transaction-local flag set only inside `cloud_restore_rows` so restored legacy
+/// `turn_order IS NULL` rows are never re-numbered as downgrade writes.
+pub let SESSION_TURN_SEQ_RESTORE_DDL : String =
+"CREATE TABLE IF NOT EXISTS session_turn_seq_restore (id INTEGER PRIMARY KEY CHECK (id = 1)) WITHOUT ROWID;"
+
+/// Per-turn entry watermark recorded when a live turn starts (`ended_at IS NULL` outside archive restore),
+/// giving `turn_owns_last_message` exact O(1) ownership without wall-clock ambiguity or scans.
+pub let TURN_START_SEQ_DDL : String =
+"CREATE TABLE IF NOT EXISTS turn_start_seq (" +
+"  turn_id TEXT NOT NULL," +
+"  thread INTEGER NOT NULL," +
+"  start_n INTEGER NOT NULL," +
+"  PRIMARY KEY (turn_id, thread)" +
+") WITHOUT ROWID;"
+
+let SEQ_UPSERT_NEW_BODY_SQL : String =
+"INSERT INTO session_turn_seq (session_key, last_order, last_id, last_standing_id) " +
+"VALUES (NEW.session_key, NEW.turn_order, NEW.id, " +
+"CASE WHEN (NEW.kind != 'title' OR COALESCE(NEW.outcome, '') != 'completed' OR NEW.declared = 'waiting') THEN NEW.id ELSE NULL END) " +
+"ON CONFLICT(session_key) DO UPDATE SET " +
+"last_order = MAX(session_turn_seq.last_order, excluded.last_order), " +
+"last_id = CASE " +
+"  WHEN session_turn_seq.last_id IS NULL THEN excluded.last_id " +
+"  WHEN NOT EXISTS (SELECT 1 FROM turns cur WHERE cur.id = session_turn_seq.last_id AND cur.session_key = NEW.session_key AND ((cur.turn_order IS NOT NULL AND cur.turn_order > 0 AND (cur.turn_order > NEW.turn_order OR (cur.turn_order = NEW.turn_order AND cur.rowid > NEW.rowid))) OR (cur.turn_order IS NULL AND cur.rowid > NEW.rowid))) THEN excluded.last_id " +
+"  ELSE session_turn_seq.last_id " +
+"END, " +
+"last_standing_id = CASE " +
+"  WHEN excluded.last_standing_id IS NULL THEN session_turn_seq.last_standing_id " +
+"  WHEN session_turn_seq.last_standing_id IS NULL THEN excluded.last_standing_id " +
+"  WHEN NOT EXISTS (SELECT 1 FROM turns cur WHERE cur.id = session_turn_seq.last_standing_id AND cur.session_key = NEW.session_key AND (cur.kind != 'title' OR COALESCE(cur.outcome, '') != 'completed' OR cur.declared = 'waiting') AND ((cur.turn_order IS NOT NULL AND cur.turn_order > 0 AND (cur.turn_order > NEW.turn_order OR (cur.turn_order = NEW.turn_order AND cur.rowid > NEW.rowid))) OR (cur.turn_order IS NULL AND cur.rowid > NEW.rowid))) THEN excluded.last_standing_id " +
+"  ELSE session_turn_seq.last_standing_id " +
+"END;"
+
+fn seq_recompute_id_expr(sess_expr : String, standing : Bool) -> String {
+  let f = if standing { " AND " + TURNS_STANDING_U_SQL } else { "" }
+  let nf = if standing { " AND (n.kind != 'title' OR COALESCE(n.outcome, '') != 'completed' OR n.declared = 'waiting')" } else { "" }
+  let sub_num_rid = "(SELECT n.rowid FROM turns n WHERE n.session_key = " + sess_expr + " AND n.turn_order IS NOT NULL AND n.turn_order > 0" + nf + " ORDER BY n.turn_order DESC, n.rowid DESC LIMIT 1)"
+  let sub_null_id = "(SELECT u.id FROM turns u WHERE u.session_key = " + sess_expr + " AND u.turn_order IS NULL" + f + " AND u.rowid > " + sub_num_rid + " ORDER BY u.rowid DESC LIMIT 1)"
+  let sub_num_id = "(SELECT u.id FROM turns u WHERE u.session_key = " + sess_expr + " AND u.turn_order IS NOT NULL AND u.turn_order > 0" + f + " ORDER BY u.turn_order DESC, u.rowid DESC LIMIT 1)"
+  "COALESCE(" + sub_null_id + ", " + sub_num_id + ")"
+}
+
+pub let SESSION_TURN_SEQ_INS_NUM_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS session_turn_seq_ins_num AFTER INSERT ON turns " +
+"WHEN NEW.turn_order IS NOT NULL AND NEW.turn_order > 0 BEGIN " +
+SEQ_UPSERT_NEW_BODY_SQL +
+" END;"
+
+pub let SESSION_TURN_SEQ_INS_DOWNGRADE_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS session_turn_seq_ins_downgrade AFTER INSERT ON turns " +
+"WHEN NEW.turn_order IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_seq_restore) AND EXISTS (SELECT 1 FROM session_turn_seq WHERE session_key = NEW.session_key AND last_order > 0) BEGIN " +
+"UPDATE session_turn_seq SET " +
+"last_id = NEW.id, " +
+"last_standing_id = CASE WHEN (NEW.kind != 'title' OR COALESCE(NEW.outcome, '') != 'completed' OR NEW.declared = 'waiting') THEN NEW.id ELSE last_standing_id END " +
+"WHERE session_key = NEW.session_key; " +
+"END;"
+
+pub let SESSION_TURN_SEQ_UPD_NUM_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS session_turn_seq_upd_num AFTER UPDATE OF turn_order ON turns " +
+"WHEN (OLD.turn_order IS NULL OR OLD.turn_order <= 0) AND NEW.turn_order IS NOT NULL AND NEW.turn_order > 0 BEGIN " +
+SEQ_UPSERT_NEW_BODY_SQL +
+" END;"
+
+pub let SESSION_TURN_SEQ_UPD_STATE_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS session_turn_seq_upd_state AFTER UPDATE OF id, session_key, kind, outcome, declared, turn_order ON turns " +
+"WHEN NOT ((OLD.turn_order IS NULL OR OLD.turn_order <= 0) AND NEW.turn_order IS NOT NULL AND NEW.turn_order > 0) " +
+"AND (OLD.id IS NOT NEW.id OR OLD.session_key IS NOT NEW.session_key OR OLD.turn_order IS NOT NEW.turn_order " +
+"OR ((OLD.kind != 'title' OR COALESCE(OLD.outcome, '') != 'completed' OR OLD.declared = 'waiting') != (NEW.kind != 'title' OR COALESCE(NEW.outcome, '') != 'completed' OR NEW.declared = 'waiting'))) BEGIN " +
+"INSERT INTO session_turn_seq (session_key, last_order, last_id, last_standing_id) " +
+"SELECT NEW.session_key, NEW.turn_order, NEW.id, CASE WHEN (NEW.kind != 'title' OR COALESCE(NEW.outcome, '') != 'completed' OR NEW.declared = 'waiting') THEN NEW.id ELSE NULL END " +
+"WHERE NEW.turn_order IS NOT NULL AND NEW.turn_order > 0 AND NOT EXISTS (SELECT 1 FROM session_turn_seq WHERE session_key = NEW.session_key); " +
+"UPDATE session_turn_seq SET " +
+"last_order = MAX(last_order, COALESCE(NEW.turn_order, 0)), " +
+"last_id = " + seq_recompute_id_expr("NEW.session_key", false) + ", " +
+"last_standing_id = " + seq_recompute_id_expr("NEW.session_key", true) + " " +
+"WHERE session_key = NEW.session_key; " +
+"UPDATE session_turn_seq SET " +
+"last_id = " + seq_recompute_id_expr("OLD.session_key", false) + ", " +
+"last_standing_id = " + seq_recompute_id_expr("OLD.session_key", true) + " " +
+"WHERE OLD.session_key IS NOT NEW.session_key AND session_key = OLD.session_key; " +
+"END;"
+
+pub let SESSION_TURN_SEQ_DEL_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS session_turn_seq_del AFTER DELETE ON turns " +
+"WHEN EXISTS (SELECT 1 FROM session_turn_seq q WHERE q.session_key = OLD.session_key AND (q.last_id = OLD.id OR q.last_standing_id = OLD.id)) BEGIN " +
+"UPDATE session_turn_seq SET " +
+"last_id = " + seq_recompute_id_expr("OLD.session_key", false) + ", " +
+"last_standing_id = " + seq_recompute_id_expr("OLD.session_key", true) + " " +
+"WHERE session_key = OLD.session_key; " +
+"END;"
+
+pub let TURN_START_SEQ_INS_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS turn_start_seq_ins AFTER INSERT ON turns " +
+"WHEN NEW.ended_at IS NULL AND NOT EXISTS (SELECT 1 FROM session_turn_seq_restore) BEGIN " +
+"INSERT OR REPLACE INTO turn_start_seq (turn_id, thread, start_n) " +
+"SELECT NEW.id, ts.thread, COALESCE((SELECT MAX(e.n) FROM entries e WHERE e.thread = ts.thread), 0) " +
+"FROM thread_sessions ts WHERE ts.session = NEW.session_key; " +
+"INSERT OR IGNORE INTO turn_start_seq (turn_id, thread, start_n) " +
+"SELECT NEW.id, NEW.thread, COALESCE((SELECT MAX(e.n) FROM entries e WHERE e.thread = NEW.thread), 0) " +
+"WHERE NEW.thread IS NOT NULL; " +
+"END;"
+
+pub let TURN_START_SEQ_DEL_TRIGGER_DDL : String =
+"CREATE TRIGGER IF NOT EXISTS turn_start_seq_del AFTER DELETE ON turns BEGIN " +
+"DELETE FROM turn_start_seq WHERE turn_id = OLD.id; " +
+"END;"
 
 /// Cached schema capabilities for `turns` ordering:
 /// `(has_turn_order_col, has_order_idx, has_null_idx, has_session_idx, has_seq_table)`.
@@ -79,14 +197,29 @@ pub fn turns_latest_rowid_sql_of(
   let f = if filter == "" { "" } else { " AND " + filter }
   let leg_idx = if has_session_idx { " INDEXED BY turns_by_session" } else { "" }
   let sub_leg = "(SELECT u.rowid FROM turns u" + leg_idx + " WHERE u.session_key = " + session_expr + f + " ORDER BY u.started_at DESC, u.rowid DESC LIMIT 1)"
-  if has_col && has_order_idx && has_null_idx {
-    let sub_num = "(SELECT u.rowid FROM turns u INDEXED BY turns_by_session_order WHERE u.session_key = " + session_expr + " AND u.turn_order IS NOT NULL" + f + " ORDER BY u.turn_order DESC, u.rowid DESC LIMIT 1)"
-    let sub_null = "(SELECT u.rowid FROM turns u INDEXED BY turns_by_session_null_rowid WHERE u.session_key = " + session_expr + " AND u.turn_order IS NULL" + f + " ORDER BY u.rowid DESC LIMIT 1)"
-    "COALESCE(MAX(" + sub_num + ", COALESCE(" + sub_null + ", 0)), " + sub_leg + ")"
+  if has_col && has_order_idx {
+    let sub_num = "(SELECT u.rowid FROM turns u INDEXED BY turns_by_session_order WHERE u.session_key = " + session_expr + " AND u.turn_order IS NOT NULL AND u.turn_order > 0" + f + " ORDER BY u.turn_order DESC, u.rowid DESC LIMIT 1)"
+    if has_null_idx {
+      let top_num_rid = if filter == TURNS_STANDING_U_SQL {
+        "(SELECT n.rowid FROM turns n INDEXED BY turns_by_session_order WHERE n.session_key = " + session_expr + " AND n.turn_order IS NOT NULL AND n.turn_order > 0 AND (n.kind != 'title' OR COALESCE(n.outcome, '') != 'completed' OR n.declared = 'waiting') ORDER BY n.turn_order DESC, n.rowid DESC LIMIT 1)"
+      } else {
+        sub_num
+      }
+      let sub_null = "(SELECT u.rowid FROM turns u INDEXED BY turns_by_session_null_rowid WHERE u.session_key = " + session_expr + " AND u.turn_order IS NULL" + f + " AND u.rowid > " + top_num_rid + " ORDER BY u.rowid DESC LIMIT 1)"
+      "COALESCE(" + sub_null + ", " + sub_num + ", " + sub_leg + ")"
+    } else {
+      "COALESCE(" + sub_num + ", " + sub_leg + ")"
+    }
   } else if has_col && has_seq_table {
-    let id_col = if standing { "COALESCE(q.last_standing_id, q.last_id)" } else { "q.last_id" }
+    let id_col = if standing { "q.last_standing_id" } else { "q.last_id" }
     let sub_seq = "(SELECT u.rowid FROM session_turn_seq q JOIN turns u ON u.id = " + id_col + " AND u.session_key = q.session_key WHERE q.session_key = " + session_expr + f + ")"
-    "COALESCE(" + sub_seq + ", " + sub_leg + ")"
+    let is_custom_filter = filter != "" && filter != TURNS_STANDING_U_SQL
+    if is_custom_filter {
+      let sub_num_unindexed = "(SELECT u.rowid FROM turns u WHERE u.session_key = " + session_expr + " AND u.turn_order IS NOT NULL AND u.turn_order > 0" + f + " ORDER BY u.turn_order DESC, u.rowid DESC LIMIT 1)"
+      "COALESCE(" + sub_seq + ", CASE WHEN EXISTS (SELECT 1 FROM session_turn_seq q WHERE q.session_key = " + session_expr + " AND q.last_id IS NOT NULL) THEN " + sub_num_unindexed + " END, " + sub_leg + ")"
+    } else {
+      "COALESCE(" + sub_seq + ", " + sub_leg + ")"
+    }
   } else {
     sub_leg
   }
@@ -102,8 +235,8 @@ pub fn Db::turns_latest_rowid_sql(
   turns_latest_rowid_sql_of(self.turns_order_caps(), session_expr, filter~, standing~)
 }
 
-/// Standing-turn `turns.rowid` expression assuming `turns_by_session_order`, `turns_by_session_null_rowid`,
-/// and `turns_by_session` are all installed (for triggers and indexed recovery/waiting queries).
+/// Standing-turn `turns.rowid` expression assuming `turns_by_session_order` and `turns_by_session` are installed
+/// (for triggers and indexed recovery/waiting queries).
 pub fn turns_standing_rowid_sql_indexed(session_expr : String) -> String {
   turns_latest_rowid_sql_of((true, true, true, true, true), session_expr, filter=TURNS_STANDING_U_SQL, standing=true)
 }
@@ -131,7 +264,29 @@ pub fn Db::next_turn_order_in_tx(
       None => ()
     }
   }
-  if has_order_idx {
+  let mut max_null_rid = 0L
+  if has_order_idx && has_null_idx {
+    // Combine max numbered turn_order and max legacy NULL rowid into one steady O(log N) statement
+    // so first-turn and subsequent-turn callers execute identical SQL on the actor connection.
+    match self.first(
+      "SELECT " +
+      "(SELECT turn_order FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL ORDER BY turn_order DESC LIMIT 1) AS max_ord, " +
+      "(SELECT rowid FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL ORDER BY rowid DESC LIMIT 1) AS max_null_rid",
+      [key_j],
+    )? {
+      Some(r) => {
+        match row_val(r, "max_ord") {
+          Num(n, _) if n.to_int64() > high => high = n.to_int64()
+          _ => ()
+        }
+        match row_val(r, "max_null_rid") {
+          Num(n, _) if n.to_int64() > max_null_rid => max_null_rid = n.to_int64()
+          _ => ()
+        }
+      }
+      None => ()
+    }
+  } else if has_order_idx {
     match self.first("SELECT turn_order FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL ORDER BY turn_order DESC LIMIT 1", [key_j])? {
       Some(r) => match row_val(r, "turn_order") {
         Num(n, _) if n.to_int64() > high => high = n.to_int64()
@@ -140,7 +295,7 @@ pub fn Db::next_turn_order_in_tx(
       None => ()
     }
   } else if !has_seq_table {
-    match self.first("SELECT MAX(COALESCE(turn_order, rowid)) AS m FROM turns WHERE session_key = ?1", [key_j])? {
+    match self.first("SELECT MAX(turn_order) AS m FROM turns WHERE session_key = ?1 AND turn_order IS NOT NULL", [key_j])? {
       Some(r) => match row_val(r, "m") {
         Num(n, _) if n.to_int64() > high => high = n.to_int64()
         _ => ()
@@ -148,38 +303,48 @@ pub fn Db::next_turn_order_in_tx(
       None => ()
     }
   }
-  if has_null_idx {
-    match self.first("SELECT rowid AS r FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL ORDER BY rowid DESC LIMIT 1", [key_j])? {
-      Some(r) => match row_val(r, "r") {
-        Num(n, _) if n.to_int64() > high => high = n.to_int64()
-        _ => ()
+  // Only when allocating the very first numbered turn for a session (`high == 0L`), seed above any
+  // pre-upgrade legacy NULL rowids so legacy/numbered numeric order stays monotonic without coupling
+  // already-numbered or restored sessions (e.g. imported `turn_order = 67`) to unrelated table rowids.
+  if high == 0L {
+    if max_null_rid > high {
+      high = max_null_rid
+    } else if !has_null_idx && has_seq_table {
+      match self.first("SELECT MAX(rowid) AS m FROM turns", [])? {
+        Some(r) => match row_val(r, "m") {
+          Num(n, _) if n.to_int64() > high => high = n.to_int64()
+          _ => ()
+        }
+        None => ()
       }
-      None => ()
-    }
-  } else if has_seq_table {
-    // O(log N) rightmost PK seek ensures the first numbered turn allocated before background
-    // partial indexes finish still exceeds every legacy NULL turn's `rowid` fallback order.
-    match self.first("SELECT MAX(rowid) AS m FROM turns", [])? {
-      Some(r) => match row_val(r, "m") {
-        Num(n, _) if n.to_int64() > high => high = n.to_int64()
-        _ => ()
-      }
-      None => ()
     }
   }
   let next = high + 1L
   if has_seq_table {
-    let _ = self.run(
-      "INSERT INTO session_turn_seq (session_key, last_order, last_id, last_standing_id) VALUES (?1, ?2, ?3, CASE WHEN ?4 != 'title' THEN ?3 ELSE NULL END) " +
-      "ON CONFLICT(session_key) DO UPDATE SET last_order = excluded.last_order, last_id = excluded.last_id, " +
-      "last_standing_id = CASE WHEN ?4 != 'title' THEN excluded.last_id ELSE COALESCE(session_turn_seq.last_standing_id, excluded.last_id) END",
-      [key_j, int64_to_json(next), base_codec::json_str(turn_id), base_codec::json_str(kind)],
-    )?
+    let has_ins_trigger = self.has_schema("trigger", SESSION_TURN_SEQ_INS_NUM_TRIGGER) is Ok(true)
+    if has_ins_trigger {
+      // Reserve `last_order` only; `session_turn_seq_ins_num` updates `last_id` / `last_standing_id`
+      // atomically once the new row actually lands in `turns`.
+      let _ = self.run(
+        "INSERT INTO session_turn_seq (session_key, last_order, last_id, last_standing_id) VALUES (?1, ?2, NULL, NULL) " +
+        "ON CONFLICT(session_key) DO UPDATE SET last_order = MAX(session_turn_seq.last_order, excluded.last_order)",
+        [key_j, int64_to_json(next)],
+      )?
+    } else {
+      let _ = self.run(
+        "INSERT INTO session_turn_seq (session_key, last_order, last_id, last_standing_id) VALUES (?1, ?2, ?3, CASE WHEN ?4 != 'title' THEN ?3 ELSE NULL END) " +
+        "ON CONFLICT(session_key) DO UPDATE SET last_order = MAX(session_turn_seq.last_order, excluded.last_order), last_id = excluded.last_id, " +
+        "last_standing_id = CASE WHEN ?4 != 'title' THEN excluded.last_id ELSE session_turn_seq.last_standing_id END",
+        [key_j, int64_to_json(next), base_codec::json_str(turn_id), base_codec::json_str(kind)],
+      )?
+    }
   }
   Ok(next)
 }
 
 /// O(log N) check for whether any newer non-title turn exists after `(turn_id, turn_order, turn_rowid)` for `key`.
+/// Pass `turn_order = 0L` when the asked turn is unnumbered (`turn_order IS NULL`): any numbered non-title turn
+/// (`turn_order > 0`) supersedes it regardless of trailing completed title turns or physical `rowid`.
 pub fn Db::turns_superseded_after(
   self : Db,
   key : String,
@@ -187,44 +352,140 @@ pub fn Db::turns_superseded_after(
   turn_order : Int64,
   turn_rowid : Int64,
 ) -> Result[Bool, SqlError] {
-  let (has_col, has_order_idx, has_null_idx, _has_session_idx, has_seq_table) = self.turns_order_caps()
+  let (has_col, has_order_idx, has_null_idx, has_session_idx, has_seq_table) = self.turns_order_caps()
   if !has_col {
     return Ok(false)
   }
   let key_j = base_codec::json_str(key)
   let tid_j = base_codec::json_str(turn_id)
-  if has_order_idx && has_null_idx {
+  let leg_idx = if has_session_idx { " INDEXED BY turns_by_session" } else { "" }
+  if has_order_idx {
     if self.first(
       "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > ?3 AND id != ?2 AND kind != 'title' ORDER BY turn_order DESC LIMIT 1",
       [key_j, tid_j, int64_to_json(turn_order)],
     )?.is_some() {
       return Ok(true)
     }
-    if turn_rowid > 0L && self.first(
-      "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL AND rowid > ?3 AND id != ?2 AND kind != 'title' ORDER BY rowid DESC LIMIT 1",
-      [key_j, tid_j, int64_to_json(turn_rowid)],
-    )?.is_some() {
-      return Ok(true)
+    if has_null_idx && turn_rowid > 0L {
+      if self.first(
+        "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL AND rowid > ?3 AND id != ?2 AND kind != 'title' ORDER BY rowid DESC LIMIT 1",
+        [key_j, tid_j, int64_to_json(turn_rowid)],
+      )?.is_some() {
+        // Post-downgrade NULL row written after numbered turns supersedes `turn_id`
+        // (restored legacy archive rows carry `turn_order = 0`, never `NULL`).
+        if turn_order > 0L || self.first(
+          "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > 0 LIMIT 1",
+          [key_j],
+        )?.is_some() {
+          return Ok(true)
+        }
+      }
     }
-    return Ok(false)
+    if self.first(
+      "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > 0 LIMIT 1",
+      [key_j],
+    )?.is_some() {
+      return Ok(false)
+    }
+    return match self.first(
+      "SELECT id FROM turns" + leg_idx + " WHERE session_key = ?1 AND kind != 'title' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      [key_j],
+    )? {
+      Some(r) => Ok(match row_val(r, "id") { Str(id) => id != "" && id != turn_id; _ => false })
+      None => Ok(false)
+    }
   }
   if has_seq_table {
-    match self.first("SELECT last_order, last_standing_id FROM session_turn_seq WHERE session_key = ?1", [key_j])? {
+    match self.first(
+      "SELECT q.last_id, q.last_standing_id, u.turn_order AS s_ord, u.kind AS s_kind, u.rowid AS s_rid " +
+      "FROM session_turn_seq q LEFT JOIN turns u ON u.id = q.last_standing_id AND u.session_key = q.session_key " +
+      "WHERE q.session_key = ?1",
+      [key_j],
+    )? {
       Some(r) => {
-        let lo = match row_val(r, "last_order") { Num(n, _) => n.to_int64(); _ => 0L }
+        let lid = match row_val(r, "last_id") { Str(s) => s; _ => "" }
         let lsid = match row_val(r, "last_standing_id") { Str(s) => s; _ => "" }
-        if lo > turn_order && lsid != "" && lsid != turn_id {
-          return Ok(true)
+        let s_ord = match row_val(r, "s_ord") { Num(n, _) => n.to_int64(); _ => 0L }
+        let s_kind = match row_val(r, "s_kind") { Str(s) => s; _ => "" }
+        let s_rid = match row_val(r, "s_rid") { Num(n, _) => n.to_int64(); _ => 0L }
+        if lsid != "" && lsid != turn_id && s_kind != "title" {
+          if s_ord > turn_order || (s_ord == 0L && turn_rowid > 0L && s_rid > turn_rowid) {
+            return Ok(true)
+          }
+        }
+        if lsid != "" && s_kind == "title" {
+          if self.first(
+            "SELECT 1 AS hit FROM turns WHERE session_key = ?1 AND id != ?2 AND kind != 'title' AND turn_order IS NOT NULL AND turn_order > ?3 LIMIT 1",
+            [key_j, tid_j, int64_to_json(turn_order)],
+          )?.is_some() {
+            return Ok(true)
+          }
+        }
+        if lid != "" {
+          return Ok(false)
         }
       }
       None => ()
     }
+    return match self.first(
+      "SELECT id FROM turns" + leg_idx + " WHERE session_key = ?1 AND kind != 'title' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+      [key_j],
+    )? {
+      Some(r) => Ok(match row_val(r, "id") { Str(id) => id != "" && id != turn_id; _ => false })
+      None => Ok(false)
+    }
+  }
+  if self.first(
+    "SELECT 1 AS hit FROM turns WHERE session_key = ?1 AND id != ?2 AND kind != 'title' AND turn_order IS NOT NULL AND turn_order > ?3 LIMIT 1",
+    [key_j, tid_j, int64_to_json(turn_order)],
+  )?.is_some() {
+    return Ok(true)
+  }
+  if self.first(
+    "SELECT 1 AS hit FROM turns WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > 0 LIMIT 1",
+    [key_j],
+  )?.is_some() {
     return Ok(false)
   }
-  Ok(
-    self.first(
-      "SELECT 1 AS hit FROM turns WHERE session_key = ?1 AND id != ?2 AND kind != 'title' AND ((turn_order IS NOT NULL AND turn_order > ?3) OR (turn_order IS NULL AND rowid > ?4)) LIMIT 1",
-      [key_j, tid_j, int64_to_json(turn_order), int64_to_json(turn_rowid)],
-    )?.is_some(),
-  )
+  match self.first(
+    "SELECT id FROM turns" + leg_idx + " WHERE session_key = ?1 AND kind != 'title' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    [key_j],
+  )? {
+    Some(r) => Ok(match row_val(r, "id") { Str(id) => id != "" && id != turn_id; _ => false })
+    None => Ok(false)
+  }
+}
+
+/// Reads `PRAGMA schema_version` on a raw `sqlite_ffi::Db` connection (for `host_main::WaitingTracker` cache invalidation).
+pub fn raw_schema_version(db : sqlite_ffi::Db) -> Int64 {
+  match db.prepare("PRAGMA schema_version") {
+    Ok(s) => {
+      let ver = if s.step() == sqlite_ffi::SQLITE_ROW { s.column_int64(0) } else { -1L }
+      let _ = s.finalize()
+      ver
+    }
+    Err(_) => -1L
+  }
+}
+
+fn raw_has_schema_obj(db : sqlite_ffi::Db, kind : String, name : String) -> Bool {
+  match db.prepare("SELECT 1 FROM sqlite_master WHERE type = ?1 AND name = ?2 LIMIT 1") {
+    Ok(s) => {
+      let _ = s.bind_text(1, kind)
+      let _ = s.bind_text(2, name)
+      let found = s.step() == sqlite_ffi::SQLITE_ROW
+      let _ = s.finalize()
+      found
+    }
+    Err(_) => false
+  }
+}
+
+/// Probes `(has_order_idx, has_seq_table)` on a raw `sqlite_ffi::Db` connection inside `sql_db`
+/// so callers outside `sql_db` never query `sqlite_master` directly.
+pub fn raw_turns_waiting_caps(db : sqlite_ffi::Db) -> (Bool, Bool) {
+  let has_idx = raw_has_schema_obj(db, "index", TURNS_ORDER_INDEX_NAME) &&
+  raw_has_schema_obj(db, "index", TURNS_NULL_ROWID_INDEX_NAME)
+  let has_seq = raw_has_schema_obj(db, "table", SESSION_TURN_SEQ_TABLE)
+  (has_idx, has_seq)
 }

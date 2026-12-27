@@ -56,9 +56,19 @@ fn cloud_evict_drain_clear_sessions_in_tx(db : sql_db::Db, keys : Array[String])
   Ok(())
 }
 
+fn cloud_evict_turns_deferred(db : sql_db::Db) -> Bool {
+  let caps = db.turns_order_caps()
+  caps.0 && (!caps.1 || !caps.2)
+}
+
 pub fn cloud_evict_drain_pending(db : sql_db::Db) -> Result[Bool, sql_db::SqlError] {
   if !db.has_schema("table", "cloud_evict_drain")? { return Ok(false) }
-  Ok(db.first("SELECT 1 AS x FROM cloud_evict_drain LIMIT 1", [])?.is_some())
+  let sql = if cloud_evict_turns_deferred(db) {
+    "SELECT 1 AS x FROM cloud_evict_drain WHERE kind != 'turns' LIMIT 1"
+  } else {
+    "SELECT 1 AS x FROM cloud_evict_drain LIMIT 1"
+  }
+  Ok(db.first(sql, [])?.is_some())
 }
 
 fn cloud_evict_drain_drop_in_tx(t : sql_db::Db, kind : String, target_id : String) -> Result[Unit, sql_db::SqlError] {
@@ -149,6 +159,11 @@ fn cloud_evict_drain_row_in_tx(
     }
     let keep_rowid_j = sql_db::int64_to_json(keep_n)
     let caps = t.turns_order_caps()
+    // Defer `turns` drain while `turns.turn_order` exists but background partial indexes are not built yet,
+    // avoiding unindexed per-batch scans across large sessions (`entries`/`letters` continue draining normally).
+    if caps.0 && (!caps.1 || !caps.2) {
+      return Ok((0, false))
+    }
     let keep_cols = if caps.0 { "started_at, turn_order" } else { "started_at" }
     let (keep_started_at, keep_turn_order) = match t.first(
       "SELECT " + keep_cols + " FROM turns WHERE rowid = ?1 AND session_key = ?2",
@@ -166,56 +181,51 @@ fn cloud_evict_drain_row_in_tx(
     }
     let page : Array[Map[String, base_codec::Json]] = []
     match keep_turn_order {
-      Some(kord) => {
-        let null_idx = if caps.2 { " INDEXED BY turns_by_session_null_rowid" } else { "" }
+      Some(kord) if kord > 0L => {
+        // When the retained standing turn is numbered (`kord > 0`), drain all `turn_order IS NULL` rows
+        // (except the retained row) plus all lower-order numbered rows (including restored `turn_order = 0`).
         let null_rows = t.all(
-          "SELECT rowid AS _rowid FROM turns" + null_idx +
-          " WHERE session_key = ?1 AND turn_order IS NULL AND rowid < ?2 ORDER BY rowid ASC LIMIT " +
+          "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session_null_rowid " +
+          "WHERE session_key = ?1 AND turn_order IS NULL AND rowid != ?2 ORDER BY rowid ASC LIMIT " +
           CLOUD_EVICT_DRAIN_BATCH.to_string(),
           [key_j, keep_rowid_j],
         )?
         for r in null_rows { page.push(r) }
         if page.length() < CLOUD_EVICT_DRAIN_BATCH {
           let rem = CLOUD_EVICT_DRAIN_BATCH - page.length()
-          let ord_idx = if caps.1 { " INDEXED BY turns_by_session_order" } else { "" }
           let ord_rows = t.all(
-            "SELECT rowid AS _rowid FROM turns" + ord_idx +
-            " WHERE session_key = ?1 AND turn_order IS NOT NULL AND (turn_order < ?2 OR (turn_order = ?2 AND rowid < ?3)) " +
+            "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session_order " +
+            "WHERE session_key = ?1 AND turn_order IS NOT NULL AND (turn_order < ?2 OR (turn_order = ?2 AND rowid < ?3)) " +
             "ORDER BY turn_order ASC, rowid ASC LIMIT " + rem.to_string(),
             [key_j, sql_db::int64_to_json(kord), keep_rowid_j],
           )?
           for r in ord_rows { page.push(r) }
         }
       }
-      None => {
-        let has_earlier_numbered = if caps.0 {
-          let ord_idx = if caps.1 { " INDEXED BY turns_by_session_order" } else { "" }
-          t.first(
-            "SELECT 1 AS x FROM turns" + ord_idx + " WHERE session_key = ?1 AND turn_order IS NOT NULL AND rowid < ?2 LIMIT 1",
-            [key_j, keep_rowid_j],
-          )?.is_some()
-        } else {
-          false
-        }
-        if has_earlier_numbered {
-          let null_idx = if caps.2 { " INDEXED BY turns_by_session_null_rowid" } else { "" }
-          let null_rows = t.all(
-            "SELECT rowid AS _rowid FROM turns" + null_idx +
-            " WHERE session_key = ?1 AND turn_order IS NULL AND rowid < ?2 ORDER BY rowid ASC LIMIT " +
+      _ => {
+        let is_downgrade_keep = keep_turn_order is None && t.first(
+          "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > 0 LIMIT 1",
+          [key_j],
+        )?.is_some()
+        if is_downgrade_keep {
+          // Retained row is a post-downgrade NULL turn above numbered history: drain all numbered/restored
+          // rows (`turn_order IS NOT NULL`) and all earlier NULL rows (`rowid < keep_n`) via partial indexes.
+          let ord_rows = t.all(
+            "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session_order " +
+            "WHERE session_key = ?1 AND turn_order IS NOT NULL ORDER BY turn_order ASC, rowid ASC LIMIT " +
             CLOUD_EVICT_DRAIN_BATCH.to_string(),
-            [key_j, keep_rowid_j],
+            [key_j],
           )?
-          for r in null_rows { page.push(r) }
+          for r in ord_rows { page.push(r) }
           if page.length() < CLOUD_EVICT_DRAIN_BATCH {
             let rem = CLOUD_EVICT_DRAIN_BATCH - page.length()
-            let ord_idx = if caps.1 { " INDEXED BY turns_by_session_order" } else { "" }
-            let ord_rows = t.all(
-              "SELECT rowid AS _rowid FROM turns" + ord_idx +
-              " WHERE session_key = ?1 AND turn_order IS NOT NULL AND rowid < ?2 ORDER BY turn_order ASC, rowid ASC LIMIT " +
+            let null_rows = t.all(
+              "SELECT rowid AS _rowid FROM turns INDEXED BY turns_by_session_null_rowid " +
+              "WHERE session_key = ?1 AND turn_order IS NULL AND rowid < ?2 ORDER BY rowid ASC LIMIT " +
               rem.to_string(),
               [key_j, keep_rowid_j],
             )?
-            for r in ord_rows { page.push(r) }
+            for r in null_rows { page.push(r) }
           }
         } else {
           let leg_rows = t.all(
@@ -252,7 +262,12 @@ fn cloud_evict_drain_row_in_tx(
 pub fn cloud_evict_drain_step(db : sql_db::Db) -> Result[Int, sql_db::SqlError] {
   if !db.has_schema("table", "cloud_evict_drain")? { return Ok(0) }
   db.tx(fn(t : sql_db::Db) -> Result[Int, sql_db::SqlError] {
-    match t.first("SELECT kind, target_id, keep_n, evicted_at FROM cloud_evict_drain ORDER BY kind, target_id LIMIT 1", [])? {
+    let pick_sql = if cloud_evict_turns_deferred(t) {
+      "SELECT kind, target_id, keep_n, evicted_at FROM cloud_evict_drain WHERE kind != 'turns' ORDER BY kind, target_id LIMIT 1"
+    } else {
+      "SELECT kind, target_id, keep_n, evicted_at FROM cloud_evict_drain ORDER BY kind, target_id LIMIT 1"
+    }
+    match t.first(pick_sql, [])? {
       Some(r) => {
         let (deleted, _) = cloud_evict_drain_row_in_tx(
           t,
@@ -352,12 +367,16 @@ fn cloud_evict_mark_in_tx(db : sql_db::Db, plan : CloudEvictPlan, now : Int64, c
     if last_e > 0L { cloud_evict_drain_enqueue_in_tx(db, "entries", tk, last_e, now)? }
     if last_l > 0L { cloud_evict_drain_enqueue_in_tx(db, "letters", tk, last_l, now)? }
   }
-  let latest_turn_sql = "SELECT rowid AS _rowid FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1")
+  // Retain the latest standing (non-completed-title) turn so a trailing completed title turn cannot
+  // cause eviction to delete the session's active standing turn; fall back to latest turn if only titles exist.
+  let latest_standing_sql = "SELECT rowid AS _rowid FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
+  let latest_any_sql = "SELECT rowid AS _rowid FROM turns WHERE rowid = " + db.turns_latest_rowid_sql(session_expr="?1")
   for m in conv.members {
-    if let Some(r) = db.first(
-      latest_turn_sql,
-      [base_codec::json_str(m.key)],
-    )? {
+    let keep_row = match db.first(latest_standing_sql, [base_codec::json_str(m.key)])? {
+      Some(r) => Some(r)
+      None => db.first(latest_any_sql, [base_codec::json_str(m.key)])?
+    }
+    if let Some(r) = keep_row {
       cloud_evict_drain_enqueue_in_tx(db, "turns", m.key, row_i64(r, "_rowid"), now)?
     }
   }

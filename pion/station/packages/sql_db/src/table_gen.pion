@@ -2181,11 +2181,11 @@ fn is_non_outflow_chats_table(tbl : String) -> Bool {
     "session_count_replaced" | "session_count_seen" | "session_count_totals" | "session_creators" => true
     "session_dir_dirty" | "session_dir_meta" | "session_dir_rows" | "session_first" | "session_list_meta" => true
     "session_list_replaced" | "session_list_rows" | "session_read_back" | "session_recover_session_stage" => true
-    "session_recover_turn_stage" | "session_recover_wait_meta" | "session_recover_waits" | "session_stations" | "session_turn_seq" | "session_turns" => true
+    "session_recover_turn_stage" | "session_recover_wait_meta" | "session_recover_waits" | "session_stations" | "session_turn_seq" | "session_turn_seq_restore" | "session_turns" => true
     "session_turns_guard" | "session_up_job_meta" | "session_up_job_replaced" | "session_up_job_rows" => true
     "session_up_job_scopes" | "session_usage" | "session_work" | "session_work_from" => true
     "signin_asks" | "signin_save_lookup" | "signin_save_pending" | "signin_save_progress" => true
-    "turn_sync_seq" | "turn_sync_seq_meta" => true
+    "turn_start_seq" | "turn_sync_seq" | "turn_sync_seq_meta" => true
     "turn_workload_by_id" | "turn_workload_ended" | "turn_workload_meta" => true
     "usage" | "usage_15m" | "usage_15m_meta" | "usage_15m_replace" | "usage_cache_15m" | "usage_cache_dirty" => true
     "usage_cache_fill" | "usage_chat_cards" | "usage_chat_dirty" | "usage_chat_dirty_scope" => true

@@ -261,6 +261,13 @@ pub fn cloud_restore_rows(db : sql_db::Db, threads : Array[Int64], rows : Array[
     let pending_system = t.all("SELECT thread, n FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1))", [list])?
     let columns : Map[String, Array[String]] = Map::new()
     let mut put = 0
+    // Mark transaction as archive restore so `session_turn_seq_ins_downgrade` does NOT number
+    // restored pre-upgrade NULL turns (while `session_turn_seq_ins_num` still advances `last_order`
+    // for restored numbered turns).
+    let restore_guard = t.has_schema("table", sql_db::SESSION_TURN_SEQ_RESTORE_TABLE)?
+    if restore_guard {
+      let _ = t.run("INSERT OR IGNORE INTO session_turn_seq_restore (id) VALUES (1)", [])?
+    }
     for row in rows {
       let (table, r) = row
       if !CLOUD_RESTORED_TABLES.contains(table) { continue }
@@ -274,16 +281,35 @@ pub fn cloud_restore_rows(db : sql_db::Db, threads : Array[Int64], rows : Array[
       }
       let names : Array[String] = []
       let values : Array[base_codec::Json] = []
+      let mut has_turn_order_val = false
       match r {
         base_codec::Json::Obj(fields) => {
           for f in fields {
             if have.contains(f.0) {
-              names.push(f.0)
-              values.push(f.1)
+              if table == "turns" && f.0 == "turn_order" {
+                match f.1 {
+                  base_codec::Json::Null => ()
+                  _ => {
+                    has_turn_order_val = true
+                    names.push(f.0)
+                    values.push(f.1)
+                  }
+                }
+              } else {
+                names.push(f.0)
+                values.push(f.1)
+              }
             }
           }
         }
         _ => ()
+      }
+      // Stamp restored legacy `turn_order IS NULL` turns with `turn_order = 0` so they stay in
+      // Bucket 0 (ordered by `started_at DESC, rowid DESC` on pure-legacy sessions) and can never
+      // enter Bucket 2 (`turn_order IS NULL AND rowid > top_numbered_rowid`) to resurrect expired waits.
+      if table == "turns" && have.contains("turn_order") && !has_turn_order_val {
+        names.push("turn_order")
+        values.push(base_codec::json_int(0))
       }
       if names.length() == 0 { continue }
       let marks : Array[String] = []
@@ -293,6 +319,9 @@ pub fn cloud_restore_rows(db : sql_db::Db, threads : Array[Int64], rows : Array[
         restore_shared_paths(t,table,r,uploads)?
       }
       put = put + inserted
+    }
+    if restore_guard {
+      let _ = t.run("DELETE FROM session_turn_seq_restore", [])?
     }
     let _ = t.run("DELETE FROM pending_cards WHERE thread IN (SELECT value FROM json_each(?1))", [list])?
     let _ = t.run("DELETE FROM pending_system_cards WHERE thread IN (SELECT value FROM json_each(?1))", [list])?

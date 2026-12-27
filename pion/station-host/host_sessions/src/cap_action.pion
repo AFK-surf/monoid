@@ -98,9 +98,10 @@ fn cap_action_validate(
       if text_column(r, "session") == session { target_key = session; break }
     }
   } else if turn != "" {
+    let latest_stand = db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
     for r in rows {
       let cand = text_column(r, "session")
-      match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(cand)]) {
+      match db.first("SELECT id FROM turns WHERE rowid=" + latest_stand, [base_codec::json_str(cand)]) {
         Ok(Some(tr)) if text_column(tr, "id") == turn => { target_key = cand; break }
         Ok(_) => ()
         Err(e) => return CapActionValidate::DbErr(e.message)
@@ -109,14 +110,14 @@ fn cap_action_validate(
   }
   if target_key == "" { return CapActionValidate::Stale }
 
-  // 2. Verify session is unarchived and latest turn is failed `other: session_cap`, matching `turn` and profile.
+  // 2. Verify session is unarchived and latest standing turn is failed `other: session_cap`, matching `turn` and profile.
   let srow = match db.first("SELECT * FROM sessions WHERE key=?1 AND archived_at IS NULL", [base_codec::json_str(target_key)]) {
     Ok(Some(r)) => r
     Ok(None) => return CapActionValidate::Stale
     Err(e) => return CapActionValidate::DbErr(e.message)
   }
   let last = match db.first(
-    "SELECT id, outcome, detail, about_thread, about_n, profile FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    "SELECT id, outcome, detail, about_thread, about_n, profile FROM turns WHERE rowid=" + db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true),
     [base_codec::json_str(target_key)],
   ) {
     Ok(Some(r)) => r

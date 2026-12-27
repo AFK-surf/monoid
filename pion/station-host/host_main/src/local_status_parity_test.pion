@@ -342,3 +342,52 @@ test "parity(local-status): WaitingTracker maintains top-limit via O(1) PK seeks
   let _ = station_sys::unlink(db_path)
   let _ = station_sys::rmdir(dir)
 }
+
+test "turn_order R2 P2-A: WaitingTracker caches schema caps per connection+schema_version and invalidates on index-ready transition" (w : World) {
+  station_sys::set_world(w)
+  let dir = station_sys::tmpdir() + "/sf-wt-p2a-" + host_shim::pid().to_string() + "-" + clock_monotonic_us().to_string()
+  debug_assert(station_sys::mkdir_p(dir), "mkdir")
+  let db_path = dir + "/stillfail.db"
+  let store = match station_store::Store::open(db_path, 5000) { Ok(s) => s; Err(e) => panic("open: " + e.message) }
+  // Drop partial indexes so WaitingTracker starts on the pre-index path, and seed a session whose
+  // pre-index cache would diverge if not invalidated on index-ready transition.
+  debug_assert(store.db.exec("DROP INDEX IF EXISTS turns_by_session_order; DROP INDEX IF EXISTS turns_by_session_null_rowid;").is_ok(), "drop partial indexes")
+  for i in 0..<10 {
+    let k = "p2a-" + i.to_string()
+    debug_assert(store.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title) VALUES('" + k + "','chat','thread','claude','p','/w','tok-" + k + "',1,1,'" + k + "')").is_ok(), "sess")
+    debug_assert(store.db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('t-" + k + "','" + k + "','input',100000,100500,'completed','need_human','need-" + k + "',1)").is_ok(), "turn")
+  }
+  // Seed a session with numbered rollback turn WITHOUT a session_turn_seq row (simulating stale pre-index state)
+  // so pre-index path sees older completed t-old@200000 while indexed path sees rolled-back need_human t-new@150000.
+  debug_assert(store.db.exec("INSERT INTO sessions(key,connect,scope,runtime,profile,workspace,token,created_at,last_active_at,title) VALUES('p2a-flip','chat','thread','claude','p','/w','tok-flip',1,1,'Flip')").is_ok(), "flip sess")
+  debug_assert(store.db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,turn_order) VALUES('flip-1','p2a-flip','input',200000,200500,'completed','final',1)").is_ok(), "flip t1")
+  debug_assert(store.db.exec("INSERT INTO turns(id,session_key,kind,started_at,ended_at,outcome,declared,need,turn_order) VALUES('flip-2','p2a-flip','input',150000,150500,'completed','need_human','after-index',2)").is_ok(), "flip t2")
+  debug_assert(store.db.exec("DELETE FROM session_turn_seq WHERE session_key='p2a-flip'").is_ok(), "simulate missing seq pre-index")
+
+  let db = match sqlite_ffi::Db::open(db_path, sqlite_ffi::default_rw_flags()) { Ok(d) => d; Err(e) => panic("raw open: " + e.message) }
+  let tracker = WaitingTracker::new()
+  let initial = tracker.read(db, 1000L, 20)
+  debug_assert(initial.length() == 10, "pre-index seed sees 10 waiting rows, got " + initial.length().to_string())
+
+  // 1) 10 dirty keys on unchanged schema_version must NOT scan sqlite_master per dirty key.
+  let _ = sqlite_ffi::take_meter_json(take=true)
+  for i in 0..<10 { tracker.note_session("p2a-" + i.to_string()) }
+  let refreshed = tracker.read(db, 1000L, 20)
+  debug_assert(refreshed.length() == 10, "refreshed 10")
+  let meter = sqlite_ffi::take_meter_json(take=true)
+  debug_assert(!meter.contains("sqlite_master"), "dirty-key WaitingTracker refresh on unchanged schema_version must not query sqlite_master, meter=" + meter)
+
+  // 2) Building partial indexes bumps schema_version; next read WITHOUT any new dirty event must reset and see p2a-flip!
+  debug_assert(station_store::add_turn_order_indexes(store.db, bounded=false).is_ok(), "build partial indexes")
+  let after_idx = tracker.read(db, 1000L, 20)
+  let mut saw_flip = false
+  for r in after_idx {
+    if r.key == "p2a-flip" { saw_flip = true }
+  }
+  debug_assert(saw_flip, "WaitingTracker must invalidate cached entries on index-ready transition without another dirty event")
+
+  let _ = db.close()
+  store.close()
+  let _ = station_sys::unlink(db_path)
+  let _ = station_sys::rmdir(dir)
+}

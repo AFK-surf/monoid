@@ -48,7 +48,8 @@ fn model_held(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
 
 fn model_input(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
   if !owner.failed_input.contains(key) { return false }
-  match db.first("SELECT outcome,declared,detail FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
+  let latest = db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
+  match db.first("SELECT outcome,declared,detail FROM turns WHERE rowid=" + latest, [base_codec::json_str(key)]) {
     Ok(Some(last)) => is_retrying_wait(last) && !is_borrow_retry_wait(last)
     _ => false
   }
@@ -58,8 +59,10 @@ fn model_input(db : sql_db::Db, owner : TurnOwner, key : String) -> Bool {
 // ended. A chat spoken in since goes on at once, as it would have.
 fn overload_inputs_taken(db : sql_db::Db, owner : TurnOwner) -> Unit {
   let held : Map[String, Bool] = Map::new()
+  let latest = db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
+  let latest_sql = "SELECT outcome,declared,detail,ended_at FROM turns WHERE rowid=" + latest
   for key in owner.waiting.keys() {
-    let last = match db.first("SELECT outcome,declared,detail,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
+    let last = match db.first(latest_sql, [base_codec::json_str(key)]) { Ok(Some(r)) => r; _ => continue }
     if overload_waits(last) {
       let since = db.first(
         "SELECT 1 FROM (SELECT thread,n FROM deliveries WHERE session=?1 AND delivered_at IS NULL UNION ALL SELECT thread,n FROM letter_deliveries WHERE session=?1 AND delivered_at IS NULL) d JOIN entries e ON e.thread=d.thread AND e.n=d.n WHERE e.at>?2 LIMIT 1",

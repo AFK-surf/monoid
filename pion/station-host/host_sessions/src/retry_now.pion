@@ -121,7 +121,8 @@ fn left_since(db : sql_db::Db, key : String) -> Result[Option[Int64], sql_db::Sq
 // A person asks for what was left so (`left_since`): that turn is a failed one like any other from here on.
 fn left_asked(db : sql_db::Db, key : String) -> Result[Unit, sql_db::SqlError] {
   if left_since(db, key)? is None { return Ok(()) }
-  let _ = db.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE id=(SELECT id FROM turns WHERE session_key=?1 AND " + STANDS_SQL + " ORDER BY started_at DESC,rowid DESC LIMIT 1) AND outcome='failed' AND detail='other: stopped while waiting'", [base_codec::json_str(key)], key)?
+  let latest = db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
+  let _ = db.run_outflow_session("UPDATE turns SET detail='other: stopped' WHERE rowid=" + latest + " AND outcome='failed' AND detail='other: stopped while waiting'", [base_codec::json_str(key)], key)?
   Ok(())
 }
 

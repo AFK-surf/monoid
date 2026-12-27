@@ -1,5 +1,7 @@
 // 1:1 port of `station/mb/src/readops/shared_sql.mbt`.
 
+import "sql_db"
+
 pub let SAID_LATEST_SQL : String = "SELECT n, author_kind, author FROM entries INDEXED BY entries_said WHERE thread = ?1 AND kind = 'message' AND letter IS NULL ORDER BY n DESC LIMIT 1"
 
 pub let SAID_STATE_SQL : String = "SELECT s.said_n, s.said_other_n, s.said_other_known,\n    g.author AS guard_author, g.other_n AS guard_other_n, g.ready AS guard_ready\n  FROM thread_state s LEFT JOIN said_state_guard g ON g.thread = s.thread WHERE s.thread = ?1\n  UNION ALL SELECT NULL, NULL, NULL, g.author, g.other_n, g.ready FROM said_state_guard g\n    WHERE g.thread = ?1 AND NOT EXISTS (SELECT 1 FROM thread_state s WHERE s.thread = ?1) LIMIT 1"
@@ -60,6 +62,12 @@ pub let SESSION_LAST_TURN_FIELDS_SQL : String = "l.id AS turn_id, l.kind, l.outc
 
 pub let SESSION_LAST_TURN_JOIN_SQL : String = "\n     LEFT JOIN turns l ON l.rowid = (SELECT t2.rowid FROM turns t2 WHERE t2.session_key = s.key ORDER BY t2.started_at DESC LIMIT 1)"
 
+/// Creation-time `turn_order` + standing-turn join matching `db`'s current schema capabilities.
+pub fn session_last_turn_join_sql(db : sql_db::Db) -> String {
+  "\n     LEFT JOIN turns l ON l.rowid = " +
+  db.turns_latest_rowid_sql(session_expr="s.key", filter=db.turns_standing_filter(), standing=true)
+}
+
 let SESSION_ACTIVITY_HEAD_SQL : String = "WITH g AS MATERIALIZED (SELECT " + SESSION_PENDING_PROBES_SQL + ")\nSELECT s.key, " + SESSION_PENDING_SQL + ", " + SESSION_LAST_TURN_FIELDS_SQL
 
 /// Every session's activity (store.ts SESSION_ACTIVITY).
@@ -67,6 +75,22 @@ pub let SESSION_ACTIVITY_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g CRO
 
 /// SESSION_ACTIVITY of the sessions `readops_core::key_set_json` lists (?1), driven from json_each.
 pub let SESSION_ACTIVITY_OF_SQL : String = SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" + SESSION_LAST_TURN_JOIN_SQL
+
+/// Dynamic `SESSION_ACTIVITY` SQL using creation-time `turn_order` and standing-turn filtering.
+pub fn session_activity_sql(db : sql_db::Db) -> String {
+  if !(db.has_column("turns", "turn_order") is Ok(true)) && db.turns_standing_filter() == "" {
+    return SESSION_ACTIVITY_SQL
+  }
+  SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN sessions s" + session_last_turn_join_sql(db)
+}
+
+/// Dynamic `SESSION_ACTIVITY_OF` SQL using creation-time `turn_order` and standing-turn filtering.
+pub fn session_activity_of_sql(db : sql_db::Db) -> String {
+  if !(db.has_column("turns", "turn_order") is Ok(true)) && db.turns_standing_filter() == "" {
+    return SESSION_ACTIVITY_OF_SQL
+  }
+  SESSION_ACTIVITY_HEAD_SQL + " FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" + session_last_turn_join_sql(db)
+}
 
 // Takes `readops_core::key_set_json`'s list. RUNNING_OF_SQL keeps its IN list: driven from json_each it reads
 // `jobs_state` once a key on a database with no statistics.

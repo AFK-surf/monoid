@@ -11,7 +11,10 @@ fn failure_notice_key(raw : String) -> String {
 fn rebind_failure_notice(db : sql_db::Db, key : String, turn : String, row : Map[String,base_codec::Json], text : String, code : station_store::EntryNotice) -> Result[Bool,sql_db::SqlError] {
   let tid = sql_db::row_val(row, "thread")
   let args = [base_codec::json_str(key),base_codec::json_str(turn),tid]
-  let prev = match db.first("SELECT e.n,e.ts,e.text,e.notice FROM (SELECT outcome,about_thread,about_n FROM turns WHERE session_key=?1 AND id!=?2 AND ended_at IS NOT NULL ORDER BY started_at DESC,rowid DESC LIMIT 1) p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?3 AND e.n>0 AND e.author_kind='station'", args)? {
+  let sf = db.turns_standing_filter()
+  let prev_filter = if sf != "" { sf + " AND u.id!=?2 AND u.ended_at IS NOT NULL" } else { "u.id!=?2 AND u.ended_at IS NOT NULL" }
+  let prev_rowid = db.turns_latest_rowid_sql(session_expr="?1", filter=prev_filter, standing=true)
+  let prev = match db.first("SELECT e.n,e.ts,e.text,e.notice FROM (SELECT outcome,about_thread,about_n FROM turns WHERE rowid=" + prev_rowid + ") p JOIN entries e ON e.thread=p.about_thread AND e.n=p.about_n WHERE p.outcome='failed' AND e.thread=?3 AND e.n>0 AND e.author_kind='station'", args)? {
     Some(r) => r
     None => return Ok(false)
   }

@@ -161,7 +161,11 @@ pub fn recover_waits_order_current(db : sql_db::Db) -> Result[Bool, sql_db::SqlE
     return Ok(true)
   }
   match db.sqlite_master_sql("trigger", "session_recover_turn_add")? {
-    Some(sql) => Ok(sql.contains(sql_db::TURNS_ORDER_INDEX_NAME))
+    Some(sql) => Ok(
+      sql.contains(sql_db::TURNS_ORDER_INDEX_NAME) &&
+      sql.contains(sql_db::TURNS_NULL_ROWID_INDEX_NAME) &&
+      sql.contains("n.kind != 'title'"),
+    )
     None => Ok(false)
   }
 }

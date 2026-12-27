@@ -143,6 +143,13 @@ pub fn ensure_opener_owed(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
   Ok(())
 }
 
+/// O(1) column migration for `turns.turn_order` before `core_schema_ddl()` installs `session_turn_seq_*` triggers.
+pub fn ensure_turn_order_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+  if !db.has_schema("table", "turns")? { return Ok(()) }
+  let _ = add_column_if_missing(db, "turns", "turn_order", "INTEGER")?
+  Ok(())
+}
+
 /// O(1) column migration for `threads.project_rev` (schema.ts `addProjectColumns`) on existing v13 databases opened
 /// via the v13 fast path.
 pub fn ensure_thread_project_rev_column(db : sql_db::Db) -> Result[Unit, sql_db::SqlError] {

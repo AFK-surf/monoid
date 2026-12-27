@@ -1,6 +1,8 @@
 // 1:1 port of `station/mb/src/readops/sessions_sql.mbt`.
 // The statements a session's summary and the session list read by, as the TypeScript station makes them.
 
+import "sql_db"
+
 // SESSION_STATS reads `g` once a statement: the pending probes (readops_core::SESSION_PENDING_PROBES_SQL) and whether
 // any turn ended by `session_work_from` at all, so with none (as once every old turn ended) no session seeks
 // `turns_by_end`. A NULL `work_from` (none kept) matches no turn either way. The probe seeks `turns_ended` without
@@ -25,6 +27,16 @@ pub let SESSION_STATS_SQL : String = SESSION_STATS_HEAD_SQL + "     FROM g CROSS
 /// SESSION_STATS of the sessions `readops_core::key_set_json` lists (?1), driven from json_each.
 pub let SESSION_STATS_OF_SQL : String = SESSION_STATS_HEAD_SQL +
 "     FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" + readops_core::SESSION_LAST_TURN_JOIN_SQL
+
+/// Dynamic `SESSION_STATS_OF` SQL using creation-time `turn_order` and standing-turn filtering.
+pub fn session_stats_of_sql(db : sql_db::Db) -> String {
+  if !(db.has_column("turns", "turn_order") is Ok(true)) && db.turns_standing_filter() == "" {
+    return SESSION_STATS_OF_SQL
+  }
+  SESSION_STATS_HEAD_SQL +
+  "     FROM g CROSS JOIN json_each(?1) j CROSS JOIN sessions s ON s.key = j.value" +
+  readops_core::session_last_turn_join_sql(db)
+}
 
 // A summary's reads of its sessions' other rows, each of the sessions `readops_core::key_set_json` lists (?1) sought
 // by its key from json_each.

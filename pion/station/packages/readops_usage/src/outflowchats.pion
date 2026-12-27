@@ -2339,7 +2339,7 @@ fn outflow_chats_render(
   let turns : Map[String, OutflowTurn] = Map::new()
   if member_jkeys.length() > 0 {
     match db.each_row(
-      "SELECT t.session_key, t.started_at, t.outcome, t.declared, t.need, t.detail, t.about_thread, t.about_n, t.about_ts FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = (SELECT rowid FROM turns WHERE session_key = k.value ORDER BY started_at DESC, rowid DESC LIMIT 1)",
+      "SELECT t.session_key, t.started_at, t.outcome, t.declared, t.need, t.detail, t.about_thread, t.about_n, t.about_ts FROM json_each(?1) k CROSS JOIN turns t ON t.rowid = " + db.turns_latest_rowid_sql(session_expr="k.value", filter=db.turns_standing_filter(), standing=true),
       [readops_core::ids_json(member_jkeys)],
       fn(cur : sql_db::RowCursor) -> Unit {
         if cur.is_null(1) {

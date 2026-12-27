@@ -85,6 +85,7 @@ pub fn StoreDb::from_db(db : sql_db::Db) -> StoreDb {
   // Warm schema-version-keyed turns capabilities once on open so first-turn observers see steady SQL
   // while still auto-refreshing if another connection later alters `turns`.
   let _ = db.turns_order_caps()
+  let _ = db.has_schema("trigger", sql_db::SESSION_TURN_SEQ_INS_NUM_TRIGGER)
   store_db_of(db, fn(
     body : (StoreDb) -> Result[base_codec::Json, sql_db::SqlError],
   ) -> Result[base_codec::Json, sql_db::SqlError] {
@@ -111,32 +112,39 @@ fn turns_run(sdb : StoreDb, sql : String, params : Array[base_codec::Json], sess
 
 fn turns_recent_32(sdb : StoreDb, key : String) -> Result[Array[Map[String, base_codec::Json]], sql_db::SqlError] {
   let caps = (sdb.turns_order_caps)()
-  let (has_col, has_order_idx, has_null_idx, _has_session_idx, _has_seq_table) = caps
+  let (has_col, has_order_idx, has_null_idx, has_session_idx, _has_seq_table) = caps
   let kj = sessions_core::jstr(key)
-  if !(has_col && has_order_idx && has_null_idx) {
+  let leg_idx = if has_session_idx { " INDEXED BY turns_by_session" } else { "" }
+  if !(has_col && has_order_idx) {
     return (sdb.all)(
-      "SELECT id, kind, declared, started_at FROM turns WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      "SELECT id, kind, declared, started_at FROM turns" + leg_idx + " WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
       [kj],
     )
   }
   let out : Array[Map[String, base_codec::Json]] = []
   let num_rows = (sdb.all)(
-    "SELECT id, kind, declared, started_at, rowid AS _rid FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL ORDER BY turn_order DESC, rowid DESC LIMIT 32",
+    "SELECT rowid AS _rid, id, kind, declared, started_at FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > 0 ORDER BY turn_order DESC, rowid DESC LIMIT 32",
     [kj],
   )?
   if num_rows.length() == 0 {
     return (sdb.all)(
-      "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
+      "SELECT id, kind, declared, started_at FROM turns" + leg_idx + " WHERE session_key = ?1 ORDER BY started_at DESC, rowid DESC LIMIT 32",
       [kj],
     )
   }
-  let top_num_rid = col(num_rows[0], "_rid")
-  let down_rows = (sdb.all)(
-    "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL AND rowid > ?2 ORDER BY rowid DESC LIMIT 32",
-    [kj, top_num_rid],
-  )?
-  for r in down_rows {
-    if out.length() < 32 { out.push(r) }
+  let top_num_rid = match num_rows[0].get("_rid") {
+    Some(base_codec::Json::Num(n, _)) => n.to_int64()
+    _ => 0L
+  }
+  if has_null_idx && top_num_rid > 0L {
+    // Post-downgrade NULL rows written after numbered turns (restored legacy rows carry `turn_order = 0`).
+    let dg_rows = (sdb.all)(
+      "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session_null_rowid WHERE session_key = ?1 AND turn_order IS NULL AND rowid > ?2 ORDER BY rowid DESC LIMIT 32",
+      [kj, sql_db::int64_to_json(top_num_rid)],
+    )?
+    for r in dg_rows {
+      if out.length() < 32 { out.push(r) }
+    }
   }
   for r in num_rows {
     if out.length() < 32 { out.push(r) }
@@ -144,8 +152,8 @@ fn turns_recent_32(sdb : StoreDb, key : String) -> Result[Array[Map[String, base
   if out.length() < 32 {
     let rem = 32 - out.length()
     let leg_rows = (sdb.all)(
-      "SELECT id, kind, declared, started_at FROM turns INDEXED BY turns_by_session WHERE session_key = ?1 AND turn_order IS NULL AND rowid <= ?2 ORDER BY started_at DESC, rowid DESC LIMIT " + rem.to_string(),
-      [kj, top_num_rid],
+      "SELECT id, kind, declared, started_at FROM turns" + leg_idx + " WHERE session_key = ?1 AND (turn_order IS NULL OR turn_order <= 0) AND rowid <= ?2 ORDER BY started_at DESC, rowid DESC LIMIT " + rem.to_string(),
+      [kj, sql_db::int64_to_json(top_num_rid)],
     )?
     for r in leg_rows {
       if out.length() < 32 { out.push(r) }

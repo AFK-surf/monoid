@@ -567,7 +567,7 @@ pub fn session_activity(
   if keys.length() == 0 {
     return Ok(out)
   }
-  let rows = match db.all(readops_core::SESSION_ACTIVITY_OF_SQL, [readops_core::key_set_json(keys)]) {
+  let rows = match db.all(readops_core::session_activity_of_sql(db), [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }
@@ -583,7 +583,7 @@ pub fn session_activity_all(
   db : sql_db::Db,
 ) -> Result[Map[String, (base_codec::Json, base_codec::Json)], readops_core::ReadError] {
   let out : Map[String, (base_codec::Json, base_codec::Json)] = Map::new()
-  let rows = match db.all(readops_core::SESSION_ACTIVITY_SQL, []) {
+  let rows = match db.all(readops_core::session_activity_sql(db), []) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::map_sql_err(e))
   }

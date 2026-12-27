@@ -193,7 +193,7 @@ fn session_stats(
   if keys.length() == 0 {
     return Ok(out)
   }
-  let rows = match db.all(SESSION_STATS_OF_SQL, [readops_core::key_set_json(keys)]) {
+  let rows = match db.all(session_stats_of_sql(db), [readops_core::key_set_json(keys)]) {
     Ok(rs) => rs
     Err(e) => return Err(readops_core::ReadError::Sql(e))
   }

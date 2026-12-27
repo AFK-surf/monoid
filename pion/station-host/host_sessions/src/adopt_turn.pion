@@ -27,7 +27,8 @@ fn turn_left_under_way(db : sql_db::Db, key : String, named : Option[String]) ->
     _ => false
   }
   if !running { return None }
-  match db.first("SELECT id,ended_at FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", [k]) {
+  let latest = db.turns_latest_rowid_sql(session_expr="?1", filter=db.turns_standing_filter(), standing=true)
+  match db.first("SELECT id,ended_at FROM turns WHERE rowid=" + latest, [k]) {
     Ok(Some(r)) => match sql_db::row_val(r, "ended_at") { Null => Some(text_column(r, "id")); _ => None }
     _ => None
   }

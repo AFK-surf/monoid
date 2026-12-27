@@ -534,6 +534,25 @@ fn core_only_schema_units() -> Array[CoreSchemaUnit] {
   )
   units.push(
     core_table(
+      sql_db::SESSION_TURN_SEQ_RESTORE_TABLE,
+      sql_db::SESSION_TURN_SEQ_RESTORE_DDL,
+    ),
+  )
+  units.push(
+    core_table(
+      sql_db::TURN_START_SEQ_TABLE,
+      sql_db::TURN_START_SEQ_DDL,
+    ),
+  )
+  units.push(core_trigger(sql_db::SESSION_TURN_SEQ_INS_NUM_TRIGGER, sql_db::SESSION_TURN_SEQ_INS_NUM_TRIGGER_DDL))
+  units.push(core_trigger(sql_db::SESSION_TURN_SEQ_INS_DOWNGRADE_TRIGGER, sql_db::SESSION_TURN_SEQ_INS_DOWNGRADE_TRIGGER_DDL))
+  units.push(core_trigger(sql_db::SESSION_TURN_SEQ_UPD_NUM_TRIGGER, sql_db::SESSION_TURN_SEQ_UPD_NUM_TRIGGER_DDL))
+  units.push(core_trigger(sql_db::SESSION_TURN_SEQ_UPD_STATE_TRIGGER, sql_db::SESSION_TURN_SEQ_UPD_STATE_TRIGGER_DDL))
+  units.push(core_trigger(sql_db::SESSION_TURN_SEQ_DEL_TRIGGER, sql_db::SESSION_TURN_SEQ_DEL_TRIGGER_DDL))
+  units.push(core_trigger(sql_db::TURN_START_SEQ_INS_TRIGGER, sql_db::TURN_START_SEQ_INS_TRIGGER_DDL))
+  units.push(core_trigger(sql_db::TURN_START_SEQ_DEL_TRIGGER, sql_db::TURN_START_SEQ_DEL_TRIGGER_DDL))
+  units.push(
+    core_table(
       "processes",
       "CREATE TABLE IF NOT EXISTS processes (" +
       "  pgid INTEGER PRIMARY KEY, started_at INTEGER NOT NULL, runtime TEXT NOT NULL, label TEXT NOT NULL" +

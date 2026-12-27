@@ -562,12 +562,13 @@ pub fn turn_notice(
   key : String,
   file : String,
   fresh : Bool,
+  explicit_owned~ : Bool = false,
 ) -> Option[(String, String)] {
   let theirs : Option[base_codec::Json] = match last {
     base_codec::Json::Obj(_) => {
       if base_codec::json_eq(readops_core::json_val_or_null(last, "authorKind"), base_codec::json_str("agent")) &&
       base_codec::json_eq(readops_core::json_val_or_null(last, "author"), base_codec::json_str(key)) &&
-      readops_core::num(readops_core::json_val_or_null(last, "createdAt")) >= readops_core::num(readops_core::json_val_or_null(turn, "startedAt")) {
+      (explicit_owned || readops_core::num(readops_core::json_val_or_null(last, "createdAt")) >= readops_core::num(readops_core::json_val_or_null(turn, "startedAt"))) {
         Some(last)
       } else {
         None
@@ -1124,9 +1125,13 @@ fn session_starter_of(
   Ok(None)
 }
 
-/// Checks whether `last` (the thread's latest agent message) can legitimately belong to `turn`,
-/// guarding against a silent clock-rolled-back turn stealing an earlier turn's message whose
-/// `createdAt` happens to be `>= turn.startedAt`.
+/// Checks whether `last` (the thread's latest agent message) belongs to `turn`, returning `(owned, explicit_owned)`.
+/// Uses:
+/// 1. Explicit `turns.about_thread` + `about_n` binding -> `(true, true)` (immune to intra-turn rollback).
+/// 2. O(1) `turn_start_seq` entry watermark recorded at turn start -> `(last.n > start_n, last.n > start_n)`
+///    (eliminates same-ms theft, overlapping rollback false negatives, intra-turn rollback drops, and any `turns` scan).
+/// 3. Strictly indexed O(log N) predecessor fallback (`turns_by_session_order` when built, plus `turns_by_session`)
+///    for turns without a `turn_start_seq` row (pre-upgrade, restored, or synthetic pre-ended rows).
 fn turn_owns_last_message(
   db : sql_db::Db,
   key : String,
@@ -1134,49 +1139,59 @@ fn turn_owns_last_message(
   turn : base_codec::Json,
   turn_order : Option[Int64],
   last : base_codec::Json,
-) -> Result[Bool, readops_core::ReadError] {
+) -> Result[(Bool, Bool), readops_core::ReadError] {
   match last {
     base_codec::Json::Obj(_) => ()
-    _ => return Ok(false)
+    _ => return Ok((false, false))
   }
   let about = readops_core::json_val_or_null(turn, "about")
   match about {
     base_codec::Json::Obj(_) => {
       if mb_json_eq(readops_core::json_val_or_null(about, "thread"), thread) &&
       mb_json_eq(readops_core::json_val_or_null(about, "seq"), readops_core::json_val_or_null(last, "n")) {
-        return Ok(true)
+        return Ok((true, true))
       }
     }
     _ => ()
   }
+  let cur_id = readops_core::js_text(readops_core::json_val_or_null(turn, "id"))
+  if cur_id != "" && (db.has_schema("table", sql_db::TURN_START_SEQ_TABLE) is Ok(true)) {
+    match readops_core::one(
+      db,
+      "SELECT start_n FROM turn_start_seq WHERE turn_id = ?1 AND thread = ?2 LIMIT 1",
+      [base_codec::json_str(cur_id), thread],
+    ) {
+      Ok(Some(row)) => {
+        let start_n = readops_core::num(readops_core::field(row, "start_n"))
+        let last_n = readops_core::num(readops_core::json_val_or_null(last, "n"))
+        let owned = last_n > start_n
+        return Ok((owned, owned))
+      }
+      Ok(None) => ()
+      Err(e) => return Err(e)
+    }
+  }
   let m_at = readops_core::num(readops_core::json_val_or_null(last, "createdAt"))
   let t_start = readops_core::num(readops_core::json_val_or_null(turn, "startedAt"))
-  let cur_id = readops_core::js_text(readops_core::json_val_or_null(turn, "id"))
   match turn_order {
     Some(ord) if ord > 1L => {
       let caps = db.turns_order_caps()
-      let prev_sql = if caps.0 && caps.1 {
-        "SELECT started_at, ended_at, about_thread, about_n FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order < ?2 AND kind != 'title' ORDER BY turn_order DESC LIMIT 1"
-      } else if caps.0 {
-        "SELECT started_at, ended_at, about_thread, about_n FROM turns WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order < ?2 AND kind != 'title' ORDER BY turn_order DESC LIMIT 1"
-      } else {
-        ""
-      }
-      if prev_sql != "" {
-        match readops_core::one(db, prev_sql, [base_codec::json_str(key), sql_db::int64_to_json(ord)]) {
+      if caps.0 && caps.1 {
+        match readops_core::one(
+          db,
+          "SELECT started_at, ended_at, about_thread, about_n FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order < ?2 AND kind != 'title' ORDER BY turn_order DESC LIMIT 1",
+          [base_codec::json_str(key), sql_db::int64_to_json(ord)],
+        ) {
           Ok(Some(prev)) => {
             if mb_json_eq(readops_core::field(prev, "about_thread"), thread) &&
             mb_json_eq(readops_core::field(prev, "about_n"), readops_core::json_val_or_null(last, "n")) {
-              return Ok(false)
+              return Ok((false, false))
             }
             let p_start = readops_core::num(readops_core::field(prev, "started_at"))
-            let p_end_v = readops_core::field(prev, "ended_at")
-            match p_end_v {
+            match readops_core::field(prev, "ended_at") {
               base_codec::Json::Num(p_end, _) => {
-                // Clock rolled back across the turn boundary (`p_start > t_start`): any message
-                // stamped inside `[p_start, p_end]` belongs to the preceding turn.
-                if p_start > t_start && m_at >= p_start && m_at <= p_end {
-                  return Ok(false)
+                if (p_start > t_start || m_at == t_start) && m_at >= p_start && m_at <= p_end {
+                  return Ok((false, false))
                 }
               }
               _ => ()
@@ -1186,16 +1201,22 @@ fn turn_owns_last_message(
           Err(e) => return Err(e)
         }
       }
-      // Also guard across multiple consecutive silent rolled-back turns or a legacy NULL predecessor
-      // in one O(log N) seek on `turns_by_session`: an earlier turn whose `started_at` sits in
-      // `(t_start, m_at]` with `ended_at >= m_at` owns `last` from before the clock rollback.
-      if m_at > t_start {
+      // Strictly O(log N) `turns_by_session` seek (safe both pre-index and post-index):
+      // catches rolled-back or same-ms predecessors without ever scanning unindexed `turn_order`.
+      if m_at >= t_start {
         let sess_idx = if caps.3 { " INDEXED BY turns_by_session" } else { "" }
-        match readops_core::one(
-          db,
-          "SELECT id, kind, turn_order, ended_at FROM turns" + sess_idx + " WHERE session_key = ?1 AND started_at > ?2 AND started_at <= ?3 ORDER BY started_at DESC, rowid DESC LIMIT 1",
-          [base_codec::json_str(key), base_codec::json_num(t_start), base_codec::json_num(m_at)],
-        ) {
+        let (older_sql, older_args) = if m_at > t_start {
+          (
+            "SELECT id, kind, turn_order, started_at, ended_at, about_thread, about_n FROM turns" + sess_idx + " WHERE session_key = ?1 AND started_at > ?2 AND started_at <= ?3 ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [base_codec::json_str(key), base_codec::json_num(t_start), base_codec::json_num(m_at)],
+          )
+        } else {
+          (
+            "SELECT id, kind, turn_order, started_at, ended_at, about_thread, about_n FROM turns" + sess_idx + " WHERE session_key = ?1 AND started_at <= ?2 AND id != ?3 AND kind != 'title' ORDER BY started_at DESC, rowid DESC LIMIT 1",
+            [base_codec::json_str(key), base_codec::json_num(m_at), base_codec::json_str(cur_id)],
+          )
+        }
+        match readops_core::one(db, older_sql, older_args) {
           Ok(Some(older)) => {
             let oid = readops_core::js_text(readops_core::field(older, "id"))
             let okind = readops_core::js_text(readops_core::field(older, "kind"))
@@ -1205,8 +1226,12 @@ fn turn_owns_last_message(
               _ => false
             }
             if oid != cur_id && okind != "title" && is_earlier {
+              if mb_json_eq(readops_core::field(older, "about_thread"), thread) &&
+              mb_json_eq(readops_core::field(older, "about_n"), readops_core::json_val_or_null(last, "n")) {
+                return Ok((false, false))
+              }
               match readops_core::field(older, "ended_at") {
-                base_codec::Json::Num(o_end, _) if m_at <= o_end => return Ok(false)
+                base_codec::Json::Num(o_end, _) if m_at <= o_end => return Ok((false, false))
                 _ => ()
               }
             }
@@ -1218,7 +1243,7 @@ fn turn_owns_last_message(
     }
     _ => ()
   }
-  Ok(true)
+  Ok((true, false))
 }
 
 /// `notices.ts` `turnNotices`.
@@ -1256,24 +1281,10 @@ pub fn turn_notices(
         Ok(v) => v
         Err(e) => return Err(e)
       }
-      let superseded = match exact_ord {
-        Some(eo) => match db.turns_superseded_after(key, asked_turn_id, eo, exact_rid) {
-          Ok(b) => b
-          Err(e) => return Err(readops_core::map_sql_err(e))
-        }
-        None => {
-          let latest_id = readops_core::js_text(readops_core::json_val_or_null(latest, "id"))
-          let latest_kind = readops_core::js_text(readops_core::json_val_or_null(latest, "kind"))
-          if latest_id != "" && latest_id != asked_turn_id && latest_kind != "title" {
-            match turn_order_for_id(db, key, latest_id) {
-              Ok(Some(_)) => true
-              Ok(None) => false
-              Err(e) => return Err(e)
-            }
-          } else {
-            false
-          }
-        }
+      let eo = exact_ord.unwrap_or(0L)
+      let superseded = match db.turns_superseded_after(key, asked_turn_id, eo, exact_rid) {
+        Ok(b) => b
+        Err(e) => return Err(readops_core::map_sql_err(e))
       }
       if superseded {
         return Ok(base_codec::json_obj([("ended", ended), ("notices", base_codec::json_arr([]))]))
@@ -1359,12 +1370,12 @@ pub fn turn_notices(
       } else {
         false
       }
-      let owns_last = match turn_owns_last_message(db, key, id, turn, turn_order, last) {
-        Ok(b) => b
+      let (owns_last, explicit_owned) = match turn_owns_last_message(db, key, id, turn, turn_order, last) {
+        Ok(pair) => pair
         Err(e) => return Err(e)
       }
       let last_for_turn = if owns_last { last } else { base_codec::json_null() }
-      let (kind, text) = match turn_notice(turn, last_for_turn, key, word_of(args, "file"), fresh) {
+      let (kind, text) = match turn_notice(turn, last_for_turn, key, word_of(args, "file"), fresh, explicit_owned~) {
         Some(pair) => pair
         None => continue
       }
@@ -1446,8 +1457,12 @@ pub fn said_notices(
   let agent_mentions : Array[(base_codec::Json, Array[String])] = []
   for i in 0..<entries.length() {
     let e = entries[i]
+    let ignore_entry_since = match readops_core::json_val(e, "ignoreSince") {
+      Some(base_codec::Json::Bool(true)) => true
+      _ => false
+    }
     if base_codec::json_eq(readops_core::json_val_or_null(e, "kind"), base_codec::json_str("message")) &&
-    readops_core::num(readops_core::json_val_or_null(e, "at")) >= since {
+    (ignore_entry_since || readops_core::num(readops_core::json_val_or_null(e, "at")) >= since) {
       let ak = readops_core::json_val_or_null(e, "authorKind")
       if base_codec::json_eq(ak, base_codec::json_str("person")) {
         let author = readops_core::js_text(readops_core::json_val_or_null(e, "author"))

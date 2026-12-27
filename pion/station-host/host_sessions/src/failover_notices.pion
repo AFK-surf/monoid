@@ -475,8 +475,10 @@ fn after_session_configured_with(
     Ok(Some(r)) => r
     _ => return
   }
+  let sf = db.turns_standing_filter()
+  let last_filter = if sf != "" { sf + " AND u.ended_at IS NOT NULL" } else { "u.ended_at IS NOT NULL" }
   let last = match db.first(
-    "SELECT id, thread, outcome, COALESCE(detail,'') AS detail, COALESCE(declared,'') AS declared FROM turns WHERE session_key=?1 AND ended_at IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    "SELECT id, thread, outcome, COALESCE(detail,'') AS detail, COALESCE(declared,'') AS declared FROM turns WHERE rowid=" + db.turns_latest_rowid_sql(session_expr="?1", filter=last_filter, standing=true),
     [base_codec::json_str(key)],
   ) {
     Ok(Some(r)) => r

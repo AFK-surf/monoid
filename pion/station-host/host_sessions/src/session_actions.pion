@@ -29,6 +29,53 @@ fn post_session_notice(w : World, db : sql_db::Db, data : String, key : String, 
 
 fn session_notice_thread(db : sql_db::Db, key : String) -> Result[Option[Int64],sql_db::SqlError] {
   let k = base_codec::json_str(key)
+  let (has_col, has_order_idx, has_null_idx, _has_session_idx, has_seq_table) = db.turns_order_caps()
+  // Fast O(1) probe for numbered/post-downgrade turns: skip directly to `turns_by_session_thread`
+  // on pure-legacy sessions so thousands of `thread IS NULL` rows never cause linear scans.
+  let mut has_ordered = false
+  if has_col && has_seq_table {
+    if let Some(sr) = db.first(
+      "SELECT q.last_id, q.last_standing_id, " +
+      "(SELECT t.thread FROM turns t WHERE t.id = q.last_id AND t.session_key = q.session_key AND t.thread IS NOT NULL) AS lt, " +
+      "(SELECT t.thread FROM turns t WHERE t.id = q.last_standing_id AND t.session_key = q.session_key AND t.thread IS NOT NULL) AS st " +
+      "FROM session_turn_seq q WHERE q.session_key = ?1",
+      [k],
+    )? {
+      match sql_db::row_val(sr, "lt") {
+        Num(n, _) => return Ok(Some(n.to_int64()))
+        _ => ()
+      }
+      match sql_db::row_val(sr, "st") {
+        Num(n, _) => return Ok(Some(n.to_int64()))
+        _ => ()
+      }
+      match sql_db::row_val(sr, "last_id") {
+        Str(s) if s != "" => has_ordered = true
+        _ => ()
+      }
+    }
+  }
+  if !has_ordered && has_col && has_order_idx {
+    if db.first(
+      "SELECT 1 AS hit FROM turns INDEXED BY turns_by_session_order WHERE session_key = ?1 AND turn_order IS NOT NULL AND turn_order > 0 LIMIT 1",
+      [k],
+    )?.is_some() {
+      has_ordered = true
+    }
+  }
+  if has_ordered {
+    let ord_idx = if has_order_idx { " INDEXED BY turns_by_session_order" } else { "" }
+    let sub_num = "(SELECT u.rowid FROM turns u" + ord_idx + " WHERE u.session_key = ?1 AND u.turn_order IS NOT NULL AND u.turn_order > 0 AND u.thread IS NOT NULL ORDER BY u.turn_order DESC, u.rowid DESC LIMIT 1)"
+    let expr = if has_order_idx && has_null_idx {
+      let sub_null = "(SELECT u.rowid FROM turns u INDEXED BY turns_by_session_null_rowid WHERE u.session_key = ?1 AND u.turn_order IS NULL AND u.thread IS NOT NULL AND u.rowid > " + sub_num + " ORDER BY u.rowid DESC LIMIT 1)"
+      "COALESCE(" + sub_null + ", " + sub_num + ")"
+    } else {
+      sub_num
+    }
+    if let Some(row) = db.first("SELECT t.thread FROM turns t WHERE t.rowid = " + expr, [k])? {
+      return Ok(Some(row_id(row, "thread")?))
+    }
+  }
   match db.first("SELECT thread FROM turns WHERE session_key=?1 AND thread IS NOT NULL ORDER BY started_at DESC, rowid DESC LIMIT 1",[k])? {
     Some(row) => Ok(Some(row_id(row,"thread")?))
     None => match db.first("SELECT id FROM threads WHERE home = COALESCE((SELECT NULLIF(conv, '') FROM sessions WHERE key = ?1), ?1) ORDER BY id LIMIT 1",[k])? {
