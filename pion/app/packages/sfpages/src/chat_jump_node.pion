@@ -1596,7 +1596,7 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         panel_open.v = hand.open
         hover_close.v = hand.close
         // (by the press pointed at, not `within`: that marks the press as only pointing (View::points), which takes its
-        // presses, its tap gesture and its hand cursor away; beside the pointer, as far left of it as the longest tick
+        // presses and tap gesture away; beside the pointer, as far left of it as the longest tick
         // reaches in from the press's right and a little more, so from wherever in the press the pointer is it covers
         // no tick)
         sf::tip_node(tips, press, fn() { if (hand.open)() { "" } else { pointed_day() } }, side=.Left, gap=rail_day_tip_gap, at_pointer=true) |> ignore
@@ -1608,7 +1608,6 @@ fn chat_rail_node(foot : view::View, src : sfbase::Source, r : sfbase::ChatRef, 
         // @sfbase.chat_foot_dropped)
         // (its composer's by the key it is kept by: a side chat's its own, composer_node_key)
         .moved_by(fn(_, _, t) { (0.0, sfbase::chat_foot_dropped_off(foot_key, t).0) }, fn(_, _) { sfbase::chat_foot_dropped_off(foot_key, 0.0).1 }, loc="src/sfpages/chat_jump_node.pion@stillfail")
-        .cursor(.Is(Some(.Hand)), loc="src/sfpages/chat_jump_node.pion@stillfail")
         // (the hand's, a finger's or the pointer's: the message of the tick it went down on; touch long-press opens the
         // hover panel)
         .gesture(ui::touch_slop(), tap=fn(d) {

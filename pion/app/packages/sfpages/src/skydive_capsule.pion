@@ -184,7 +184,6 @@ fn cua_bubble(parent : view::View, text : String, state : String, fade : Double,
     if failed {
       b
       .presses(.Is(true))
-      .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive_capsule.pion@stillfail")
       .on_press(fn() {
         let orig = original()
         (settings::skydive_actions().copy_text)(if orig != "" { orig } else { text })
@@ -254,7 +253,6 @@ fn cua_control(row : view::View, label_key : String, icon : Option[comma_icons::
     .radius(.Is(cua_button / 2.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
-    .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive_capsule.pion@stillfail")
     .ground(.By(fn() {
       let c = comma_ui::colors()
       if secondary {
@@ -655,7 +653,6 @@ fn cua_pill(parent : view::View, toggle_composer : () -> Unit, on_stop : () -> U
         .radius(.Is(cua_button / 2.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
         .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
         .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
-        .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive_capsule.pion@stillfail")
         .ground(.By(fn() {
           let c = comma_ui::colors()
           if b.pointed_in() { c.bg_tertiary } else { c.bg_secondary }
@@ -963,7 +960,6 @@ pub fn skydive_capsule_node(
           .radius(.Is(cua_button / 2.0), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .lines_up(.Is(Some(.Middle)), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .lies_along(.Is(.Middle), loc="src/sfpages/skydive_capsule.pion@stillfail")
-          .cursor(.By(fn() { if disabled() { Option::None } else { Some(.Hand) } }), loc="src/sfpages/skydive_capsule.pion@stillfail")
           .ground(.By(fn() {
             let c = comma_ui::colors()
             if disabled() { c.bg_secondary } else { c.fg_primary }

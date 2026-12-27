@@ -63,7 +63,7 @@ const STYLE = `
 }
 #handoff button {
   display: inline-flex; align-items: center; justify-content: center; margin: 0; border-radius: 999px;
-  font: inherit; font-weight: 500; cursor: pointer; -webkit-tap-highlight-color: transparent;
+  font: inherit; font-weight: 500; cursor: default; -webkit-tap-highlight-color: transparent;
   min-height: 38px; padding: 8px 20px; text-wrap: balance; word-break: auto-phrase;
   transition: background-color 150ms ease-out, border-color 150ms ease-out, color 150ms ease-out, transform 100ms ease-out;
 }

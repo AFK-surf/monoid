@@ -237,7 +237,7 @@ globalStyle("a", { color: "inherit", textDecoration: "none" });
 globalStyle('input[type="checkbox"]', {
   appearance: "none", display: "inline-grid", placeItems: "center", flex: "none", width: "18px", height: "18px", margin: "0",
   border: `1px solid ${vars.lineStrong}`, borderRadius: `calc(6px * ${vars.cornerScale})`, cornerShape: vars.cornerShape,
-  background: vars.canvas, cursor: "pointer", transition: `background ${vars.dur} ${vars.easeOut}, border-color ${vars.dur} ${vars.easeOut}`,
+  background: vars.canvas, cursor: "default", transition: `background ${vars.dur} ${vars.easeOut}, border-color ${vars.dur} ${vars.easeOut}`,
 });
 globalStyle('input[type="checkbox"]:hover:not(:disabled)', { borderColor: vars.fieldHover });
 globalStyle('input[type="checkbox"]:checked', { background: vars.primary, borderColor: vars.primary });

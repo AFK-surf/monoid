@@ -696,7 +696,6 @@ fn sd_picker_action_row(
     .radius(.Is(sd_picker_row_corner()), loc="src/sfpages/skydive.pion@stillfail")
     .focusable(.Is(true))
     .presses(.Is(true))
-    .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive.pion@stillfail")
     .says(.By(fn() { Some(view::said(view::Role::Button, label=label())) }), loc="src/sfpages/skydive.pion@stillfail")
     .ground(.By(fn() {
       if r.pointed_in() {
@@ -1016,7 +1015,6 @@ fn sd_open_account_picker(
                 .radius(.Is(sd_picker_row_corner()), loc="src/sfpages/skydive.pion@stillfail")
                 .focusable(.Is(true))
                 .presses(.Is(true))
-                .cursor(.Is(Some(.Hand)), loc="src/sfpages/skydive.pion@stillfail")
                 .says(.By(fn() {
                   match entry() {
                     Some(e) => Some(view::said(view::Role::Radio, label=e.title, check=if is_sel() { view::Check::On } else { view::Check::Off }))

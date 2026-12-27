@@ -691,6 +691,237 @@ sys.exit(bool(issues))
 PY
 }
 
+# Gate 12: controls with hover backgrounds stay Arrow; only the remote desktop cursor mapping and the hidden pine easter
+# egg may emit Cursor::Hand / .Hand cursor literals in production pion/ui and pion/app sources (one exact match each).
+gate_cursor_hand() {
+python3 - "$ROOT" <<'PY'
+import os, re, sys, tempfile
+
+ALLOW = {
+    "pion/app/packages/sfpages/src/screen_input.pion": ("fn -> Cursor returning .Hand", 1, r'"pointer"\s*=>\s*\.Hand\b'),
+    "pion/app/packages/sfnoel/src/winter_snow.pion": (".cursor(... .Hand ...)", 1, r"\.cursor\(\.Is\(Some\(\.Hand\)\),\s*loc=ws_loc\)"),
+}
+
+def strip_comments_and_strings(text):
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "/" and text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if c == "#" and text.startswith("#|", i):
+            j = text.find("\n", i)
+            j = n if j < 0 else j
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if c == '"':
+            j = i + 1
+            while j < n:
+                ch = text[j]
+                if ch == "\\":
+                    j += 2
+                    continue
+                if ch == '"':
+                    j += 1
+                    break
+                if ch == "\n":
+                    break
+                j += 1
+            out.append('"' + " " * max(0, j - i - 2) + '"')
+            i = j
+            continue
+        if c == "'":
+            j = i + 1
+            while j < n and text[j] != "'" and text[j] != "\n":
+                j += 2 if text[j] == "\\" else 1
+            j = min(j + 1, n)
+            out.append(" " * (j - i))
+            i = j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+HAND_ENUM = re.compile(r"\bCursor::Hand\b")
+HAND_BINDING = re.compile(r"\blet(?:\s+mut)?\s+[A-Za-z0-9_]+\s*:\s*(?:view::)?Cursor\s*=\s*")
+HAND_OVER_PRESSES = re.compile(r"\bhand_over_presses\s*\(\s*true\s*\)")
+DOT_HAND = re.compile(r"(?<![A-Za-z0-9_])\.Hand\b")
+SOME_HAND = re.compile(r"\bSome\s*\(\s*\.Hand\s*\)")
+CURSOR_CALL = re.compile(r"\.cursor\s*\(")
+FN_CURSOR = re.compile(r"\bfn\b[^;{}]*->\s*(?:view::)?Cursor\b[^;{}]*\{")
+
+def wslet_context(lines, ln):
+    # Check the enclosing statement (back to a blank line, brace boundary, or up to 6 lines) for Option[WsLet].
+    lo = max(0, ln - 6)
+    for k in range(ln - 1, lo - 1, -1):
+        line = lines[k]
+        if "Option[WsLet]" in line:
+            return True
+        if k < ln - 1 and (line.strip() == "" or "fn " in line or line.rstrip().endswith("}")):
+            break
+    return False
+
+def binding_rhs_end(code, start):
+    j = start
+    p_depth = 0
+    b_depth = 0
+    while j < len(code):
+        ch = code[j]
+        if ch == "(":
+            p_depth += 1
+        elif ch == ")":
+            p_depth = max(0, p_depth - 1)
+        elif ch == "{":
+            b_depth += 1
+        elif ch == "}":
+            if b_depth == 0:
+                break
+            b_depth -= 1
+        elif ch == ";" and p_depth == 0 and b_depth == 0:
+            break
+        elif ch == "\n" and p_depth == 0 and b_depth == 0:
+            before = code[start:j].rstrip()
+            rest = code[j + 1:].lstrip()
+            if before and not before.endswith("=") and not rest.startswith(("else", ".", "||", "&&")):
+                break
+        j += 1
+    return j
+
+def find_violations_in_text(rel, text):
+    code = strip_comments_and_strings(text)
+    lines = code.splitlines()
+    # Track exact occurrence positions (ln, pos) so overlapping matchers (.cursor + Some(.Hand)) count as one
+    # occurrence, while two distinct .Hand tokens on the same line count as two occurrences before line dedup.
+    by_occ = {}
+    def add_hit(pos, why):
+        ln = code.count("\n", 0, pos) + 1
+        by_occ.setdefault((ln, pos), why)
+    for m in HAND_OVER_PRESSES.finditer(code):
+        add_hit(m.start(), "hand_over_presses(true)")
+    for m in HAND_ENUM.finditer(code):
+        add_hit(m.start(), "Cursor::Hand")
+    for m in HAND_BINDING.finditer(code):
+        end = binding_rhs_end(code, m.end())
+        rhs = code[m.end():end]
+        for hm in DOT_HAND.finditer(rhs):
+            add_hit(m.end() + hm.start(), "typed Cursor = .Hand binding")
+    for m in CURSOR_CALL.finditer(code):
+        depth = 1
+        j = m.end()
+        while j < len(code) and depth > 0:
+            if code[j] == "(":
+                depth += 1
+            elif code[j] == ")":
+                depth -= 1
+            j += 1
+        arg = code[m.end():j - 1]
+        for hm in DOT_HAND.finditer(arg):
+            add_hit(m.end() + hm.start(), ".cursor(... .Hand ...)")
+    for m in FN_CURSOR.finditer(code):
+        depth = 1
+        j = m.end()
+        while j < len(code) and depth > 0:
+            if code[j] == "{":
+                depth += 1
+            elif code[j] == "}":
+                depth -= 1
+            j += 1
+        body = code[m.end():j - 1]
+        for hm in DOT_HAND.finditer(body):
+            add_hit(m.end() + hm.start(), "fn -> Cursor returning .Hand")
+    for m in SOME_HAND.finditer(code):
+        pos = m.start() + m.group(0).index(".Hand")
+        ln = code.count("\n", 0, pos) + 1
+        if wslet_context(lines, ln):
+            continue
+        add_hit(pos, "Some(.Hand)")
+    # Enforce allowlist counts per occurrence BEFORE per-line deduplication.
+    if rel in ALLOW:
+        allow_why, allow_max, allow_pat = ALLOW[rel]
+        allowed_used = 0
+        raw_lines = text.splitlines()
+        remaining = []
+        for (ln, pos) in sorted(by_occ):
+            why = by_occ[(ln, pos)]
+            raw_line = raw_lines[ln - 1] if 0 < ln <= len(raw_lines) else ""
+            if why == allow_why and allowed_used < allow_max and re.search(allow_pat, raw_line):
+                allowed_used += 1
+                continue
+            remaining.append((ln, why))
+    else:
+        remaining = [(ln, by_occ[(ln, pos)]) for (ln, pos) in sorted(by_occ)]
+    dedup = {}
+    for ln, why in remaining:
+        dedup.setdefault(ln, why)
+    return [(rel, ln, dedup[ln]) for ln in sorted(dedup)]
+
+def scan(root):
+    found = []
+    for sub in ("pion/ui/packages", "pion/app/packages"):
+        base = os.path.join(root, sub)
+        if not os.path.isdir(base):
+            continue
+        for pkg in sorted(os.listdir(base)):
+            src = os.path.join(base, pkg, "src")
+            if not os.path.isdir(src):
+                continue
+            for dirpath, dirnames, filenames in os.walk(src):
+                dirnames.sort()
+                for name in sorted(filenames):
+                    if not name.endswith(".pion") or name.endswith("_test.pion"):
+                        continue
+                    path = os.path.join(dirpath, name)
+                    rel = os.path.relpath(path, root).replace(os.sep, "/")
+                    with open(path, encoding="utf-8") as f:
+                        txt = f.read()
+                    if "Hand" not in txt and "hand_over_presses" not in txt:
+                        continue
+                    found.extend(find_violations_in_text(rel, txt))
+    return found
+
+# Self-test
+assert len(find_violations_in_text("pion/app/packages/a/src/b.pion", 'x.cursor(.Is(Some(.Hand)))')) == 1
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'x.cursor(.By(fn() { if ok { Some(.Hand) } else { None } }))')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'let c = view::Cursor::Hand')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'let c : view::Cursor = .Hand')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'let mut c : Cursor = .Hand')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'let c : view::Cursor = if on { .Hand } else { .Arrow }')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'let mut c : Cursor =\n  if on {\n    .Hand\n  } else {\n    .Arrow\n  }')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'tree.hand_over_presses(true)')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'fn shape() -> view::Cursor { match x { "p" => .Hand, _ => .Arrow } }')
+assert find_violations_in_text("pion/app/packages/a/src/b.pion", 'fn shape(\n  x : String\n) -> view::Cursor {\n  match x { "p" => .Hand, _ => .Arrow }\n}')
+assert not find_violations_in_text("pion/app/packages/a/src/b.pion", '// x.cursor(.Is(Some(.Hand)))\nlet s = "Cursor::Hand"\n// tree.hand_over_presses(true)')
+# Allowlist tightening: one exact match allowed, any second match (even on the same line) or hand_over_presses fails.
+assert not find_violations_in_text("pion/app/packages/sfpages/src/screen_input.pion", 'fn f() -> view::Cursor {\n  "pointer" => .Hand\n}')
+assert len(find_violations_in_text("pion/app/packages/sfpages/src/screen_input.pion", 'fn f() -> view::Cursor {\n  "pointer" => .Hand, _ => .Hand\n}')) == 1
+assert len(find_violations_in_text("pion/app/packages/sfpages/src/screen_input.pion", 'fn f() -> view::Cursor {\n  "pointer" => .Hand\n  "hand" => .Hand\n}')) == 1
+assert find_violations_in_text("pion/app/packages/sfpages/src/screen_input.pion", 'tree.hand_over_presses(true)')
+assert not find_violations_in_text("pion/app/packages/sfnoel/src/winter_snow.pion", 'b.cursor(.Is(Some(.Hand)), loc=ws_loc)')
+assert len(find_violations_in_text("pion/app/packages/sfnoel/src/winter_snow.pion", 'b.cursor(.Is(Some(.Hand)), loc=ws_loc)\nc.cursor(.Is(Some(.Hand)), loc=ws_loc)')) == 1
+# WsLet context: single-line and split-line allowed, unrelated Some(.Hand) later in the same file caught.
+assert not find_violations_in_text("pion/app/packages/sfnoel/src/winter_snow_ball.pion", 'let mut away : Option[WsLet] = Some(.Hand)')
+assert not find_violations_in_text("pion/app/packages/sfnoel/src/winter_snow_ball.pion", 'let mut away : Option[WsLet] =\n  if ok {\n    Some(.Hand)\n  } else {\n    None\n  }')
+assert len(find_violations_in_text("pion/app/packages/sfnoel/src/winter_snow_ball.pion", 'let mut away : Option[WsLet] = Some(.Hand)\n\nlet other = Some(.Hand)')) == 1
+with tempfile.TemporaryDirectory() as tmp:
+    p = os.path.join(tmp, "pion/ui/packages/sf/src")
+    os.makedirs(p)
+    with open(os.path.join(p, "bad.pion"), "w", encoding="utf-8") as f:
+        f.write("let c = Cursor::Hand\n")
+    with open(os.path.join(p, "ok_test.pion"), "w", encoding="utf-8") as f:
+        f.write("let c = Cursor::Hand\n")
+    assert [v[0] for v in scan(tmp)] == ["pion/ui/packages/sf/src/bad.pion"]
+
+issues = scan(sys.argv[1])
+for rel, ln, why in issues:
+    print(f"::error::{rel}:{ln}: forbidden {why} (controls with hover backgrounds must stay Arrow; only one exact match each in screen_input.pion and winter_snow.pion is allowlisted)", file=sys.stderr)
+if issues:
+    sys.exit(1)
+PY
+}
+
 run_gate 02_glass_liquid gate_glass_liquid
 run_gate 03_pion_mbc_test gate_pion_mbc_test
 run_gate 04_debug_assert gate_debug_assert
@@ -702,6 +933,7 @@ run_gate 09a_window_globals_self_test python3 "$ROOT/pion/app/scripts/check-wind
 run_gate 09b_window_globals python3 "$ROOT/pion/app/scripts/check-window-globals.py" "$ROOT"
 run_gate 10_new_chat_key gate_new_chat_key
 run_gate 11_mac_icon_assets gate_mac_icon_assets
+run_gate 12_cursor_hand gate_cursor_hand
 
 wait_gates
-echo "OK: check-hygiene.sh passed all 11 static hygiene gates"
+echo "OK: check-hygiene.sh passed all 12 static hygiene gates"

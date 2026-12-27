@@ -86,6 +86,8 @@ pub fn hover_ground_node(target : view::View, by? : view::View, on? : () -> Bool
   let color = match color { Some(v) => v, None => fn() { ui::tree_theme().color(.Hover) } }
 
   let src = by.unwrap_or(target)
+  // Callers needing a custom cursor (IBeam/Grab/NotAllowed) must bind `.cursor(...)` after calling this primitive.
+  src.cursor(.By(fn() { Some(src.tree.pressed_shape()) }), loc="src/controls/page_node.pion@ui") |> ignore
   let lit_fn = lit.unwrap_or(fn() { lit_node(src) })
   let labels = if comma_look_set.untracked() { target.lent(popover_labels_lent) } else { None }
   let morphs = fn() {
