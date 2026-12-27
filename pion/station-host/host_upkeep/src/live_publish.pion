@@ -650,14 +650,16 @@ fn live_publish(
           }
           // Phase 1B (cont.): unlocked snapshot simulation + P1 leaf prewrite + bundle pack warm-up.
           let prewrite = live_prewrite_pass(level,head,tf,retire,plan,stager,archive_releases)?
-          // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small) and commit.
+          // Phase 2: short lock to verify contended deps against fresh catalog (zero bulk LIST/HEAD/verify_small/DELETE) and commit.
+          let rollback_paths : Array[String] = []
           let cstats = LiveCommitStats::new()
           let outcome = s3_step("fence",fn() { with_catalog_write_lock(level.client.target,ws,head.origin,fn() { host_runtime::cancelled(level.stop) },
             fn() -> Result[LiveCommitOutcome,String] {
               if host_runtime::cancelled(level.stop) { return Err(S3_STOPPED) }
-              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,verified_packs=verified_packs,now_mono_ms=now_mono_ms) })
+              s3_step("publish",fn() { live_commit_pass(level,head,originals,light,tf,retire,seen,open_catalog,plan,stager,carry,proven,settled,archive_releases=archive_releases,commit_stats=Some(cstats),retained_logs=retained_logs,prewrite=Some(prewrite),allow_contended_retry=retries < LIVE_MAX_COMMIT_RETRIES,legacy_reuse_check=legacy_reuse_check,step_stats=step_stats,on_landed=on_landed,verified_packs=verified_packs,now_mono_ms=now_mono_ms,rollback_paths=Some(rollback_paths)) })
             },op="live_publish_commit",slow_detail=fn() -> String { cstats.detail() }) })
           let del_res = match cstats.cat { Some(c) => c.flush_deferred_delete(); None => Ok(()) }
+          let rb_res = live_delete_rollback_strict(cstats.cat, rollback_paths)
           live_finish_prewrite(level, prewrite, outcome.is_ok(), cstats.cat)
           let ok_outcome = match outcome {
             Ok(o) => o
@@ -680,6 +682,7 @@ fn live_publish(
                 Some(rl) => live_retained_logs_sync(rl, gen, head.batches, carry.logs)
                 None => carry.logs.length() == 0
               }
+              rb_res?
               del_res?
               if retained_complete && has_newer_head() { return Err(LIVE_STEP_YIELDED) }
               None

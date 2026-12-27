@@ -489,6 +489,7 @@ fn live_commit_pass(
   legacy_reuse_check : Option[LegacyReuseCheck] = None, step_stats : Option[S3StepStats] = None,
   on_landed : (Array[String]) -> Unit = fn(_) {}, verified_packs : Option[LiveVerifiedPacks] = None,
   now_mono_ms : () -> Int64 = fn() { clock_monotonic_us() / 1000L },
+  rollback_paths : Option[Array[String]] = None,
 ) -> Result[LiveCommitOutcome, String] {
   let t_enter = clock_monotonic_us() / 1000L
   let mut t_seg = t_enter
@@ -534,7 +535,14 @@ fn live_commit_pass(
       let deps = dr?
       match deps { Some((checked_inv, checked_meta)) => { inv = checked_inv; meta = checked_meta }; None => return Ok(Retry(true)) }
     } else {
-      match prewrite { Some(pw) => match pw.snap { Some(sp) => { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }; None => () }; None => () }
+      if let Some(pw) = prewrite {
+        if let Some(sp) = pw.snap { cat.seed_unchanged_leaves(sp); cat.seed_packs(sp, prioritize=true) }
+        if !round_swept && !obj_swept && !pw.aborted && (pw.adopt_present.length() > 0 || pw.adopt_broken.length() > 0) {
+          inv = LiveInventory::{ present: inv.present.copy(), broken: inv.broken.copy() }
+          for k in pw.adopt_broken.keys() { if !inv.present.contains(k) { inv.broken.set(k, true) } }
+          for k in pw.adopt_present.keys() { if !inv.broken.contains(k) { inv.present.set(k, true) } }
+        }
+      }
       for p in cat.previous { prev_set.set(p, true) }
       t_seg = live_cs_lap(commit_stats, 1, t_seg)
     }
@@ -542,13 +550,16 @@ fn live_commit_pass(
     if plan.hot && stager.missing > 0 {
       if let Some(ss) = step_stats { ss.rolled_back = true }
       if stager.uploaded_paths.length() > 0 {
-        // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE issuing DELETE,
-        // so a partial delete or lost response can never leave deleted objects cached for reuse.
+        // Fail-closed: invalidate uploaded paths from carry and retained_logs BEFORE releasing the lock
+        // for unlocked DELETE, so a partial delete or lost response can never leave deleted objects cached.
         carry.drop_paths(stager.uploaded_paths)
         if let Some(rl) = retained_logs { let _ = live_retained_logs_sync(rl, gen, head.batches, carry.logs) }
-        match cat.state {
-          Some(s) => cat.delete_retired(s, stager.uploaded_paths)?
-          None => if cat.sink.kind == station_replica::ReplicaSinkKind::ByoS3 { ca_delete_objects_strict(cat.client, stager.uploaded_paths)? } else { return Err("Missing fence state for broker delete") }
+        if cat.state.is_none() && cat.sink.kind != station_replica::ReplicaSinkKind::ByoS3 {
+          return Err("Missing fence state for broker delete")
+        }
+        match rollback_paths {
+          Some(out) => { for p in stager.uploaded_paths { out.push(p) } }
+          None => return Err("Missing rollback delete collector")
         }
       }
       return Ok(Stepped)
@@ -558,12 +569,17 @@ fn live_commit_pass(
     let adopted_bundles : Array[(LiveStagedBundle, Array[String])] = []
     for c in stager.cas_order {
       if !live_adopt_cas(cat, inv, c, contended, obj_swept, now_ms, carry, prev_set, adopted_new=Some(adopted_new),
-        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? { return Ok(Retry(false)) }
+        defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
+        defer_remote_prior=true)? { return Ok(Retry(false)) }
     }
-    let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set)?
+    let pre_deferred = [false]
+    let pre_broken = live_precheck_adopt_small_priors(cat, inv, stager.bundles, contended, prev_set,
+      defer_remote_prior=true, deferred=Some(pre_deferred))?
+    if pre_deferred[0] { return Ok(Retry(false)) }
     for b in stager.bundles {
       if !live_adopt_bundle(cat, inv, b, contended, obj_swept, now_ms, carry, prev_set, checked_broken=Some(pre_broken), adopted_new=Some(adopted_new), adopted_bundles=Some(adopted_bundles),
-        defer_sweep_head=allow_contended_retry, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths))? { return Ok(Retry(false)) }
+        defer_sweep_head=true, round_swept=round_swept, verified_sweep=Some(stager.verified_sweep_paths),
+        defer_remote_prior=true)? { return Ok(Retry(false)) }
     }
     for hash in stager.meta.keys() {
       let m = stager.meta[hash]
@@ -674,7 +690,7 @@ fn live_commit_pass(
             if prev_set.contains(l.path) { let _ = carry.logs.remove(batch); return Ok(Retry(false)) }
             let t_sw = clock_monotonic_us() / 1000L
             let sw_res = live_sweep_check_or_defer(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms, carry,
-              contended=contended, round_swept=round_swept, defer_sweep_head=allow_contended_retry, verified_sweep=Some(stager.verified_sweep_paths))
+              contended=contended, round_swept=round_swept, defer_sweep_head=true, verified_sweep=Some(stager.verified_sweep_paths))
             sweep_acc += clock_monotonic_us() / 1000L - t_sw
             if !sw_res? {
               if !carry.verify_paths.contains(l.path) { let _ = carry.logs.remove(batch) }
@@ -696,7 +712,7 @@ fn live_commit_pass(
             if obj_swept || now_ms - l.uploaded_at_ms >= LIVE_SWEEP_VERIFY_MS || now_ms < l.uploaded_at_ms {
               let t_sw = clock_monotonic_us() / 1000L
               let sw_res = live_sweep_check_or_defer(cat, l.path, l.uploaded_at_ms, obj_swept, now_ms, carry,
-                contended=contended, round_swept=round_swept, defer_sweep_head=allow_contended_retry, verified_sweep=Some(stager.verified_sweep_paths))
+                contended=contended, round_swept=round_swept, defer_sweep_head=true, verified_sweep=Some(stager.verified_sweep_paths))
               sweep_acc += clock_monotonic_us() / 1000L - t_sw
               if !sw_res? {
                 if !carry.verify_paths.contains(l.path) { let _ = carry.logs.remove(batch) }
