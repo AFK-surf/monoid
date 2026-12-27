@@ -110,10 +110,13 @@ struct StationSearches {
   mut find_sweep_after : Option[store::ChatFindSweepAfter]
   mut find_sweep_key : String
   /// Whether committed rows wait for a dedicated bounded progress push turn, how many background turns passed since
-  /// the last push, and whether a progress push is currently running (blocks `chat_find_settle` reentry).
+  /// the last push, whether a budgeted final push waits for the next turn (with its `chat_table_gen` snapshot), and
+  /// the active push projection mode (`Some(still_left)` during a push, `None` otherwise).
   mut find_refresh_due : Bool
   mut find_refresh_turns : Int
-  mut find_in_progress_push : Bool
+  mut find_push_final : Bool
+  mut find_push_final_gen : Int64
+  mut find_push_mode : Option[Bool]
   /// How many turns walked what was said (`search_said_turn`): whose turn it is.
   mut said_turns : Int
 }
@@ -144,7 +147,8 @@ fn StationSearches::new(wake : () -> Unit) -> StationSearches {
     find_filled: false, find_gen: 0L, find_log: [], find_kept: Map::new(), find_kept_order: [], find_walk_kept: Map::new(), find_walk_kept_order: [], find_owed: false,
     find_walks: Map::new(), find_asker: None, find_partial: false, find_defer: false, find_parts_walked: 0, said_turns: 0,
     find_gram_chunk: CHAT_FIND_GRAM_CHUNK, find_chunk_run: None, find_out_shrank: false, find_planned: None,
-    find_sweep_after: None, find_sweep_key: "", find_refresh_due: false, find_refresh_turns: 0, find_in_progress_push: false,
+    find_sweep_after: None, find_sweep_key: "", find_refresh_due: false, find_refresh_turns: 0,
+    find_push_final: false, find_push_final_gen: -1L, find_push_mode: None,
   }
 }
 
@@ -220,7 +224,9 @@ fn StationSearches::clear(self : StationSearches) -> Unit {
   self.find_sweep_key = ""
   self.find_refresh_due = false
   self.find_refresh_turns = 0
-  self.find_in_progress_push = false
+  self.find_push_final = false
+  self.find_push_final_gen = -1L
+  self.find_push_mode = None
 }
 
 fn ClientCore::search_station_attached(self : ClientCore, station : String) -> Unit {
@@ -653,20 +659,87 @@ fn ClientCore::chat_find_advance_sweep(self : ClientCore, key : String, plans : 
 /// Background turns between progress pushes while `find_owed && find_refresh_due` (a sweep wrap arms the next turn).
 let CHAT_FIND_PROGRESS_TURNS : Int = 12
 
-fn ClientCore::chat_find_progress_push_turn(self : ClientCore) -> Bool {
+fn ClientCore::chat_find_progress_push_turn(self : ClientCore, b : Option[sql::Budget]) -> Option[store::MaintStepped] {
   let s = self.station_searches
+  if s.find_push_final {
+    let gen = s.chat_table_gen.gen
+    let key = self.chat_find_key()
+    let mut still_left = gen != s.find_push_final_gen
+    if still_left && !self.chat_find_filling() {
+      match store::chat_find_all_made_within(self.db, b, key) {
+        sql::Within::Done(true) => {
+          still_left = false
+          s.find_checked = gen
+          if s.find_key != key { s.find_one = -1L }
+          s.find_key = key
+          s.find_left = false
+        }
+        sql::Within::Out(_) => return Some(store::MaintStepped::Out)
+        _ => ()
+      }
+    }
+    s.find_push_final = false
+    s.find_refresh_due = false
+    s.find_refresh_turns = 0
+    if !still_left {
+      s.find_owed = false
+    }
+    s.find_push_mode = Some(still_left)
+    self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+    s.find_push_mode = None
+    return Some(store::MaintStepped::More(still_left))
+  }
   if s.find_owed && s.find_refresh_due {
     if s.find_refresh_turns >= CHAT_FIND_PROGRESS_TURNS {
       s.find_refresh_due = false
       s.find_refresh_turns = 0
-      s.find_in_progress_push = true
+      s.find_push_mode = Some(true)
       self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
-      s.find_in_progress_push = false
-      return true
+      s.find_push_mode = None
+      return Some(store::MaintStepped::More(true))
     }
     s.find_refresh_turns += 1
   }
-  false
+  None
+}
+
+/// What a step of `chat.find` made and dropped, noted; `more` false: none left, the searches answered meanwhile said
+/// again (deferred to the next independent turn when `budgeted`).
+fn ClientCore::chat_find_stepped(
+  self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool,
+  inline~ : Bool = false, budgeted~ : Bool = false,
+) -> store::MaintStepped {
+  self.chat_find_made(made, gone, more)
+  let s = self.station_searches
+  if (inline || more) && (made.length() > 0 || gone.length() > 0) {
+    s.find_refresh_due = true
+  }
+  if inline {
+    // Never re-enter a subscription. The registered step owns every outstanding refresh.
+    if !more && made.length() == 1 && gone.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
+      s.find_one = s.chat_table_gen.gen
+    }
+  } else if !more {
+    s.find_refresh_due = false
+    s.find_refresh_turns = 0
+    s.find_planned = None
+    if s.find_owed {
+      if budgeted {
+        s.find_push_final = true
+        s.find_push_final_gen = s.chat_table_gen.gen
+        self.chat_find_clear_sweep()
+        return store::MaintStepped::More(true)
+      }
+      s.find_owed = false
+      s.find_push_mode = Some(false)
+      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
+      s.find_push_mode = None
+    }
+  }
+  if !more {
+    self.chat_find_clear_sweep()
+  }
+  store::MaintStepped::More(more)
 }
 
 fn ClientCore::chat_find_finish_sweep(
@@ -782,7 +855,7 @@ fn ClientCore::chat_find_planned_step(
         s.find_planned = None
       }
       let next_after = self.chat_find_finish_sweep(b, t0, run.key, after, part, !inline && run.at >= run.plans.length() && s.find_chunk_run.is_none())
-      self.chat_find_stepped(made_all, gone_all, next_after, inline=inline)
+      self.chat_find_stepped(made_all, gone_all, next_after, inline=inline, budgeted=b.is_some())
     }
     // (several: the next step writes fewer; one alone, in parts where it can be cut)
     sql::Within::Out(_) =>
@@ -840,15 +913,23 @@ fn ClientCore::chat_find_cut(self : ClientCore, left : Int) -> Unit {
 /// Whether a single-row chunk run (`at == 0` or `at > 0`) still matches the database after a `chat` generation bump.
 /// Checks `rowid`, `key` and `gram_made` (`_PARTS` after `at > 0`; `!= run.key` and `prev_gram_state` at `at == 0`),
 /// the 8 content fields against `listed_search_find`, and `prev` `title`/`rest` before vs after passing `dels`.
-fn ClientCore::chat_find_chunk_still_valid(self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun) -> sql::Within[Bool] {
+/// When invalid and still unmade (`row_key != run.key`), returns the live sweep cursor from `rec` with 0 extra SQL.
+fn ClientCore::chat_find_chunk_still_valid(
+  self : ClientCore, b : Option[sql::Budget], run : ChatFindChunkRun,
+) -> sql::Within[(Bool, Option[store::ChatFindSweepAfter])] {
   match store::chat_find_one_within(self.db, b, run.plan.station, run.plan.id) {
-    sql::Within::Done(None) => sql::Within::Done(false)
+    sql::Within::Done(None) => sql::Within::Done((false, None))
     sql::Within::Out(j) => sql::Within::Out(j)
     sql::Within::Refused(why) => sql::Within::Refused(why)
     sql::Within::Failed(e) => sql::Within::Failed(e)
     sql::Within::Done(Some((rec, row_key))) => {
+      let live_sweep = if row_key != run.key {
+        Some(store::ChatFindSweepAfter::{ key: row_key, last_active: rec.find_last_active, station: rec.station, id: rec.id })
+      } else {
+        None
+      }
       if rec.prev.cid != run.plan.cid {
-        return sql::Within::Done(false)
+        return sql::Within::Done((false, live_sweep))
       }
       let state_ok = if run.at > 0 {
         row_key == "" && rec.prev.gram_state == store::CHAT_FIND_GRAMS_PARTS
@@ -856,7 +937,7 @@ fn ClientCore::chat_find_chunk_still_valid(self : ClientCore, b : Option[sql::Bu
         row_key != run.key && rec.prev.gram_state == run.plan.prev_gram_state
       }
       if !state_ok {
-        return sql::Within::Done(false)
+        return sql::Within::Done((false, live_sweep))
       }
       let dels = run.plan.del_k0.length() + run.plan.del_k1.length()
       match (run.plan.made, rec.json) {
@@ -866,26 +947,36 @@ fn ClientCore::chat_find_chunk_still_valid(self : ClientCore, b : Option[sql::Bu
           live.session == m.session && live.agents == m.agents && live.shared == m.shared && live.title == m.title && live.rest == m.rest
           let want_title = if run.at > dels { m.title } else { run.plan.prev_title }
           let want_rest = if run.at > dels { m.rest } else { run.plan.prev_rest }
-          sql::Within::Done(same_made && rec.prev.title == want_title && rec.prev.rest == want_rest)
+          if same_made && rec.prev.title == want_title && rec.prev.rest == want_rest {
+            sql::Within::Done((true, None))
+          } else {
+            sql::Within::Done((false, live_sweep))
+          }
         }
-        (None, None) => sql::Within::Done(rec.prev.title == run.plan.prev_title && rec.prev.rest == run.plan.prev_rest)
-        _ => sql::Within::Done(false)
+        (None, None) =>
+        if rec.prev.title == run.plan.prev_title && rec.prev.rest == run.plan.prev_rest {
+          sql::Within::Done((true, None))
+        } else {
+          sql::Within::Done((false, live_sweep))
+        }
+        _ => sql::Within::Done((false, live_sweep))
       }
     }
   }
 }
 
 /// Handle a cross-generation `find_chunk_run` (`at == 0` or `at > 0`). Returns `(read_b, early)`: `early = Some(res)`
-/// ends the step; `None` means the row changed, `find_sweep_after` moved past it, and the caller scans on with `read_b`.
+/// ends the step; `None` means the row changed, `find_sweep_after` moved past the later of its planned and live keys,
+/// and the caller continues with `read_b` (keeping any remaining rows in `find_planned`).
 fn ClientCore::chat_find_recheck_chunk(
-  self : ClientCore, b : Option[sql::Budget], t0 : Int64, key : String, run : ChatFindChunkRun, inline : Bool,
+  self : ClientCore, b : Option[sql::Budget], read_b : Option[sql::Budget], t0 : Int64, key : String, run : ChatFindChunkRun, inline : Bool,
 ) -> (Option[sql::Budget], Option[store::MaintStepped]) {
   let s = self.station_searches
   if inline {
-    return (b, Some(store::MaintStepped::More(true)))
+    return (read_b, Some(store::MaintStepped::More(true)))
   }
-  match self.chat_find_chunk_still_valid(b, run) {
-    sql::Within::Done(true) => {
+  match self.chat_find_chunk_still_valid(read_b, run) {
+    sql::Within::Done((true, _)) => {
       run.gen = s.chat_table_gen.gen
       // The write that moved `gen` may have dirtied another row, so keep `find_owed` armed when this row ends.
       // Any remaining rows in `find_planned` stay queued and are PK-rechecked one per turn before writing.
@@ -895,27 +986,35 @@ fn ClientCore::chat_find_recheck_chunk(
         None => (b, Some(store::MaintStepped::Out))
       }
     }
-    sql::Within::Done(false) => {
-      self.chat_find_set_sweep(key, run.plan.sweep_after())
+    sql::Within::Done((false, live_sweep)) => {
+      let mut cursor = run.plan.sweep_after()
+      match live_sweep {
+        Some(live) => if store::chat_find_sweep_after_later(live, cursor) { cursor = live }
+        None => ()
+      }
+      match s.find_sweep_after {
+        Some(cur) => if s.find_sweep_key == key && store::chat_find_sweep_after_later(cur, cursor) { cursor = cur }
+        None => ()
+      }
+      self.chat_find_set_sweep(key, cursor)
       s.find_chunk_run = None
-      s.find_planned = None
       match self.chat_find_left_budget(b, t0) {
         Some(rem) => (rem, None)
-        None => (b, Some(store::MaintStepped::Out))
+        None => (read_b, Some(store::MaintStepped::Out))
       }
     }
-    sql::Within::Out(_) => (b, Some(store::MaintStepped::Out))
+    sql::Within::Out(_) => (read_b, Some(store::MaintStepped::Out))
     sql::Within::Refused(why) => {
       s.find_chunk_run = None
       s.find_planned = None
       self.chat_find_clear_sweep()
-      (b, Some(store::MaintStepped::Refused(why)))
+      (read_b, Some(store::MaintStepped::Refused(why)))
     }
     sql::Within::Failed(e) => {
       s.find_chunk_run = None
       s.find_planned = None
       self.chat_find_clear_sweep()
-      (b, Some(store::maint_failed(e)))
+      (read_b, Some(store::maint_failed(e)))
     }
   }
 }
@@ -955,8 +1054,8 @@ fn ClientCore::chat_find_chunk_step(
       s.find_gram_chunk = CHAT_FIND_GRAM_CHUNK
       let next_after = self.chat_find_finish_sweep(b, t0, run.key, run.more_after, [run.plan], !inline)
       match run.plan.made {
-        Some(m) => self.chat_find_stepped([m], [], next_after, inline=inline)
-        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], next_after, inline=inline)
+        Some(m) => self.chat_find_stepped([m], [], next_after, inline=inline, budgeted=b.is_some())
+        None => self.chat_find_stepped([], [(run.plan.station, run.plan.id)], next_after, inline=inline, budgeted=b.is_some())
       }
     }
     sql::Within::Out(_) => {

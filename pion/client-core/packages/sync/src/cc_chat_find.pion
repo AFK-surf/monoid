@@ -151,6 +151,7 @@ fn ClientCore::chat_find_filling(self : ClientCore) -> Bool {
 /// Whether rows are left to make (or mark), asked of the database only where `chat` was written or the key changed
 /// since it was last asked.
 fn ClientCore::chat_find_left(self : ClientCore) -> Bool {
+  match self.station_searches.find_push_mode { Some(left) => return left; None => () }
   self.ensure_search_chat_observer()
   let s = self.station_searches
   let gen = s.chat_table_gen.gen
@@ -329,7 +330,12 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   if !self.chat_find_kept() || self.db.is_read_only() {
     return store::MaintStepped::More(false)
   }
-  if !inline && self.chat_find_progress_push_turn() { return store::MaintStepped::More(true) }
+  if !inline {
+    match self.chat_find_progress_push_turn(b) {
+      Some(step) => return step
+      None => ()
+    }
+  }
   if self.chat_find_filling() {
     match store::chat_find_fill_at(self.db) {
       Some(at) =>
@@ -350,7 +356,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
       return self.chat_find_chunk_step(b, t0, b, run, inline=inline)
     } else if run.key == key {
-      let (rem, early) = self.chat_find_recheck_chunk(b, t0, key, run, inline)
+      let (rem, early) = self.chat_find_recheck_chunk(b, read_b, t0, key, run, inline)
       match early {
         Some(res) => return res
         None => read_b = rem
@@ -360,27 +366,30 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     }
     None => ()
   }
-  match s.find_planned {
-    Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
-      return self.chat_find_planned_step(b, t0, read_b, run, n, inline=inline)
-    } else if inline && run.key == key && run.at < run.plans.length() {
-      return store::MaintStepped::More(true)
-    } else if !inline && run.key == key && run.at < run.plans.length() {
-      let promoted = ChatFindChunkRun::{ gen: run.gen, key, plan: run.plans[run.at], at: 0, more_after: true }
-      run.at += 1
-      if run.at >= run.plans.length() {
+  while true {
+    match s.find_planned {
+      Some(run) => if run.gen == s.chat_table_gen.gen && run.key == key {
+        return self.chat_find_planned_step(b, t0, read_b, run, n, inline=inline)
+      } else if inline && run.key == key && run.at < run.plans.length() {
+        return store::MaintStepped::More(true)
+      } else if !inline && run.key == key && run.at < run.plans.length() {
+        let promoted = ChatFindChunkRun::{ gen: run.gen, key, plan: run.plans[run.at], at: 0, more_after: true }
+        run.at += 1
+        if run.at >= run.plans.length() {
+          s.find_planned = None
+        }
+        s.find_chunk_run = Some(promoted)
+        let (rem, early) = self.chat_find_recheck_chunk(b, read_b, t0, key, promoted, false)
+        match early {
+          Some(res) => return res
+          None => read_b = rem
+        }
+      } else {
         s.find_planned = None
+        break
       }
-      s.find_chunk_run = Some(promoted)
-      let (rem, early) = self.chat_find_recheck_chunk(b, t0, key, promoted, false)
-      match early {
-        Some(res) => return res
-        None => read_b = rem
-      }
-    } else {
-      s.find_planned = None
+      None => break
     }
-    None => ()
   }
   let (records, had_sweep, early) = self.chat_find_read_unmade(b, read_b, t0, key, n, inline)
   match early {
@@ -388,7 +397,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
     None => ()
   }
   if records.length() == 0 {
-    return self.chat_find_stepped([], [], false, inline=inline)
+    return self.chat_find_stepped([], [], false, inline=inline, budgeted=b.is_some())
   }
   let step_ms = match b { Some(bb) => bb.ms; None => None }
   let cap = match b {
@@ -435,7 +444,7 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   match w {
     sql::Within::Done(_) => {
       let next_more = self.chat_find_finish_sweep(b, t0, key, more, plans, had_sweep && !cut && records.length() < n)
-      self.chat_find_stepped(made_all, gone_all, next_more, inline=inline)
+      self.chat_find_stepped(made_all, gone_all, next_more, inline=inline, budgeted=b.is_some())
     }
     sql::Within::Out(_) => {
       // (one row alone is written in parts from the next step on; several under a budget of time, fewer a step)
@@ -461,35 +470,6 @@ fn ClientCore::chat_find_maint_step(self : ClientCore, b : Option[sql::Budget], 
   }
 }
 
-/// What a step of `chat.find` made and dropped, noted; `more` false: none left, the searches answered meanwhile said
-/// again.
-fn ClientCore::chat_find_stepped(self : ClientCore, made : Array[store::ChatFindMade], gone : Array[(String, String)], more : Bool, inline~ : Bool = false) -> store::MaintStepped {
-  self.chat_find_made(made, gone, more)
-  let s = self.station_searches
-  if (inline || more) && (made.length() > 0 || gone.length() > 0) {
-    s.find_refresh_due = true
-  }
-  if inline {
-    // Never re-enter a subscription. The registered step owns every outstanding refresh.
-    if !more && made.length() == 1 && gone.length() == 0 && !s.find_owed && s.find_walks.length() == 0 && !s.find_partial {
-      s.find_one = s.chat_table_gen.gen
-    }
-  } else if !more {
-    s.find_refresh_due = false
-    s.find_refresh_turns = 0
-    s.find_in_progress_push = false
-    s.find_planned = None
-    if s.find_owed {
-      s.find_owed = false
-      self.push_subs_where(fn(t : protocol::Topic) -> Bool { t.name == "search" || t.name == "chatSearch" || t.name == "shareIn" })
-    }
-  }
-  if !more {
-    self.chat_find_clear_sweep()
-  }
-  store::MaintStepped::More(more)
-}
-
 /// Whether `chat.find`'s last step out of its budget was at its least: not where it cut the part a row is written in.
 fn ClientCore::chat_find_at_least(self : ClientCore) -> Bool {
   !self.station_searches.find_out_shrank
@@ -499,7 +479,11 @@ fn ClientCore::chat_find_at_least(self : ClientCore) -> Bool {
 /// opens a database from before), its answer saying so (`ChatSearchView.reading`, `search`'s `wait.reading`) till
 /// they are made and it is said again.
 pub fn ClientCore::chat_find_reading(self : ClientCore) -> Bool {
-  self.station_searches.find_partial || (self.chat_find_kept() && !self.db.is_read_only() && self.chat_find_left())
+  let s = self.station_searches
+  match s.find_push_mode {
+    Some(still_left) => s.find_partial || (self.chat_find_kept() && !self.db.is_read_only() && still_left)
+    None => s.find_partial || (self.chat_find_kept() && !self.db.is_read_only() && self.chat_find_left())
+  }
 }
 
 /// `answer` of page `topic` (`search`, `chatSearch`), its searches walked in parts where they are long
@@ -536,12 +520,25 @@ fn ClientCore::chat_find_asked_of[T](self : ClientCore, c : ClientCore, answer :
   let cs = c.station_searches
   let before = cs.find_asker
   let partial = cs.find_partial
+  let push_before = cs.find_push_mode
   cs.find_asker = self.station_searches.find_asker
   cs.find_partial = false
+  if self.station_searches.find_push_mode.is_some() && cs.find_push_mode.is_none() {
+    if cs.find_checked == cs.chat_table_gen.gen && cs.find_key == c.chat_find_key() {
+      cs.find_push_mode = Some(cs.find_left)
+    } else {
+      if !c.db.is_read_only() && c.chat_find_kept() {
+        cs.find_owed = true
+        c.maint_add(maint_task("chat.find", MaintJob::ChatFind))
+      }
+      cs.find_push_mode = Some(true)
+    }
+  }
   let out = answer()
   let took_part = cs.find_partial
   cs.find_asker = before
   cs.find_partial = partial
+  cs.find_push_mode = push_before
   if took_part {
     self.station_searches.find_partial = true
   }
@@ -891,7 +888,7 @@ pub fn ClientCore::chat_find_turn(self : ClientCore) -> Bool {
 /// The rows a search reads made first where few are left (those a station's last writes marked); the search
 /// answered with rows left is said again once they are made (`find_owed`).
 fn ClientCore::chat_find_settle(self : ClientCore) -> Unit {
-  if self.station_searches.find_in_progress_push { return }
+  if self.station_searches.find_push_mode.is_some() { return }
   // (asked of the database each search, one probe of the index: a write this core's statements did not say, as
   // another core's or a test's at the database, marks rows all the same)
   self.station_searches.find_checked = -1L

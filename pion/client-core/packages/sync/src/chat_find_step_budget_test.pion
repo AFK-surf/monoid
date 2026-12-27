@@ -1495,12 +1495,12 @@ test "chat.find: progress push delivers completed other-station row and lets roo
       if !inline_checked && st.find_refresh_due && st.find_sweep_after.is_some() && !sb_sub_value(core, 83L).contains("c-0") {
         // Inline wrap must not push subscriptions or arm/consume the background progress push turn.
         inline_checked = true
-        sb_must(!st.find_in_progress_push, tag + ": pre-wrap state")
+        sb_must(st.find_push_mode.is_none() && !st.find_push_final, tag + ": pre-wrap state")
         let saved_after = st.find_sweep_after
         let saved_key = st.find_sweep_key
         let saved_turns = st.find_refresh_turns
         let _ = core.chat_find_maint_step(Some(sql::budget(steps=Some(32000L), ms=Some(8L), give_way=true)), CHAT_FIND_INLINE, inline=true)
-        sb_must(st.find_refresh_due && st.find_refresh_turns == saved_turns && !st.find_in_progress_push && !sb_sub_value(core, 83L).contains("c-0"), tag + ": inline wrap stayed silent")
+        sb_must(st.find_refresh_due && st.find_refresh_turns == saved_turns && st.find_push_mode.is_none() && !st.find_push_final && !sb_sub_value(core, 83L).contains("c-0"), tag + ": inline wrap stayed silent")
         st.find_sweep_after = saved_after
         st.find_sweep_key = saved_key
       }
@@ -1510,7 +1510,7 @@ test "chat.find: progress push delivers completed other-station row and lets roo
       if c0_clean == 0 && sb_is_clean(core, "c-0") { c0_clean = i }
       if c0_seen == 0 && sb_sub_value(core, 83L).contains("c-0") {
         c0_seen = i
-        sb_must(st.find_owed && !st.find_in_progress_push, tag + ": progress push delivered c-0 at i=" + i.to_string() + " with hot_clean=" + sb_is_clean(core, "c-999").to_string() + " last=" + core.maint_last_step_name() + " room=" + room.to_string())
+        sb_must(st.find_owed && st.find_push_mode.is_none(), tag + ": progress push delivered c-0 at i=" + i.to_string() + " with hot_clean=" + sb_is_clean(core, "c-999").to_string() + " last=" + core.maint_last_step_name() + " room=" + room.to_string())
       }
       if c0_seen > 0 && room == 2 && !core.maint_has("room.vacuum") && !core.maint_has("room.trim") { break }
     }
@@ -1524,7 +1524,7 @@ test "chat.find: progress push delivers completed other-station row and lets roo
       let _ = core.maint_turn(clock.now, quiet, web)
       drain += 1
     }
-    sb_must(!st.find_owed && !st.find_refresh_due && st.find_refresh_turns == 0 && !st.find_in_progress_push && core.maint_pending() == 0 && ck_check(core.db, "wrap-yield-" + tag) == 0, tag + ": drained cleanly")
+    sb_must(!st.find_owed && !st.find_refresh_due && st.find_refresh_turns == 0 && !st.find_push_final && st.find_push_mode.is_none() && core.maint_pending() == 0 && ck_check(core.db, "wrap-yield-" + tag) == 0, tag + ": drained cleanly")
     core.stop()
     sb_done(clock, s)
   }
@@ -1742,7 +1742,7 @@ test "chat.find: continuous older inserts and falling lastActiveAt deliver c-0 a
       let mut room = 0
       for i in 1..<65 {
         if i > 1 {
-          let active = if mode == "moving" && i >= 4 { 900 - i } else { 10000 }
+          let active = if mode == "moving" && i >= 2 { 900 - i } else { 10000 }
           b6b_event(core, "chat-shared", "{\"id\":\"c-999\",\"session\":\"c-999\",\"thread\":999,\"title\":\"" + titles[i % 3] + "\",\"lastActiveAt\":" + active.to_string() + ",\"at\":" + (i + 10000).to_string() + "}")
         }
         if mode == "older" && i >= 4 {
@@ -1784,18 +1784,16 @@ test "chat.find: wrap turn with 0ms or 1ms left defers push without extra SQL or
           let q = j_str(args, "sql")
           let is_batch = q.contains("LEFT JOIN chat AS c")
           let is_all = q.starts_with("SELECT 1 FROM chat_find WHERE key <")
-          if armed[0] {
-            if is_batch { batches[0] += 1 }
-            if op == "sql.begin" { begins[0] += 1 }
-            if is_all {
-              probes[0] += 1
-              match base_codec::json_get(args, "budget") {
-                Some(b) => match base_codec::json_get(b, "ms") {
-                  Some(base_codec::Json::Num(v, _)) => probe_ms[0] = v.to_int64()
-                  _ => probe_ms[0] = -1L
-                }
-                None => probe_ms[0] = -2L
+          if is_batch { batches[0] += 1 }
+          if op == "sql.begin" { begins[0] += 1 }
+          if is_all {
+            probes[0] += 1
+            match base_codec::json_get(args, "budget") {
+              Some(b) => match base_codec::json_get(b, "ms") {
+                Some(base_codec::Json::Num(v, _)) => probe_ms[0] = v.to_int64()
+                _ => probe_ms[0] = -1L
               }
+              None => probe_ms[0] = -2L
             }
           }
           let out = s.answer(op, args)
@@ -1839,6 +1837,10 @@ test "chat.find: wrap turn with 0ms or 1ms left defers push without extra SQL or
       }
       sb_must(st.find_refresh_due && st.find_sweep_after.is_some() && sb_is_clean(core, "c-0"), tag + ": setup")
       clock.read_ms = 0L
+      batches[0] = 0
+      begins[0] = 0
+      probes[0] = 0
+      probe_ms[0] = -2L
       armed[0] = true
       let t0 = clock.look()
       let _ = core.maint_turn(clock.now + 10L, quiet, web)
@@ -1850,10 +1852,315 @@ test "chat.find: wrap turn with 0ms or 1ms left defers push without extra SQL or
       batches[0] = 0
       begins[0] = 0
       probes[0] = 0
+      probe_ms[0] = -2L
       let _ = core.maint_turn(clock.now + 20L, quiet, web)
-      sb_must(batches[0] == 0 && begins[0] == 0 && probes[0] == 0 && sb_sub_value(core, 83L).contains("c-0") && !st.find_refresh_due && st.find_owed, tag + ": push turn delivered without reentry")
+      sb_must(batches[0] == 0 && begins[0] == 0 && probes[0] == 0 && probe_ms[0] == -2L && sb_sub_value(core, 83L).contains("c-0") && !st.find_refresh_due && st.find_owed, tag + ": push turn delivered without reentry")
       core.stop()
       sb_done(clock, s)
     }
+  }
+}
+
+struct SbPushSpy {
+  mut batches : Int
+  mut begins : Int
+  mut writes : Int
+  mut probes : Int
+  mut unbudgeted_probes : Int
+}
+
+fn sb_push_spy() -> SbPushSpy {
+  SbPushSpy::{ batches: 0, begins: 0, writes: 0, probes: 0, unbudgeted_probes: 0 }
+}
+
+fn SbPushSpy::reset(self : SbPushSpy) -> Unit {
+  self.batches = 0
+  self.begins = 0
+  self.writes = 0
+  self.probes = 0
+  self.unbudgeted_probes = 0
+}
+
+fn sb_push_spy_core(
+  rt : effect::Runtime, s : sqlite_shell::SqliteShell, name : String, ws : String, station_id : String,
+  station_name : String, sub : String, email : String,
+) -> (ClientCore, SbPushSpy) {
+  let ps = sb_push_spy()
+  seed_empty_account(s, name)
+  let sh = shell::Shell::stood_in(
+    rt,
+    fn(_id : Int64, _op : String, _a : base_codec::Json, _b : Option[Bytes]) -> Unit { },
+    fn(op : String, args : base_codec::Json) -> shell::AskResult {
+      let q = j_str(args, "sql")
+      if q.contains("LEFT JOIN chat AS c") { ps.batches += 1 }
+      if op == "sql.begin" { ps.begins += 1 }
+      if (op == "sql.run" || op == "sql.exec") && sb_writes(q) { ps.writes += 1 }
+      if q.starts_with("SELECT 1 FROM chat_find WHERE key <") {
+        ps.probes += 1
+        match base_codec::json_get(args, "budget") {
+          Some(b) => match base_codec::json_get(b, "ms") {
+            Some(base_codec::Json::Num(_, _)) => ()
+            _ => ps.unbudgeted_probes += 1
+          }
+          None => ps.unbudgeted_probes += 1
+        }
+      }
+      s.answer(op, args)
+    },
+    fn(n : Int) -> Bytes { Bytes::new(n) },
+  )
+  let h = match store::open_account_db(sh, name) {
+    sql::SqlResult::Ok(v) => v
+    sql::SqlResult::Err(e) => panic("chat_find_step_budget_test: open push spy: " + e.message)
+  }
+  let core = ClientCore::new(ws, ws + "/" + station_id, rt, h.db, SimStation::new(rt).transport(), fn() -> Unit {})
+  core.membership.set_unauthenticated(false)
+  core.set_viewer(email, sub=sub, role="owner")
+  let _ = core.commit_cloud_me(mt_make_me(sub, email, [(ws, "W-" + station_id, "owner")]), req_seq=1L)
+  let _ = store::upsert_workspace(
+    core.db,
+    ws,
+    "{\"id\":\"" + ws + "\",\"name\":\"W-" + station_id + "\",\"role\":\"owner\",\"stations\":[{\"id\":\"" + station_id + "\",\"name\":\"" + station_name + "\",\"online\":true}]}",
+    confirmed=Some(1000L),
+  )
+  (core, ps)
+}
+
+test "chat.find: P1-1 descending hot row never starves older row across multi, single, and cut batches" {
+  let title0 = ck_letters(0x4E00, 257)
+  let query0 = ck_letters(0x4E00, 2)
+  let titles = [ck_letters(0x5400, 129), ck_letters(0x5600, 129), ck_letters(0x5800, 129)]
+  let b = Some(sb_budget())
+
+  // Multi-row batch: c-999 drops below c-0 on turn 2 while c-0 waits in find_planned.
+  let clock1 = sb_clock()
+  let (rt1, s1) = sb_shell(clock1)
+  let core1 = cfp_core(rt1, s1, "acct-sb-p11-multi", 0)
+  core1.set_maint_web(false)
+  sb_upsert_hot(core1, titles[0])
+  ck_finish(core1)
+  cfn_put(core1, CFN_B, 0, 1000, None, doc=Some("{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":1000}"))
+  sb_upsert_hot(core1, titles[1])
+  clock1.read_ms = 2L
+  let _ = sif_sub(core1, 83, "search", query0)
+  core1.maint_begin()
+  let quiet1 = Some(maint_quiet_of(clock1.now, false, false))
+  clock1.now += 10L
+  let _ = core1.maint_turn(clock1.now, quiet1, false)
+  sb_must(core1.station_searches.find_chunk_run.is_some() && core1.station_searches.find_planned.is_some(), "p11-multi: turn 1 held c-0 behind c-999")
+  let mut done1 = 0
+  for i in 2..<10 {
+    b6b_event(core1, "chat-shared", "{\"id\":\"c-999\",\"session\":\"c-999\",\"thread\":999,\"title\":\"" + titles[i % 3] + "\",\"lastActiveAt\":" + (900 - i).to_string() + ",\"at\":" + (10000 + i).to_string() + "}")
+    clock1.now += 10L
+    let _ = core1.maint_turn(clock1.now, quiet1, false)
+    if sb_is_clean(core1, "c-0") {
+      done1 = i
+      break
+    }
+  }
+  sb_must(done1 == 3, "p11-multi: c-0 finished at turn " + done1.to_string())
+  sb_must(ck_check(core1.db, "p11-multi") <= 1, "p11-multi: clean grams while c-999 may be in parts")
+  core1.stop()
+  sb_done(clock1, s1)
+
+  // Single-row batch (n = 1): live_sweep jumps past descending c-999 (10000 -> 898) straight to c-0 (500).
+  let clock2 = sb_clock()
+  let (rt2, s2) = sb_shell(clock2)
+  let core2 = cfp_core(rt2, s2, "acct-sb-p11-single", 0)
+  core2.set_maint_web(false)
+  sb_upsert_hot(core2, titles[0])
+  ck_finish(core2)
+  cfn_put(core2, CFN_B, 0, 500, None, doc=Some("{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":500}"))
+  sb_upsert_hot(core2, titles[1])
+  let _ = core2.chat_find_maint_step(b, 1)
+  match core2.station_searches.find_chunk_run {
+    Some(r) => sb_must(r.plan.id == "c-999" && r.at == CHAT_FIND_GRAM_CHUNK, "p11-single: turn 1 wrote 512/514 of c-999")
+    None => panic("chat_find_step_budget_test: p11-single expected c-999 chunk run")
+  }
+  sb_must(core2.station_searches.find_planned.is_none(), "p11-single: no planned queue with n=1")
+  b6b_event(core2, "chat-shared", "{\"id\":\"c-999\",\"session\":\"c-999\",\"thread\":999,\"title\":\"" + titles[2] + "\",\"lastActiveAt\":898,\"at\":10002}")
+  let _ = core2.chat_find_maint_step(b, 1)
+  match core2.station_searches.find_chunk_run {
+    Some(r) => sb_must(r.plan.id == "c-0" && r.at == CHAT_FIND_GRAM_CHUNK, "p11-single: turn 2 skipped descending c-999 to c-0, got " + r.plan.id)
+    None => panic("chat_find_step_budget_test: p11-single expected c-0 chunk run on turn 2")
+  }
+  let _ = core2.chat_find_maint_step(b, 1)
+  sb_must(sb_is_clean(core2, "c-0") && ck_check(core2.db, "p11-single") == 1, "p11-single: c-0 finished cleanly while c-999 stays in parts")
+  core2.stop()
+  sb_done(clock2, s2)
+
+  // Multi-invalidated find_planned (at=0): while loop skips both invalidated A1 and A2 and writes B in the same turn.
+  let clock3 = sb_clock()
+  let (rt3, s3) = sb_shell(clock3)
+  let core3 = cfp_core(rt3, s3, "acct-sb-p11-cut", 0)
+  core3.set_maint_web(false)
+  cfn_put(core3, CFN_A, 998, 10000, None, doc=Some("{\"id\":\"c-998\",\"title\":\"" + titles[0] + "\",\"lastActiveAt\":10000}"))
+  cfn_put(core3, CFN_A, 997, 9000, None, doc=Some("{\"id\":\"c-997\",\"title\":\"" + titles[1] + "\",\"lastActiveAt\":9000}"))
+  cfn_put(core3, CFN_B, 0, 1000, None, doc=Some("{\"id\":\"c-0\",\"title\":\"" + title0 + "\",\"lastActiveAt\":1000}"))
+  clock3.read_ms = store::MAINT_STEP_MS / 2L
+  let _ = core3.chat_find_maint_step(b, 64)
+  match core3.station_searches.find_planned {
+    Some(p) => sb_must(p.at == 0 && p.plans.length() == 3, "p11-cut: turn 1 held [c-998, c-997, c-0] at at=0")
+    None => panic("chat_find_step_budget_test: p11-cut expected held find_planned")
+  }
+  clock3.read_ms = 0L
+  cfn_put(core3, CFN_A, 998, 898, None, doc=Some("{\"id\":\"c-998\",\"title\":\"" + titles[2] + "\",\"lastActiveAt\":898}"))
+  cfn_put(core3, CFN_A, 997, 897, None, doc=Some("{\"id\":\"c-997\",\"title\":\"" + titles[0] + "\",\"lastActiveAt\":897}"))
+  let _ = core3.chat_find_maint_step(b, 64)
+  match core3.station_searches.find_chunk_run {
+    Some(r) => sb_must(r.plan.id == "c-0" && r.at == CHAT_FIND_GRAM_CHUNK, "p11-cut: promoted past c-998 and c-997 straight to c-0, got " + r.plan.id)
+    None => panic("chat_find_step_budget_test: p11-cut expected c-0 chunk run after skipping A1 and A2")
+  }
+  let _ = core3.chat_find_maint_step(b, 64)
+  sb_must(sb_is_clean(core3, "c-0") && ck_check(core3.db, "p11-cut") == 0, "p11-cut: c-0 finished cleanly")
+  core3.stop()
+  sb_done(clock3, s3)
+}
+
+test "chat.find: P1-2 progress and final push avoid unbudgeted probes and peer inline writes" {
+  let other_ws = "01ARZ3NDEKTSV4RRFFQ69G5FAW"
+  let other_st = other_ws + "/st2"
+  let query0 = "beacon"
+  let clock = sb_clock()
+  let (rt, sa) = sb_shell(clock)
+  let sb = sqlite_shell::SqliteShell::new(rt)
+  let (a, psa) = sb_push_spy_core(rt, sa, "acct-sb-p12-a", CF_WS, "maple", "Maple", "s1", "lin@example.com")
+  let (b, psb) = sb_push_spy_core(rt, sb, "acct-sb-p12-b", other_ws, "st2", "Osaka", "s2", "peer@example.com")
+  let owner = fn(ws : String) -> Option[ClientCore] { if ws == CF_WS { Some(a) } else if ws == other_ws { Some(b) } else { None } }
+  a.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { true } }))
+  b.set_slot_peers(Some(SlotPeers::{ cores: fn() -> Array[ClientCore] { [a, b] }, owner, answers_all: fn() -> Bool { false } }))
+  a.set_maint_web(false)
+  b.set_maint_web(false)
+
+  // Seed one clean row on a so initial subscriptions succeed, then arm dirty rows on a and b afterwards.
+  cfn_put(a, CF_WS + "/maple", 1, 2000, None, doc=Some("{\"id\":\"c-1\",\"title\":\"beacon base\",\"lastActiveAt\":2000}"))
+  ck_finish(a)
+  let _ = dp_sub(a, 83, "search", ",\"scope\":\"" + CF_WS + "\",\"query\":\"" + query0 + "\",\"kind\":\"chat\"")
+  let _ = dp_sub(a, 84, "chatSearch", ",\"scope\":\"" + CF_WS + "\",\"query\":\"" + query0 + "\",\"elsewhere\":true")
+  let sta = a.station_searches
+  let stb = b.station_searches
+  a.maint_begin()
+  let quiet = Some(maint_quiet_of(clock.now, false, false))
+  clock.now += store::MAINT_IDLE_MS
+
+  // Progress push with dirty peer c-72 and stale find_checked on a.
+  cfn_put(a, CF_WS + "/maple", 2, 1900, None, doc=Some("{\"id\":\"c-2\",\"title\":\"beacon prog\",\"lastActiveAt\":1900}"))
+  cfn_put(b, other_st, 72, 1000, None, doc=Some("{\"id\":\"c-72\",\"title\":\"beacon peer72\",\"lastActiveAt\":1000}"))
+  stb.find_owed = false
+  b.maint_drop(maint_task("chat.find", MaintJob::ChatFind))
+  sta.find_owed = true
+  sta.find_refresh_due = true
+  sta.find_refresh_turns = CHAT_FIND_PROGRESS_TURNS
+  a.maint_add(maint_task("chat.find", MaintJob::ChatFind))
+  psa.reset()
+  psb.reset()
+  let _ = a.maint_turn(clock.now + 10L, quiet, false)
+  sb_must(psa.batches == 0 && psa.begins == 0 && psa.unbudgeted_probes == 0, "p12-prog self: batches=" + psa.batches.to_string() + " begins=" + psa.begins.to_string() + " unbudgeted=" + psa.unbudgeted_probes.to_string())
+  sb_must(psb.batches == 0 && psb.begins == 0 && psb.writes == 0 && psb.unbudgeted_probes == 0, "p12-prog peer: batches=" + psb.batches.to_string() + " begins=" + psb.begins.to_string() + " writes=" + psb.writes.to_string() + " unbudgeted=" + psb.unbudgeted_probes.to_string())
+  sb_must(!sb_is_clean(b, "c-72") && stb.find_owed && b.maint_has("chat.find"), "p12-prog peer: c-72 stays dirty and queued")
+
+  // Final push: drain a until find_push_final is armed, then dirty peer c-73 and clear b's queue.
+  let mut tries = 0
+  while !sta.find_push_final && tries < 6 {
+    clock.now += 10L
+    let _ = a.maint_turn(clock.now, quiet, false)
+    tries += 1
+  }
+  sb_must(sta.find_push_final && sta.find_owed, "p12-final: armed find_push_final")
+  cfn_put(b, other_st, 73, 900, None, doc=Some("{\"id\":\"c-73\",\"title\":\"beacon peer73\",\"lastActiveAt\":900}"))
+  stb.find_owed = false
+  b.maint_drop(maint_task("chat.find", MaintJob::ChatFind))
+  psa.reset()
+  psb.reset()
+  let _ = a.maint_turn(clock.now + 10L, quiet, false)
+  sb_must(psa.batches == 0 && psa.begins == 0 && psa.unbudgeted_probes == 0 && !sta.find_push_final && !sta.find_owed, "p12-final self: clean push without re-arming self")
+  sb_must(psb.batches == 0 && psb.begins == 0 && psb.writes == 0 && psb.unbudgeted_probes == 0, "p12-final peer: batches=" + psb.batches.to_string() + " begins=" + psb.begins.to_string() + " writes=" + psb.writes.to_string() + " unbudgeted=" + psb.unbudgeted_probes.to_string())
+  sb_must(!sb_is_clean(b, "c-73") && stb.find_owed && b.maint_has("chat.find"), "p12-final peer: c-73 stays dirty and queued")
+
+  // Checked-clean peer: final push emits 0 unbudgeted probes and does not spuriously arm b.
+  let _ = b.chat_find_turn()
+  sb_must(!b.chat_find_left() && stb.find_checked == stb.chat_table_gen.gen, "p12-clean peer: checked clean")
+  stb.find_owed = false
+  b.maint_drop(maint_task("chat.find", MaintJob::ChatFind))
+  sta.find_owed = true
+  sta.find_push_final = true
+  sta.find_push_final_gen = sta.chat_table_gen.gen
+  a.maint_add(maint_task("chat.find", MaintJob::ChatFind))
+  psa.reset()
+  psb.reset()
+  let _ = a.maint_turn(clock.now + 20L, quiet, false)
+  sb_must(psa.unbudgeted_probes == 0 && psb.unbudgeted_probes == 0 && psb.writes == 0 && !stb.find_owed, "p12-clean peer: 0 unbudgeted probes and stayed unarmed")
+
+  a.set_slot_peers(None)
+  b.set_slot_peers(None)
+  a.stop()
+  b.stop()
+  sb.dispose()
+  sb_done(clock, sa)
+}
+
+test "chat.find: P1-3 budgeted final wrap and final commit defer push to next turn" {
+  // Case A: 64-row full batch commits on turn 1 and wraps with 0 rows on turn 2; final push waits until turn 3.
+  let clock1 = sb_clock()
+  let (rt1, s1) = sb_shell(clock1)
+  let (c1, p1) = sb_push_spy_core(rt1, s1, "acct-sb-p13-full64", CF_WS, "maple", "Maple", "s1", "lin@example.com")
+  c1.set_maint_web(false)
+  for i in 0..<64 {
+    cfn_put(c1, CF_WS + "/maple", i, 1000 - i, None, doc=Some("{\"id\":\"c-" + i.to_string() + "\",\"title\":\"xy\",\"lastActiveAt\":" + (1000 - i).to_string() + "}"))
+  }
+  clock1.read_ms = 5L
+  let _ = dp_sub(c1, 83, "search", ",\"scope\":\"" + CF_WS + "\",\"query\":\"xy\",\"kind\":\"chat\"")
+  let st1 = c1.station_searches
+  sb_must(st1.find_owed && !sb_sub_value(c1, 83L).contains("c-0"), "p13-full64: initial held unmade")
+  clock1.read_ms = 0L
+  c1.maint_begin()
+  let q1 = Some(maint_quiet_of(clock1.now, false, false))
+  clock1.now += store::MAINT_IDLE_MS
+  let _ = c1.maint_turn(clock1.now + 10L, q1, false)
+  sb_must(sb_left_keyed(c1) == 0 && st1.find_sweep_after.is_some() && !st1.find_push_final && st1.find_owed, "p13-full64: turn 1 committed 64 rows with sweep active")
+  p1.reset()
+  let _ = c1.maint_turn(clock1.now + 20L, q1, false)
+  sb_must(p1.batches == 1 && p1.begins == 0 && p1.probes == 1 && p1.unbudgeted_probes == 0, "p13-full64: turn 2 wrap used bounded probe only")
+  sb_must(st1.find_push_final && st1.find_owed && !sb_sub_value(c1, 83L).contains("c-0"), "p13-full64: turn 2 deferred final push")
+  p1.reset()
+  let _ = c1.maint_turn(clock1.now + 30L, q1, false)
+  sb_must(p1.batches == 0 && p1.begins == 0 && p1.probes == 0 && !st1.find_push_final && !st1.find_owed && sb_sub_value(c1, 83L).contains("c-0"), "p13-full64: turn 3 pushed final independently")
+  c1.stop()
+  sb_done(clock1, s1)
+
+  // Case B: 2-row final commit with b.is_some() defers push to next turn.
+  for bump_between in [false, true] {
+    let tag = if bump_between { "p13-commit2-dirty" } else { "p13-commit2" }
+    let clock2 = sb_clock()
+    let (rt2, s2) = sb_shell(clock2)
+    let (c2, p2) = sb_push_spy_core(rt2, s2, "acct-sb-" + tag, CF_WS, "maple", "Maple", "s1", "lin@example.com")
+    c2.set_maint_web(false)
+    cfn_put(c2, CF_WS + "/maple", 0, 1000, None, doc=Some("{\"id\":\"c-0\",\"title\":\"needle zero\",\"lastActiveAt\":1000}"))
+    cfn_put(c2, CF_WS + "/maple", 1, 999, None, doc=Some("{\"id\":\"c-1\",\"title\":\"needle one\",\"lastActiveAt\":999}"))
+    clock2.read_ms = 5L
+    let _ = dp_sub(c2, 83, "search", ",\"scope\":\"" + CF_WS + "\",\"query\":\"needle\",\"kind\":\"chat\"")
+    let st2 = c2.station_searches
+    sb_must(st2.find_owed && !sb_sub_value(c2, 83L).contains("c-0"), tag + ": initial held unmade")
+    clock2.read_ms = 0L
+    c2.maint_begin()
+    let q2 = Some(maint_quiet_of(clock2.now, false, false))
+    clock2.now += store::MAINT_IDLE_MS
+    let _ = c2.maint_turn(clock2.now + 10L, q2, false)
+    sb_must(sb_left_keyed(c2) == 0 && st2.find_push_final && st2.find_owed && !sb_sub_value(c2, 83L).contains("c-0"), tag + ": turn 1 deferred final push")
+    if bump_between {
+      cfn_put(c2, CF_WS + "/maple", 2, 998, None, doc=Some("{\"id\":\"c-2\",\"title\":\"needle two\",\"lastActiveAt\":998}"))
+    }
+    p2.reset()
+    let _ = c2.maint_turn(clock2.now + 20L, q2, false)
+    let pushed = sb_sub_value(c2, 83L)
+    let want_probes = if bump_between { 1 } else { 0 }
+    sb_must(p2.batches == 0 && p2.begins == 0 && p2.probes == want_probes && p2.unbudgeted_probes == 0 && !st2.find_push_final && pushed.contains("c-0"), tag + ": turn 2 pushed independently without unbudgeted probes")
+    if bump_between {
+      sb_must(st2.find_owed && pushed.contains("\"localReading\":true"), tag + ": concurrent write downgraded to progress push: " + pushed)
+    } else {
+      sb_must(!st2.find_owed && !pushed.contains("\"localReading\":true"), tag + ": clean final push cleared find_owed: " + pushed)
+    }
+    c2.stop()
+    sb_done(clock2, s2)
   }
 }

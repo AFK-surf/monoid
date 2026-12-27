@@ -559,7 +559,9 @@ fn ClientCore::maint_drop(self : ClientCore, t : MaintTask) -> Unit {
   if t.job is MaintJob::ChatFind {
     self.station_searches.find_refresh_due = false
     self.station_searches.find_refresh_turns = 0
-    self.station_searches.find_in_progress_push = false
+    self.station_searches.find_push_final = false
+    self.station_searches.find_push_final_gen = -1L
+    self.station_searches.find_push_mode = None
   }
   if t.job is MaintJob::Prune || t.job is MaintJob::FileTrim {
     if store::freelist_pages(self.db) >= store::ROOM_BACK_PAGES.to_int64() {
