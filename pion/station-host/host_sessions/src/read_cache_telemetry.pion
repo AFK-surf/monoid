@@ -65,6 +65,9 @@ fn empty_read_cache_snapshot() -> ReadCacheSnapshot {
       mismatch_token: 0,
       mismatch_check: 0,
       mismatch_wave: 0,
+      mismatch_wave_dms: 0,
+      mismatch_wave_pre: 0,
+      mismatch_wave_step: 0,
       mismatch_trunc: 0,
       mismatch_verify: 0,
     },
@@ -163,6 +166,9 @@ fn read_cache_telemetry_fields_between(
   let eg_m_token = non_neg_delta(cur.ext_gen_diag.mismatch_token, prev.ext_gen_diag.mismatch_token)
   let eg_m_check = non_neg_delta(cur.ext_gen_diag.mismatch_check, prev.ext_gen_diag.mismatch_check)
   let eg_m_wave = non_neg_delta(cur.ext_gen_diag.mismatch_wave, prev.ext_gen_diag.mismatch_wave)
+  let eg_m_wave_dms = non_neg_delta(cur.ext_gen_diag.mismatch_wave_dms, prev.ext_gen_diag.mismatch_wave_dms)
+  let eg_m_wave_pre = non_neg_delta(cur.ext_gen_diag.mismatch_wave_pre, prev.ext_gen_diag.mismatch_wave_pre)
+  let eg_m_wave_step = non_neg_delta(cur.ext_gen_diag.mismatch_wave_step, prev.ext_gen_diag.mismatch_wave_step)
   let eg_m_trunc = non_neg_delta(cur.ext_gen_diag.mismatch_trunc, prev.ext_gen_diag.mismatch_trunc)
   let eg_m_verify = non_neg_delta(cur.ext_gen_diag.mismatch_verify, prev.ext_gen_diag.mismatch_verify)
   if eg_forget > 0 || eg_untracked > 0 || eg_failed > 0 || eg_cap > 0 || eg_mismatch > 0 {
@@ -176,6 +182,9 @@ fn read_cache_telemetry_fields_between(
     if eg_m_token > 0 { eg_fields.push(("mToken", base_codec::json_int(eg_m_token))) }
     if eg_m_check > 0 { eg_fields.push(("mCheck", base_codec::json_int(eg_m_check))) }
     if eg_m_wave > 0 { eg_fields.push(("mWave", base_codec::json_int(eg_m_wave))) }
+    if eg_m_wave_dms > 0 { eg_fields.push(("mWaveDms", base_codec::json_int(eg_m_wave_dms))) }
+    if eg_m_wave_pre > 0 { eg_fields.push(("mWavePre", base_codec::json_int(eg_m_wave_pre))) }
+    if eg_m_wave_step > 0 { eg_fields.push(("mWaveStep", base_codec::json_int(eg_m_wave_step))) }
     if eg_m_trunc > 0 { eg_fields.push(("mTrunc", base_codec::json_int(eg_m_trunc))) }
     if eg_m_verify > 0 { eg_fields.push(("mVerify", base_codec::json_int(eg_m_verify))) }
     out.push(("extGen", base_codec::json_obj(eg_fields)))
