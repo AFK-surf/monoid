@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync } from "node:fs";
+import { existsSync, realpathSync } from "node:fs";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -34,6 +34,8 @@ class Agent {
     pipe.Connect();
     StreamReader told = new StreamReader(pipe, utf8);
     Action<string> tell = delegate(string s) { byte[] b = utf8.GetBytes(s + "\n"); pipe.Write(b, 0, b.Length); pipe.Flush(); };
+    // (what ends it says why, or its case only runs out of time; and it ends there, not once Windows has reported it)
+    AppDomain.CurrentDomain.UnhandledException += delegate(object of, UnhandledExceptionEventArgs e) { tell("failed " + pid + " " + Regex.Replace(e.ExceptionObject.ToString(), "\\s+", " ")); Environment.Exit(1); };
     if (Array.IndexOf(a, "--child") >= 0) { tell("child " + pid); told.ReadLine(); return 0; }
     Mutex mine = new Mutex(false, name); bool alone;
     try { alone = mine.WaitOne(0); } catch (AbandonedMutexException) { alone = true; }
@@ -108,7 +110,9 @@ class Shut {
   }
 }`;
 
-const root = await mkdtemp(join(tmpdir(), "host-turns-"));
+// (by its long name, as a station's directory is: Windows may give the temporary one by its short name (`RUNNER~1`),
+// while an agent there is told the long one, and Claude Code names a chat's directory of records after it)
+const root = await mkdtemp(join(realpathSync.native(tmpdir()), "host-turns-"));
 const bin = join(root, "bin");
 await mkdir(bin);
 program(bin, "claude", AGENT);
@@ -121,6 +125,10 @@ async function agents(name) {
   const second = [];
   let go = false;
   let waiting = [];
+  let fail;
+  const failed = new Promise((_, no) => { fail = no; });
+  // (one may fail with no case left to hear it)
+  failed.catch(() => {});
   const told = () => { waiting = waiting.filter((w) => { const got = w.look(); if (got) w.found(got); return !got; }); };
   const server = createServer((socket) => {
     let mine;
@@ -128,6 +136,7 @@ async function agents(name) {
     socket.on("close", () => { if (mine) { running.delete(mine.pid); mine.over(); told(); } });
     createInterface({ input: socket }).on("error", () => {}).on("line", (line) => {
       const [kind, pid, what] = line.split(" ");
+      if (kind === "failed") return fail(new Error(`agent ${line}`));
       if (kind === "prompt") {
         prompts.push({ pid: Number(pid), what: what.split(",") });
         if (go) socket.write("go\n");
@@ -146,7 +155,7 @@ async function agents(name) {
   await once(server, "listening");
   const of = (kind) => [...running.values()].filter((p) => p.kind === kind);
   return {
-    prompts, second,
+    prompts, second, failed,
     agents: () => of("agent"),
     all: () => [...running.values()],
     /** What `look` gives, once an agent has said or ended what makes it give something. */
@@ -191,9 +200,13 @@ async function place(name) {
       at.up.send({ op: "stop" });
       assert.deepEqual(await at.up.ended, [0, null]);
     },
-    /** Its agents' door, once it serves. */
+    /** Its agents' door, once it serves; the app's door, told before it, is kept (`at.app`). */
     async door(station) {
-      for (;;) { const said = await station.next("serving"); if (said.serving === "mcp") return `http://127.0.0.1:${said.port}/admin-api`; }
+      for (;;) {
+        const { serving, port } = await station.next("serving");
+        if (serving === "mcp") return `http://127.0.0.1:${port}/admin-api`;
+        at.app = `http://127.0.0.1:${port}/app`;
+      }
     },
     async ask(door, path, body) {
       const answer = await fetch(door + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) });
@@ -310,9 +323,12 @@ async function endedFirst(at, both) {
 
 const cases = {
   // Whoever has the chat open is told that its record is longer soon after each step, though nobody asks and no other step
-  // comes. (Three in this case's minute: the station's own look, half a minute after a step, would not do that.)
-  async "its record read after each step"(at) {
-    const stream = await fetch(`${at.here}/events?live=${encodeURIComponent(at.key)}`);
+  // comes. (Three in this case's minute: the station's own look, half a minute after a step, would not do that. Its name
+  // is short: it is twice in the record's path, and .NET Framework takes none of 260 characters.)
+  async "its record read"(at) {
+    // (by the door of the app beside the station, whose person's chat it is: to the agents' door it is another's)
+    const { token } = JSON.parse(await readFile(join(at.data, "run", "app.json"), "utf8"));
+    const stream = await fetch(`${at.app}/events?live=${encodeURIComponent(at.key)}`, { headers: { authorization: `Bearer ${token}` } });
     assert.ok(stream.ok, `GET /events: ${stream.status}`);
     let [heard, steps, from] = ["", 0, 0];
     const step = () => { from = performance.now(); at.one.step(); };
@@ -404,7 +420,7 @@ for (const [name, run] of Object.entries(cases)) {
   const dir = name.replaceAll(" ", "-");
   const at = await place(dir);
   try {
-    await within((late) => at.begin().then(() => run(at, late)).then(at.stop));
+    await within((late) => Promise.race([at.fixture.failed, at.begin().then(() => run(at, late)).then(at.stop)]));
     assert.deepEqual(at.fixture.second, [], "agents started beside another of their chat");
     console.log(`windows_turns: ok ${name} (${Math.round(performance.now() - from)} ms)`);
   } catch (e) {
