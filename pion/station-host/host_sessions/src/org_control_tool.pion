@@ -5,11 +5,11 @@
 // and wraps every external workspace payload in anti-injection boundary markers.
 import "base_codec"
 import "host_mesh"
+import "host_native"
 import "host_runtime"
 import "sql_db"
 import "station_cloud"
 import "station_common"
-import "station_ops"
 
 let ORG_CONTROL_EMPTY_ERR : String = "no controlled workspaces configured for this workspace"
 let ORG_CONTROL_TEXT_LIMIT : Int = 262144
@@ -69,9 +69,9 @@ pub fn org_control_wrap(ws_name : String, ws_id : String, st_name : String, st_i
 /// Fast non-blocking check used when building `/mcp` tool declarations.
 fn org_control_enabled_on_disk(data : String) -> Bool {
   if data == "" { return false }
-  let raw = match station_ops::read_text_strict(station_cloud::state_path(data)) {
-    Some(t) => t
-    None => return false
+  let raw = match host_native::station_snapshot(host_native::StationFile::Cloud, station_cloud::state_path(data)) {
+    Ok(s) => s.raw
+    Err(_) => return false
   }
   let state = match station_cloud::parse_cloud_state(raw) {
     Ok(s) => s
