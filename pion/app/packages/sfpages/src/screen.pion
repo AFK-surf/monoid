@@ -530,7 +530,7 @@ fn ScreenSess::reset_decode_watch(self : ScreenSess) -> Unit {
   self.waiting_fallback_config = false
   self.h265_broken = 0
   self.undecoded_drops = 0
-  if self.call != 0 {
+  if self.call != 0 && self.is_active_hevc() {
     self.route(self.route_seq)
   }
 }
@@ -554,7 +554,7 @@ fn ScreenSess::mark_decoded(self : ScreenSess, for_part : Bool) -> Unit {
   self.decoded_for_config = true
   self.h265_broken = 0
   self.undecoded_drops = 0
-  if newly_decoded && self.call != 0 {
+  if newly_decoded && self.call != 0 && self.is_active_hevc() {
     self.route(self.route_seq)
   }
 }
