@@ -271,6 +271,10 @@ fn remoting_owns_live_job(remoting : Remoting, id : String) -> Bool {
       if p.id == id { return true }
     }
   }
+  false
+}
+
+fn remoting_has_pending_spawn(remoting : Remoting, id : String) -> Bool {
   for q in remoting.pending_job_spawns {
     if q.id == id { return true }
   }
@@ -325,6 +329,15 @@ fn admin_stop_job_async(
   id : String,
   on_reply : (host_http::Reply) -> Unit,
 ) -> Option[host_http::Reply] {
+  // Cancel unspawned jobs waiting behind the job fence barrier directly before `#jobs` spawns them.
+  if id != "" && remoting_has_pending_spawn(remoting, id) {
+    let r = admin_stop_job(w, db, jobs, id)
+    if r.status == 200 {
+      let _ = remoting.cancel_pending_job_spawn(id)
+      remoting.resume_jobs_queue()
+    }
+    return Some(r)
+  }
   if id != "" && admin_stop_should_use_hosts(remoting, jobs, id) {
     match is_schedule_job(db, id) {
       Ok(true) => return Some(admin_stop_job(w, db, jobs, id))
@@ -335,10 +348,12 @@ fn admin_stop_job_async(
       Some(hosts) => {
         let _ = hosts.jobs.stop(id, fn(res : Result[base_codec::Json, String]) -> Unit {
           match res {
-            Ok(_) => {
+            Ok(Obj(_)) => {
               remoting.resume_jobs_queue()
               on_reply(reply(200, "{\"ok\":true}"))
             }
+            // `ActorsHost::close` settles pending calls with `Ok(null)` on station shutdown.
+            Ok(_) => on_reply(reply(503, "{\"error\":\"the station is stopping\"}"))
             Err(e) => on_reply(reply(400, base_codec::json_stringify(base_codec::json_obj([("error", base_codec::json_str(e))]))))
           }
         })

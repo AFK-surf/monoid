@@ -306,3 +306,121 @@ test "stopping vanished adopted job with queued waiter admits waiter at 250ms de
   )
   h.close()
 }
+
+test "admin_stop_job cancels unspawned pending_job_spawns entry before fence resolves with zero executions" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("admin-stop-pending-spawn")
+  // Hold spawns behind the job fence barrier so the task lands in `pending_job_spawns`
+  // while `#jobs` is awaiting `node.spawn` inside its lock.
+  h.b.remoting.jobs.fence_pending = true
+  h.b.remoting.jobs.fence_resolved = false
+  let procs_before = h.b.remoting.next_proc
+  let ran_marker = h.b.data + "/pending_spawn_ran.flag"
+  let start_res : Array[Option[Result[base_codec::Json, String]]] = [None]
+  match h.b.remoting.hosts {
+    Some(hosts) => {
+      let _ = hosts.jobs.start_id(
+        "remote:ws1:station-A:s1",
+        "pend-job",
+        "echo ran > \"" + ran_marker + "\"",
+        h.b.data,
+        None,
+        false,
+        Some("remote_pend_1"),
+        false,
+        None,
+        None,
+        fn(r : Result[base_codec::Json, String]) -> Unit { start_res[0] = Some(r) },
+      )
+    }
+    None => panic("missing hosts")
+  }
+  h.drain()
+  ds_must(h.b.remoting.pending_job_spawns.length() == 1, "task queued in pending_job_spawns")
+  ds_must(h.b.remoting.next_proc == procs_before, "task not spawned yet while fence pending")
+  let job_id = h.b.remoting.pending_job_spawns[0].id
+
+  let stop_reply : Array[Option[host_http::Reply]] = [None]
+  let sync_reply = admin_stop_job_async(
+    w,
+    h.b.db,
+    h.b.remoting.jobs,
+    h.b.remoting,
+    job_id,
+    fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
+  )
+  // Resolve the fence barrier after stopping; the cancelled spawn must NOT launch or execute.
+  h.b.remoting.set_job_fence(None)
+  for _ in 0..<40 {
+    h.advance(25L)
+    let _ = h.pump_shell_events(10L)
+  }
+  let final_reply = match sync_reply {
+    Some(r) => r
+    None => match stop_reply[0] {
+      Some(r) => r
+      None => panic("missing admin_stop_job reply for pending spawn")
+    }
+  }
+  ds_must(final_reply.status == 200, "pending spawn stop returns 200: " + final_reply.status.to_string())
+  ds_must(h.b.remoting.next_proc == procs_before, "stopped pending_job_spawns task must launch 0 processes, spawned=" + (h.b.remoting.next_proc - procs_before).to_string())
+  ds_must(station_sys::lstat_raw(ran_marker).is_none(), "stopped pending_job_spawns task must never execute")
+  ds_must(h.b.remoting.pending_job_spawns.length() == 0, "pending_job_spawns cleared")
+  match h.b.remoting.jobs.get(job_id) {
+    Some(j) => ds_must(j.state is Stopped && !j.queued && j.pgid is None && j.ran_at is None, "stopped pending task persisted Stopped with queued=false and ran_at=None")
+    None => panic("pending job missing after stop")
+  }
+  ds_must(start_res[0].is_some(), "start_id unblocked after pending spawn stop")
+  h.close()
+}
+
+test "admin_stop_job returns 503 instead of 200 when station shutdown settles in-flight hosts.jobs.stop with Ok(null)" (w : World) {
+  jsrh_acquire_shell(w)
+  let h = DsHarness::open("admin-stop-shutdown")
+  let home = h.root + "/home"
+  h.a.register_session("s1", home, h.clock[0])
+  let cmd = "trap 'sleep 5; exit 0' TERM; sleep 30 & wait $!"
+  let started = ds_task(
+    h,
+    [
+      ("key", base_codec::json_str("k-shut")),
+      ("action", base_codec::json_str("run")),
+      ("command", base_codec::json_str(cmd)),
+    ],
+  )
+  ds_must(started is Ok(_), "task run started")
+  let mut job_id = ""
+  let mut live_pgid = 0
+  for _ in 0..<200 {
+    h.drain()
+    for ev in h.b.remoting.procs.keys() {
+      if let Some(p) = h.b.remoting.procs.get(ev) {
+        job_id = p.id
+        live_pgid = p.pgid
+      }
+    }
+    if job_id != "" { break }
+    let _ = h.pump_shell_events(25L)
+  }
+  ds_must(job_id != "" && live_pgid > 0, "live task running")
+
+  let stop_reply : Array[Option[host_http::Reply]] = [None]
+  let sync_reply = admin_stop_job_async(
+    w,
+    h.b.db,
+    h.b.remoting.jobs,
+    h.b.remoting,
+    job_id,
+    fn(r : host_http::Reply) -> Unit { stop_reply[0] = Some(r) },
+  )
+  ds_must(sync_reply.is_none(), "in-flight stop defers to hosts.jobs.stop")
+  // Shut down station B while hosts.jobs.stop is still in flight -> ActorsHost::close settles Ok(null).
+  h.b.remoting.close()
+  // Clean up test child process group so we leave no orphan sleep behind.
+  let _ = (h.b.remoting.jobs.backend.kill_pid)(live_pgid, station_sys::SIG_KILL, true)
+  match stop_reply[0] {
+    Some(r) => ds_must(r.status == 503, "shutdown settlement must reply 503, not 200; got " + r.status.to_string())
+    None => panic("missing reply after Remoting::close")
+  }
+  h.close()
+}

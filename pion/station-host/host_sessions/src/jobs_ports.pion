@@ -721,6 +721,28 @@ fn Remoting::cancel_immediate_pending_job_spawns(self : Remoting) -> Unit {
   self.pending_job_spawns = cancel_immediate_pending_spawns(self.jobs, queued)
 }
 
+// Cancels any unspawned `pending_job_spawns` entries for `id` immediately so `#jobs` unblocks
+// and the command never launches when the job fence barrier resolves.
+fn Remoting::cancel_pending_job_spawn(self : Remoting, id : String) -> Bool {
+  let kept : Array[PendingJobSpawn] = []
+  let cancelled : Array[PendingJobSpawn] = []
+  for q in self.pending_job_spawns {
+    if q.id == id {
+      cancelled.push(q)
+    } else {
+      kept.push(q)
+    }
+  }
+  if cancelled.length() == 0 {
+    return false
+  }
+  self.pending_job_spawns = kept
+  for q in cancelled {
+    (q.reply)(Err(rpc_err("job is no longer runnable: " + id)))
+  }
+  true
+}
+
 // `node.spawn(id, restarted, extra)`: the job's command under its shell, which appends to its log and writes
 // its exit file; its process group's id. On this machine (not a sandbox's), fenced in a memory-capped cgroup scope
 // where the station can (job_fence_probe.pion), as jobs.ts `spawn` does.

@@ -80,17 +80,19 @@ test "JobManager::stop clears queued, unfollows vanished followed jobs, and noti
   )
   check_activity(jm)
 
-  // 3) Live `#jobs`-owned remote task (running, not queued, not in active_by_job or followed_jobs):
-  // JobManager::stop must NOT prematurely mark it Stopped or fire on_remote_changed.
-  let externally_owned = g5_job("remote_ext1", JobState::Running, Some(888))
-  let _ = jm.load_from_store(externally_owned)
-  let unchanged = match jm.stop("remote_ext1", 2800L, true) {
+  // 3) Store-loaded remote task not in `active_by_job` or `followed_jobs` (e.g. rig reconciliation):
+  // direct `JobManager::stop` transitions it to `Stopped`, persists, and invokes `on_remote_changed`
+  // without signalling its stale pgid.
+  let loaded_remote = g5_job("remote_ext1", JobState::Running, Some(888))
+  let _ = jm.load_from_store(loaded_remote)
+  let stopped_ext = match jm.stop("remote_ext1", 2800L, true) {
     Ok(j) => j
-    Err(e) => panic("stop externally owned remote task failed: " + e)
+    Err(e) => panic("stop loaded remote task failed: " + e)
   }
-  expect(unchanged.state is Running && unchanged.pgid == Some(888), "externally owned remote task stays Running")
-  expect(remote_events.length() == 2, "externally owned remote task does not prematurely emit on_remote_changed")
-  expect(events.length() == 4, "externally owned remote task is not prematurely persisted as Stopped")
+  expect(stopped_ext.state is Stopped && !stopped_ext.queued && stopped_ext.pgid is None && stopped_ext.ended_at == Some(2800L), "loaded remote task transitions to Stopped")
+  expect(signals.length() == 0, "stale pgid was never signalled for loaded remote task")
+  expect(remote_events.length() == 3 && remote_events[2] == "remote_ext1:stopped:false", "on_remote_changed fired for loaded remote task")
+  expect(events.length() == 6 && events[4] == "persist:remote_ext1:stopped:false" && events[5] == "remote:remote_ext1:stopped:false", "persist_job runs before on_remote_changed for loaded remote task")
   check_activity(jm)
 
   // 4) Non-remote queued local job: stop clears queued without firing on_remote_changed.
@@ -101,6 +103,6 @@ test "JobManager::stop clears queued, unfollows vanished followed jobs, and noti
     Err(e) => panic("stop queued local job failed: " + e)
   }
   expect(stopped_l.state is Stopped && !stopped_l.queued && stopped_l.ended_at == Some(3000L), "local queued job stopped with queued=false")
-  expect(remote_events.length() == 2, "local job stop does not fire on_remote_changed")
+  expect(remote_events.length() == 3, "local job stop does not fire on_remote_changed")
   check_activity(jm)
 }
