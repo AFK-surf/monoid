@@ -330,7 +330,8 @@ test "chat things cold: nonempty upgrade is read-only until maintenance, future 
   mt_run(old, "PRAGMA user_version = 99")
   old.close()
   let newer = open()
-  tcc_must(newer.is_read_only() && newer.write_generation() == 0L, "future version")
+  // set_read_only(true) calls invalidate_caches() once (write_generation == 1L); zero WAL writes ran.
+  tcc_must(newer.is_read_only() && newer.wal_dirty_writes() == 0L && newer.write_generation() == 1L, "future version")
   check(newer, false)
   newer.close()
   s.dispose()
@@ -440,7 +441,8 @@ test "entry things migration checkpoints, replacement triggers and sparse legacy
         sql::SqlResult::Ok(rows) => rows
         sql::SqlResult::Err(e) => panic(e.message)
       }
-      tcc_must(ro.is_read_only() && ro.write_generation() == 0L && rows.length() == expected.length(), "legacy read-only fallback")
+      // set_read_only(true) calls invalidate_caches() once (write_generation == 1L); zero WAL writes ran.
+      tcc_must(ro.is_read_only() && ro.wal_dirty_writes() == 0L && ro.write_generation() == 1L && rows.length() == expected.length(), "legacy read-only fallback")
       tcc_must(s.ran[s.ran.length()-1].contains(" INDEXED BY entry_things"), "legacy partial index in use")
       ro.close()
     }

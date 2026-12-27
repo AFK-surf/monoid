@@ -97,7 +97,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
         w
       }
       SqlResult::Ok(rows) => {
-        self.note_tx_sql(q, allow_multi=false)
+        self.note_read_sql(q)
         Within::Done(rows)
       }
     }
@@ -115,7 +115,7 @@ pub fn Sql::all_within(self : Sql, b : Budget, sql : String, params : Array[base
       w
     }
     SqlResult::Ok(rows) => {
-      self.note_tx_sql(q, allow_multi=false)
+      self.note_read_sql(q)
       Within::Done(rows)
     }
   }

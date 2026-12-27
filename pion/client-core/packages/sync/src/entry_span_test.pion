@@ -406,7 +406,8 @@ test "entry_span on a database that may not be written: left as it is, read coun
   es_run(first, "PRAGMA user_version = 99")
   first.close()
   let newer = es_open(s, "es-newer")
-  es_must(newer.is_read_only() && newer.write_generation() == 0L, "newer database")
+  // set_read_only(true) calls invalidate_caches() once (write_generation == 1L); zero WAL writes ran.
+  es_must(newer.is_read_only() && newer.wal_dirty_writes() == 0L && newer.write_generation() == 1L, "newer database")
   es_must(!newer.verified_tables.contains(store::ENTRY_SPAN_READY) && !store::maint_entry_span_pending(newer), "neither read of nor filled")
   es_must(es_rows(newer, "SELECT 1 FROM sqlite_master WHERE name LIKE 'entry_span%'").length() == 0, "nothing made")
   es_batch_same(newer, "s", [1, 2], "read-only")

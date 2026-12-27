@@ -282,7 +282,7 @@ pub fn Sql::query_each(self : Sql, sql : String, params : Array[SqlParam], on_ro
   match r {
     Err(e) if self.read_gave_way(b, e) => SqlResult::Err(e)
     Ok(_) => {
-      self.note_tx_sql(q, allow_multi=false)
+      self.note_read_sql(q)
       SqlResult::Ok(())
     }
     Err(e) => self.failed(e)

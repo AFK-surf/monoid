@@ -569,7 +569,8 @@ test "entry_media on a database that may not be written: nothing made, read thro
   em_run(first, "PRAGMA user_version = 99")
   first.close()
   let newer = em_open(s, "em-newer")
-  em_must(newer.is_read_only() && newer.write_generation() == 0L, "newer database")
+  // set_read_only(true) calls invalidate_caches() once (write_generation == 1L); zero WAL writes ran.
+  em_must(newer.is_read_only() && newer.wal_dirty_writes() == 0L && newer.write_generation() == 1L, "newer database")
   em_must(!newer.verified_tables.contains(store::ENTRY_MEDIA_READY) && !store::maint_entry_media_pending(newer), "neither read of nor filled")
   em_must(em_rows(newer, "SELECT 1 FROM sqlite_master WHERE name LIKE 'entry_media%'").length() == 0, "nothing made")
   let from = s.ran.length()

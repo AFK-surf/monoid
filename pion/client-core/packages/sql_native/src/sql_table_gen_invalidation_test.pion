@@ -799,3 +799,195 @@ test "sql_table_gen_invalidation: R7 auto-rollback advances write_generation and
   let _ = ok(sql::delete_db(r.sh, "acct"))
   r.done()
 }
+
+test "sql_table_gen_invalidation: read entries invalidate rollbacks, DML RETURNING, WITH DML, comments, and invalidate_caches" {
+  let r = rig("-tbl-gen-read-entries")
+  let db = ok(sql::Sql::open(r.sh, "acct"))
+  let _ = ok(db.exec("CREATE TABLE t (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.exec("CREATE TABLE other (k TEXT PRIMARY KEY, v TEXT)"))
+  let _ = ok(db.run("INSERT INTO t (k, v) VALUES ('a', 'v0')"))
+  let cache = TblCache::{ gen: -1L, value: "" }
+  must(cache_read(db, cache) == "v0", "initial v0")
+
+  // 1) db.all("ROLLBACK")
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "cached v1 inside tx")
+  let w0 = db.write_generation()
+  let o0 = db.table_generation("other")
+  let _ = ok(db.all("ROLLBACK"))
+  must(db.write_generation() == w0 + 1L && db.table_generation("other") == o0 + 1L, "all(ROLLBACK) bumped write_generation and any_table_gen")
+  must(cache_read(db, cache) == "v0", "all(ROLLBACK) invalidated cache back to v0")
+
+  // 2) ROLLBACK TO SAVEPOINT across all, query_each, all_within
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.exec("SAVEPOINT s1"))
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "cached v1 in s1 for all")
+  let w1 = db.write_generation()
+  let o1 = db.table_generation("other")
+  let _ = ok(db.all("ROLLBACK TO SAVEPOINT s1"))
+  must(db.write_generation() == w1 + 1L && db.table_generation("other") == o1 + 1L, "all(ROLLBACK TO SAVEPOINT) bumped gens")
+  must(cache_read(db, cache) == "v0", "all(ROLLBACK TO SAVEPOINT) invalidated cache")
+
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "cached v1 in s1 for query_each")
+  let w2 = db.write_generation()
+  let o2 = db.table_generation("other")
+  let _ = ok(db.query_each("ROLLBACK TO SAVEPOINT s1", [], fn(_row : sql::SqlRow) -> Bool { true }))
+  must(db.write_generation() == w2 + 1L && db.table_generation("other") == o2 + 1L, "query_each(ROLLBACK TO SAVEPOINT) bumped gens")
+  must(cache_read(db, cache) == "v0", "query_each(ROLLBACK TO SAVEPOINT) invalidated cache")
+
+  let _ = ok(db.run("UPDATE t SET v = 'v1' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v1", "cached v1 in s1 for all_within")
+  let w3 = db.write_generation()
+  let o3 = db.table_generation("other")
+  // sql_native refuses non-SELECT statements under a budget inside an active transaction.
+  match db.all_within(sql::budget(steps=Some(10000L)), "ROLLBACK TO SAVEPOINT s1") {
+    sql::Within::Refused(why) => must(why == "in_transaction", "expected in_transaction refusal, got " + why)
+    _ => panic("expected Within::Refused(in_transaction) for ROLLBACK TO SAVEPOINT on sql_native")
+  }
+  must(db.write_generation() == w3 && db.table_generation("other") == o3, "refused all_within left gens unchanged")
+  let _ = ok(db.exec("ROLLBACK"))
+  let w3b = db.write_generation()
+  let t3b = db.table_generation("t")
+  let o3b = db.table_generation("other")
+  match db.all_within(sql::budget(steps=Some(10000L)), "UPDATE t SET v = 'v_aw' WHERE k = 'a' RETURNING v") {
+    sql::Within::Done(rows) => must(rows.length() == 1 && sql::col_text(rows[0], 0) == "v_aw", "all_within UPDATE RETURNING returned v_aw")
+    _ => panic("expected Within::Done for outside-tx all_within UPDATE RETURNING")
+  }
+  must(db.write_generation() == w3b + 1L && db.table_generation("t") == t3b + 1L && db.table_generation("other") == o3b, "all_within UPDATE RETURNING bumped target table and write_generation only")
+  must(cache_read(db, cache) == "v_aw", "all_within UPDATE RETURNING invalidated cache")
+
+  // 3) UPDATE/INSERT/DELETE ... RETURNING (including query_each early stop returning false)
+  let wu = db.write_generation()
+  let tu = db.table_generation("t")
+  let ou = db.table_generation("other")
+  let urows = ok(db.all("UPDATE t SET v = 'v2' WHERE k = 'a' RETURNING v"))
+  must(urows.length() == 1 && sql::col_text(urows[0], 0) == "v2", "UPDATE RETURNING returned v2")
+  must(db.write_generation() == wu + 1L && db.table_generation("t") == tu + 1L && db.table_generation("other") == ou, "UPDATE RETURNING bumped target table and write_generation only")
+  must(cache_read(db, cache) == "v2", "UPDATE RETURNING invalidated cache")
+
+  let wi = db.write_generation()
+  let ti = db.table_generation("t")
+  let oi = db.table_generation("other")
+  let _ = ok(db.all("INSERT INTO t (k, v) VALUES ('b', 'vb') RETURNING k"))
+  let _ = ok(db.all("INSERT INTO t (k, v) VALUES ('c', 'vc') RETURNING k"))
+  must(db.write_generation() == wi + 2L && db.table_generation("t") == ti + 2L && db.table_generation("other") == oi, "INSERT RETURNING bumped target table and write_generation only")
+
+  let wd = db.write_generation()
+  let td = db.table_generation("t")
+  let od = db.table_generation("other")
+  let stopped = [0]
+  let _ = ok(db.query_each("DELETE FROM t WHERE k IN ('b', 'c') RETURNING k", [], fn(_row : sql::SqlRow) -> Bool {
+    stopped[0] += 1
+    false
+  }))
+  must(stopped[0] == 1 && db.write_generation() == wd + 1L && db.table_generation("t") == td + 1L && db.table_generation("other") == od, "query_each early stop on DELETE RETURNING bumped target table and write_generation")
+
+  // 4) WITH ... DML and leading comments
+  let ww = db.write_generation()
+  let ow = db.table_generation("other")
+  let _ = ok(db.all("WITH c AS (SELECT 'a' AS k) UPDATE t SET v = 'v3' WHERE k IN (SELECT k FROM c) RETURNING v"))
+  must(db.write_generation() == ww + 1L && db.table_generation("other") == ow + 1L, "WITH UPDATE RETURNING failed closed")
+  must(cache_read(db, cache) == "v3", "WITH UPDATE RETURNING invalidated cache")
+
+  let wc = db.write_generation()
+  let oc = db.table_generation("other")
+  let _ = ok(db.all("/* comment */ UPDATE t SET v = 'v4' WHERE k = 'a' RETURNING v"))
+  must(db.write_generation() == wc + 1L && db.table_generation("other") == oc + 1L, "commented UPDATE RETURNING failed closed")
+  must(cache_read(db, cache) == "v4", "commented UPDATE RETURNING invalidated cache")
+
+  let _ = ok(db.exec("BEGIN IMMEDIATE"))
+  let _ = ok(db.run("UPDATE t SET v = 'v5' WHERE k = 'a'"))
+  must(cache_read(db, cache) == "v5", "cached v5 before commented rollback")
+  let wcr = db.write_generation()
+  let ocr = db.table_generation("other")
+  let _ = ok(db.all("/* comment */ ROLLBACK"))
+  must(!ok(db.in_transaction()) && db.write_generation() == wcr + 1L && db.table_generation("other") == ocr + 1L, "commented ROLLBACK closed tx and bumped gens")
+  must(cache_read(db, cache) == "v4", "commented ROLLBACK invalidated cache back to v4")
+
+  // 5) soon_open: ROLLBACK and commented ROLLBACK clear soon_open; ROLLBACK TO SAVEPOINT keeps soon_open
+  let schedule = fn(_go : () -> Unit) -> (() -> Unit) { fn() -> Unit {} }
+  let _ = ok(db.run_soon("UPDATE t SET v = 'soon'", [], schedule))
+  let _ = ok(db.all("SAVEPOINT sp_keep"))
+  let _ = ok(db.run_soon("UPDATE t SET v = 'soon_sp'", [], schedule))
+  let rb0 = db.soon_rollback_count()
+  let wsp = db.write_generation()
+  let osp = db.table_generation("other")
+  let _ = ok(db.all("ROLLBACK TO SAVEPOINT sp_keep"))
+  must(db.has_soon_open() && db.soon_rollback_count() == rb0 && db.write_generation() == wsp + 1L && db.table_generation("other") == osp + 1L, "all(ROLLBACK TO SAVEPOINT) kept soon_open and bumped gens")
+  must(cache_read(db, cache) == "soon", "all(ROLLBACK TO SAVEPOINT) reverted soon_sp back to soon")
+  let _ = ok(db.all("ROLLBACK"))
+  must(!db.has_soon_open() && !ok(db.in_transaction()) && db.soon_rollback_count() == rb0 + 1L, "all(ROLLBACK) cleared soon_open and bumped rollback count")
+  must(cache_read(db, cache) == "v4", "all(ROLLBACK) reverted soon write back to v4")
+
+  let _ = ok(db.run_soon("UPDATE t SET v = 'soon2'", [], schedule))
+  let rb1 = db.soon_rollback_count()
+  let _ = ok(db.all("/* comment */ ROLLBACK"))
+  must(!db.has_soon_open() && !ok(db.in_transaction()) && db.soon_rollback_count() == rb1 + 1L, "all(/* comment */ ROLLBACK) cleared soon_open and bumped rollback count")
+  must(cache_read(db, cache) == "v4", "commented ROLLBACK reverted soon2 back to v4")
+
+  // 6) Negative controls: pure reads and non-mutating tx controls keep write_generation and table_generation
+  for q in [
+    "SELECT 1",
+    "VALUES (1)",
+    "EXPLAIN SELECT 1",
+    "WITH c AS (SELECT 'UPDATE t') SELECT * FROM c",
+    "WITH RECURSIVE c(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM c WHERE x<3) SELECT * FROM c",
+    "WITH \"recursive\" AS (SELECT 1) SELECT * FROM \"recursive\"",
+    "WITH c(x) AS NOT MATERIALIZED (SELECT 'a''b') SELECT * FROM c",
+    "WITH \"c\"(x) AS (SELECT 1 /* ) */ -- )\n) VALUES (1)",
+    "PRAGMA table_info(t)",
+    "PRAGMA wal_checkpoint(PASSIVE)",
+  ] {
+    let w_n = db.write_generation()
+    let t_n = db.table_generation("t")
+    let _ = ok(db.all(q))
+    must(db.write_generation() == w_n && db.table_generation("t") == t_n, "all must not invalidate: " + q)
+    let _ = ok(db.query_each(q, [], fn(_row : sql::SqlRow) -> Bool { true }))
+    must(db.write_generation() == w_n && db.table_generation("t") == t_n, "query_each must not invalidate: " + q)
+    match db.all_within(sql::budget(steps=Some(10000L)), q) {
+      sql::Within::Done(_) => ()
+      _ => panic("expected Within::Done for negative control: " + q)
+    }
+    must(db.write_generation() == w_n && db.table_generation("t") == t_n, "all_within must not invalidate: " + q)
+  }
+  for mode in 0..<2 {
+    for q in ["BEGIN IMMEDIATE", "SAVEPOINT s1", "RELEASE SAVEPOINT s1", "COMMIT"] {
+      let w_n = db.write_generation()
+      let t_n = db.table_generation("t")
+      if mode == 0 {
+        let _ = ok(db.all(q))
+      } else {
+        let _ = ok(db.query_each(q, [], fn(_row : sql::SqlRow) -> Bool { true }))
+      }
+      must(db.write_generation() == w_n && db.table_generation("t") == t_n, "non-mutating tx control must not invalidate: " + q)
+    }
+  }
+  let w_bw = db.write_generation()
+  let t_bw = db.table_generation("t")
+  match db.all_within(sql::budget(steps=Some(10000L)), "BEGIN IMMEDIATE") {
+    sql::Within::Done(_) => ()
+    _ => panic("expected Within::Done for outside-tx BEGIN IMMEDIATE")
+  }
+  must(db.write_generation() == w_bw && db.table_generation("t") == t_bw, "all_within(BEGIN IMMEDIATE) must not invalidate")
+  let _ = ok(db.exec("COMMIT"))
+
+  // 7) Mutating PRAGMAs fail closed
+  for q in ["PRAGMA user_version = 7", "PRAGMA incremental_vacuum(1)"] {
+    let wp = db.write_generation()
+    let op = db.table_generation("other")
+    let _ = ok(db.all(q))
+    must(db.write_generation() == wp + 1L && db.table_generation("other") == op + 1L, "mutating pragma must invalidate: " + q)
+  }
+
+  // 8) invalidate_caches advances both write_generation and table_generation
+  let w_inv = db.write_generation()
+  let t_inv = db.table_generation("t")
+  db.invalidate_caches()
+  must(db.write_generation() == w_inv + 1L && db.table_generation("t") == t_inv + 1L, "invalidate_caches bumped both write_generation and table_generation")
+  db.close()
+  let _ = ok(sql::delete_db(r.sh, "acct"))
+  r.done()
+}
