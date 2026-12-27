@@ -122,12 +122,13 @@ fn ProfileDoor::fail_agy_job(self : ProfileDoor, db : sql_db::Db, job : ProfileJ
       for a in self.tokens.take_quota_waiters(ticket) { answer_refused(Some(a),status,words) }
     }
     CheckAnyByPerson(id,_,_,ticket,_,_,_) | CheckAny(id,_,_,ticket,_,_,_) => {
+      let was_current = self.tokens.check_current(id,ticket)
       let _ = self.tokens.finish_check(id,ticket,now)
       let br = self.tokens.borrowed
       if br.local_recheck.get(id) == Some(ticket) {
         let _ = br.local_recheck.remove(id)
       }
-      if self.tokens.checks.get(id).is_none() {
+      if was_current {
         let _ = br.local_recheck.remove(id)
         let _ = br.lent_gate.pending_outside_verify.remove(id)
         br.lent_gate.recheck_unanswered.set(id,true)

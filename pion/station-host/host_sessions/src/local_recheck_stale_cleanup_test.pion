@@ -423,3 +423,134 @@ test "local_recheck cleanup: full-pool undo_check preserves older check plan_at_
 
   rl_rm_tree(dir)
 }
+
+test "local_recheck cleanup: stale queued AGY check rejected in release_agy does not hijack newer T3 settlement" (w : World) {
+  station_sys::set_world(w)
+  let dir = rl_temp_dir("recheck-agy-stale-release")
+  let agy_p = base_codec::json_obj([
+    ("id", base_codec::json_str("agy-p")),
+    ("name", base_codec::json_str("agy-p")),
+    ("runtime", base_codec::json_str("agy")),
+    ("home", base_codec::json_str("homes/agy-p")),
+    ("access", base_codec::json_obj([("kind", base_codec::json_str("subscription"))])),
+  ])
+  let cfg = base_codec::json_obj([("profiles", base_codec::json_arr([agy_p]))])
+  lrc_expect(station_sys::write_file_atomic(dir + "/config.json", base_codec::json_stringify(cfg).to_bytes(), mode=384), "write agy config.json")
+  let store = match station_store::Store::open(dir + "/stillfail.db") {
+    Ok(s) => s
+    Err(e) => panic(e.message)
+  }
+  let db = store.db
+  let (door, pool) = br_make_door(dir)
+  let owner = wt_test_owner(dir)
+  let overview = clq_overview
+  let ok_chk_json = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("detail", base_codec::json_str("signed in")),
+    ("checkedAt", sql_db::int64_to_json(5000000L)),
+  ])
+  let ok_quota_json = base_codec::json_obj([
+    ("state", base_codec::json_str("ok")),
+    ("windows", base_codec::json_arr([])),
+    ("checkedAt", sql_db::int64_to_json(5000000L)),
+  ])
+  let _ = keep_check_and_quota_at(db, "agy-p", Some(ok_chk_json), Some(ok_quota_json), 5000000L)
+  let ok_chk = "{\"state\":\"ok\",\"detail\":\"signed in\",\"checkedAt\":5000100}"
+  let restricted_chk = "{\"state\":\"ok\",\"detail\":\"signed in\",\"_restricted\":\"account restricted\",\"checkedAt\":5000200}"
+
+  // Sub-case 1: T1 active -> background T2 queued in agy.waiting -> urgent manual T3 jumps ahead ->
+  // T1 finishes (popping T3, leaving stale T2 queued) -> pool fills -> T3 finishes _restricted with empty quota_text ->
+  // T3's release_agy rejects stale T2 on the full pool. Stale T2 must NOT hijack T3's borrower settlement.
+  let p1 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "agy-p", true, "", host_mesh::PeerRequest::local("ws1", "st-r3a", "{}", p1), 5000010L, owner_opt=Some(owner))
+  let jobs_t1 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  lrc_expect(jobs_t1.length() == 1, "sub-case 1: T1 active on AGY lane")
+  let t1_ask = jobs_t1[0].ask
+  let t1 = match jobs_t1[0].work {
+    CheckAny(_, _, _, ticket, _, _, _) => ticket
+    _ => panic("sub-case 1: expected CheckAny for T1")
+  }
+  lrc_expect(door.submit_check_any("agy-p", "", false, "", ""), "sub-case 1: background T2 queued in agy.waiting")
+  lrc_expect(door.tokens.agy.waiting.length() == 1, "sub-case 1: T2 sits in agy.waiting")
+  let (t3, _) = door.tokens.begin_check("agy-p")
+  let m_inbox = host_mesh::PlaneInbox::new()
+  let m_ask = host_mesh::MemberAsk::new(pm_viewer("owner"), "POST", "/profiles/agy-p/check", "{}", "", 901L, m_inbox)
+  lrc_expect(door.submit(CheckAnyByPerson("agy-p", "", true, t3, "gen:1", "", false), Some(m_ask), from="test"), "sub-case 1: urgent manual T3 queued in agy.urgent")
+  lrc_expect(door.tokens.agy.urgent.length() == 1, "sub-case 1: T3 sits in agy.urgent")
+
+  // T1 finishes stale -> release_agy pops T3 from agy.urgent while stale T2 stays in agy.waiting.
+  let _ = door.done(w, db, owner, Checked(t1_ask, "agy-p", ok_chk, false, t1, "gen:1", ""), overview)
+  lrc_expect(ssr_take_answer(p1) is None, "sub-case 1: borrower p1 stays parked while T3 is active")
+  let jobs_t3 = ajq_drain_pool_jobs(pool)
+  lrc_expect(jobs_t3.length() == 1, "sub-case 1: T3 popped onto pool")
+  let t3_ask = jobs_t3[0].ask
+  match jobs_t3[0].work {
+    CheckAnyByPerson(_, _, _, ticket, _, _, _) => lrc_expect(ticket == t3, "sub-case 1: popped job is T3")
+    _ => panic("sub-case 1: expected CheckAnyByPerson for T3")
+  }
+  lrc_expect(door.tokens.agy.waiting.length() == 1, "sub-case 1: stale T2 still queued in agy.waiting")
+
+  // Pool is full when T3 completes with _restricted and empty quota_text (/usage 503).
+  pool.held.store(pool.most)
+  let _ = door.done(w, db, owner, Checked(t3_ask, "agy-p", restricted_chk, false, t3, "gen:1", ""), overview)
+  match ssr_take_answer(p1) {
+    Some(Ok(ans)) => {
+      let j = ans.json()
+      lrc_expect(!(prop(j, "quotaUnanswered") is Bool(true)), "sub-case 1: stale T2 must not stamp quotaUnanswered=true: " + base_codec::json_stringify(j))
+      lrc_expect(field(prop(j, "quota"), "state") == "blocked", "sub-case 1: borrower must receive T3 blocked quota, got: " + base_codec::json_stringify(j))
+      lrc_expect(prop(prop(j, "quota"), "restricted") is Bool(true), "sub-case 1: borrower must receive restricted=true")
+    }
+    _ => panic("sub-case 1: expected borrower p1 answered by T3")
+  }
+  lrc_expect(!door.tokens.borrowed.lent_gate.recheck_unanswered.contains("agy-p"), "sub-case 1: recheck_unanswered not left behind")
+  lrc_expect(door.tokens.agy.active.is_none() && door.tokens.agy.waiting.length() == 0, "sub-case 1: AGY lane drained")
+
+  // Sub-case 2: QuotaAny Q0 active -> borrower recheck T1 queued in agy.waiting (local_recheck=T1) ->
+  // urgent manual T3b jumps ahead -> Q0 finishes (popping T3b, leaving stale local_recheck T1 queued) ->
+  // pool fills -> T3b finishes _restricted. Even a stale local_recheck T1 must not hijack T3b's settlement.
+  pool.held.store(0)
+  let _ = keep_check_and_quota_at(db, "agy-p", Some(ok_chk_json), Some(ok_quota_json), 5001000L)
+  lrc_expect(door.submit_quota("agy-p", agy_p, None), "sub-case 2: Q0 occupies AGY lane")
+  let jobs_q0 = ajq_drain_pool_jobs(pool)
+  pool.held.store(0)
+  lrc_expect(jobs_q0.length() == 1, "sub-case 2: Q0 on pool")
+  let q0_ask = jobs_q0[0].ask
+  let (q0_ticket, q0_gen) = match jobs_q0[0].work {
+    QuotaAny(_, _, ticket, gen) => (ticket, gen)
+    _ => panic("sub-case 2: expected QuotaAny for Q0")
+  }
+  let p2 = host_mesh::PlaneInbox::new()
+  let _ = door.handle_host_status_ask(Some(w), db, "agy-p", true, "", host_mesh::PeerRequest::local("ws1", "st-r3b", "{}", p2), 5001010L, owner_opt=Some(owner))
+  lrc_expect(door.tokens.agy.waiting.length() == 1, "sub-case 2: recheck T1 queued in agy.waiting behind Q0")
+  let (t3b, _) = door.tokens.begin_check("agy-p")
+  let m_inbox2 = host_mesh::PlaneInbox::new()
+  let m_ask2 = host_mesh::MemberAsk::new(pm_viewer("owner"), "POST", "/profiles/agy-p/check", "{}", "", 902L, m_inbox2)
+  lrc_expect(door.submit(CheckAnyByPerson("agy-p", "", true, t3b, "gen:1", "", false), Some(m_ask2), from="test"), "sub-case 2: urgent T3b queued in agy.urgent")
+
+  // Q0 finishes -> release_agy pops T3b into pool while stale local_recheck T1 stays in agy.waiting.
+  let _ = door.done(w, db, owner, QuotaChecked(q0_ask, "agy-p", "{\"state\":\"ok\",\"windows\":[]}", q0_ticket, q0_gen), overview)
+  lrc_expect(ssr_take_answer(p2) is None, "sub-case 2: borrower p2 stays parked while T3b is active")
+  let jobs_t3b = ajq_drain_pool_jobs(pool)
+  lrc_expect(jobs_t3b.length() == 1, "sub-case 2: T3b popped onto pool")
+  let t3b_ask = jobs_t3b[0].ask
+  match jobs_t3b[0].work {
+    CheckAnyByPerson(_, _, _, ticket, _, _, _) => lrc_expect(ticket == t3b, "sub-case 2: popped job is T3b")
+    _ => panic("sub-case 2: expected CheckAnyByPerson for T3b")
+  }
+  pool.held.store(pool.most)
+  let _ = door.done(w, db, owner, Checked(t3b_ask, "agy-p", restricted_chk, false, t3b, "gen:1", ""), overview)
+  match ssr_take_answer(p2) {
+    Some(Ok(ans)) => {
+      let j = ans.json()
+      lrc_expect(!(prop(j, "quotaUnanswered") is Bool(true)), "sub-case 2: stale queued local_recheck T1 must not stamp quotaUnanswered=true: " + base_codec::json_stringify(j))
+      lrc_expect(field(prop(j, "quota"), "state") == "blocked", "sub-case 2: borrower must receive T3b blocked quota, got: " + base_codec::json_stringify(j))
+    }
+    _ => panic("sub-case 2: expected borrower p2 answered by T3b")
+  }
+  lrc_expect(!door.tokens.borrowed.local_recheck.contains("agy-p"), "sub-case 2: stale local_recheck cleaned up")
+  lrc_expect(!door.tokens.borrowed.lent_gate.recheck_unanswered.contains("agy-p"), "sub-case 2: recheck_unanswered not left behind")
+
+  store.close()
+  rl_rm_tree(dir)
+}
