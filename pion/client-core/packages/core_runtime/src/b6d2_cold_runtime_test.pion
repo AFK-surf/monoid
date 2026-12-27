@@ -537,6 +537,15 @@ fn cold_arriving(total : Int, back : Int, th : Int) -> Array[Int] {
     let messages = ca(view,"messages")
     cold_eq(messages[messages.length()-1],"seq",ci(total+received))
     bytes += f.size
+    // Past 100 shown an arrival says the room left as well, one less each time: those bytes are counted apart.
+    let mut rooms = 0
+    for op in ca(f.value,"delta") {
+      if !base_codec::json_eq(cg(op,"path"),cj("[\"room\"]")) { continue }
+      cold_eq(op,"set",ci(100-back*50-received))
+      rooms += 1
+      bytes -= base_codec::json_stringify(op).to_bytes().length()+1
+    }
+    cold_check(rooms == (if back == 2 { 1 } else { 0 }),"room left")
   }
   cold_check(received == 10,"ten arrivals")
   result.push(bytes)

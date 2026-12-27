@@ -1188,6 +1188,22 @@ fn chat_said_seq_by_ts(src : sfbase::Source, r : sfbase::ChatRef, view : () -> s
 }
 
 ///|
+/// The seq of the `n`th message from the start of what chat view `v` holds (from its end where `back`), or of `ms` by
+/// key where it holds none: read that far alone, followed by nothing. One the core made of several (the same failure
+/// over and over) counts as all of them, its seq their first's, or their last's where the `n`th from the start is that
+/// one. None where there are not so many.
+fn chat_said_nth(ms : Option[sfbase::ChatMessages], v : sfbase::ChatView, n : Int, back~ : Bool) -> Option[Double] {
+  let left = signals::ref_new(n)
+  let seq : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
+  sfbase::said_back(v, ms, fn(m) {
+    left.v -= collections::int_max(m.notice_count, 1)
+    if left.v <= 0 { seq.v = Some(if left.v == 0 && !back { m.notice_last_seq } else { m.seq }) }
+    left.v > 0
+  }, from_first=!back)
+  seq.v
+}
+
+///|
 /// Chat `r`'s messages, its view `view`'s where it holds them, else those `src` keeps by key: read at once, followed by
 /// nothing (a press's).
 fn chat_said_all(src : sfbase::Source, r : sfbase::ChatRef, view : () -> sfbase::ChatView) -> Array[sfbase::Message] {

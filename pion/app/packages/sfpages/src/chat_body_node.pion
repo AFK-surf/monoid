@@ -1176,6 +1176,13 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
     }
   }, same=fn(a, b) { a == b }, loc="src/sfpages/chat_body_node.pion@stillfail")
   let keyed_now = fn() { keyed_gen.get() > 0 }
+  // (those given now, whatever that follows them is told of others first: what a page counts)
+  let msgs_now = fn() {
+    match msgs() {
+      Some(m) => Some(m)
+      Option::None => msgs_given.v
+    }
+  }
   let era = signals::computed(fn(_) {
     // (both only counting up: another as either does)
     keyed_gen.get() + made_whole.v
@@ -1713,6 +1720,9 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
         was_at_end.v = signals::untracked(fn() { !(here.view)().newer && (scroll.at_foot_now() || scroll.glides_to_foot()) })
       }
       place.rest()
+      // (after what it is told last as it is put by)
+      jump.goes_no_way()
+      jump.was = Option::None
     } else {
       reopening.v = false
     }
@@ -1756,11 +1766,10 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   // Wait after an error or a reply that promises more without moving the first entry. Only near_top can retry,
   // once the core is ready and the reader has moved from a jump target (or the whole chat fits).
   let older_wait : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
-  let asked_from : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let wants_older = fn() {
     let now = (here.view)()
-    guard now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get()) else { return false }
-    let asked = asked_from.get()
+    guard now.more && now.older == "" && now.thread is Some(_) && (jump.put.get() == 0 || jump.fits.get()) && chat_page_rows(jump, msgs_now, now, -1, place, list) > 0 else { return false }
+    let asked = jump.asked_from.get()
     let waited = older_wait.get()
     if asked is Option::None && waited is Option::None {
       return true
@@ -1772,7 +1781,7 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let older_fails_for : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let older_gen = signals::ref_new(0)
   signals::on_cleanup(fn() { older_gen.v += 1 })
-  let ask_older = fn() -> Unit { chat_body_node_ask_older(asked_from, here, older_fails, older_fails_for, src, to, v, older_gen, older_wait) }
+  let ask_older = fn() -> Unit { chat_body_node_ask_older(jump.asked_from, here, signals::untracked(fn() { chat_page_rows(jump, msgs_now, (here.view)(), -1, place, list) }), older_fails, older_fails_for, src, to, v, older_gen, older_wait) }
   // the page after asked as the list nears its foot while the window is short of the chat's end (list_after's: once
   // for each last entry it has; asked again where the read failed)
   // (an answer that moved nothing, or a failure, waits out a backoff for the last entry it asked after: wanted again
@@ -1780,12 +1789,15 @@ fn chat_body_node(v : view::View, src : sfbase::Source, here : MessageNodeHere, 
   let newer_wait : signals::Signal[Option[Double]] = signals::signal(Option::None, same=fn(a, b) { a == b })
   let wants_newer = fn() {
     let now = (here.view)()
-    now.newer && now.thread is Some(_) && newer_wait.get() != Some(chat_body_node_shown_last(here, now, src, to))
+    guard now.newer && now.thread is Some(_) && chat_page_rows(jump, msgs_now, now, 1, place, list) > 0 else { return false }
+    let last = Some(chat_body_node_shown_last(here, now, src, to))
+    // (pulled on for where so many fold into so few rows that one more may change no count of them: wanted anew as each
+    // comes)
+    newer_wait.get() != last && (jump.turn.get() != 2 || jump.asked_after.get() != last || (list.keys)().length() >= chat_newer_rows)
   }
-  let asked_after : signals::Ref[Option[Double]] = signals::ref_new(Option::None)
   let newer_fails = signals::ref_new(0)
   let newer_gen = signals::ref_new(0)
-  let asked_after_ = asked_after; let here2 = here; let newer_fails_ = newer_fails; let src2 = src; let to2 = to; let v4 = v; let newer_gen_ = newer_gen; let newer_wait_ = newer_wait; let ask_newer = fn() -> Unit { chat_body_node_ask_newer(asked_after_, here2, newer_fails_, src2, to2, v4, newer_gen_, newer_wait_) }
+  let asked_after_ = jump.asked_after; let here2 = here; let newer_fails_ = newer_fails; let src2 = src; let to2 = to; let v4 = v; let newer_gen_ = newer_gen; let newer_wait_ = newer_wait; let ask_newer = fn() -> Unit { chat_body_node_ask_newer(asked_after_, here2, newer_fails_, src2, to2, v4, newer_gen_, newer_wait_) }
   // (the key of the row under each, as the list's keys are: what a message's band reaches down to, read only while one
   // is lit; worked out again only as the keys change)
   let under_keys = signals::computed_by(fn(_) {
@@ -2437,7 +2449,8 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
     let frame = fn(body : (view::View) -> Unit) { message_row_frame_node(p, key, side, top, body) |> ignore }
     match kind {
       KTop => p.box(fn(b) { b.height(.By(fn() { Some(list_top()) }), loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore }, loc="src/sfpages/chat_body_node.pion@stillfail") |> ignore
-      KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }, active=fn() { (here.view)().older == "reading" }) |> ignore })
+      // (pulled on for, said whatever the core reads it from: hundreds of notices come before the next row does)
+      KOlder => frame(fn(b) { pages_coming_node(b, fn() { true }, active=fn() { (here.view)().older == "reading" || (jump.turn.get() == -2 && jump.asked_from.get() is Some(_)) }) |> ignore })
       KOlderFailed =>
       frame(fn(b) {
         older_failed_node(b, fn() {
@@ -2450,7 +2463,7 @@ fn chat_body_row(slot : view::View, src : sfbase::Source, here : MessageNodeHere
       })
       KEmpty => frame(fn(b) { chat_empty_node(b) |> ignore })
       KLine => frame(fn(b) { unread_line_node(b) |> ignore })
-      KNewer => frame(fn(b) { pages_coming_node(b, fn() { false }) |> ignore })
+      KNewer => frame(fn(b) { pages_coming_node(b, fn() { false }, active=fn() { jump.asked_after.get() is Some(_) }) |> ignore })
       KMine => {
         // (on its way, or the core's message that took it over: one row, its words' node kept as it is taken over)
         let out = fn() -> Option[sfbase::Outgoing] {
@@ -2864,9 +2877,10 @@ fn chat_body_node_shown_first(here : MessageNodeHere, now : sfbase::ChatView, sr
   }
 }
 
-fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here : MessageNodeHere, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]]) -> Unit {
+fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here : MessageNodeHere, rows : Int, older_fails : signals::Ref[Int], older_fails_for : signals::Ref[Option[Double]], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, older_gen : signals::Ref[Int], older_wait : signals::Signal[Option[Double]]) -> Unit {
   let now = signals::untracked(here.view)
-  guard now.thread is Some(thread) else { return }
+  // (0 rows: none may come; the core takes it as its own page's)
+  guard rows > 0 && now.thread is Some(thread) else { return }
   let first = chat_body_node_shown_first(here, now, src, to)
   guard asked_from.untracked() != Some(first) else { return }
   asked_from.set(Some(first))
@@ -2882,11 +2896,12 @@ fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here :
   // Ignore callbacks and timers after a later request or cleanup.
   older_gen.v += 1
   let gen = older_gen.v
+  // (waited out and no longer on its way, the wait first: it would be asked for between the two)
   let wait_out = fn() {
     older_wait.set(Some(first))
+    asked_from.set(Option::None)
     v_.at_moment(v_.cause_at() + ask_again_ms(older_fails.v), fn() {
       if older_gen.v == gen {
-        asked_from.set(Option::None)
         older_wait.set(Option::None)
       }
     }, loc="src/sfpages/chat_body_node.pion@stillfail")
@@ -2894,7 +2909,7 @@ fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here :
     older_fails.v += 1
   }
   let older_st = match now.thread_station { Some(s) if s != "" => s; _ => here.station }
-  let older_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(older_st)), ("thread", codec::Json::Number(thread, Option::None)), ("rows", codec::Json::Number(sfbase::chat_grow_rows.to_double(), Option::None))])
+  let older_p : collections::OrderedMap[String, codec::Json] = collections::ordered_map_from_array([("station", codec::Json::String(older_st)), ("thread", codec::Json::Number(thread, Option::None)), ("rows", codec::Json::Number(rows.to_double(), Option::None))])
   (src.call)("chat.older", codec::Json::Object(older_p), fn(res) {
     if older_gen.v != gen {
       return
@@ -2910,7 +2925,9 @@ fn chat_body_node_ask_older(asked_from : signals::Signal[Option[Double]], here :
       } else if settings::flag(Some(v), "more") {
         wait_out()
       } else {
-        // The station can run out of entries even when the view still reports more.
+        // The station can run out of entries even when the view still reports more: not asked for this one again.
+        older_wait.set(Some(first))
+        asked_from.set(Option::None)
         older_fails.v = 0
         older_fails_for.v = Option::None
       }
@@ -2930,12 +2947,12 @@ fn chat_body_node_shown_last(here : MessageNodeHere, now : sfbase::ChatView, src
   }
 }
 
-fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : MessageNodeHere, newer_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, newer_gen : signals::Ref[Int], newer_wait : signals::Signal[Option[Double]]) -> Unit {
+fn chat_body_node_ask_newer(asked_after : signals::Signal[Option[Double]], here : MessageNodeHere, newer_fails : signals::Ref[Int], src : sfbase::Source, to : Option[sfbase::ChatRef], v_ : view::View, newer_gen : signals::Ref[Int], newer_wait : signals::Signal[Option[Double]]) -> Unit {
   let now = signals::untracked(here.view)
   guard now.thread is Some(thread) else { return }
   let last = chat_body_node_shown_last(here, now, src, to)
-  guard asked_after.v != Some(last) else { return }
-  asked_after.v = Some(last)
+  guard asked_after.untracked() != Some(last) else { return }
+  asked_after.set(Some(last))
   // (asked after another end than the one waited out: that wait no longer holds, its backoff begun anew)
   match signals::untracked(fn() { newer_wait.get() }) {
     Some(w) if w != last => {
@@ -2949,9 +2966,9 @@ fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : M
   let gen = newer_gen.v
   let wait_out = fn() {
     newer_wait.set(Some(last))
+    asked_after.set(Option::None)
     v_.at_moment(v_.cause_at() + ask_again_ms(newer_fails.v), fn() {
       if newer_gen.v == gen {
-        asked_after.v = Option::None
         newer_wait.set(Option::None)
       }
     }, loc="src/sfpages/chat_body_node.pion@stillfail")
@@ -2970,7 +2987,7 @@ fn chat_body_node_ask_newer(asked_after : signals::Ref[Option[Double]], here : M
       Err(_) => wait_out()
       Ok(_) =>
       if !after_now.newer || chat_body_node_shown_last(here, after_now, src, to) != last {
-        asked_after.v = Option::None
+        asked_after.set(Option::None)
         newer_fails.v = 0
       } else {
         // (answered, yet its window not on past `last`: asked again after the same backoff as a failure, never held
