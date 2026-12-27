@@ -234,6 +234,7 @@ fn hc_make_driver(w : World, paths : Array[(String, String)], wall : Int64) -> H
     },
     text_stat: Some(fn(fpath : String) -> Option[HistFileStamp] { hc_stat_plain(w, fpath) }),
     wall_ms: Some(fn() -> Int64 { wall }),
+    zstd_unpack: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: hc_mock_parse_line,
     standard_parse_line: true,
@@ -411,11 +412,17 @@ test "v2 chunk geometry: oversized single line, >256 chunk merge, plain_exact_ut
   hc_expect(built2.chunks == 256 && built2.mask_width == 32, "capped at 256 chunks W=32: " + built2.chunks.to_string())
   hc_expect(built2.total_entries == 270L, "all 270 entries counted")
 
-  // is_zst=true skips entry counting and leaves HAS_ENTRIES / PLAIN_EXACT_UTF8 unset.
+  // is_zst=true now tracks entries and sets ZST_V2 + PLAIN_EXACT_UTF8 when exact and error-free.
   let bz = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
   bz.feed(small, 0L)
   let built_z = bz.finalize(true, small.length().to_int64())
-  hc_expect((built_z.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L && (built_z.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) == 0L, "zst skips entries")
+  hc_expect(
+    (built_z.header_flags & BLOCK_FILTER_HDR_ZST_V2) != 0L &&
+    (built_z.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L &&
+    (built_z.header_flags & BLOCK_FILTER_HDR_HAS_ENTRIES) != 0L &&
+    built_z.total_entries == 1L,
+    "zst tracks entries and sets ZST_V2",
+  )
   let bf = BlockFilterBuilder::new(runtime="claude", parse_line=Some(hc_mock_parse_line))
   bf.feed(small, 0L)
   hc_expect((bf.finalize(false, small.length().to_int64() + 1L).header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "len mismatch clears plain_exact_utf8")
@@ -432,9 +439,15 @@ test "v2 chunk geometry: oversized single line, >256 chunk merge, plain_exact_ut
   hc_expect((built_valid.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) == 0, "literal FFFD clears INVALID_UTF8 with proof")
   let bvz = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
   bvz.feed(bad_line, 0L)
-  let built_vz = bvz.finalize(true, bad_line.length().to_int64(), exact_valid_utf8=true)
-  hc_expect((built_vz.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "zst never sets plain_exact_utf8")
-  hc_expect((built_vz.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) != 0, "zst keeps INVALID_UTF8 even with exact_valid_utf8")
+  let built_vz = bvz.finalize(true, bad_line.length().to_int64() + 99L, exact_valid_utf8=true)
+  hc_expect((built_vz.header_flags & BLOCK_FILTER_HDR_ZST_V2) != 0L, "zst sets ZST_V2")
+  hc_expect((built_vz.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) != 0L, "zst with proof keeps plain_exact_utf8 despite compressed disk_size")
+  hc_expect((built_vz.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) == 0, "zst with proof clears literal FFFD INVALID_UTF8")
+  let bvz_bad = BlockFilterBuilder::new(runtime="claude", is_zst=true, parse_line=Some(hc_mock_parse_line))
+  bvz_bad.feed(bad_line, 0L)
+  let built_vz_bad = bvz_bad.finalize(true, bad_line.length().to_int64())
+  hc_expect((built_vz_bad.header_flags & BLOCK_FILTER_HDR_ZST_V2) != 0L && (built_vz_bad.header_flags & BLOCK_FILTER_HDR_PLAIN_EXACT_UTF8) == 0L, "zst without proof clears plain_exact_utf8 while keeping ZST_V2")
+  hc_expect((built_vz_bad.chunk_table[16].to_int() & CHUNK_FLAG_INVALID_UTF8) != 0, "zst without proof keeps INVALID_UTF8")
   // No parse_line callback keeps HAS_ENTRIES unset so pure-Pion callers never pull in `timeline_of`.
   let bn = BlockFilterBuilder::new(runtime="claude")
   bn.feed(small, 0L)

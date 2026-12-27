@@ -102,6 +102,7 @@ fn mixed_collect_body(body : String, words : Array[String], prefilter : Bool) ->
     text_close: fn(_hid : base_codec::Json) -> Unit { () },
     text_stat: None,
     wall_ms: None,
+    zstd_unpack: None,
     thread_of: fn(_k : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] { Ok(None) },
     parse_line: mixed_parse_line,
     standard_parse_line: prefilter,

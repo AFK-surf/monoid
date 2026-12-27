@@ -279,6 +279,7 @@ struct HistDriver {
   text_close : (base_codec::Json) -> Unit
   text_stat : Option[(String) -> Option[HistFileStamp]]
   wall_ms : Option[() -> Int64]
+  zstd_unpack : Option[(Bytes, Int64) -> Result[Bytes, String]]
   thread_of : (base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String]
   parse_line : (String, js_json::JValue, ReadState, Array[Entry]) -> Result[Unit, String]
   standard_parse_line : Bool
@@ -1351,6 +1352,12 @@ pub fn hist_step_prod(
       match wall_override {
         Some(f) => f()
         None => host_shim::wall_ms()
+      }
+    }),
+    zstd_unpack: Some(fn(raw : Bytes, max_bytes : Int64) -> Result[Bytes, String] {
+      match host_shim::zstd_unpack_local(raw, max_bytes) {
+        Some(res) => res
+        None => Err("zstd_unpack_unavailable")
       }
     }),
     thread_of: fn(key : base_codec::Json) -> Result[Option[Map[String, base_codec::Json]], String] {

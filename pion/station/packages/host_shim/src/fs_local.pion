@@ -230,6 +230,66 @@ fn zstd_bytes(epoch : Epoch, op : String, json : String, input : Bytes) -> Resul
   Ok(d.bytes.unwrap_or(Bytes::new(0)))
 }
 
+fn zstd_unpack_local_with(
+  input : Bytes,
+  max_bytes : Int64,
+  open : (Epoch) -> Result[Int64, String],
+  push : (Epoch, String, Bytes) -> Result[(String, Bytes), String],
+  close : (Epoch, Int64) -> Unit,
+) -> Option[Result[Bytes, String]] {
+  if world().is_none() || max_bytes <= 0L {
+    return None
+  }
+  let epoch = match take_local() {
+    Some(ep) => ep
+    None => return None
+  }
+  if input.length() == 0 {
+    settle_local(epoch)
+    return Some(Err("empty zstd input"))
+  }
+  let res = match open(epoch) {
+    Err(e) => Err(e)
+    Ok(id) => {
+      let out = match push(epoch, "{\"id\":" + id.to_string() + ",\"most\":" + max_bytes.to_string() + "}", input) {
+        Err(e) => Err(e)
+        Ok((json, bytes)) => {
+          let whole = match base_codec::json_parse(json) {
+            base_codec::JsonParseResult::Ok(j) =>
+            match base_codec::json_get(j, "whole") {
+              Some(base_codec::Json::Bool(b)) => b
+              _ => false
+            }
+            base_codec::JsonParseResult::Err(_) => false
+          }
+          if whole { Ok(bytes) } else { Err("truncated zstd frame") }
+        }
+      }
+      close(epoch, id)
+      out
+    }
+  }
+  settle_local(epoch)
+  Some(res)
+}
+
+/// Unpack zstd bytes in-process via a pooled streaming decoder under the current epoch gate, capped at `max_bytes`.
+/// Returns `None` when `world()` is unset, `max_bytes <= 0`, or the shell epoch is draining.
+pub fn zstd_unpack_local(input : Bytes, max_bytes : Int64) -> Option[Result[Bytes, String]] {
+  zstd_unpack_local_with(
+    input,
+    max_bytes,
+    fn(epoch : Epoch) -> Result[Int64, String] { id_in(zstd_call(epoch, "zstd.open", "{}", None)?.json) },
+    fn(epoch : Epoch, json : String, raw : Bytes) -> Result[(String, Bytes), String] {
+      let d = zstd_call(epoch, "zstd.push", json, Some(raw))?
+      Ok((d.json, d.bytes.unwrap_or(Bytes::new(0))))
+    },
+    fn(epoch : Epoch, id : Int64) -> Unit {
+      let _ = zstd_call(epoch, "zstd.close", "{\"id\":" + id.to_string() + "}", None)
+    },
+  )
+}
+
 fn id_in(json : String) -> Result[Int64, String] {
   match base_codec::json_parse(json) {
     base_codec::JsonParseResult::Ok(j) =>
