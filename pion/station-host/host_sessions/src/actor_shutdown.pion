@@ -145,9 +145,9 @@ fn drain_stopping_request(w : Option[World], db : sql_db::Db, owner : TurnOwner,
     PluginChatSaid(word) => plugin_chat_said_stopping(db, owner, word, host_shim::wall_ms())
     ModelDowngraded(key, turn, requested, actual) => {
       let now_ms = match w { Some(ww) => owner.wall_ms(ww); None => host_shim::wall_ms() }
-      let _ = model_downgraded_mid_turn_with(w, db, owner, key, turn, requested, actual, now_ms)
+      let _ = model_downgraded_mid_turn_with(w, db, owner, key, turn, requested, actual, now_ms, draining_handover=true)
     }
-    ModelRecovered(key, turn, requested, actual) => model_recovered_mid_turn(w, db, owner, key, turn, requested, actual)
+    ModelRecovered(key, turn, requested, actual) => model_recovered_mid_turn(w, db, owner, key, turn, requested, actual, draining_handover=true)
     ReleaseStopped(k) => owner.rooms.end_stopped(k)
     CascadeDeleteDone(op_id, rep) => finish_cascade_delete_done(owner, op_id, rep)
     CascadeCommitShared(req) => if req.claimed.fetch_add(1) == 0 { let _ = req.answer.send(Err("station stopping")) }

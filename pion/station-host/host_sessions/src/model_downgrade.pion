@@ -415,18 +415,26 @@ fn ModelDowngradeTracker::observe_authoritative_reply(self : ModelDowngradeTrack
 
 /// Inspects one Claude Code stream-json frame. Streaming assistant chunks with `stop_reason: null` are buffered
 /// atomically as `(pending_msg_id, pending_msg_model)` and committed only on authoritative completion stop reasons
-/// (`end_turn`, `stop_sequence`, `tool_use`) or a non-error `result` without an interrupting `message_stop`.
+/// (`end_turn`, `stop_sequence`, `tool_use`) or a matching successful `result`, while being discarded on retries,
+/// `abandoned_blocks`, errors, refusals, truncations, or message switches.
 fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, frame : base_codec::Json) -> Option[ModelDowngradeEvent] {
   if is_sidechain_or_subagent(frame) { return None }
   let kind = field(frame, "type")
+  if kind == "abandoned_blocks" {
+    let prev = self.clear_pending_message()
+    self.on_failed_attempt(prev)
+    return None
+  }
   if kind == "system" {
-    if claude_frame_has_error(frame) { return None }
     let subtype = field(frame, "subtype")
+    if subtype == "api_retry" || subtype == "abandoned_blocks" {
+      let prev = self.clear_pending_message()
+      self.on_failed_attempt(prev)
+      return None
+    }
+    if claude_frame_has_error(frame) { return None }
     if subtype == "init" {
       self.on_init(field(frame, "model"))
-    } else if subtype == "api_retry" {
-      let prev = self.clear_pending_message()
-      if prev != "" { self.on_failed_attempt(prev) }
     } else if subtype == "model_refusal_fallback" && is_main_claude_fallback(frame) {
       let orig = match optional(field(frame, "original_model").trim()) {
         Some(m) => m
@@ -448,9 +456,12 @@ fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, fra
   if kind == "stream_event" {
     let ev = prop(frame, "event")
     let ev_type = field(ev, "type")
-    if ev_type == "message_start" || ev_type == "message_stop" || ev_type == "error" {
+    if ev_type == "message_start" {
       let prev = self.clear_pending_message()
       if prev != "" { self.on_failed_attempt(prev) }
+    } else if ev_type == "error" || ev_type == "abandoned_blocks" {
+      let prev = self.clear_pending_message()
+      self.on_failed_attempt(prev)
     } else if ev_type == "message_delta" {
       let stop = field(prop(ev, "delta"), "stop_reason").trim()
       if stop != "" {
@@ -511,7 +522,9 @@ fn ModelDowngradeTracker::observe_claude_frame(self : ModelDowngradeTracker, fra
     if prev_model == "" { return None }
     let failed = (prop(frame, "is_error") is Bool(true)) || claude_frame_has_error(frame) || (prop(frame, "aborted") is Bool(true))
     let stop = field(frame, "stop_reason").trim()
-    if failed || (stop != "" && !is_authoritative_claude_stop_reason(stop)) {
+    let subtype = field(frame, "subtype").trim()
+    let non_success_subtype = subtype != "" && subtype != "success"
+    if failed || non_success_subtype || (stop != "" && !is_authoritative_claude_stop_reason(stop)) {
       self.on_failed_attempt(prev_model)
       return None
     }
@@ -588,10 +601,25 @@ fn session_gone_or_archived(db : sql_db::Db, key : String) -> Bool {
 }
 
 /// Validates `(key, turn)` is still active, uncancelled, non-archived, non-moved, and non-superseded.
-fn active_turn_for_downgrade(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Option[(String, String)] {
+/// During handover shutdown drain (`draining_handover=true`), warm runtimes that share their turn stop token
+/// with the warm slot (`!turn_cancels`, e.g. Pi) have `warm.leave` and `warm.stop` cancelled together by
+/// `settle_runner_reports` while `owner.stopping` stays unset; allow those handover turns while still rejecting
+/// user-stopped turns (`owner.stopping` set or `!cancelled(warm.leave)`).
+fn active_turn_for_downgrade(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  draining_handover~ : Bool = false,
+) -> Option[(String, String)] {
   let run = match owner.active.get(key) { Some(r) if r.turn == turn => r; _ => return None }
-  if host_runtime::cancelled(run.stop) { return None }
   if owner.stopping.get(key) == Some(turn) || owner.suspending.get(key) == Some(turn) { return None }
+  let handover_warm_stop = draining_handover && match owner.warm.get(key) {
+    Some(warm) => host_runtime::cancelled(warm.leave)
+    None => false
+  }
+  if host_runtime::cancelled(run.stop) && !handover_warm_stop { return None }
   if changed_under_turn(owner, key).is_some() { return None }
   if owner.archived.contains(key) || session_gone_or_archived(db, key) { return None }
   let account_key = match owner.failover.turn_account_keys.get(key) {
@@ -608,8 +636,17 @@ fn active_turn_for_downgrade(w_opt : Option[World], db : sql_db::Db, owner : Tur
 /// Clears session-level downgrade dedup strictly for the exact `(session, account, requested)` key, with no
 /// family-key side effects. For versionless Claude family keys (e.g. `opus`), requires `actual` to be strictly
 /// higher than the highest warned model so returning from `4.7 -> 4.8` does not clear an active `4.8` downgrade.
-fn model_recovered_mid_turn(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, requested : String, actual : String) -> Unit {
-  let (_, account_key) = match active_turn_for_downgrade(w_opt, db, owner, key, turn) { Some(pair) => pair; None => return }
+fn model_recovered_mid_turn(
+  w_opt : Option[World],
+  db : sql_db::Db,
+  owner : TurnOwner,
+  key : String,
+  turn : String,
+  requested : String,
+  actual : String,
+  draining_handover~ : Bool = false,
+) -> Unit {
+  let (_, account_key) = match active_turn_for_downgrade(w_opt, db, owner, key, turn, draining_handover=draining_handover) { Some(pair) => pair; None => return }
   let req_dedup = canonical_model_dedup_key(requested)
   if req_dedup == "" { return }
   let dedup_key = key + "\u{0000}" + account_key + "\u{0000}" + req_dedup
@@ -637,8 +674,9 @@ fn model_downgraded_mid_turn_with(
   requested : String,
   actual : String,
   now_ms : Int64,
+  draining_handover~ : Bool = false,
 ) -> Bool {
-  let (pid, account_key) = match active_turn_for_downgrade(w_opt, db, owner, key, turn) { Some(pair) => pair; None => return false }
+  let (pid, account_key) = match active_turn_for_downgrade(w_opt, db, owner, key, turn, draining_handover=draining_handover) { Some(pair) => pair; None => return false }
   let req_dedup = canonical_model_dedup_key(requested)
   let act_key = base_model_key(actual)
   if req_dedup == "" || is_placeholder_model(act_key) || same_model_tier(requested, actual) || is_lower_tier_model(actual, requested) { return false }
