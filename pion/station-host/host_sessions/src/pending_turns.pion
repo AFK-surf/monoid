@@ -1023,7 +1023,6 @@ fn deliver_pending_with(
     if apart.contains(key) { continue }
     // (a press is told of its own chat alone: another's is looked at again)
     let fails = fn(err : String) -> Unit { if pressed == "" || key == pressed { failed.push(err) } else { look_failed(owner) } }
-    if catch_up.on && places && !cap_place_taken(db, owner, key) { continue }
     // Keep incoming deliveries for the last sync. Commands too must not stop
     // a turn that is finishing here or start a compact turn on the source.
     let held = fn(why : String) -> Unit { owner.failover.spans.sends.held(key, why) }
@@ -1040,6 +1039,7 @@ fn deliver_pending_with(
       }
       continue
     }
+    if catch_up.on && places && !cap_place_taken(db, owner, key) { continue }
     if owner.failover.handoff_in_flight.contains(key) { held("handoff"); continue }
     // (what a turn given up on may have read stays: held_said.pion)
     let (batch, row) = match past_held_said(db, owner, key, batch, row) { Some(p) => p; None => continue }

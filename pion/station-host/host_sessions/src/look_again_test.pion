@@ -457,7 +457,7 @@ test "look again: what a start, a new account or a person left to be judged with
     // (in line by itself meanwhile, for an account with allowance left)
     clear_failed_input(owner, "s1")
     owner.failover.restored_retry_waits.set("s1", 20L)
-    keep_auto(owner, "s1", "alt", WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 1L))
+    keep_auto(db, owner, "s1", "alt", WaitingWake(ma_row(db, "SELECT * FROM turns WHERE id='t-s1'"), 1L))
     let rows = inbox()
     away("letters")
     let order = cap_order_batches(db, owner, rows)

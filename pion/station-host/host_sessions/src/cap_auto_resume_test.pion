@@ -264,7 +264,7 @@ fn cap_recovery_steps(w : World, gone : Int) -> Int {
     if sql == RESTORE_CAP_WAITS_SQL { taken = taken + steps }
   }))
   let owner = wt_test_owner(dir)
-  restore_cap_waits(db, owner, Map::new(), 100L)
+  restore_cap_waits(db, owner, Map::new(), 100000L, 100L)
   db.set_query_observer(None)
   debug_assert(owner.failover.cap_queue.len() == 1 && owner.failover.cap_queue.is_queued("chat-0"), "the live chat alone waits again")
   engine.close()

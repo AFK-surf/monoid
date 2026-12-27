@@ -237,6 +237,7 @@ fn adopt_cut_off_turns_with(
   // its runner, if any was left, is gone or ended by now, warm.pion `take_up_left_from`)
   let rest : Map[String, Bool] = Map::new()
   for key in handed.keys() { rest.set(key, false) }
+  for key in crash_waits_of(db) { rest.set(key, false) }
   match db.all("SELECT key FROM sessions WHERE running=1 AND archived_at IS NULL", []) {
     Ok(rows) => { for r in rows { rest.set(text_column(r, "key"), true) } }
     Err(err) => log_err("handover: the sessions marked running not read: " + err.message)
@@ -246,7 +247,8 @@ fn adopt_cut_off_turns_with(
     if owner.active.contains(key) || e.owed.by.contains(key) { continue }
     // (stopped again already: left as it is for the next process)
     if owner.leaving() { break }
-    match turn_left_under_way(db, key, handed.get(key)) {
+    let left = turn_left_under_way(db, key, handed.get(key))
+    match left {
       // (after a crash, once: one cut off as it went on from one cut off is a crash it may bring on itself, left for a
       // person so a crash loop never runs on by itself)
       Some(turn) if (auto_resume_cut_off || (crash_resume && crash_resumable(db, key, by_stop~))) && session_runtime_of(db, key) != "mar" => {
@@ -255,7 +257,7 @@ fn adopt_cut_off_turns_with(
           _ => 0L
         }
         note_cut_off_unread(db, owner, key, turn)
-        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=if auto_resume_cut_off { None } else { Some(owner.failover.words_out.get(key) == Some(turn)) }, by_stop=by_stop && !auto_resume_cut_off) {
+        match end_cut_off_in_db(db, key, turn, at, bind_notice=false, goes_on=Some(owner.failover.words_out.get(key) == Some(turn)), by_stop=by_stop && !auto_resume_cut_off) {
           Ok(true) => {
             let _ = e.store("setRunning", [base_codec::json_str(key), base_codec::json_bool(false)])
             if owner.rooms.held(key) {
@@ -282,6 +284,14 @@ fn adopt_cut_off_turns_with(
         })
       }
       None => ()
+    }
+    // (one that waited to go on, which the store did not take as under way again: `crash_waits_left`)
+    if left is None && (auto_resume_cut_off || crash_resume) && !goes_on_here(owner, key) {
+      match crash_wait_stands(db, key) {
+        Ok(Some((turn, tid))) => on_auto_resume(s, key, turn, tid)
+        Ok(None) => ()
+        Err(_) => wait_not_read(owner, key, owner.mono_ms())
+      }
     }
   }
 }
@@ -348,8 +358,8 @@ fn launch_auto_resume_turn(w : World, s : Scope, e : SessionEngine, db : sql_db:
     },
     owner.wall_ms(w),
   )
-  // (none begun: what was said while its chat waited for it is looked at anew)
-  if !owner.active.contains(key) { owner.inbox_changed = true }
+  // (none begun: what was said while its chat waited for it is looked at anew, and itself where its account let it in)
+  if !owner.active.contains(key) { owner.inbox_changed = true; goes_on_later(db, owner, key) }
 }
 
 // `launch_auto_resume_turn`'s steps, `reading` and `resume` given: a session running here, archived, handed, coming,
@@ -381,7 +391,6 @@ fn auto_resume_turn_with(
   }
   // (switched to it since: it does not go on by itself)
   if text_column(srow, "runtime") == "mar" {
-    let _ = crash_wait_over(db, key)
     manual_resume_notice(w_opt, db, owner, key, turn, at)
     return
   }
@@ -404,7 +413,8 @@ fn auto_resume_turn_with(
     match resume(s, srow, words, pending_input) {
       Ok(ResumeTurnOutcome::Waiting) => return
       Ok(ResumeTurnOutcome::Started) => { crash_resumed_said(w_opt, db, owner, key, turn, at); true }
-      Ok(ResumeTurnOutcome::TerminalNotice) => false
+      // (begun, and failed: its chat is told of that turn, which is a person's from now on)
+      Ok(ResumeTurnOutcome::TerminalNotice) => true
       Err(why) => {
         if owner.leaving() { leave(); return }
         if is_transient_borrow_not_lent_error(why.1) && borrow_schedule_auto_resume(w_opt, db, owner, key, turn, tid, owner.mono_ms()) { return }
@@ -416,17 +426,22 @@ fn auto_resume_turn_with(
     false
   }
   borrow_forget(owner, key)
-  let _ = crash_wait_over(db, key)
-  if !ok { manual_resume_notice(w_opt, db, owner, key, turn, at) }
+  if ok { let _ = crash_wait_over(db, key) } else { manual_resume_notice(w_opt, db, owner, key, turn, at) }
 }
 
+// Turn `turn` of `key`, cut off, left to a person: their chat told so, and with that nothing of it goes on by itself any
+// more, here or in the next process. Where the store refuses that, nobody is told, and it goes on by itself still, as the
+// store says: whoever asked here has it looked at again (`goes_on_later`), or the next process goes on with it.
 fn manual_resume_notice(w_opt : Option[World], db : sql_db::Db, owner : TurnOwner, key : String, turn : String, at : Int64) -> Unit {
   if turn != "" {
     let (said, code) = cut_off_notice(failover_words_for(w_opt, owner.data))
-    let _ = turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt)
-    match owner.opener {
-      Some(tell) => tell(turn, key, "failed", said)
-      None => ()
+    let over = fn(t : sql_db::Db) -> Result[Unit, sql_db::SqlError] {
+      crash_wait_over(t, key)?
+      cap_pauses_over(t, key, turn)
+    }
+    match turn_notice_at(db, key, turn, said, at, bind_retry=true, notice=Some(code), owner=Some(owner), w_opt=w_opt, with_it=Some(over)) {
+      Ok(_) => { cap_look_over(db, owner, key); match owner.opener { Some(tell) => tell(turn, key, "failed", said); None => () } }
+      Err(e) => match w_opt { Some(w) => io_eprintln(w, "handover: " + key + " not left to a person: " + e.message); None => () }
     }
   }
   owner.interrupted.set(key, true)

@@ -388,6 +388,12 @@ test "claimed identity: as it goes, the turn, the process, the wait and every jo
   end()
   pcx_ck(!up(bob), "bob's job, with no process of his here")
   pcx_ck(!host_runtime::cancelled(owner.active[alice].stop) && !host_runtime::cancelled(owner.warm[alice].stop), "alice's, running with no tools now, goes on")
+  // (what her chat waits for, the store not having it end: said, and let go of here all the same)
+  let _ = owner.active.remove(alice)
+  pcx_ck(db.exec("INSERT INTO turns(id,session_key,kind,outcome,declared,wait_seconds,started_at,ended_at) VALUES('t-3','" + alice + "','message','completed','waiting',600,1,2); CREATE TEMP TRIGGER refused BEFORE UPDATE ON turns BEGIN SELECT RAISE(ABORT,'disk full'); END;").is_ok(), "waits")
+  owner.waiting.set(alice, WaitingTimer::{ due_mono_ms: 600000L, seconds: 600L })
+  let said = end_reverted_claims_at(db, owner, jobs, 9L, fn(_k) { Ok(()) })
+  pcx_ck(said.length() == 1 && said[0].contains("disk full") && !owner.waiting.contains(alice), "her wait goes on no more here: " + said.join("; "))
   store.close()
   let _ = (station_jobs::sys_fs().remove_dir_all)(data)
 }

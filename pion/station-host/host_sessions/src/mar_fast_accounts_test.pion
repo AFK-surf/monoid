@@ -295,7 +295,7 @@ test "mar fast: cap queue separates Fast and Standard groups on restart and in u
     }
     for cold in [true, false] {
       let owner = wt_test_owner(dir)
-      restore_cap_waits(db, owner, Map::new(), 100L)
+      restore_cap_waits(db, owner, Map::new(), 100L, 100L)
       sched_must(owner.failover.cap_queue.len() == 4, "four queued")
       let tried : Array[String] = []
       let blocked : Map[String, Bool] = Map::new()

@@ -317,6 +317,9 @@ fn waits_back(w : World, db : sql_db::Db, owner : TurnOwner) -> Unit {
     hold_now(db, owner, key)
     restore_wait_row(owner, row, owner.wall_ms(w), owner.mono_ms())
   }
+  // (those whose last turn is a pause at their account's cap, or one cut off that has not gone on yet)
+  restore_cap_waits(db, owner, Map::new(), owner.wall_ms(w), owner.mono_ms())
+  crash_waits_later(db, owner)
   net_waits_taken(db, owner)
 }
 

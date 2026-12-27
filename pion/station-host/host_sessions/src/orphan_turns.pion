@@ -78,12 +78,13 @@ fn wake_lost_background(db : sql_db::Db, owner : TurnOwner, key : String, stamp 
   wake_wait(db, owner, key, now_mono_ms)
 }
 
-// The wait of `key`'s idle session is over now, where it still is what its last turn ended in.
+// The wait of `key`'s idle session is over now, where it still is what its last turn ended in, whatever pause it stands by.
 fn wake_wait(db : sql_db::Db, owner : TurnOwner, key : String, now_mono_ms : Int64) -> Unit {
   if host_runtime::cancelled(owner.runners_stop) || owner.active.contains(key) { return }
   let timer = match owner.waiting.get(key) { Some(t) => t; None => return }
-  match db.first("SELECT id,declared FROM turns WHERE session_key=?1 ORDER BY started_at DESC, rowid DESC LIMIT 1", [base_codec::json_str(key)]) {
-    Ok(Some(r)) if still_waits(owner, key, r) => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds: timer.seconds })
+  match before_pause(db, key) {
+    // (one not read as it was armed is read here: `cap_look_at`)
+    Ok(Some(r)) if still_waits(owner, key, r) => owner.waiting.set(key, WaitingTimer::{ due_mono_ms: now_mono_ms, seconds: if timer.seconds > 0L { timer.seconds } else { wait_seconds_of(r) } })
     _ => ()
   }
 }

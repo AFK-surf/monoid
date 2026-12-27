@@ -122,15 +122,20 @@ fn leave_restart_to_next(db : sql_db::Db, owner : TurnOwner, key : String, turn 
     Ok(None) => return
     _ => ()
   }
+  // (it waited for room on its account first, and its chat was told so: taken up by that, `restore_cap_waits`)
+  if cap_waits_for(db, key, turn) is Ok(true) { return }
   // (the next process takes up a chat's latest turn alone: `turn_left_under_way`)
   let latest = match db.first("SELECT id FROM turns WHERE session_key=?1 ORDER BY started_at DESC LIMIT 1", k) { Ok(Some(r)) => text_column(r, "id") == turn; _ => false }
-  if latest && leave_to_next(db, key, turn, owner.failover.words_out.get(key) == Some(turn)).is_ok() && turn_left_under_way(db, key, None) == Some(turn) { return }
+  if latest && leave_to_next(db, key, turn, cut_off_turn_unread(db, owner, key, turn)).is_ok() && turn_left_under_way(db, key, None) == Some(turn) { return }
   manual_resume_notice(None, db, owner, key, turn, at)
 }
 
 // Whether a restart's resume of `key` waits for its room, its workspace or its process (maintenance.pion, unbound.pion,
 // written_held.pion).
 fn resume_put_off(owner : TurnOwner, key : String) -> Bool { owner.rooms.recovery_put_off(key) || owner.failover.unbound_resumes.contains(key) }
+
+// Whether one of `key` is kept anywhere here, for its account's lender too (borrow_retry.pion): it comes by itself.
+fn resume_kept(owner : TurnOwner, key : String) -> Bool { resume_put_off(owner, key) || owner.retries.borrow_queue_contains(BorrowQueueKind::AutoResume, key) }
 
 // That resume let go of, as a person stopped it: nothing goes on once what it waited for is there, here or in the next
 // process. Whether there was one.
@@ -146,7 +151,7 @@ fn stop_put_off_resume(owner : TurnOwner, key : String) -> Bool {
 // (`cut_off_words`).
 fn note_cut_off_unread(db : sql_db::Db, owner : TurnOwner, key : String, turn : String) -> Unit {
   match db.first("SELECT 1 FROM turns WHERE id=?1 AND session_key=?2 AND detail=?3", [base_codec::json_str(turn), base_codec::json_str(key), base_codec::json_str(WORDS_UNREAD)]) {
-    Ok(Some(_)) => owner.failover.words_out.set(key, turn)
-    _ => ()
+    Ok(None) => ()
+    _ => owner.failover.words_out.set(key, turn)
   }
 }
