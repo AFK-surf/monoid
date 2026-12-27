@@ -1825,6 +1825,7 @@ pub fn run(w : World, data : String, assets : String, port : Int, admin : host_r
                 match owner.mcp { Some(m) => m.poll_completed(w, db, owner.data); None => () }
               }
               Some(RuntimeChanged(kind, installed, replaced)) => {
+                account_summary_due()
                 let cleared = runtime_changed(db, owner, kind, installed, replaced)
                 if cleared.length() > 0 {
                   remoting.events.tell_sessions(cleared)

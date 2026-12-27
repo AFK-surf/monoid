@@ -227,20 +227,13 @@ fn link_pick(db : sql_db::Db, owner : TurnOwner, cfg : base_codec::Json, home : 
 }
 
 /// Whether the program `prof` runs on is on this station, looked for as its first turn would.
-fn link_program_here(w : World, data : String, runtime : String, prof : station_drivers::Profile) -> Bool {
-  let name = match runtime {
-    "cursor" => return find_cursor_sdk(w, data).is_some()
-    "copilot" => return find_copilot_sdk(w, data).is_some()
-    "claude" | "codex" | "dsh" | "devin" | "grok" | "hermes" | "agy" | "pi" | "fx" => runtime
-    "kiro" => "kiro-cli"
-    "vibe" => "vibe-acp"
-    "acp" => match prof.acp { Some(a) if !a.command.starts_with("~") => a.command; _ => return true }
-    // (one the station brings itself)
-    _ => return true
-  }
+fn link_program_here(w : World, data : String, runtime : String, prof : station_drivers::Profile, cfg~ : base_codec::Json = base_codec::json_null()) -> Bool {
   let os = station_sys::os_name()
-  let path = host_upkeep::path_with_own_nodes_for(session_env_get(w, "PATH").unwrap_or(""), data, os, station_sys::arch_name())
-  host_upkeep::program_on_path_for_os(path, name, os) || ((runtime == "claude" || runtime == "codex") && host_upkeep::resolve_desktop_cli(w, runtime).is_some())
+  let path_override = match env_pairs_path_override(prof.env, os) {
+    Some(p) => Some(p)
+    None => json_env_path_override(prop(cfg, "agentEnv"), os)
+  }
+  runtime_program_here(w, data, runtime, prof.acp, path_override~)
 }
 
 /// `POST /link/rooms/enter`. None: answered once the room's server did.

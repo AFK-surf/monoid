@@ -683,7 +683,8 @@ fn mcp_allowed_runtimes(w : World, data : String, workspace : Option[String]) ->
     None => return None
   }
   let out : Array[String] = []
-  for r in enabled_runtimes_in(cfg, home, ws) {
+  let installed = Some(runtime_installed_checker(w, data, cfg))
+  for r in enabled_runtimes_in(cfg, home, ws, runtime_installed=installed) {
     if !out.contains(r) { out.push(r) }
   }
   for r in peer_rts {

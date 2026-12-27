@@ -326,6 +326,7 @@ fn try_submit_native_chat_handoff(
   resume_unanswered~ : Bool = false,
   allow_pinned_manual~ : Bool = false,
   move_turn~ : Bool = false,
+  w_opt~ : Option[World] = None,
 ) -> Result[Int64, String] {
   let eff_allow_pinned = reason == "manual" && allow_pinned_manual
   let elig = handoff_check_native_chat_eligibility(db, owner, owner.data, key, home_ws, allow_pinned_manual=eff_allow_pinned, move_turn~)?
@@ -368,7 +369,7 @@ fn try_submit_native_chat_handoff(
   let target = handoff_target_settings(elig.row,change)
   let refused = refused_carry(owner, key, reason, now_ms)
   let job = NativeChatHandoffJob::{
-    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model")),
+    active_turn, defer_transfer, infer_runtime, local: handoff_local(db,owner,here,elig.ws,home_ws,elig.row,now_ms,policy_json,refused=refused_for(owner,key,now_ms),model=field(target,"model"),w_opt~),
     token, data: owner.data, here, here_name, key, ws: elig.ws, home_ws, reason, explicit_to,
     policy_json, plugins: owner.failover.handoff_plugins, home_thread_id: elig.home_thread_id,
     thread_json: base_codec::json_stringify(handoff_row_to_json(elig.thread_row)),
